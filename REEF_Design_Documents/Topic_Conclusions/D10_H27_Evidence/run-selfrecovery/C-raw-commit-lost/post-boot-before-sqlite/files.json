@@ -1,0 +1,14 @@
+{
+  "state.sqlite": {
+    "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+    "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\C\\post-boot-before-sqlite\\state.sqlite",
+    "size": 49152,
+    "sha256": "3340eecbbfce762607686d0d1e11408c4f5c6c56f30e742cea717d49353a880f"
+  },
+  "state.sqlite-journal": {
+    "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite-journal",
+    "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\C\\post-boot-before-sqlite\\state.sqlite-journal",
+    "size": 37448,
+    "sha256": "8cd6aba9a4fecac5b86047b553b4c2c5812e1d5e8285159f03e762cf440396be"
+  }
+}

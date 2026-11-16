@@ -1,0 +1,40 @@
+{
+  "outer_hostname": "reef-core-01",
+  "outer_ssh_fingerprint": "SHA256:sWook8aJxP2iW87Vfggloo3HyqX7DwBDMueAbOnAuVc",
+  "launcher_user": "reef-g2b",
+  "launcher_uid": 999,
+  "launcher_gid": 983,
+  "launcher_authority_ref": "/etc/reef-g2b/stop-authority.json",
+  "scratch_parent": "/var/lib/reef-g2b/runs",
+  "cgroup": "/sys/fs/cgroup/system.slice/reef-g2b-resources.service/habitat/workload",
+  "kernel": {
+    "path": "/var/lib/reef-g2b/boot/76a71e7588e3c02d456bc7b1d71bab8793fedbc1e346979696fa4ab135529b61/vmlinuz",
+    "source": "Ubuntu Server 26.04.1 LTS amd64 (20260826), D:/ubuntu-26.04.1-live-server-amd64.iso!/casper/vmlinuz. ISO SHA-256 cc8a95cde20f6ced61a322420de00f10cc3c90ced545daa46cb9c1a117f1d927. The operator transferred the ISO to Reef via SCP. Member matches linux-image-7.0.0-30-generic 7.0.0-30.30 amd64.",
+    "sha256": "0ad39b13e289e1a5cf806d14541ac8f221eefe849017f5915e0846917ed67785"
+  },
+  "initramfs": {
+    "path": "/var/lib/reef-g2b/boot/76a71e7588e3c02d456bc7b1d71bab8793fedbc1e346979696fa4ab135529b61/initramfs.cpio",
+    "source": "D10_G2b_Fixture/build_initramfs.py and guest-init with busybox-static:amd64 1:1.37.0-7ubuntu1 from the same ISO, casper/ubuntu-server-minimal.squashfs!/usr/bin/busybox (SHA-256 df12634c17fcdca839ae5dc47d7627b7558511f7645de7c99ccf097a0f28ed5b). Reproduced in memory.",
+    "sha256": "1ae1dbcacde22adeab2ec3505675cf4b1ee9b1f980cec7955dc83f21940f63c0"
+  },
+  "provenance_manifest": {
+    "path": "/var/lib/reef-g2b/boot/76a71e7588e3c02d456bc7b1d71bab8793fedbc1e346979696fa4ab135529b61/provenance.json",
+    "sha256": "76a71e7588e3c02d456bc7b1d71bab8793fedbc1e346979696fa4ab135529b61"
+  },
+  "kernel_release": "7.0.0-30-generic",
+  "vcpus": 1,
+  "ram_mib": 256,
+  "cpu_quota_us": 100000,
+  "memory_max_mib": 512,
+  "pids_max": 32,
+  "evidence_max_bytes": 16777216,
+  "storage_reserve_bytes": 67108864,
+  "boot_timeout_s": 60,
+  "stop_timeout_s": 15,
+  "cleanup_timeout_s": 10,
+  "idle_s": 2,
+  "sample_interval_s": 0.25,
+  "heartbeat_host": "127.0.0.1",
+  "heartbeat_port": 22,
+  "heartbeat_timeout_s": 0.5
+}

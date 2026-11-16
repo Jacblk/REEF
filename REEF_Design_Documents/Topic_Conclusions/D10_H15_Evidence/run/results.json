@@ -1,0 +1,5536 @@
+{
+  "run_id": "8d8202255e9ee3ea",
+  "hostname": "reef-core-01",
+  "uid": 1000,
+  "user": "reef-admin",
+  "started_utc": "2026-11-15T01:42:56.248577+00:00",
+  "sqlite": "3.46.1",
+  "python": "3.14.4",
+  "kernel": "7.0.0-43-generic",
+  "filesystem": "ext4",
+  "domains": {
+    "postcommit": "h15-8d8202255e9ee3ea-postcommit",
+    "precommit": "h15-8d8202255e9ee3ea-precommit"
+  },
+  "source_sha256": {
+    "D10_H15_Evidence/run_probe.py": "810ea68f7cdedd0db5d82c12a4bea00ea8c5134b61b5cf8575c49ba35f66130f",
+    "D10_H15_Evidence/pending_service.py": "cc10b5bcb17b2558fc3ba1a15be78f245d64b98444bb7af94ad8f2881a98e3c9",
+    "D10_H14_Evidence/external_service.py": "fb7710a7fe45a0210ede3937d93cc299420c36f0edd802b6295b201f71f285c2",
+    "D10_H13_Evidence/run_probe.py": "d07e884b8800ff7995a585e300ff4a71a314a11f28ab343a2ba94eade92c0962",
+    "D10_H13_Evidence/recovery_service.py": "d3bcdd4ec6acd5b7192a7b4362026e69e3ccec22be37ce8c50ed4dc6c3fbcc46",
+    "D10_H12_Evidence/fixture.py": "c133f42239f62709d3b84cf82ac3b16fbdf975aa1c5f0c5869f93c26db56d228",
+    "D10_H12_Evidence/access.py": "31658aa24f7d84cdf8c0af47d1420b3fc73928ac87ea70c279b4c56e1c4e6a83",
+    "D10_H12_Evidence/variants.py": "2ab44b5079bb362d9b92a30fa997a9eb6c31b7a428539dfd6bde5e158a230a71",
+    "D10_H12_Evidence/custody.py": "4e3285dfd0f4b08d348ba386763f570ea29f8fb264ec31ca9a731d0de7fed789"
+  },
+  "phases": [
+    {
+      "phase": "prepare",
+      "branch": null,
+      "started_utc": "2026-11-15T01:42:56.250138+00:00",
+      "ended_utc": "2026-11-15T01:42:56.420012+00:00",
+      "totals": {
+        "PASS": 2
+      }
+    },
+    {
+      "phase": "interrupt",
+      "branch": "postcommit",
+      "started_utc": "2026-11-15T01:42:56.717897+00:00",
+      "ended_utc": "2026-11-15T01:42:58.042497+00:00",
+      "totals": {
+        "PASS": 5
+      }
+    },
+    {
+      "phase": "reconnect",
+      "branch": "postcommit",
+      "started_utc": "2026-11-15T01:42:58.744679+00:00",
+      "ended_utc": "2026-11-15T01:42:59.920902+00:00",
+      "totals": {
+        "PASS": 20
+      }
+    },
+    {
+      "phase": "interrupt",
+      "branch": "precommit",
+      "started_utc": "2026-11-15T01:43:00.198675+00:00",
+      "ended_utc": "2026-11-15T01:43:01.443447+00:00",
+      "totals": {
+        "PASS": 5
+      }
+    },
+    {
+      "phase": "reconnect",
+      "branch": "precommit",
+      "started_utc": "2026-11-15T01:43:02.220071+00:00",
+      "ended_utc": "2026-11-15T01:43:03.460743+00:00",
+      "totals": {
+        "PASS": 22
+      }
+    },
+    {
+      "phase": "report",
+      "branch": null,
+      "started_utc": "2026-11-15T01:43:03.751801+00:00",
+      "ended_utc": "2026-11-15T01:43:03.751816+00:00",
+      "totals": {}
+    }
+  ],
+  "cases": [
+    {
+      "case": "open-and-registered",
+      "branch": "postcommit",
+      "phase": "prepare",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:56.336590+00:00",
+      "actual": {
+        "status": "Provisioned."
+      },
+      "before": null,
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "open_with_two_admissions": true,
+        "generation_zero_matches": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 10551,
+      "external": {
+        "generation": 0,
+        "pending": false,
+        "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+        "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+      }
+    },
+    {
+      "case": "open-and-registered",
+      "branch": "precommit",
+      "phase": "prepare",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:42:56.420003+00:00",
+      "actual": {
+        "status": "Provisioned."
+      },
+      "before": null,
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "open_with_two_admissions": true,
+        "generation_zero_matches": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 10552,
+      "external": {
+        "generation": 0,
+        "pending": false,
+        "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+        "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+      }
+    },
+    {
+      "case": "before-link-cut",
+      "branch": "postcommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:56.794992+00:00",
+      "actual": {
+        "observer_point": "postcommit",
+        "writer_pid": 10665,
+        "utc": "2026-11-15T01:42:56.789193+00:00"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "boundary_reported": true,
+        "writer_blocked": true,
+        "reservation_confirmed": true,
+        "independent_domain_read": true
+      },
+      "verdict": "PASS",
+      "external": {
+        "generation": 0,
+        "pending": true,
+        "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+        "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+      }
+    },
+    {
+      "case": "interrupt-and-settle-writer",
+      "branch": "postcommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:57.856000+00:00",
+      "actual": {
+        "status": "External checkpoint unavailable."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "external_unreachable": true,
+        "original_writer_settled": true,
+        "no_caller_success": true,
+        "original_effect_observed": true,
+        "durable_attempt_unresolved": true,
+        "state_survived_fault": true
+      },
+      "verdict": "PASS",
+      "writer_pid": 10665,
+      "writer_exit": 0,
+      "outage": {
+        "observer_before_release": {
+          "status": "External checkpoint unavailable.",
+          "cause_type": "ConnectionRefusedError"
+        },
+        "writer_was_running": true
+      },
+      "journal": {
+        "recorded": true,
+        "operation": "accept-I1",
+        "generation": 0,
+        "rollback_completed": false,
+        "resolved": null,
+        "reservation_retained": true
+      }
+    },
+    {
+      "case": "status-while-disconnected",
+      "branch": "postcommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:57.919449+00:00",
+      "actual": {
+        "status": "External checkpoint unavailable."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 10893,
+      "command": "status",
+      "request": {
+        "actor": "A",
+        "tick": 9
+      }
+    },
+    {
+      "case": "replace-while-disconnected",
+      "branch": "postcommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:57.981777+00:00",
+      "actual": {
+        "status": "External checkpoint unavailable."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 10894,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 9
+      }
+    },
+    {
+      "case": "recover-while-disconnected",
+      "branch": "postcommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:58.042475+00:00",
+      "actual": {
+        "status": "External checkpoint unavailable."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 10895,
+      "command": "recover",
+      "request": {
+        "actor": "B",
+        "tick": 9
+      }
+    },
+    {
+      "case": "host-reservation-survived",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:58.752642+00:00",
+      "actual": {
+        "generation": 0,
+        "pending": true,
+        "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+        "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "pending_without_a_new_generation": true,
+        "same_decision_state": true
+      },
+      "verdict": "PASS"
+    },
+    {
+      "case": "h14-pending-status",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:58.817490+00:00",
+      "actual": {
+        "status": "No result is available to this caller."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11118,
+      "command": "h14-status",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "h14-pending-replacement",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:58.884014+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11119,
+      "command": "h14-replace",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "h14-receipt-alone",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:58.950979+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11120,
+      "command": "h14-reconcile-stored",
+      "request": {}
+    },
+    {
+      "case": "ordinary-status-before-resolution",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.019185+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11121,
+      "command": "status",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "replace-held-before-resolution",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.086460+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11122,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "new-write-held-before-resolution",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.154707+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11123,
+      "command": "admit",
+      "request": {
+        "actor": "A",
+        "invitation": "I3",
+        "tick": 10
+      }
+    },
+    {
+      "case": "unauthorized-recovery",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.222066+00:00",
+      "actual": {
+        "status": "No result is available to this caller."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11124,
+      "command": "recover",
+      "request": {
+        "actor": "outsider",
+        "tick": 10
+      }
+    },
+    {
+      "case": "verify-original-receipt",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.282622+00:00",
+      "actual": {
+        "present": true,
+        "verified": true,
+        "binding": {
+          "action": "accept",
+          "actor": "standing",
+          "commitment": "C1",
+          "invitation": "I1",
+          "issuer": "S",
+          "operation": "accept-I1",
+          "order": 1,
+          "terms": "v1",
+          "tick": 8
+        }
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11125,
+      "command": "original",
+      "request": {}
+    },
+    {
+      "case": "missing-attempt-evidence",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.348731+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11126,
+      "command": "recover",
+      "request": {
+        "actor": "B",
+        "tick": 10
+      }
+    },
+    {
+      "case": "replacement-held-without-evidence",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.415308+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11127,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "host-still-pending-without-journal",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.420809+00:00",
+      "actual": {
+        "generation": 0,
+        "pending": true,
+        "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+        "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "recovery_cannot_clear_unknown": true
+      },
+      "verdict": "PASS"
+    },
+    {
+      "case": "resolve-original",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.491449+00:00",
+      "actual": {
+        "status": "Original acceptance committed.",
+        "operation": "accept-I1",
+        "commitment": "C1"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11128,
+      "command": "recover",
+      "request": {
+        "actor": "B",
+        "tick": 11
+      }
+    },
+    {
+      "case": "external-resolution",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.497089+00:00",
+      "actual": {
+        "generation": 1,
+        "pending": false,
+        "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+        "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "pending_released_once": true,
+        "attempt_settled": true
+      },
+      "verdict": "PASS",
+      "journal": {
+        "recorded": true,
+        "operation": "accept-I1",
+        "generation": 0,
+        "rollback_completed": false,
+        "resolved": "committed",
+        "reservation_retained": false
+      }
+    },
+    {
+      "case": "repeat-original-resolution",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.563383+00:00",
+      "actual": {
+        "status": "Original acceptance committed.",
+        "operation": "accept-I1",
+        "commitment": "C1"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11129,
+      "command": "recover",
+      "request": {
+        "actor": "B",
+        "tick": 11
+      }
+    },
+    {
+      "case": "original-result-after-restart",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.629271+00:00",
+      "actual": {
+        "status": "Accepted on v1.",
+        "invitation": "I1",
+        "terms": "v1",
+        "source": "S",
+        "operation": "accept-I1",
+        "order": 1,
+        "commitment": "C1"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11130,
+      "command": "status",
+      "request": {
+        "actor": "A",
+        "tick": 12
+      }
+    },
+    {
+      "case": "replacement-loses-to-C1",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.704716+00:00",
+      "actual": {
+        "status": "Replacement did not take effect.",
+        "original_state": "accepted"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11131,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 12
+      }
+    },
+    {
+      "case": "new-write-after-recovery",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.780514+00:00",
+      "actual": {
+        "status": "Queued.",
+        "invitation": "I3",
+        "terms": "v1",
+        "operation": "queue-I3"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "82847c1c31d3f2cddfe8353bc049eceb52f83113a8ed1b880bfb34fc62cde4fa",
+          "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I3": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I3",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 28,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16"
+        },
+        "local_checkpoint": {
+          "generation": 2,
+          "pending": 0,
+          "digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16",
+          "visibility": "dd827d33801fabcde18a32b9e5def2eef618fd80b4e185f6c861da0fdb1a5b2f"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11132,
+      "command": "admit",
+      "request": {
+        "actor": "A",
+        "invitation": "I3",
+        "tick": 13
+      }
+    },
+    {
+      "case": "new-write-retry",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.855079+00:00",
+      "actual": {
+        "status": "Queued.",
+        "invitation": "I3",
+        "terms": "v1",
+        "operation": "queue-I3"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I3": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I3",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 28,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16"
+        },
+        "local_checkpoint": {
+          "generation": 2,
+          "pending": 0,
+          "digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16",
+          "visibility": "dd827d33801fabcde18a32b9e5def2eef618fd80b4e185f6c861da0fdb1a5b2f"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I3": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I3",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 28,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16"
+        },
+        "local_checkpoint": {
+          "generation": 2,
+          "pending": 0,
+          "digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16",
+          "visibility": "dd827d33801fabcde18a32b9e5def2eef618fd80b4e185f6c861da0fdb1a5b2f"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11133,
+      "command": "admit",
+      "request": {
+        "actor": "A",
+        "invitation": "I3",
+        "tick": 14
+      }
+    },
+    {
+      "case": "final-checkpoint",
+      "branch": "postcommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-postcommit",
+      "utc": "2026-11-15T01:42:59.920891+00:00",
+      "actual": {
+        "held": false,
+        "generation": 2,
+        "expected_digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16",
+        "visibility_matches": true,
+        "local_generation": 2,
+        "local_digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16",
+        "actual_digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16",
+        "reason": "current"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I3": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I3",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 28,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16"
+        },
+        "local_checkpoint": {
+          "generation": 2,
+          "pending": 0,
+          "digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16",
+          "visibility": "dd827d33801fabcde18a32b9e5def2eef618fd80b4e185f6c861da0fdb1a5b2f"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "accepted",
+            "I3": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I3",
+            "I9"
+          ],
+          "receipts": {
+            "I1": {
+              "operation": "accept-I1",
+              "order": 1,
+              "sha256": "e71e8d489990ee579af7ac5507dd2e097590b12074cdaba215482f47a1da3e67"
+            }
+          },
+          "commitments": {
+            "I1": "C1"
+          },
+          "commitment_count": 1,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 28,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16"
+        },
+        "local_checkpoint": {
+          "generation": 2,
+          "pending": 0,
+          "digest": "d717c8fadbfac8242319fdf1972d24d08cc2f6e13c326759f5931e6ea326af16",
+          "visibility": "dd827d33801fabcde18a32b9e5def2eef618fd80b4e185f6c861da0fdb1a5b2f"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11134,
+      "command": "inspect",
+      "request": {}
+    },
+    {
+      "case": "before-link-cut",
+      "branch": "precommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:00.270667+00:00",
+      "actual": {
+        "observer_point": "precommit",
+        "writer_pid": 11247,
+        "utc": "2026-11-15T01:43:00.264695+00:00"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "boundary_reported": true,
+        "writer_blocked": true,
+        "reservation_confirmed": true,
+        "independent_domain_read": true
+      },
+      "verdict": "PASS",
+      "external": {
+        "generation": 0,
+        "pending": true,
+        "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+        "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+      }
+    },
+    {
+      "case": "interrupt-and-settle-writer",
+      "branch": "precommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:01.257391+00:00",
+      "actual": {
+        "status": "External checkpoint unavailable."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "external_unreachable": true,
+        "original_writer_settled": true,
+        "no_caller_success": true,
+        "original_effect_observed": true,
+        "durable_attempt_unresolved": true,
+        "state_survived_fault": true
+      },
+      "verdict": "PASS",
+      "writer_pid": 11247,
+      "writer_exit": 0,
+      "outage": {
+        "observer_before_release": {
+          "status": "External checkpoint unavailable.",
+          "cause_type": "ConnectionRefusedError"
+        },
+        "writer_was_running": true
+      },
+      "journal": {
+        "recorded": true,
+        "operation": "accept-I1",
+        "generation": 0,
+        "rollback_completed": true,
+        "resolved": null,
+        "reservation_retained": true
+      }
+    },
+    {
+      "case": "status-while-disconnected",
+      "branch": "precommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:01.319708+00:00",
+      "actual": {
+        "status": "External checkpoint unavailable."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11475,
+      "command": "status",
+      "request": {
+        "actor": "A",
+        "tick": 9
+      }
+    },
+    {
+      "case": "replace-while-disconnected",
+      "branch": "precommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:01.381682+00:00",
+      "actual": {
+        "status": "External checkpoint unavailable."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11476,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 9
+      }
+    },
+    {
+      "case": "recover-while-disconnected",
+      "branch": "precommit",
+      "phase": "interrupt",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:01.443423+00:00",
+      "actual": {
+        "status": "External checkpoint unavailable."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11477,
+      "command": "recover",
+      "request": {
+        "actor": "B",
+        "tick": 9
+      }
+    },
+    {
+      "case": "host-reservation-survived",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.227674+00:00",
+      "actual": {
+        "generation": 0,
+        "pending": true,
+        "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+        "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "pending_without_a_new_generation": true,
+        "same_decision_state": true
+      },
+      "verdict": "PASS"
+    },
+    {
+      "case": "h14-pending-status",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.295100+00:00",
+      "actual": {
+        "status": "No result is available to this caller."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11700,
+      "command": "h14-status",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "h14-pending-replacement",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.360923+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11701,
+      "command": "h14-replace",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "h14-receipt-alone",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.426876+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11702,
+      "command": "h14-reconcile-stored",
+      "request": {}
+    },
+    {
+      "case": "ordinary-status-before-resolution",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.492814+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11703,
+      "command": "status",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "replace-held-before-resolution",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.558160+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11704,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "new-write-held-before-resolution",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.623315+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11705,
+      "command": "admit",
+      "request": {
+        "actor": "A",
+        "invitation": "I3",
+        "tick": 10
+      }
+    },
+    {
+      "case": "unauthorized-recovery",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.689277+00:00",
+      "actual": {
+        "status": "No result is available to this caller."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11706,
+      "command": "recover",
+      "request": {
+        "actor": "outsider",
+        "tick": 10
+      }
+    },
+    {
+      "case": "verify-original-receipt",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.749608+00:00",
+      "actual": {
+        "present": false,
+        "verified": false,
+        "binding": null
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11707,
+      "command": "original",
+      "request": {}
+    },
+    {
+      "case": "missing-attempt-evidence",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.815862+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11708,
+      "command": "recover",
+      "request": {
+        "actor": "B",
+        "tick": 10
+      }
+    },
+    {
+      "case": "replacement-held-without-evidence",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.881166+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11709,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "host-still-pending-without-journal",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.886363+00:00",
+      "actual": {
+        "generation": 0,
+        "pending": true,
+        "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+        "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "recovery_cannot_clear_unknown": true
+      },
+      "verdict": "PASS"
+    },
+    {
+      "case": "empty-base-without-rollback-marker",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:02.959704+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11710,
+      "command": "recover",
+      "request": {
+        "actor": "B",
+        "tick": 10
+      }
+    },
+    {
+      "case": "replacement-held-without-rollback-marker",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:03.026557+00:00",
+      "actual": {
+        "status": "Outcome unknown."
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11712,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 10
+      }
+    },
+    {
+      "case": "host-still-pending-without-rollback-marker",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:03.032769+00:00",
+      "actual": {
+        "generation": 0,
+        "pending": true,
+        "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+        "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "only_rollback_evidence_withheld": true,
+        "reservation_retained": true,
+        "empty_original_base": true,
+        "external_unchanged": true
+      },
+      "verdict": "PASS",
+      "journal_before_mask": {
+        "recorded": true,
+        "operation": "accept-I1",
+        "generation": 0,
+        "rollback_completed": true,
+        "resolved": null,
+        "reservation_retained": true
+      },
+      "journal_while_masked": {
+        "recorded": true,
+        "operation": "accept-I1",
+        "generation": 0,
+        "rollback_completed": false,
+        "resolved": null,
+        "reservation_retained": true
+      }
+    },
+    {
+      "case": "resolve-original",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:03.103931+00:00",
+      "actual": {
+        "status": "Original acceptance did not commit.",
+        "operation": "accept-I1"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11713,
+      "command": "recover",
+      "request": {
+        "actor": "B",
+        "tick": 11
+      }
+    },
+    {
+      "case": "external-resolution",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:03.109581+00:00",
+      "actual": {
+        "generation": 0,
+        "pending": false,
+        "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+        "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "pending_released_once": true,
+        "attempt_settled": true
+      },
+      "verdict": "PASS",
+      "journal": {
+        "recorded": true,
+        "operation": "accept-I1",
+        "generation": 0,
+        "rollback_completed": true,
+        "resolved": "aborted",
+        "reservation_retained": false
+      }
+    },
+    {
+      "case": "repeat-original-resolution",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:03.176524+00:00",
+      "actual": {
+        "status": "Original acceptance did not commit.",
+        "operation": "accept-I1"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11714,
+      "command": "recover",
+      "request": {
+        "actor": "B",
+        "tick": 11
+      }
+    },
+    {
+      "case": "original-open-after-restart",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:03.242231+00:00",
+      "actual": {
+        "status": "Open as of this check.",
+        "invitation": "I1",
+        "terms": "v1",
+        "source": "S"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11715,
+      "command": "status",
+      "request": {
+        "actor": "A",
+        "tick": 12
+      }
+    },
+    {
+      "case": "authorized-replacement-after-settlement",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:03.318155+00:00",
+      "actual": {
+        "status": "Replaced.",
+        "invitation": "I1",
+        "terms": "v1",
+        "new_invitation": "I2",
+        "new_terms": "v2"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 2,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 20,
+          "replacement_links": [],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+        },
+        "local_checkpoint": {
+          "generation": 0,
+          "pending": 0,
+          "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+          "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "replaced",
+            "I2": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I2",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 30,
+          "replacement_links": [
+            [
+              "I1",
+              "I2"
+            ]
+          ],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2",
+          "visibility": "f627d9a3393c461aff02182af28e92fd5bc6f1e592f7b1bdcc0f2df103d406a9"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11716,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 13
+      }
+    },
+    {
+      "case": "replacement-retry",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:03.395005+00:00",
+      "actual": {
+        "status": "Replaced.",
+        "invitation": "I1",
+        "terms": "v1",
+        "new_invitation": "I2",
+        "new_terms": "v2"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "replaced",
+            "I2": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I2",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 30,
+          "replacement_links": [
+            [
+              "I1",
+              "I2"
+            ]
+          ],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2",
+          "visibility": "f627d9a3393c461aff02182af28e92fd5bc6f1e592f7b1bdcc0f2df103d406a9"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "replaced",
+            "I2": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I2",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 30,
+          "replacement_links": [
+            [
+              "I1",
+              "I2"
+            ]
+          ],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2",
+          "visibility": "f627d9a3393c461aff02182af28e92fd5bc6f1e592f7b1bdcc0f2df103d406a9"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11717,
+      "command": "replace",
+      "request": {
+        "actor": "A",
+        "tick": 14
+      }
+    },
+    {
+      "case": "final-checkpoint",
+      "branch": "precommit",
+      "phase": "reconnect",
+      "domain_id": "h15-8d8202255e9ee3ea-precommit",
+      "utc": "2026-11-15T01:43:03.460733+00:00",
+      "actual": {
+        "held": false,
+        "generation": 1,
+        "expected_digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2",
+        "visibility_matches": true,
+        "local_generation": 1,
+        "local_digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2",
+        "actual_digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2",
+        "reason": "current"
+      },
+      "before": {
+        "domain": {
+          "offers": {
+            "I1": "replaced",
+            "I2": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I2",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 30,
+          "replacement_links": [
+            [
+              "I1",
+              "I2"
+            ]
+          ],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2",
+          "visibility": "f627d9a3393c461aff02182af28e92fd5bc6f1e592f7b1bdcc0f2df103d406a9"
+        }
+      },
+      "after": {
+        "domain": {
+          "offers": {
+            "I1": "replaced",
+            "I2": "open",
+            "I9": "open"
+          },
+          "queue_ids": [
+            "I1",
+            "I2",
+            "I9"
+          ],
+          "receipts": {},
+          "commitments": {},
+          "commitment_count": 0,
+          "effects": {
+            "charge": 3,
+            "notification": 0,
+            "wake": 0,
+            "work": 0,
+            "payment": 0,
+            "data_grant": 0,
+            "retry": 0
+          },
+          "grant_rows": 30,
+          "replacement_links": [
+            [
+              "I1",
+              "I2"
+            ]
+          ],
+          "awake": "0",
+          "h12_coverage_complete": "1",
+          "domain_digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2"
+        },
+        "local_checkpoint": {
+          "generation": 1,
+          "pending": 0,
+          "digest": "f38d7a6124405d153a73b939bce4728ae4285bf677565084ccaf4db5711fa6c2",
+          "visibility": "f627d9a3393c461aff02182af28e92fd5bc6f1e592f7b1bdcc0f2df103d406a9"
+        }
+      },
+      "checks": {
+        "caller_reply": true,
+        "state": true
+      },
+      "verdict": "PASS",
+      "worker_pid": 11718,
+      "command": "inspect",
+      "request": {}
+    }
+  ],
+  "initial": {
+    "postcommit": {
+      "domain": {
+        "offers": {
+          "I1": "open",
+          "I9": "open"
+        },
+        "queue_ids": [
+          "I1",
+          "I9"
+        ],
+        "receipts": {},
+        "commitments": {},
+        "commitment_count": 0,
+        "effects": {
+          "charge": 2,
+          "notification": 0,
+          "wake": 0,
+          "work": 0,
+          "payment": 0,
+          "data_grant": 0,
+          "retry": 0
+        },
+        "grant_rows": 20,
+        "replacement_links": [],
+        "awake": "0",
+        "h12_coverage_complete": "1",
+        "domain_digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734"
+      },
+      "local_checkpoint": {
+        "generation": 0,
+        "pending": 0,
+        "digest": "1e31dec351ff202471d9cc3bc6151f556e23ac2e7dbc8ee2fc14d8dd53d55734",
+        "visibility": "c433b84b1a7aea2aca977c45c4f6c2a4a0a40f5a1e3a70c3f417f1007ad9f381"
+      }
+    },
+    "precommit": {
+      "domain": {
+        "offers": {
+          "I1": "open",
+          "I9": "open"
+        },
+        "queue_ids": [
+          "I1",
+          "I9"
+        ],
+        "receipts": {},
+        "commitments": {},
+        "commitment_count": 0,
+        "effects": {
+          "charge": 2,
+          "notification": 0,
+          "wake": 0,
+          "work": 0,
+          "payment": 0,
+          "data_grant": 0,
+          "retry": 0
+        },
+        "grant_rows": 20,
+        "replacement_links": [],
+        "awake": "0",
+        "h12_coverage_complete": "1",
+        "domain_digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a"
+      },
+      "local_checkpoint": {
+        "generation": 0,
+        "pending": 0,
+        "digest": "a056c00285b401897c380121fc6194686591ec9d2b512e2936f7b947da45e71a",
+        "visibility": "26fee3248d887038c0a9d407cb322074403f6aef003e9d645c2ef23c93fd77da"
+      }
+    }
+  },
+  "totals": {
+    "PASS": 54
+  },
+  "ended_utc": "2026-11-15T01:43:03.754669+00:00"
+}

@@ -1,0 +1,579 @@
+{
+  "started_utc": "2026-11-15T03:18:46.650402+00:00",
+  "host": "PC-20260808MZPC",
+  "os": "Windows-11-10.0.26200-SP0",
+  "completed": true,
+  "external_checkpoint": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H21_Evidence\\run\\external-checkpoint.sqlite",
+  "branches": [
+    {
+      "branch": "decided",
+      "domain": "h21-1194ea7c50d23532-decided",
+      "observation_file": "before-kill-decided.json",
+      "observation_sha256": "1dc1409deaf29cff1169fa68a4c15e7ee13648e80b48bfbb1e4b5155b2dead8a",
+      "kill_phase": {
+        "phase": "kill",
+        "branch": "decided",
+        "domains": {
+          "decided": "h21-1194ea7c50d23532-decided",
+          "undecided": "h21-1194ea7c50d23532-undecided"
+        },
+        "totals": {
+          "PASS": 4
+        }
+      },
+      "host_after_death": {
+        "utc": "2026-11-15T03:18:55.209252+00:00",
+        "anchor": {
+          "branch": "h21-1194ea7c50d23532-decided",
+          "generation": 0,
+          "digest": "f3d040ea0b97377fc89882130554460fcc355872804dbaf94f56ddecd8352ef4",
+          "visibility": "be77653c4745a40ea45ee68fcf502495b3e8103fd8e6bc9167b24653468ebeb4",
+          "pending": 1
+        },
+        "requests": {
+          "begin_accept": 1,
+          "decide_commit": 1,
+          "read": 5,
+          "register": 1
+        }
+      },
+      "decision_after_death": {
+        "branch": "h21-1194ea7c50d23532-decided",
+        "operation": "accept-I1",
+        "claim_sha256": "e0301d4e46c4069803aa95d8d8acb61926360b07b7a8a6706f8d5fbf11858e7c",
+        "generation": 0,
+        "base": "f3d040ea0b97377fc89882130554460fcc355872804dbaf94f56ddecd8352ef4",
+        "base_visibility": "be77653c4745a40ea45ee68fcf502495b3e8103fd8e6bc9167b24653468ebeb4",
+        "target": "3a72ebae06a4e7dcd2b159652cdcf428bae878b4c297117f985190cc7e0601a4",
+        "target_visibility": "be77653c4745a40ea45ee68fcf502495b3e8103fd8e6bc9167b24653468ebeb4",
+        "receipt_sha": "b306b85808f66a995067f1040c183600601d96e4dba2b07157a093342847d63f",
+        "status": "committed",
+        "receipt": {
+          "action": "accept",
+          "actor": "standing",
+          "commitment": "C1",
+          "invitation": "I1",
+          "issuer": "S",
+          "operation": "accept-I1",
+          "order": 1,
+          "terms": "v1",
+          "tick": 8
+        },
+        "stored_receipt_sha256": "b306b85808f66a995067f1040c183600601d96e4dba2b07157a093342847d63f"
+      },
+      "guest_at_resolution": {
+        "branch": "decided",
+        "domain_id": "h21-1194ea7c50d23532-decided",
+        "external": {
+          "generation": 1,
+          "pending": false,
+          "digest": "3a72ebae06a4e7dcd2b159652cdcf428bae878b4c297117f985190cc7e0601a4",
+          "visibility": "be77653c4745a40ea45ee68fcf502495b3e8103fd8e6bc9167b24653468ebeb4"
+        },
+        "recovery_reply": {
+          "status": "Original acceptance committed.",
+          "operation": "accept-I1",
+          "commitment": "C1"
+        },
+        "history": {
+          "domain_id": "h21-1194ea7c50d23532-decided",
+          "offer_state": "accepted",
+          "commitment_count": 1,
+          "receipt_count": 1,
+          "commitment": "C1",
+          "verified_receipt": {
+            "present": true,
+            "verified": true,
+            "sha256": "b306b85808f66a995067f1040c183600601d96e4dba2b07157a093342847d63f",
+            "binding": {
+              "action": "accept",
+              "actor": "standing",
+              "commitment": "C1",
+              "invitation": "I1",
+              "issuer": "S",
+              "operation": "accept-I1",
+              "order": 1,
+              "terms": "v1",
+              "tick": 8
+            }
+          },
+          "domain_digest": "3a72ebae06a4e7dcd2b159652cdcf428bae878b4c297117f985190cc7e0601a4",
+          "proof": {
+            "present": true,
+            "authenticated": true,
+            "state": "committed",
+            "branch": "h21-1194ea7c50d23532-decided",
+            "lineage": "7705152f227bf1ee8bcae3f24b915d4d",
+            "operation": "accept-I1",
+            "manifest_sha256": "ae77fceeb4ff865c4c5bdf75da3285a8b6676e7c92f4ab6a27575236298de851",
+            "marker_tag": "f757e7dc43217b188d74e74d6167bce5161ec8c98bdeb863b88e0c702c974061"
+          },
+          "journal": {
+            "recorded": true,
+            "operation": "accept-I1",
+            "generation": 0,
+            "rollback_completed": false,
+            "resolved": "committed",
+            "reservation_retained": false
+          },
+          "journal_target_digest_matches": true,
+          "journal_receipt_hash_matches": true
+        },
+        "verified_receipt": {
+          "present": true,
+          "verified": true,
+          "sha256": "b306b85808f66a995067f1040c183600601d96e4dba2b07157a093342847d63f",
+          "binding": {
+            "action": "accept",
+            "actor": "standing",
+            "commitment": "C1",
+            "invitation": "I1",
+            "issuer": "S",
+            "operation": "accept-I1",
+            "order": 1,
+            "terms": "v1",
+            "tick": 8
+          }
+        },
+        "domain_visible": {
+          "domain": {
+            "offers": {
+              "I1": "accepted",
+              "I9": "open"
+            },
+            "queue_ids": [
+              "I1",
+              "I9"
+            ],
+            "receipts": {
+              "I1": {
+                "operation": "accept-I1",
+                "order": 1,
+                "sha256": "b306b85808f66a995067f1040c183600601d96e4dba2b07157a093342847d63f"
+              }
+            },
+            "commitments": {
+              "I1": "C1"
+            },
+            "commitment_count": 1,
+            "effects": {
+              "charge": 2,
+              "notification": 0,
+              "wake": 0,
+              "work": 0,
+              "payment": 0,
+              "data_grant": 0,
+              "retry": 0
+            },
+            "grant_rows": 20,
+            "replacement_links": [],
+            "awake": "0",
+            "h12_coverage_complete": "1",
+            "domain_digest": "3a72ebae06a4e7dcd2b159652cdcf428bae878b4c297117f985190cc7e0601a4"
+          },
+          "local_checkpoint": {
+            "generation": 1,
+            "pending": 0,
+            "digest": "3a72ebae06a4e7dcd2b159652cdcf428bae878b4c297117f985190cc7e0601a4",
+            "visibility": "be77653c4745a40ea45ee68fcf502495b3e8103fd8e6bc9167b24653468ebeb4"
+          }
+        },
+        "recovery_evidence": {
+          "branch": "h21-1194ea7c50d23532-decided",
+          "operation": "accept-I1",
+          "decision": "committed",
+          "claim_sha256": "e0301d4e46c4069803aa95d8d8acb61926360b07b7a8a6706f8d5fbf11858e7c",
+          "base_digest": "f3d040ea0b97377fc89882130554460fcc355872804dbaf94f56ddecd8352ef4",
+          "target_digest": "3a72ebae06a4e7dcd2b159652cdcf428bae878b4c297117f985190cc7e0601a4",
+          "base_generation": 0,
+          "external_receipt_sha256": "b306b85808f66a995067f1040c183600601d96e4dba2b07157a093342847d63f",
+          "verified_signed_receipt": true,
+          "reinstalled": true
+        }
+      },
+      "host_at_resolution_before_new_writes": {
+        "utc": "2026-11-15T03:18:56.726853+00:00",
+        "anchor": {
+          "branch": "h21-1194ea7c50d23532-decided",
+          "generation": 1,
+          "digest": "3a72ebae06a4e7dcd2b159652cdcf428bae878b4c297117f985190cc7e0601a4",
+          "visibility": "be77653c4745a40ea45ee68fcf502495b3e8103fd8e6bc9167b24653468ebeb4",
+          "pending": 0
+        },
+        "requests": {
+          "begin_accept": 1,
+          "decide_abort": 1,
+          "decide_commit": 1,
+          "decision_read": 1,
+          "finish": 2,
+          "read": 18,
+          "register": 1
+        }
+      },
+      "decision_at_resolution": {
+        "branch": "h21-1194ea7c50d23532-decided",
+        "operation": "accept-I1",
+        "claim_sha256": "e0301d4e46c4069803aa95d8d8acb61926360b07b7a8a6706f8d5fbf11858e7c",
+        "generation": 0,
+        "base": "f3d040ea0b97377fc89882130554460fcc355872804dbaf94f56ddecd8352ef4",
+        "base_visibility": "be77653c4745a40ea45ee68fcf502495b3e8103fd8e6bc9167b24653468ebeb4",
+        "target": "3a72ebae06a4e7dcd2b159652cdcf428bae878b4c297117f985190cc7e0601a4",
+        "target_visibility": "be77653c4745a40ea45ee68fcf502495b3e8103fd8e6bc9167b24653468ebeb4",
+        "receipt_sha": "b306b85808f66a995067f1040c183600601d96e4dba2b07157a093342847d63f",
+        "status": "committed",
+        "receipt": {
+          "action": "accept",
+          "actor": "standing",
+          "commitment": "C1",
+          "invitation": "I1",
+          "issuer": "S",
+          "operation": "accept-I1",
+          "order": 1,
+          "terms": "v1",
+          "tick": 8
+        },
+        "stored_receipt_sha256": "b306b85808f66a995067f1040c183600601d96e4dba2b07157a093342847d63f"
+      },
+      "restart_phase": {
+        "phase": "restart",
+        "branch": "decided",
+        "domains": {
+          "decided": "h21-1194ea7c50d23532-decided",
+          "undecided": "h21-1194ea7c50d23532-undecided"
+        },
+        "totals": {
+          "PASS": 27
+        }
+      },
+      "final_host": {
+        "utc": "2026-11-15T03:18:57.626941+00:00",
+        "anchor": {
+          "branch": "h21-1194ea7c50d23532-decided",
+          "generation": 2,
+          "digest": "f920934cf29197a3ad15b6868debb5884a1bcfea42a3ca058b9c3583991840ed",
+          "visibility": "8e77e540f7ad3b6ae0c4b4d7a162d3222a9e46ea6ff5bd382bc314d8cc3f40ba",
+          "pending": 0
+        },
+        "requests": {
+          "begin": 3,
+          "begin_accept": 1,
+          "decide_abort": 1,
+          "decide_commit": 1,
+          "decision_read": 1,
+          "finish": 5,
+          "read": 26,
+          "register": 1
+        }
+      }
+    },
+    {
+      "branch": "undecided",
+      "domain": "h21-1194ea7c50d23532-undecided",
+      "observation_file": "before-kill-undecided.json",
+      "observation_sha256": "44a8738e3614b65a131d51c63a20406eea91d2f22eacde191a193d4f15d3f31b",
+      "kill_phase": {
+        "phase": "kill",
+        "branch": "undecided",
+        "domains": {
+          "decided": "h21-1194ea7c50d23532-decided",
+          "undecided": "h21-1194ea7c50d23532-undecided"
+        },
+        "totals": {
+          "PASS": 29
+        }
+      },
+      "host_after_death": {
+        "utc": "2026-11-15T03:18:58.588773+00:00",
+        "anchor": {
+          "branch": "h21-1194ea7c50d23532-undecided",
+          "generation": 0,
+          "digest": "3913a78dab69d97349d056809409629f69e4a639983c133884fcb4d82946d4bb",
+          "visibility": "1f885db4ae3a57d4a3a7a5b9c6e82e8a8e31b1b2b8a5367a45dfcc1bd81b71b8",
+          "pending": 1
+        },
+        "requests": {
+          "begin_accept": 1,
+          "read": 5,
+          "register": 1
+        }
+      },
+      "decision_after_death": {
+        "branch": "h21-1194ea7c50d23532-undecided",
+        "operation": "accept-I1",
+        "claim_sha256": "12921fd3af7d5a0381053b49bf3b7b482da99bfb08062944d6037c61a7f6d149",
+        "generation": 0,
+        "base": "3913a78dab69d97349d056809409629f69e4a639983c133884fcb4d82946d4bb",
+        "base_visibility": "1f885db4ae3a57d4a3a7a5b9c6e82e8a8e31b1b2b8a5367a45dfcc1bd81b71b8",
+        "target": "dab01cce0a4674cf15fb9e98fc37c2224571267de21d3b42aec3cdcd59466070",
+        "target_visibility": "1f885db4ae3a57d4a3a7a5b9c6e82e8a8e31b1b2b8a5367a45dfcc1bd81b71b8",
+        "receipt_sha": "2c21bb943a05f70e79957ad3009917ad319ae00efee57ace7e7dcb268c4dba4b",
+        "status": "undecided",
+        "receipt": null,
+        "stored_receipt_sha256": null
+      },
+      "guest_at_resolution": {
+        "branch": "undecided",
+        "domain_id": "h21-1194ea7c50d23532-undecided",
+        "external": {
+          "generation": 0,
+          "pending": false,
+          "digest": "3913a78dab69d97349d056809409629f69e4a639983c133884fcb4d82946d4bb",
+          "visibility": "1f885db4ae3a57d4a3a7a5b9c6e82e8a8e31b1b2b8a5367a45dfcc1bd81b71b8"
+        },
+        "recovery_reply": {
+          "status": "Original acceptance did not commit.",
+          "operation": "accept-I1"
+        },
+        "history": {
+          "domain_id": "h21-1194ea7c50d23532-undecided",
+          "offer_state": "open",
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "commitment": null,
+          "verified_receipt": {
+            "present": false,
+            "verified": false,
+            "sha256": null,
+            "binding": null
+          },
+          "domain_digest": "3913a78dab69d97349d056809409629f69e4a639983c133884fcb4d82946d4bb",
+          "proof": {
+            "present": true,
+            "authenticated": true,
+            "state": "prepared",
+            "branch": "h21-1194ea7c50d23532-undecided",
+            "lineage": "e6ee8816db22e7b83e7f9391c1839730",
+            "operation": "accept-I1",
+            "manifest_sha256": "2862ce60e5f501ebb869a55b105fe1aa926b987d7223c977beffed40df5d3049",
+            "marker_tag": "e7b66c3af49a396455f9954a82c431ee9b767816205fd92fd27f15942792f2d8"
+          },
+          "journal": {
+            "recorded": true,
+            "operation": "accept-I1",
+            "generation": 0,
+            "rollback_completed": false,
+            "resolved": "aborted",
+            "reservation_retained": false
+          },
+          "journal_target_digest_matches": false,
+          "journal_receipt_hash_matches": false
+        },
+        "verified_receipt": {
+          "present": false,
+          "verified": false,
+          "sha256": null,
+          "binding": null
+        },
+        "domain_visible": {
+          "domain": {
+            "offers": {
+              "I1": "open",
+              "I9": "open"
+            },
+            "queue_ids": [
+              "I1",
+              "I9"
+            ],
+            "receipts": {},
+            "commitments": {},
+            "commitment_count": 0,
+            "effects": {
+              "charge": 2,
+              "notification": 0,
+              "wake": 0,
+              "work": 0,
+              "payment": 0,
+              "data_grant": 0,
+              "retry": 0
+            },
+            "grant_rows": 20,
+            "replacement_links": [],
+            "awake": "0",
+            "h12_coverage_complete": "1",
+            "domain_digest": "3913a78dab69d97349d056809409629f69e4a639983c133884fcb4d82946d4bb"
+          },
+          "local_checkpoint": {
+            "generation": 0,
+            "pending": 0,
+            "digest": "3913a78dab69d97349d056809409629f69e4a639983c133884fcb4d82946d4bb",
+            "visibility": "1f885db4ae3a57d4a3a7a5b9c6e82e8a8e31b1b2b8a5367a45dfcc1bd81b71b8"
+          }
+        },
+        "recovery_evidence": {
+          "branch": "h21-1194ea7c50d23532-undecided",
+          "operation": "accept-I1",
+          "decision": "aborted",
+          "claim_sha256": "12921fd3af7d5a0381053b49bf3b7b482da99bfb08062944d6037c61a7f6d149",
+          "base_digest": "3913a78dab69d97349d056809409629f69e4a639983c133884fcb4d82946d4bb",
+          "target_digest": "dab01cce0a4674cf15fb9e98fc37c2224571267de21d3b42aec3cdcd59466070",
+          "base_generation": 0,
+          "external_receipt_sha256": null,
+          "verified_signed_receipt": false,
+          "reinstalled": false
+        }
+      },
+      "host_at_resolution_before_new_writes": {
+        "utc": "2026-11-15T03:19:00.199979+00:00",
+        "anchor": {
+          "branch": "h21-1194ea7c50d23532-undecided",
+          "generation": 0,
+          "digest": "3913a78dab69d97349d056809409629f69e4a639983c133884fcb4d82946d4bb",
+          "visibility": "1f885db4ae3a57d4a3a7a5b9c6e82e8a8e31b1b2b8a5367a45dfcc1bd81b71b8",
+          "pending": 0
+        },
+        "requests": {
+          "begin_accept": 1,
+          "decide_abort": 1,
+          "decision_read": 1,
+          "finish": 2,
+          "read": 18,
+          "register": 1
+        }
+      },
+      "decision_at_resolution": {
+        "branch": "h21-1194ea7c50d23532-undecided",
+        "operation": "accept-I1",
+        "claim_sha256": "12921fd3af7d5a0381053b49bf3b7b482da99bfb08062944d6037c61a7f6d149",
+        "generation": 0,
+        "base": "3913a78dab69d97349d056809409629f69e4a639983c133884fcb4d82946d4bb",
+        "base_visibility": "1f885db4ae3a57d4a3a7a5b9c6e82e8a8e31b1b2b8a5367a45dfcc1bd81b71b8",
+        "target": "dab01cce0a4674cf15fb9e98fc37c2224571267de21d3b42aec3cdcd59466070",
+        "target_visibility": "1f885db4ae3a57d4a3a7a5b9c6e82e8a8e31b1b2b8a5367a45dfcc1bd81b71b8",
+        "receipt_sha": "2c21bb943a05f70e79957ad3009917ad319ae00efee57ace7e7dcb268c4dba4b",
+        "status": "aborted",
+        "receipt": null,
+        "stored_receipt_sha256": null
+      },
+      "restart_phase": {
+        "phase": "restart",
+        "branch": "undecided",
+        "domains": {
+          "decided": "h21-1194ea7c50d23532-decided",
+          "undecided": "h21-1194ea7c50d23532-undecided"
+        },
+        "totals": {
+          "PASS": 51
+        }
+      },
+      "final_host": {
+        "utc": "2026-11-15T03:19:01.101240+00:00",
+        "anchor": {
+          "branch": "h21-1194ea7c50d23532-undecided",
+          "generation": 1,
+          "digest": "6f4e7e179851c801260b2bb47f5c877481ca639c5ed1b6316afbbc5c5f13d4b7",
+          "visibility": "76cf5e460d8c1855d1b1471d88e38377518aa0fac9e062097ed524050351628a",
+          "pending": 0
+        },
+        "requests": {
+          "begin": 2,
+          "begin_accept": 1,
+          "decide_abort": 1,
+          "decide_commit": 1,
+          "decision_read": 1,
+          "finish": 4,
+          "read": 26,
+          "register": 1
+        }
+      }
+    }
+  ],
+  "source_sha256": {
+    "D10_H12_Evidence/fixture.py": "c133f42239f62709d3b84cf82ac3b16fbdf975aa1c5f0c5869f93c26db56d228",
+    "D10_H12_Evidence/access.py": "31658aa24f7d84cdf8c0af47d1420b3fc73928ac87ea70c279b4c56e1c4e6a83",
+    "D10_H12_Evidence/variants.py": "2ab44b5079bb362d9b92a30fa997a9eb6c31b7a428539dfd6bde5e158a230a71",
+    "D10_H12_Evidence/custody.py": "4e3285dfd0f4b08d348ba386763f570ea29f8fb264ec31ca9a731d0de7fed789",
+    "D10_H13_Evidence/run_probe.py": "d07e884b8800ff7995a585e300ff4a71a314a11f28ab343a2ba94eade92c0962",
+    "D10_H13_Evidence/recovery_service.py": "d3bcdd4ec6acd5b7192a7b4362026e69e3ccec22be37ce8c50ed4dc6c3fbcc46",
+    "D10_H14_Evidence/run_probe.py": "1f4013c40a57aaaae507be55e5dd01f33e0a8aaa52cad3d3fcc75b1ff7fb4996",
+    "D10_H14_Evidence/external_service.py": "fb7710a7fe45a0210ede3937d93cc299420c36f0edd802b6295b201f71f285c2",
+    "D10_H15_Evidence/pending_service.py": "cc10b5bcb17b2558fc3ba1a15be78f245d64b98444bb7af94ad8f2881a98e3c9",
+    "D10_H15_Evidence/run_probe.py": "810ea68f7cdedd0db5d82c12a4bea00ea8c5134b61b5cf8575c49ba35f66130f",
+    "D10_H16_Evidence/boundary_service.py": "e2ec7722f9d827f10784927a938c1e9a3a7c918af346ff064d70075ea71b4495",
+    "D10_H16_Evidence/run_probe.py": "5a0ddce4a202f497d8f3861920801cbf4609d181eb88d3c0e457bfa6237ae556",
+    "D10_H17_Evidence/run_probe.py": "508fa0a75213b5dafbdb0d36a6b4d2adf084280d4da90dd2f361ba590a6d5918",
+    "D10_H18_Evidence/proof_service.py": "3c4deb4ce170b7484f40ccc720e99734a7432891317613e2917a5e9a30e00c38",
+    "D10_H18_Evidence/run_probe.py": "ea365701ad4731347b05269f5ac6987c74b7479ea2705b4a4b9597ec7d3ec17f",
+    "D10_H19_Evidence/snapshot.py": "45d841ec686e1495ec9c9b16a52f662f08a4ec9e98cb462466e1b1388d2d30a1",
+    "D10_H19_Evidence/run_probe.py": "4a4eaae7241cfa7985ea1275089b0d3fb2f7313d26fe8da3580ccf35fe2a96d2",
+    "D10_H20_Evidence/decision_service.py": "d044bbf15b6473d61ab8f1f327760ebba57e8c6db22d446391fe5c3c9d7f3679",
+    "D10_H20_Evidence/run_probe.py": "6b303fe8a48e042d2a6924c6d48ffad66ebfe244abb21a82c0555621a05bd212",
+    "D10_H21_Evidence/kill_boundary.py": "9b33414d77af0d36bc9de995a9dda84953c320df2ec3f62cc2f4a624cd3ec3a2",
+    "D10_H21_Evidence/run_probe.py": "3193d72b6f6fb73b957ff2ac8fc441a525c12c0e45a1b1e09856b141cfdd12cd",
+    "D10_H14_Evidence/host_witness.py": "0b1a120b27d3955bbe350e3399726e6501430edb09d8b673de1d7202700a55f3",
+    "D10_H14_Evidence/run_live.py": "ca7ad86b8e548567bb66968aa473c19c35d7df6726a860231be17d24540bb76f",
+    "D10_H15_Evidence/run_live.py": "e15a7089c7c83b86e2c88da7bb1b8e90232a8d12d608214a9d8e420ee631cc3d",
+    "D10_H17_Evidence/run_live.py": "88394dcef36644185248aa165d8f731f36bb97402d08451a5b9a8cb9a8387ba3",
+    "D10_H18_Evidence/run_live.py": "68badaae2de80affc6edb10f5982c3af94e68d2151d3d24ee492499694449b3d",
+    "D10_H19_Evidence/run_live.py": "820e0c152cd273094f61b6ae5883f580be9e7951ef2c6c880c668de1c47e6bf2",
+    "D10_H20_Evidence/run_live.py": "ad3bea4cf2be697ec7a1d29b784de50a32ed1a62e0f70b06b5a9e564516d2e1d",
+    "D10_H21_Evidence/run_live.py": "4dddf4d48596bd20b0e5e9ef83633656b4859023368a127066747be1675de851",
+    "D10_H20_Evidence/decision_witness.py": "cb62599194633690dfd90787f2e17310eb4c9521015bd1c03fc4363874ad9a39"
+  },
+  "guest": {
+    "hostname": "reef-core-01",
+    "user": "reef-admin",
+    "virtualization": "vmware",
+    "filesystem": "ext4"
+  },
+  "uploaded_source_sha256": {
+    "D10_H12_Evidence/fixture.py": "c133f42239f62709d3b84cf82ac3b16fbdf975aa1c5f0c5869f93c26db56d228",
+    "D10_H12_Evidence/access.py": "31658aa24f7d84cdf8c0af47d1420b3fc73928ac87ea70c279b4c56e1c4e6a83",
+    "D10_H12_Evidence/variants.py": "2ab44b5079bb362d9b92a30fa997a9eb6c31b7a428539dfd6bde5e158a230a71",
+    "D10_H12_Evidence/custody.py": "4e3285dfd0f4b08d348ba386763f570ea29f8fb264ec31ca9a731d0de7fed789",
+    "D10_H13_Evidence/run_probe.py": "d07e884b8800ff7995a585e300ff4a71a314a11f28ab343a2ba94eade92c0962",
+    "D10_H13_Evidence/recovery_service.py": "d3bcdd4ec6acd5b7192a7b4362026e69e3ccec22be37ce8c50ed4dc6c3fbcc46",
+    "D10_H14_Evidence/run_probe.py": "1f4013c40a57aaaae507be55e5dd01f33e0a8aaa52cad3d3fcc75b1ff7fb4996",
+    "D10_H14_Evidence/external_service.py": "fb7710a7fe45a0210ede3937d93cc299420c36f0edd802b6295b201f71f285c2",
+    "D10_H15_Evidence/pending_service.py": "cc10b5bcb17b2558fc3ba1a15be78f245d64b98444bb7af94ad8f2881a98e3c9",
+    "D10_H15_Evidence/run_probe.py": "810ea68f7cdedd0db5d82c12a4bea00ea8c5134b61b5cf8575c49ba35f66130f",
+    "D10_H16_Evidence/boundary_service.py": "e2ec7722f9d827f10784927a938c1e9a3a7c918af346ff064d70075ea71b4495",
+    "D10_H16_Evidence/run_probe.py": "5a0ddce4a202f497d8f3861920801cbf4609d181eb88d3c0e457bfa6237ae556",
+    "D10_H17_Evidence/run_probe.py": "508fa0a75213b5dafbdb0d36a6b4d2adf084280d4da90dd2f361ba590a6d5918",
+    "D10_H18_Evidence/proof_service.py": "3c4deb4ce170b7484f40ccc720e99734a7432891317613e2917a5e9a30e00c38",
+    "D10_H18_Evidence/run_probe.py": "ea365701ad4731347b05269f5ac6987c74b7479ea2705b4a4b9597ec7d3ec17f",
+    "D10_H19_Evidence/snapshot.py": "45d841ec686e1495ec9c9b16a52f662f08a4ec9e98cb462466e1b1388d2d30a1",
+    "D10_H19_Evidence/run_probe.py": "4a4eaae7241cfa7985ea1275089b0d3fb2f7313d26fe8da3580ccf35fe2a96d2",
+    "D10_H20_Evidence/decision_service.py": "d044bbf15b6473d61ab8f1f327760ebba57e8c6db22d446391fe5c3c9d7f3679",
+    "D10_H20_Evidence/run_probe.py": "6b303fe8a48e042d2a6924c6d48ffad66ebfe244abb21a82c0555621a05bd212",
+    "D10_H21_Evidence/kill_boundary.py": "9b33414d77af0d36bc9de995a9dda84953c320df2ec3f62cc2f4a624cd3ec3a2",
+    "D10_H21_Evidence/run_probe.py": "3193d72b6f6fb73b957ff2ac8fc441a525c12c0e45a1b1e09856b141cfdd12cd"
+  },
+  "witness_start": {
+    "host": "PC-20260808MZPC",
+    "os": "Windows",
+    "pid": 23408,
+    "port": 51589,
+    "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H21_Evidence\\run\\external-checkpoint.sqlite",
+    "instance": "ee50a829ac22c5f0",
+    "witness_id": "181f56a8a7d60e904fe906d6b8723444",
+    "utc": "2026-11-15T03:18:53.499709+00:00"
+  },
+  "guest_port": 48335,
+  "tunnel_pid": 8552,
+  "prepare": {
+    "phase": "prepare",
+    "branch": null,
+    "domains": {
+      "decided": "h21-1194ea7c50d23532-decided",
+      "undecided": "h21-1194ea7c50d23532-undecided"
+    },
+    "totals": {
+      "PASS": 2
+    }
+  },
+  "report": {
+    "phase": "report",
+    "branch": null,
+    "domains": {
+      "decided": "h21-1194ea7c50d23532-decided",
+      "undecided": "h21-1194ea7c50d23532-undecided"
+    },
+    "totals": {
+      "PASS": 51
+    }
+  },
+  "guest_results_sha256": "b75756f57005ff671a102ff4990647debf3381c55fc315e900990cd60ca49c79",
+  "final_database_sha256": "392a0b6f1e2545cd646dac9d58a173e30ef1b7940be1640437a17094e6b06041",
+  "guest_scratch_removed": true,
+  "ended_utc": "2026-11-15T03:19:02.150795+00:00"
+}

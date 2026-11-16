@@ -1,0 +1,31 @@
+# REEF
+
+REEF is a concept, architecture and experimental-validation project exploring autonomous Agents, a management Core, execution Habitats, permissions, resource limits and controlled recovery.
+
+The repository contains design decisions, proposals, experimental fixtures and retained evidence. A design proposal or historical experiment does not establish a production capability. Consult each document's confirmation status and measured scope.
+
+## Reading order
+
+1. [Design guide](REEF_Design_Documents/00_Design_Guide.md)
+2. [Shared baseline](REEF_Design_Documents/01_Shared_Baseline.md)
+3. [Decision register](REEF_Design_Documents/02_Decision_Register.md)
+4. [Integrated design](REEF_Design_Documents/03_Integrated_Design.md)
+
+[Publication corrections and preservation](PUBLICATION_NOTES.md) describe the wording corrections, repaired navigation and original-source archive. [External evidence availability](REEF_Design_Documents/Evidence_Access.md) identifies referenced artifacts that are outside this repository snapshot.
+
+## Evidence and history
+
+- Original experimental files, including SQLite databases, rollback journals, logs, JSON records, scripts and evidence ZIPs, are retained without byte changes.
+- The [original Markdown archive](REEF_Design_Documents/Historical_Archive/Publication_Originals/README.md) preserves the pre-correction text and a hash baseline for all original files.
+- [Historical design snapshots](REEF_Design_Documents/Historical_Archive/README.md) retain earlier decisions and proposals. Use the current reading order above to determine the present design status.
+- Historical records include environment identifiers and original timestamps. Those records describe prior experiments; they are not configuration instructions or authorization to operate those environments.
+
+## Local verification
+
+With Python 3.11 or later, run from the project root:
+
+```sh
+python -I -B tools/verify_publication.py
+```
+
+The verifier checks preserved-source hashes, unchanged original non-Markdown files, H27 evidence manifests and repository document links. It does not rerun experiments or validate external websites. Some archived scripts control remote machines or virtual machines; review their original scope before executing them.

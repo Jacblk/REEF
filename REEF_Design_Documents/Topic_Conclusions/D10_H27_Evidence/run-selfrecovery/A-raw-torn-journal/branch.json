@@ -1,0 +1,164 @@
+{
+  "branch": "A",
+  "started_utc": "2026-11-15T09:57:26.296947+00:00",
+  "vmx": "F:\\VMs\\Reef\\Reef.vmx",
+  "remote": "/home/reef-admin/h27/selfrecovery",
+  "reset": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py reset",
+    "rc": 0,
+    "out": "{\n  \"db_exists\": true,\n  \"integrity\": \"ok\",\n  \"offer_state\": \"open\",\n  \"decision\": null,\n  \"commitments\": [],\n  \"commitment_count\": 0,\n  \"receipt_count\": 0,\n  \"effects\": [],\n  \"meta\": {\n    \"generation\": \"0\"\n  },\n  \"journal_exists\": false,\n  \"barrier_exists\": false,\n  \"response_exists\": false,\n  \"receipt_file_exists\": false\n}\n",
+    "err": "",
+    "utc": "2026-11-15T09:57:26.450633+00:00"
+  },
+  "before": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py status",
+    "rc": 0,
+    "out": "{\n  \"db_exists\": true,\n  \"integrity\": \"ok\",\n  \"offer_state\": \"open\",\n  \"decision\": null,\n  \"commitments\": [],\n  \"commitment_count\": 0,\n  \"receipt_count\": 0,\n  \"effects\": [],\n  \"meta\": {\n    \"generation\": \"0\"\n  },\n  \"journal_exists\": false,\n  \"barrier_exists\": false,\n  \"response_exists\": false,\n  \"receipt_file_exists\": false\n}\n",
+    "err": "",
+    "utc": "2026-11-15T09:57:26.546708+00:00"
+  },
+  "boot_before": {
+    "cmd": "cat /proc/sys/kernel/random/boot_id; uptime -p; date -u +%FT%TZ",
+    "rc": 0,
+    "out": "12d20e86-5524-4dad-a136-4c08891a6b1b\nup 9 hours, 16 minutes\n2026-11-15T09:57:26Z\n",
+    "err": "",
+    "utc": "2026-11-15T09:57:26.613674+00:00"
+  },
+  "vm_metadata_before": {
+    "displayName": "Reef",
+    "guestOS": "ubuntu",
+    "numvcpus": "4",
+    "memsize": "8192",
+    "scsi0:0.fileName": "Reef-000001.vmdk",
+    "uuid.bios": "56 4d 50 52 1a 02 c2 dc-72 dd d2 74 02 16 e9 5b",
+    "vmci0.id": "35055963",
+    "vmx_sha256": "8d76b9d1cd82a6e9219af6a7889d3331ea076a8102bf04e9705a363b31b87a4d"
+  },
+  "accept_launch": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && rm -f accept.log pid.txt && python3 -B launch.py A && cat pid.txt",
+    "rc": 0,
+    "out": "53218\n",
+    "err": "",
+    "utc": "2026-11-15T09:57:26.688775+00:00"
+  },
+  "barrier": {
+    "point": "A-before-commit",
+    "utc": "2026-11-15T09:57:26.876253+00:00",
+    "pid": 53218,
+    "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+    "db_size": 49152,
+    "journal_exists": true,
+    "in_transaction": true,
+    "offer_state": "accepted",
+    "decision": true,
+    "commitment": true
+  },
+  "pre_poweroff_files": {
+    "state.sqlite": {
+      "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+      "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\A\\pre-poweroff\\state.sqlite",
+      "size": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    "state.sqlite-journal": {
+      "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite-journal",
+      "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\A\\pre-poweroff\\state.sqlite-journal",
+      "size": 33344,
+      "sha256": "433663c575fe69ce5a2ce725520829304cb55995452e0afbddce840003d90d58"
+    }
+  },
+  "power_off": {
+    "utc": "2026-11-15T09:57:26.919005+00:00",
+    "command": "vmrun stop hard",
+    "returncode": 0,
+    "stdout": "",
+    "stderr": "",
+    "powered_off_utc": "2026-11-15T09:57:27.728967+00:00",
+    "running_after": false
+  },
+  "power_on": [
+    {
+      "utc": "2026-11-15T09:57:29.729126+00:00",
+      "command": "vmrun start nogui",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    }
+  ],
+  "ssh_ready": {
+    "started_utc": "2026-11-15T09:57:29.729126+00:00",
+    "ssh_ready_utc": "2026-11-15T09:57:44.912371+00:00",
+    "wait_seconds": 15.183
+  },
+  "boot_after": {
+    "cmd": "cat /proc/sys/kernel/random/boot_id; uptime -s; date -u +%FT%TZ",
+    "rc": 0,
+    "out": "9c1e1ff4-d21f-467f-86e0-9ab1cc0c6f30\n2026-11-15 04:57:33\n2026-11-15T09:57:45Z\n",
+    "err": "",
+    "utc": "2026-11-15T09:57:45.159794+00:00"
+  },
+  "vm_metadata_after": {
+    "displayName": "Reef",
+    "guestOS": "ubuntu",
+    "numvcpus": "4",
+    "memsize": "8192",
+    "scsi0:0.fileName": "Reef-000001.vmdk",
+    "uuid.bios": "56 4d 50 52 1a 02 c2 dc-72 dd d2 74 02 16 e9 5b",
+    "vmci0.id": "35055963",
+    "vmx_sha256": "5a72a1656d964c89142f8ea306f82a1d2e9e6b12026c99dd455d0e3c238ea941"
+  },
+  "post_boot_files": {
+    "state.sqlite": {
+      "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+      "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\A\\post-boot-before-sqlite\\state.sqlite",
+      "size": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    "state.sqlite-journal": {
+      "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite-journal",
+      "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\A\\post-boot-before-sqlite\\state.sqlite-journal",
+      "size": 12824,
+      "sha256": "b8b57c4abfe7d2e8eca8904d01a4e344bbe1f7986a0d7c4a22ca5144ac028f3e"
+    }
+  },
+  "recover": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py recover",
+    "rc": 0,
+    "out": "{\n  \"state\": \"open\",\n  \"reason\": \"intact database shows an open offer with no decision\",\n  \"utc\": \"2026-11-15T09:57:45.785559+00:00\",\n  \"status\": {\n    \"db_exists\": true,\n    \"integrity\": \"ok\",\n    \"offer_state\": \"open\",\n    \"decision\": null,\n    \"commitments\": [],\n    \"commitment_count\": 0,\n    \"receipt_count\": 0,\n    \"effects\": [],\n    \"meta\": {},\n    \"journal_exists\": false,\n    \"barrier_exists\": false,\n    \"response_exists\": false,\n    \"receipt_file_exists\": false\n  }\n}\n",
+    "err": "",
+    "utc": "2026-11-15T09:57:45.412222+00:00"
+  },
+  "status_after_recover": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py status",
+    "rc": 0,
+    "out": "{\n  \"db_exists\": true,\n  \"integrity\": \"ok\",\n  \"offer_state\": \"open\",\n  \"decision\": null,\n  \"commitments\": [],\n  \"commitment_count\": 0,\n  \"receipt_count\": 0,\n  \"effects\": [],\n  \"meta\": {},\n  \"journal_exists\": false,\n  \"barrier_exists\": false,\n  \"response_exists\": false,\n  \"receipt_file_exists\": false\n}\n",
+    "err": "",
+    "utc": "2026-11-15T09:57:45.486227+00:00"
+  },
+  "post_recover_files": {
+    "state.sqlite": {
+      "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+      "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\A\\post-recover\\state.sqlite",
+      "size": 49152,
+      "sha256": "f64da17525cb451e5295268a10cc7bfe53d372ccea97e39192db613f98227f0a"
+    },
+    "state.sqlite-journal": {
+      "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite-journal",
+      "present": false
+    }
+  },
+  "recovery.json": {
+    "remote": "/home/reef-admin/h27/selfrecovery/recovery.json",
+    "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\A\\recovery.json",
+    "size": 479,
+    "sha256": "2f6b11b780cfbc6ac0f42258ebb32d43b243459814da6eb3fffb3a7f96e34b6d"
+  },
+  "accept.log": {
+    "remote": "/home/reef-admin/h27/selfrecovery/accept.log",
+    "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\A\\accept.log",
+    "size": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "error": "FileNotFoundError: [Errno 2] No such file",
+  "failed_utc": "2026-11-15T09:57:45.803917+00:00"
+}

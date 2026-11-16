@@ -1,0 +1,266 @@
+{
+  "recorded_utc": "2026-11-15T03:43:40.865117+00:00",
+  "branch": "undecided",
+  "domain": "h24-ec514f0dae40f8e5-undecided",
+  "windows_hook": {
+    "utc": "2026-11-15T03:43:40.395054+00:00",
+    "domain": "h24-ec514f0dae40f8e5-undecided",
+    "cut": "undecided",
+    "point": "before-journal-delete",
+    "pid": 7944,
+    "instance": "155671d048071c03",
+    "request_op": "decide_commit",
+    "operation": "accept-I1",
+    "claim_sha256": "16dce32d97f07f853f33e97618690f33adcc6ffa5e5d6faee24c0eae6778ca60",
+    "receipt_sha256": "88035e3d9ba4bdf1111a4e9c5d6fc03e03da6ebe9f2696bca18ba9cb2490b27b",
+    "source_sha256": "cb62599194633690dfd90787f2e17310eb4c9521015bd1c03fc4363874ad9a39",
+    "source_line": 205,
+    "source_line_purpose": "arm VFS in original apply_request before context exit",
+    "response_bytes_written": 0,
+    "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H24_Evidence\\run\\external-checkpoint.sqlite",
+    "writer_transaction": {
+      "decision": {
+        "branch": "h24-ec514f0dae40f8e5-undecided",
+        "operation": "accept-I1",
+        "claim_sha256": "16dce32d97f07f853f33e97618690f33adcc6ffa5e5d6faee24c0eae6778ca60",
+        "generation": 0,
+        "base": "5915db43eb4e66d73b855ffaa42707e0c4dace3b1b6a0af350707f6f8c5617be",
+        "base_visibility": "6e59a62b3c86db2d39433fd327c7b51f8037c4feb5ed93efdcf3fdb75d6ed857",
+        "target": "293fe6e6f65ffb3e921f557dbb9afd0a2f95eac22f806065275c4ae462f56606",
+        "target_visibility": "6e59a62b3c86db2d39433fd327c7b51f8037c4feb5ed93efdcf3fdb75d6ed857",
+        "receipt_sha": "88035e3d9ba4bdf1111a4e9c5d6fc03e03da6ebe9f2696bca18ba9cb2490b27b",
+        "status": "committed",
+        "receipt": {
+          "action": "accept",
+          "actor": "standing",
+          "commitment": "C1",
+          "invitation": "I1",
+          "issuer": "S",
+          "operation": "accept-I1",
+          "order": 1,
+          "terms": "v1",
+          "tick": 8
+        },
+        "stored_receipt_sha256": "88035e3d9ba4bdf1111a4e9c5d6fc03e03da6ebe9f2696bca18ba9cb2490b27b"
+      },
+      "anchor": {
+        "generation": 0,
+        "pending": true,
+        "digest": "5915db43eb4e66d73b855ffaa42707e0c4dace3b1b6a0af350707f6f8c5617be",
+        "visibility": "6e59a62b3c86db2d39433fd327c7b51f8037c4feb5ed93efdcf3fdb75d6ed857"
+      },
+      "commit_events": [
+        {
+          "seq": 8,
+          "utc": "2026-11-15T03:43:40.389347+00:00",
+          "instance": "155671d048071c03",
+          "branch": "h24-ec514f0dae40f8e5-undecided",
+          "op": "decide_commit",
+          "status": 200
+        }
+      ],
+      "decision_audit": [
+        {
+          "seq": 8,
+          "branch": "h24-ec514f0dae40f8e5-undecided",
+          "operation": "accept-I1",
+          "claim_sha256": "16dce32d97f07f853f33e97618690f33adcc6ffa5e5d6faee24c0eae6778ca60",
+          "status": "committed",
+          "receipt_sha": "88035e3d9ba4bdf1111a4e9c5d6fc03e03da6ebe9f2696bca18ba9cb2490b27b",
+          "instance": "155671d048071c03"
+        }
+      ],
+      "in_transaction": true,
+      "journal_mode": "delete",
+      "synchronous": 2
+    },
+    "separate_read_before_pager_commit": {
+      "decision": {
+        "branch": "h24-ec514f0dae40f8e5-undecided",
+        "operation": "accept-I1",
+        "claim_sha256": "16dce32d97f07f853f33e97618690f33adcc6ffa5e5d6faee24c0eae6778ca60",
+        "generation": 0,
+        "base": "5915db43eb4e66d73b855ffaa42707e0c4dace3b1b6a0af350707f6f8c5617be",
+        "base_visibility": "6e59a62b3c86db2d39433fd327c7b51f8037c4feb5ed93efdcf3fdb75d6ed857",
+        "target": "293fe6e6f65ffb3e921f557dbb9afd0a2f95eac22f806065275c4ae462f56606",
+        "target_visibility": "6e59a62b3c86db2d39433fd327c7b51f8037c4feb5ed93efdcf3fdb75d6ed857",
+        "receipt_sha": "88035e3d9ba4bdf1111a4e9c5d6fc03e03da6ebe9f2696bca18ba9cb2490b27b",
+        "status": "undecided",
+        "receipt": null,
+        "stored_receipt_sha256": null
+      },
+      "anchor": {
+        "generation": 0,
+        "pending": true,
+        "digest": "5915db43eb4e66d73b855ffaa42707e0c4dace3b1b6a0af350707f6f8c5617be",
+        "visibility": "6e59a62b3c86db2d39433fd327c7b51f8037c4feb5ed93efdcf3fdb75d6ed857"
+      },
+      "commit_events": [],
+      "decision_audit": []
+    },
+    "vfs": {
+      "point": "before-journal-delete",
+      "journal_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H24_Evidence\\run\\external-checkpoint.sqlite-journal",
+      "native_filename": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H24_Evidence\\run\\external-checkpoint.sqlite-journal",
+      "native_delete_return": null,
+      "sync_dir": 0,
+      "thread_id": 25772,
+      "vfs_name": "reef-h24-journal",
+      "native_vfs": "win32",
+      "sqlite_dll": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python314\\DLLs\\sqlite3.dll",
+      "sqlite_source_id": "2025-07-30 19:33:53 4d8adfb30e03f9cf27f800a2c1ba3c48fb4ca1b08b0f5ed59a4d5ecbf45e20a3"
+    },
+    "original_request_on_callback_stack": true,
+    "files": {
+      "main": {
+        "path": "images-undecided/main.sqlite",
+        "size": 53248,
+        "sha256": "73cdbfacd8bff52c777a8e1ffd1b55c426246fbd4c05bf9e074081b82470923e"
+      },
+      "journal": {
+        "path": "images-undecided/main.sqlite-journal",
+        "size": 16928,
+        "sha256": "3ee4a27266bbb62eab83a0a21ce2314c72bd09785d836932125546070e5172df"
+      }
+    }
+  },
+  "guest_at_request": {
+    "branch": "undecided",
+    "domain_id": "h24-ec514f0dae40f8e5-undecided",
+    "writer_pid": 41713,
+    "writer_ready_utc": "2026-11-15T03:43:40.464652+00:00",
+    "utc": "2026-11-15T03:43:40.559101+00:00",
+    "domain_visible": {
+      "domain": {
+        "offers": {
+          "I1": "open",
+          "I9": "open"
+        },
+        "queue_ids": [
+          "I1",
+          "I9"
+        ],
+        "receipts": {},
+        "commitments": {},
+        "commitment_count": 0,
+        "effects": {
+          "charge": 2,
+          "notification": 0,
+          "wake": 0,
+          "work": 0,
+          "payment": 0,
+          "data_grant": 0,
+          "retry": 0
+        },
+        "grant_rows": 20,
+        "replacement_links": [],
+        "awake": "0",
+        "h12_coverage_complete": "1",
+        "domain_digest": "5915db43eb4e66d73b855ffaa42707e0c4dace3b1b6a0af350707f6f8c5617be"
+      },
+      "local_checkpoint": {
+        "generation": 0,
+        "pending": 0,
+        "digest": "5915db43eb4e66d73b855ffaa42707e0c4dace3b1b6a0af350707f6f8c5617be",
+        "visibility": "6e59a62b3c86db2d39433fd327c7b51f8037c4feb5ed93efdcf3fdb75d6ed857"
+      }
+    },
+    "history": {
+      "domain_id": "h24-ec514f0dae40f8e5-undecided",
+      "offer_state": "open",
+      "commitment_count": 0,
+      "receipt_count": 0,
+      "commitment": null,
+      "verified_receipt": {
+        "present": false,
+        "verified": false,
+        "sha256": null,
+        "binding": null
+      },
+      "domain_digest": "5915db43eb4e66d73b855ffaa42707e0c4dace3b1b6a0af350707f6f8c5617be",
+      "proof": {
+        "present": true,
+        "authenticated": true,
+        "state": "prepared",
+        "branch": "h24-ec514f0dae40f8e5-undecided",
+        "lineage": "22ad58c771b113448f2ca698eac0b539",
+        "operation": "accept-I1",
+        "manifest_sha256": "e20a1c0651c862f15ad67b3576de231207342d1e1cb9dc977559a0a87419f661",
+        "marker_tag": "b4f81b60ecbadcab446de4130b9a9df8b8c848fb45e56fe50e902c7b43843204"
+      },
+      "journal": {
+        "recorded": true,
+        "operation": "accept-I1",
+        "generation": 0,
+        "rollback_completed": false,
+        "resolved": null,
+        "reservation_retained": true
+      },
+      "journal_target_digest_matches": false,
+      "journal_receipt_hash_matches": false
+    },
+    "proof": {
+      "present": true,
+      "authenticated": true,
+      "state": "prepared",
+      "branch": "h24-ec514f0dae40f8e5-undecided",
+      "lineage": "22ad58c771b113448f2ca698eac0b539",
+      "operation": "accept-I1",
+      "manifest_sha256": "e20a1c0651c862f15ad67b3576de231207342d1e1cb9dc977559a0a87419f661",
+      "marker_tag": "b4f81b60ecbadcab446de4130b9a9df8b8c848fb45e56fe50e902c7b43843204"
+    },
+    "journal": {
+      "recorded": true,
+      "operation": "accept-I1",
+      "generation": 0,
+      "rollback_completed": false,
+      "resolved": null,
+      "reservation_retained": true
+    },
+    "verified_receipt": {
+      "present": false,
+      "verified": false,
+      "sha256": null,
+      "binding": null
+    },
+    "claim_sha256": "16dce32d97f07f853f33e97618690f33adcc6ffa5e5d6faee24c0eae6778ca60",
+    "logical_sha256": {
+      "domain": "fa66c511401dcbb58c9681f591be09c05d9a7871bd97c3d0238d6fb7e35819cb",
+      "checkpoint": "8ec3310e30222c525ad351ab5fa9ecab2ee80825ae47dd08c252a3510c448c74",
+      "attempt": "58fb268a208fb7daca0c52773f35e4f08f4dbaa4d9eb56edaf9e618a5dfdd09f",
+      "manifest": "e20a1c0651c862f15ad67b3576de231207342d1e1cb9dc977559a0a87419f661"
+    },
+    "integrity": {
+      "domain": "ok",
+      "checkpoint": "ok",
+      "attempt": "ok"
+    },
+    "original_target": {
+      "target": "293fe6e6f65ffb3e921f557dbb9afd0a2f95eac22f806065275c4ae462f56606",
+      "target_visibility": "6e59a62b3c86db2d39433fd327c7b51f8037c4feb5ed93efdcf3fdb75d6ed857",
+      "receipt_sha": "88035e3d9ba4bdf1111a4e9c5d6fc03e03da6ebe9f2696bca18ba9cb2490b27b"
+    }
+  },
+  "writer_ps": [
+    "41713",
+    "41712",
+    "S",
+    "python3"
+  ],
+  "witness_start": {
+    "host": "PC-20260808MZPC",
+    "os": "Windows",
+    "pid": 7944,
+    "port": 59270,
+    "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H24_Evidence\\run\\external-checkpoint.sqlite",
+    "instance": "155671d048071c03",
+    "witness_id": "fdc1f546205ea17766ee36eb93511d1d",
+    "utc": "2026-11-15T03:43:39.158408+00:00"
+  },
+  "capture_zip": "page-images-undecided.zip",
+  "capture_sha256": "c0b344d9e61269f62a0f280395b6ee5577bbe2e01c1cf66565ae21374f3236ea",
+  "files_sha256": {
+    "main.sqlite": "73cdbfacd8bff52c777a8e1ffd1b55c426246fbd4c05bf9e074081b82470923e",
+    "main.sqlite-journal": "3ee4a27266bbb62eab83a0a21ce2314c72bd09785d836932125546070e5172df"
+  }
+}

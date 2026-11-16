@@ -1,0 +1,38 @@
+{
+  "state": "committed",
+  "reason": "committed decision and commitment present",
+  "utc": "2026-11-15T10:03:42.957594+00:00",
+  "status": {
+    "db_exists": true,
+    "integrity": "ok",
+    "offer_state": "accepted",
+    "decision": {
+      "status": "committed",
+      "claim": "dde70c1a5c06ca7f78d998299a18cdc0513d4f62878ee731f61fe5ff7f2d34cb",
+      "receipt": "{\"action\":\"accept\",\"actor\":\"standing\",\"claim\":\"dde70c1a5c06ca7f78d998299a18cdc0513d4f62878ee731f61fe5ff7f2d34cb\",\"commitment\":\"C1\",\"invitation\":\"I1\",\"issuer\":\"S\",\"operation\":\"accept-I1\",\"order\":1,\"signature\":\"5f88d094e527fb5d9078c1f44f1fae7d6d4d82840e7ebdb7ad50053934b8685f\",\"terms\":\"v1\",\"tick\":8}"
+    },
+    "commitments": [
+      {
+        "id": "C1",
+        "ref": "I1/v1"
+      }
+    ],
+    "commitment_count": 1,
+    "receipt_count": 1,
+    "effects": [
+      {
+        "kind": "charge",
+        "n": 1
+      }
+    ],
+    "meta": {
+      "generation": "0"
+    },
+    "journal_exists": false,
+    "barrier_exists": true,
+    "response_exists": true,
+    "receipt_file_exists": true,
+    "intent_exists": true,
+    "committed_exists": true
+  }
+}

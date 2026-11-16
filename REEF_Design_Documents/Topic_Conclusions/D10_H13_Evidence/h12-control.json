@@ -1,0 +1,93 @@
+{
+  "host": "reef-core-01",
+  "uid": 1000,
+  "utc": "2026-11-15T01:03:01.895536+00:00",
+  "mode": "Archived H12 without an externally supplied coverage flag",
+  "program_sha256": "c6fb41faff864c35211b4785a5b12adf37b9f30accc29fcd4c0fec3920fcc27d",
+  "h12_source_sha256": {
+    "fixture.py": "c133f42239f62709d3b84cf82ac3b16fbdf975aa1c5f0c5869f93c26db56d228",
+    "access.py": "31658aa24f7d84cdf8c0af47d1420b3fc73928ac87ea70c279b4c56e1c4e6a83",
+    "variants.py": "2ab44b5079bb362d9b92a30fa997a9eb6c31b7a428539dfd6bde5e158a230a71",
+    "custody.py": "4e3285dfd0f4b08d348ba386763f570ea29f8fb264ec31ca9a731d0de7fed789"
+  },
+  "original_acceptance": {
+    "status": "Accepted on v1.",
+    "receipt": {
+      "issuer": "S",
+      "invitation": "I1",
+      "terms": "v1",
+      "actor": "standing",
+      "operation": "accept-I1",
+      "action": "accept",
+      "order": 1,
+      "tick": 8,
+      "commitment": "C1",
+      "signature": "1d009eed88e592b40c7e09e4a6643c909c9aebf4d9d7aaa5583451430bca3d6a"
+    }
+  },
+  "observed_before_restore": {
+    "coverage_complete": "1",
+    "commitments": [
+      [
+        "I1",
+        "C1"
+      ]
+    ],
+    "decisions": 1,
+    "offers": {
+      "I1": "accepted",
+      "I9": "open"
+    },
+    "queue_entries": 2,
+    "links": 0,
+    "effects": {
+      "charge": 2
+    }
+  },
+  "cold_service": {
+    "pid": 5978,
+    "before": {
+      "coverage_complete": "1",
+      "commitments": [],
+      "decisions": 0,
+      "offers": {
+        "I1": "open",
+        "I9": "open"
+      },
+      "queue_entries": 2,
+      "links": 0,
+      "effects": {
+        "charge": 2
+      }
+    },
+    "A_decision": {
+      "status": "Open as of this check.",
+      "invitation": "I1",
+      "terms": "v1",
+      "source": "S"
+    },
+    "A_replacement": {
+      "status": "Replaced.",
+      "invitation": "I1",
+      "terms": "v1",
+      "new_invitation": "I2",
+      "new_terms": "v2"
+    },
+    "after": {
+      "coverage_complete": "1",
+      "commitments": [],
+      "decisions": 0,
+      "offers": {
+        "I1": "replaced",
+        "I2": "open",
+        "I9": "open"
+      },
+      "queue_entries": 3,
+      "links": 1,
+      "effects": {
+        "charge": 3
+      }
+    }
+  },
+  "automatic_detection_and_fencing_passed": false
+}

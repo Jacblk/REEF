@@ -1,0 +1,3599 @@
+{
+  "schema": "reef-publication-source-manifest-v1",
+  "purpose": "Preserve the source Markdown before publication corrections and identify all original experiment and evidence files.",
+  "archive": {
+    "path": "original-markdown.zip",
+    "bytes": 9163468,
+    "sha256": "b5a7f79dff7d99a9f7bb0cf1cc034fb4bb6b8228379c7b3cc1e8efab8f878c2d"
+  },
+  "files": [
+    {
+      "path": "REEF_Design_Documents/00_Design_Guide.md",
+      "bytes": 164133,
+      "sha256": "f851cb0c93054d53c7ae5f38bd6181cb0ad2d6bbe855cbe98f57fbe47204343f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/01_Shared_Baseline.md",
+      "bytes": 38719,
+      "sha256": "5fa46e71c0f3c3d2fb3ecab3f97f42ee69fa071c0c63cb062df1bb7c6f217923",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/02_Decision_Register.md",
+      "bytes": 266823,
+      "sha256": "f1f20528e56c912aaa5dd87b5adc7e87885801ef0e1c7980d76a25b3b36f1662",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/03_Integrated_Design.md",
+      "bytes": 240143,
+      "sha256": "b7586a413b94de23d495fc1d2d011a4b74fcc179bc6edb681a44a5a3b3f2a15b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H10_Superseded_by_H11.md",
+      "bytes": 47530,
+      "sha256": "bcfcfe6cfd20570708812b841e35da5bca1227063ecde7cc47ad8f46bcb5abb0",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H11_Superseded_by_H12.md",
+      "bytes": 50454,
+      "sha256": "c72a64880e07208169a4a5e40a39bb3b9793107193c7f1eb23ce0024261a9509",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H12_Superseded_by_H13.md",
+      "bytes": 53571,
+      "sha256": "194dc0de1757adedbb272b08fe9de2f1510524a6b325e0102dc0e063671d6bb1",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H13_Superseded_by_H14.md",
+      "bytes": 56659,
+      "sha256": "5fae340b48a9732164019bd329e22bebbc2106083d64d26d2050108120fe8f39",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H14_Superseded_by_H15.md",
+      "bytes": 59832,
+      "sha256": "e00e110bc5c1bc34914a9ddcc0743d849e0158abe28d2beccd3c2459f21264de",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H15_Superseded_by_H16.md",
+      "bytes": 62848,
+      "sha256": "ad0a0b5bbd1af2651cd506c969ac5f947de2271cd09b2173b5450a5376913b4c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H16_Superseded_by_H17.md",
+      "bytes": 67103,
+      "sha256": "a67e5e4e63f912316ecc79632b57ce00947674973f43342cb3c33ae06a1b0604",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H17_Superseded_by_H18.md",
+      "bytes": 70640,
+      "sha256": "160f494baac199a3e34089f39f65efc5f1bfd6aa2d25e75c1030c1a98f0b68a1",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H18_Superseded_by_H19.md",
+      "bytes": 73444,
+      "sha256": "b0219a1aed79b892fb3202d9448384590e14b3141b200a7fa777df58aec6de07",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H19_Superseded_by_H20.md",
+      "bytes": 77405,
+      "sha256": "d6f7617186e1b9158f9cc617f5176e7d7196c622d425eadf70f9aaa7d397df73",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H1_Superseded_by_H2.md",
+      "bytes": 24752,
+      "sha256": "62cac64c99b736b5731dfc4d6b8c32e8c8e2f7b6d363c80264ec5597011eec5b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H20_Superseded_by_H21.md",
+      "bytes": 81584,
+      "sha256": "d1d0ad511d96bbec9fc7fbb5b52d544cbab788c439222b648f44a87d4ea80374",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H21_Superseded_by_H22.md",
+      "bytes": 84520,
+      "sha256": "e9e7c5cda45954a771a9e0df9030dbf254bd3ef781fbb67d57872b09f81f89c0",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H22_Superseded_by_H23.md",
+      "bytes": 87523,
+      "sha256": "3c8a6f3a6a8e7fc0ad57a1f29d806b9b66710ddd55d618ad432ba91357c953b0",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H23_Superseded_by_H24.md",
+      "bytes": 90210,
+      "sha256": "4635069d409ae6606d48873f8c3408ac0122610eb98d480df08f669ef69bc2d3",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H24_Superseded_by_H25.md",
+      "bytes": 95001,
+      "sha256": "0da2e645a18a3ff8b52ba293f3e233e7f572d9df2a5be2e8601882113a7ba839",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H25_Superseded_by_H26.md",
+      "bytes": 98041,
+      "sha256": "6dd1ed590e20e57c9ad9ab955e6aa23db35cee13c2ae368efeb61f5dd477b27f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H26_Superseded_by_H27.md",
+      "bytes": 101122,
+      "sha256": "7e0524f3fc5209c5a1c2f5fac0fb6885df0bee85aae75206380f941e47824876",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H27_Superseded_by_H28.md",
+      "bytes": 104713,
+      "sha256": "32254dc341e7230b8d01550542b280f3dc16514564dab3cb17721575ec0b7cdd",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H28_Superseded_by_H29.md",
+      "bytes": 109041,
+      "sha256": "a7f7039a965a76a48d34bd1f15eb99b085aefb7e0fa4b43ea9f46e20c9256915",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H29_Superseded_by_H30.md",
+      "bytes": 112815,
+      "sha256": "4dc3bb07e3af558f02f8868716724e3ef9613a98a43f90b8f6eddf9544512407",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H2_Superseded_by_H3.md",
+      "bytes": 26817,
+      "sha256": "313200bc3ef65e09777d8e38e0b7ee0444a1bf98cb4efd5b0b652a78bb84b1bb",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H30_Superseded_by_H31.md",
+      "bytes": 117572,
+      "sha256": "92db2934905eb98283923dbad8c4a2ca6fbfb1852ed11d2ad3bd8dfbf2549806",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H31_Superseded_by_H32.md",
+      "bytes": 121590,
+      "sha256": "ac683a64e3baefa3b4fd9b4d622d71a39c95264b82f7fa2e6281695cc1e80adf",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H32_Superseded_by_H33.md",
+      "bytes": 124234,
+      "sha256": "bf15cb4d9962826f1a49f4bfacf6704a7f640ed288fb213be96248d9eccd4283",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H33_Superseded_by_H34.md",
+      "bytes": 126952,
+      "sha256": "3ef9d5ed6ca8a3fb691ea3e67a2e08a1b3e147386b756d486c66e0d5c9c195c0",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H34_Superseded_by_H35.md",
+      "bytes": 130198,
+      "sha256": "079ba0c7b933a5a63741e0f77718a22cb665e3f9554bc86c112221bcc02aa0f1",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H35_Superseded_by_H36.md",
+      "bytes": 132932,
+      "sha256": "d976086944f24e502234c4068b493626ea45a9ae969dd181e7b70f356d02ff75",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H36_Superseded_by_H37.md",
+      "bytes": 133270,
+      "sha256": "14b981bcb0c76e61210bd70825ff6a52cec8994aa97c3fbd06fcdb2e0c0d3857",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H37_Superseded_by_H38.md",
+      "bytes": 134769,
+      "sha256": "4f4e09fb681f051f66da60b35fef9a3218939baa80e513536f80dcd0045b8784",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H38_Superseded_by_H39.md",
+      "bytes": 134769,
+      "sha256": "4f4e09fb681f051f66da60b35fef9a3218939baa80e513536f80dcd0045b8784",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H39_Superseded_by_H40.md",
+      "bytes": 139247,
+      "sha256": "7d12b918a538916db7fda837392e98502c36b3c071585bfba6e0e33f9b022673",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H3_Superseded_by_H4.md",
+      "bytes": 27847,
+      "sha256": "c13443dc9f45892cc62022630de5a60f91a426d9a00b6c3a4c6fad59717d3aec",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H40_Superseded_by_H41.md",
+      "bytes": 141360,
+      "sha256": "bb88d297f528218362fa2cd260397edb031602fd3e0c3a13361d75372a874e86",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H41_Superseded_by_H42.md",
+      "bytes": 143700,
+      "sha256": "76aebb6045cd3b768e813e8ca4045b89fdd9e233be64626d3ae110df8c55b262",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H41_Truncated_Copy_Superseded_by_Complete_Archive.md",
+      "bytes": 76808,
+      "sha256": "2170a14a09636b7e4b396197c3ed509c9038e1064dc9ff4176d961d75e46248a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H42_Superseded_by_H43.md",
+      "bytes": 144468,
+      "sha256": "dfd6a20315a0b4c1419b3115d1229c7890e0c1e61487cd33dc13813d0cef6421",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H43_Superseded_by_H44.md",
+      "bytes": 144632,
+      "sha256": "0bc545e99c5f8cf533b46173c46f6ddf70332c39a432f3ab1df7c8911f994f7a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H44_Superseded_by_H45.md",
+      "bytes": 144472,
+      "sha256": "0d1804693c17c0ca1e51c23614a9b984091c87bd7de58cac8be47ae2ba748072",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H45_Superseded_by_H46.md",
+      "bytes": 146314,
+      "sha256": "b89cc07a2c44e43a29da3ba09ab570b64dd1328f92a4c8b9a092b6adde9d07c9",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H46_Superseded_by_H47.md",
+      "bytes": 147676,
+      "sha256": "fc59550fa2271684ac6d607bc08a2f58d97685ea542bc5354560ab94ed43e8cc",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H47_Superseded_by_H48.md",
+      "bytes": 148860,
+      "sha256": "9144b0af9cc526f4b7100fb062c6d701eab8ae4947e0fa49e0cf7b3403c123b2",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H48_Superseded_by_H49.md",
+      "bytes": 149709,
+      "sha256": "7d9944b56c3ff4d7ffe0b417526141d891fd52d10086653bb25d4a238c8b0441",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H49_Superseded_by_H50.md",
+      "bytes": 150665,
+      "sha256": "59baf2f1c402859e56cb34e3bf2a30d7d9b69e79f4c94e33e2563ec1d388335b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H4_Superseded_by_H5.md",
+      "bytes": 30624,
+      "sha256": "54379daac2e158d218de42eb6b591e20a70cb74a54ab22cc7c1028dc4d1938be",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H50_Superseded_by_H51.md",
+      "bytes": 151610,
+      "sha256": "99ee43120761f49e52ed2dcfda225616c4d0f905855329f54bc93ae2ea872fc7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H51_Superseded_by_H52.md",
+      "bytes": 152681,
+      "sha256": "8d7c83cbd9794ff29561cea4c6a3c8535af29b28d0eef9a51c24840ec4988099",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H52_Superseded_by_H53.md",
+      "bytes": 153863,
+      "sha256": "7bea21c4b49eea1cd2129e3a381751b23000c93145e67d0659c8e3750650145f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H53_Superseded_by_H54.md",
+      "bytes": 154941,
+      "sha256": "48e8abe9210981fc0af562bde02e6e9d016e7f1307f640068301e9b06562196a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H54_Superseded_by_H55.md",
+      "bytes": 155905,
+      "sha256": "c9d3fb31a6aace6ae021b65be2435be5e8f2e85eafa5e0414e4ed6980601d6e5",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H55_Superseded_by_H56.md",
+      "bytes": 157000,
+      "sha256": "1a692debee686cec7d0eac4f85f2bdb7a31f1e592b0ee24880f5ca548ef3f1cf",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H56_Superseded_by_H57.md",
+      "bytes": 157846,
+      "sha256": "8ed0af655592471fc4c7aade132b3223cce21996b2b8bd42cf8d48b3b4b22304",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H57_Superseded_by_H58.md",
+      "bytes": 158947,
+      "sha256": "a30c8f1f5667dfca7bf6042dc5e04d0c4ac6955f838578be48e5e866a365a2d6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H58_Superseded_by_H59.md",
+      "bytes": 159998,
+      "sha256": "cec89b1b75cad3f67cd09e2c3b995091a953b024e2b4c739d58c8fff9868036e",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H59_Superseded_by_H60.md",
+      "bytes": 161208,
+      "sha256": "61c34fdf1da98ec1d374368b84df853bbac823b76fe30c088e5e5b89d78db06f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H5_Superseded_by_H6.md",
+      "bytes": 32907,
+      "sha256": "8f473e17b78448af4b955543382ce16f5b757102c6e8ed5b13fade4393f9dfc7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H60_Superseded_by_H61.md",
+      "bytes": 162295,
+      "sha256": "7550ef9964edfc37e798ec810a1a3818eda1b6965160923b45a532777f9cabd5",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H6_Superseded_by_H7.md",
+      "bytes": 34961,
+      "sha256": "d61a9fccf2ea90e0d91ef2e7be89645b9d1a35b1af47f5ee248f646f7d0fc5eb",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H7_Superseded_by_H8.md",
+      "bytes": 38136,
+      "sha256": "77362f883aef0a9dfdbd84d1281753d084572c30744f11208f7aa921ff21c268",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H8_Superseded_by_H9.md",
+      "bytes": 41076,
+      "sha256": "a56340cca1abe790b8e7087f9d2e8d476db9fb60a5bc6cd68d41b0ab4c992b07",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H9_Superseded_by_H10.md",
+      "bytes": 43450,
+      "sha256": "bdb4f0ded7cb15b8dc03c55c4ff3e8a264be0981a7e09069e05bede1e3db1135",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H10_Superseded_by_H11.md",
+      "bytes": 25507,
+      "sha256": "ed113039834cc85e7fd49c1abe2cdd8d2d0fa17a57e87875d4d9c0bd4e78a2c7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H11_Superseded_by_H12.md",
+      "bytes": 27824,
+      "sha256": "2d2fca11ca947c33bfe828c86706b444de57f11205ac2ec2751ee20098a0f3e4",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H12_Superseded_by_H13.md",
+      "bytes": 29947,
+      "sha256": "d407db8ac39a1333ab8341de079e528b98616dc3e8855356ba7078dc0966d904",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H13_Superseded_by_H14.md",
+      "bytes": 31404,
+      "sha256": "1ff9fed66522027947bc97e4109b3c7c99bdc90d2a120eae54a7b64e4576dd7b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H14_Superseded_by_H15.md",
+      "bytes": 31329,
+      "sha256": "34ebdab123aac18728c8dac820829035185b3f7d2356b4a11c4ddd14d479f67a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H15_Superseded_by_H16.md",
+      "bytes": 34787,
+      "sha256": "d571820f3c5b4cbeb5e892831da0ebe067aaa04d427de71dc142c92926d71cf6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H16_Superseded_by_H17.md",
+      "bytes": 36351,
+      "sha256": "4c058fd1c1f3a1c1a16ea8b51021ff76e2a3792dba9b4871fcbf87104df734f5",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H17_Superseded_by_H18.md",
+      "bytes": 37125,
+      "sha256": "340fd62056e65a4c988b31c017eff6685b026dccca0fd324b1781832a4fc4a7e",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H1_Superseded_by_H2.md",
+      "bytes": 7468,
+      "sha256": "ccb226385eb4f527f972d67f212822c477343ff7a8f1563f7365319b741999c1",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H2_Superseded_by_H3.md",
+      "bytes": 8570,
+      "sha256": "fbb6253bd59a4dd9dedf7cc0a6f54502ca6e44acbe8910504d624fa2c5e486d6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H3_Superseded_by_H4.md",
+      "bytes": 9868,
+      "sha256": "0441092c29490eec9c30a302690717f39d93d96799c881ff1d29bffe80ffdf86",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H4_Superseded_by_H5.md",
+      "bytes": 11159,
+      "sha256": "327a192dd57734e2dda1a833d9962b41389a02db8588a317e54dc3e0f8aaabb7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H5_Superseded_by_H6.md",
+      "bytes": 12954,
+      "sha256": "8ad028e7e223dfe0960d61fca590284b48dfae5585eadd224669ef22db1dc1e3",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H6_Superseded_by_H7.md",
+      "bytes": 15488,
+      "sha256": "8de28cc90fd1d193402ead39e473febc2a034bdc44d10896c8b2a56003e12571",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H7_Superseded_by_H8.md",
+      "bytes": 18362,
+      "sha256": "bf9247bd3afd5067b15edcd7ac58bdc959a0973983c63900ac806eb3d47bfb8f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H8_Superseded_by_H9.md",
+      "bytes": 20559,
+      "sha256": "2579ae269d4e3542ffcec73f1cafd99e9ee118b184490d89ad85e3e35eb47c12",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/01_Shared_Baseline_H9_Superseded_by_H10.md",
+      "bytes": 23355,
+      "sha256": "4c6f59ddbe12032fe7ccf26efc6afe0916cb0b45d101e02edd6d41062c34cac2",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H10_Superseded_by_H11.md",
+      "bytes": 58571,
+      "sha256": "175a825ee763faf5f115bcd63d4cb0bad256dc326d735732bec9baed520a7a59",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H11_Superseded_by_H12.md",
+      "bytes": 61917,
+      "sha256": "cc5098eefcd1bef253d7c194de29a2122d951aa09cec27fb30d724cf1a14c06c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H12_Superseded_by_H13.md",
+      "bytes": 65933,
+      "sha256": "9bf82b663bdd5ce49e9ef83e9a10664106797baa89cfc44516cddd3184114dcb",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H13_Superseded_by_H14.md",
+      "bytes": 70024,
+      "sha256": "4ebb8aa41f6c1d0bdf6a0becf47fe1e91606d9c07eb0e3e8c8742b4a6872e3fa",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H14_Superseded_by_H15.md",
+      "bytes": 74591,
+      "sha256": "a12ca1c3d033d723bc6b23670eca25788c920965236f5987713b85821cbfc5a6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H15_Superseded_by_H16.md",
+      "bytes": 78674,
+      "sha256": "a845600a4dd1239cfc4621d9546c63e13895dbd7e504f7948fd0ce0e1ecc964c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H16_Superseded_by_H17.md",
+      "bytes": 92353,
+      "sha256": "d95f6fe9db99475fe0d18398b221b9c45bbd9576dcf9434d1ea0ac5324d9488f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H17_Superseded_by_H18.md",
+      "bytes": 98655,
+      "sha256": "7927bdcdba3b70ae91aac01b3f6bea99973e2eea5b3ae69894b555e6fa96ec6c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H18_Superseded_by_H19.md",
+      "bytes": 106701,
+      "sha256": "d3ef5a705ab1a49fdfbc73e2c8a8c326ce5cb3bc9efb03c8836c308ac69dc082",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H19_Superseded_by_H20.md",
+      "bytes": 114745,
+      "sha256": "845a375d2728eee6cc92de01149054aa590aa27811fb9e4db95ccb8becf916a7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H1_Superseded_by_H2.md",
+      "bytes": 11070,
+      "sha256": "aec0a524135dfb26b38fb05dd55d361ef889ef4f8f3cf66fdd7a65c2afb3d044",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H20_Superseded_by_H21.md",
+      "bytes": 122592,
+      "sha256": "19e32ce1147e1bec896583f73e95d0970c57ced5692a22d079a3184e67018c2e",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H21_Superseded_by_H22.md",
+      "bytes": 128496,
+      "sha256": "309e735777cf60aaaad6d31c6e12a00ae57dfe11dc7997a895c97f14b987ee06",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H22_Superseded_by_H23.md",
+      "bytes": 135134,
+      "sha256": "9165f79585421f7bad709bb3a74c0ff4e2050ef6cc4b71e217d8a539ba604097",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H23_Superseded_by_H24.md",
+      "bytes": 139089,
+      "sha256": "c36f7bc865d1530968713eb82d5420b279a384f2d1f9de4b28493a7f7f86702d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H24_Superseded_by_H25.md",
+      "bytes": 146822,
+      "sha256": "ce8013f25247ddcc8ce68d6b90946f7725d4159a3cbef1632e14e854e70e38e0",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H25_Superseded_by_H26.md",
+      "bytes": 152942,
+      "sha256": "5b1b4a96d682df4c3d081f051dd10fde2a10da3b2b31acfc0580df79cd4a72bb",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H26_Superseded_by_H27.md",
+      "bytes": 161006,
+      "sha256": "7acb47f4ccb4eefc7fabb47a4e05aeccefce77eaeace8266942cd0c954a9905c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H27_Superseded_by_H28.md",
+      "bytes": 170178,
+      "sha256": "65a4f5b969de8ab3ea9a7259a07400ef608a5706d110ba963cfbf8e813d1ce03",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H28_Superseded_by_H29.md",
+      "bytes": 181930,
+      "sha256": "b76186554b46b5f2bd6fbac86895dc812f408c9884eb45c6bac43e5f8e051ee2",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H29_Superseded_by_H30.md",
+      "bytes": 191748,
+      "sha256": "6610132f7f7639112cd89c9996da9c93df1bcd44d8c9e63774a15677d16f4a71",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H2_Superseded_by_H3.md",
+      "bytes": 17602,
+      "sha256": "cdea690fd8eb3f1d18374d352e3c1737719e22adf8e4a0f84cbd6c4f5c3c2560",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H30_Superseded_by_H31.md",
+      "bytes": 202278,
+      "sha256": "2f5c725008c8115155427c5e698634d836eaae27dd0f9f33ac18d3a1f1a77194",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H31_Superseded_by_H32.md",
+      "bytes": 213873,
+      "sha256": "f6f3a3da57bee2f236a337198a42354b70b3cca82741be67bce98fb84aa20559",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H32_Superseded_by_H33.md",
+      "bytes": 218320,
+      "sha256": "7ae26599711f965acd81adee7cb0ac84dc9a55da38233fe28c28cb5d16d7b7c0",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H33_Superseded_by_H34.md",
+      "bytes": 221080,
+      "sha256": "4e72992dbabac02dc150b9a4f4d61dfbf6441472dc5cb96b526c6d83383361ff",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H34_Superseded_by_H35.md",
+      "bytes": 224058,
+      "sha256": "5486dbbe968271c91f984db89376040fc77ce5dd80e52f6d6b69a48cf21dd0a7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H35_Superseded_by_H36.md",
+      "bytes": 229461,
+      "sha256": "d8cf889af38202b8f644ddb7548f55ecc952ddd8a8e3b2ce2fb967bddd453b8b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H36_Superseded_by_H37.md",
+      "bytes": 230646,
+      "sha256": "23cf06d0588eaea4f7ed9b31704648ad4273e9a7f09523370bf5aa547c20422a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H37_Superseded_by_H38.md",
+      "bytes": 232555,
+      "sha256": "c90aab2494baa567ccce297c4240ba13bbb9e0fff28c7a19cd5b2daa92cdd556",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H38_Superseded_by_H39.md",
+      "bytes": 232555,
+      "sha256": "c90aab2494baa567ccce297c4240ba13bbb9e0fff28c7a19cd5b2daa92cdd556",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H39_Superseded_by_H40.md",
+      "bytes": 237616,
+      "sha256": "8124728e97ee88ca02b8585d8238d63ce56f3e0ba7e35703411eb5950005f6a7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H3_Superseded_by_H4.md",
+      "bytes": 19342,
+      "sha256": "cfc83fc36dc8a5637f1ac4e10d2094ea1c600a7255ed09baf262e65aa628c2e3",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H40_Superseded_by_H41.md",
+      "bytes": 240060,
+      "sha256": "e84df0486abce92ef900746c8845a206b80b3c7009afd6d4bc23890a1e61825d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H41_Superseded_by_H42.md",
+      "bytes": 265739,
+      "sha256": "b944c0f03cfb7d6fc8f847e47f3e5f90570bc8a99fa839bb88f79f6e610facea",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H42_Superseded_by_H43.md",
+      "bytes": 252002,
+      "sha256": "e066c7173fd46b2bd7915a69e4546e3919d70050c8e8ed2f13a277c30f84a0dd",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H43_Superseded_by_H44.md",
+      "bytes": 251993,
+      "sha256": "b8a8bee0a29d75cba9d1c450e8b82b989144bc86437c33bf1112acddaafa9775",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H44_Superseded_by_H45.md",
+      "bytes": 251651,
+      "sha256": "6c21530b2ecb9f32d36988743207026d8758525c970624da4b63d12c75ddf4d0",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H45_Superseded_by_H46.md",
+      "bytes": 254058,
+      "sha256": "9cce5e3acb4ac3ab5ac6875d62fb74ca611351e88decfcc0bd3f8bbfad2155dc",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H46_Superseded_by_H47.md",
+      "bytes": 255915,
+      "sha256": "8570f174731ffdf34fe598d35cd47ac1b3ad1d69d1b946aa8101b3885c03963d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H47_Superseded_by_H48.md",
+      "bytes": 256360,
+      "sha256": "846da6aff83a6fdb7a275646781196de823e76aaefa60ded6ee1a5ec8ac73352",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H48_Superseded_by_H49.md",
+      "bytes": 257023,
+      "sha256": "6024a425a5dc66f312b795864748444be716e1f8ca26ee63bbffb0e5f436bab9",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H49_Superseded_by_H50.md",
+      "bytes": 258029,
+      "sha256": "4eabb63f4a043321ce46526be8baf1963d4bee71a92455cd3281fc1e63cee56d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H4_Superseded_by_H5.md",
+      "bytes": 26505,
+      "sha256": "d0ceb36e109bb63cacbbdef529806fc9b9b85d329d4e562538d0360cef316ef5",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H50_Superseded_by_H51.md",
+      "bytes": 258937,
+      "sha256": "39bbf26285bc8e276565621f6a70c2688c8041263f33e6b139404e30fff15b35",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H51_Superseded_by_H52.md",
+      "bytes": 260023,
+      "sha256": "bb0884834676bec196c4d710941baed4549fa2ad0522ad16e7d847759c832076",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H52_Superseded_by_H53.md",
+      "bytes": 261125,
+      "sha256": "4953622da43e89b6d7a72736b2a3cb226952e082ae42d3308a238e4e92810fa7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H53_Superseded_by_H54.md",
+      "bytes": 261680,
+      "sha256": "d8439baf7a59419dcc8eca3491e2bcc754256e88dd1cf1b180ad2e1b55fa53f7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H54_Superseded_by_H55.md",
+      "bytes": 262326,
+      "sha256": "2a033f760bed839b9b932c0b82709ee4fcf610e01d067b2044b3ce07ea2c77c3",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H55_Superseded_by_H56.md",
+      "bytes": 262928,
+      "sha256": "bfb3142ecec70d5055dad11731109486d2e85e479353754f8a55265bffe24b1b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H56_Superseded_by_H57.md",
+      "bytes": 263458,
+      "sha256": "397282ac584e4b46eb3cc4ff30f9fc862d71201e17c607533c983fc64d30430a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H57_Superseded_by_H58.md",
+      "bytes": 264138,
+      "sha256": "186b26f0980a4e8ba126ece29ccd3369ef8cffcdc558508eafec0da5d46dd332",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H58_Superseded_by_H59.md",
+      "bytes": 264718,
+      "sha256": "4c0bca522dd3c3abbf317fbee44e4e2708a4825fcf961dcf5882aa3b2975b36b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H59_Superseded_by_H60.md",
+      "bytes": 265374,
+      "sha256": "e78b14704a39719ca43d3b52a7f68b64e5a069e4691563a273a4cab86303dd35",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H5_Superseded_by_H6.md",
+      "bytes": 28738,
+      "sha256": "db4d76af5b99d7ff30043691ca23ca25a36dbf6b289decbaed458abd42a2a19d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H60_Superseded_by_H61.md",
+      "bytes": 265946,
+      "sha256": "5f301e144dec449481ad9121e301b827942c018753c59bbe2b0728cb053e04a4",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H6_Superseded_by_H7.md",
+      "bytes": 31184,
+      "sha256": "c271b750d2894b3c3e1f4927605a763b443dbd96423a635c14cae29ed3dd6178",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H7_Superseded_by_H8.md",
+      "bytes": 40800,
+      "sha256": "493bd85bbb7e36858754123d6389d9ef01de617bf94c40dad120872865f9e6e7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H8_Superseded_by_H9.md",
+      "bytes": 45338,
+      "sha256": "17499d954d7f1dd497b3aa8ac6c94779dc9afc59bc36c4ed401e2ee3892e3aa2",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H9_Superseded_by_H10.md",
+      "bytes": 47728,
+      "sha256": "093e6db97a5296bffc451eee2f1422e714df29009e1b9d336016453f401b6473",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H10_Superseded_by_H11.md",
+      "bytes": 40303,
+      "sha256": "bb6b7cfc4cc27fb1648fdb3ba5ea982f677bb507b5b1dc2917b466972cf198d3",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H11_Superseded_by_H12.md",
+      "bytes": 45630,
+      "sha256": "fc306ab89533de0cf2ccfef4e3c0ec9f7bc95c2390e18efdb3a8f3755779800c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H12_Superseded_by_H13.md",
+      "bytes": 48889,
+      "sha256": "f2f852eb25004c933bf2be1caa7cb8575545e2e3338f3a321dacbc11feaab59f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H13_Superseded_by_H14.md",
+      "bytes": 54441,
+      "sha256": "8cd6c04b27e3966369759c59be584c29057a30f5e6a02cee5621b6984fde945e",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H14_Superseded_by_H15.md",
+      "bytes": 58720,
+      "sha256": "7553a7604014958156c6268991f8630adaf5a9b6ee0cfaaebfc7d359d2301c39",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H15_Superseded_by_H16.md",
+      "bytes": 66225,
+      "sha256": "ba986b4c0c92798531bcd59411b31b2e7afc8bc83f969d05fbdd69d9effb3f58",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H16_Superseded_by_H17.md",
+      "bytes": 70915,
+      "sha256": "136bd0d1fc56d7606724d56542e92ed4ab1df147ade7cdaecd7589bb1e4d0485",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H17_Superseded_by_H18.md",
+      "bytes": 75552,
+      "sha256": "b03e5f27251a367629930c4e2d04d8ce89610eb3d2e01b7709ff1e003458256d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H18_Superseded_by_H19.md",
+      "bytes": 81567,
+      "sha256": "f905811b57b361989d3b9c2da289ac1c48f9dba9c854b220df0e2aff6d5d4c4c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H19_Superseded_by_H20.md",
+      "bytes": 87768,
+      "sha256": "d370852bc49554de217a48f7ad29aec5c8d180bf9fc504bcb37b94a7d8ec0b67",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H1_Superseded_by_H2.md",
+      "bytes": 5155,
+      "sha256": "09f3c65197bb553823268d7a4d0b672cfdb108b2173e6ba6c1532e2a4564ae0d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H20_Superseded_by_H21.md",
+      "bytes": 92403,
+      "sha256": "fdf717c663d9b23efb35d0909facf78e7e82047fa3908ced7e0a2f4d9fd717f3",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H21_Superseded_by_H22.md",
+      "bytes": 96031,
+      "sha256": "c3d897cc9ca94d7badb7f905426200660587ec6998f73cab12e92a68c2de09c5",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H22_Superseded_by_H23.md",
+      "bytes": 99595,
+      "sha256": "bf5260573ab7a4721cb6372fd43b0bf4b6fcf2d199b3db6ee19475b17bed7fe4",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H23_Superseded_by_H24.md",
+      "bytes": 107251,
+      "sha256": "f0041b33be4540c344903a4805088b6a84ca05ef3d9f7ab416b722c80b50bbb9",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H24_Superseded_by_H25.md",
+      "bytes": 111758,
+      "sha256": "06d20c27393429fcee8a063c9ffac7e489beb6e91605da77605a7c31995bb222",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H25_Superseded_by_H26.md",
+      "bytes": 115888,
+      "sha256": "f07e9ced2eaf22d0bfb6ffb069a7eadfdaae8c231c188cdb8a6dccdf2ef0aff3",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H26_Superseded_by_H27.md",
+      "bytes": 121031,
+      "sha256": "41fd15aab5870af59ad4dbfaf04a5952a2a05fd633e941a78c7bbf675e4a5cd8",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H27_Superseded_by_H28.md",
+      "bytes": 129903,
+      "sha256": "2e7d19167ce5526a4ac48e416cb5feda4d27ede0ccd47816bd756ce169e2aedc",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H28_Superseded_by_H29.md",
+      "bytes": 139710,
+      "sha256": "9ea10625c879c06e3765108594c3d75f71445006c83ddbf5e38bf58c87a303e5",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H29_Superseded_by_H30.md",
+      "bytes": 151395,
+      "sha256": "40ccb809660bb40a6b2881711f3bdfe4bb268d20520503667b7a409f894e8ede",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H2_Superseded_by_H3.md",
+      "bytes": 6818,
+      "sha256": "8f8c8cdc2b86e447e506827d8219613e064cbadf9c04dbc44dc4b8bf9aa29611",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H30_Superseded_by_H31.md",
+      "bytes": 161048,
+      "sha256": "e9fc0d4e6f46330d519a184d3841b036e51a863d73253cede64dad606ce9e5e8",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H31_Superseded_by_H32.md",
+      "bytes": 168796,
+      "sha256": "9d4438b23b82e9b02d7cd5cd5c7f195c65bdff22e1083a8e3386f7dce5337ba4",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H32_Superseded_by_H33.md",
+      "bytes": 176493,
+      "sha256": "aa2f2815e4b8d5e2a369449a5207ed558950f97639276d42e80d4b6d1a5b4326",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H33_Superseded_by_H34.md",
+      "bytes": 182294,
+      "sha256": "f93a96987caa4dc9d30418ee3755bc79d5eb641d9f6c0397bca4adb1c5dae1c7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H34_Superseded_by_H35.md",
+      "bytes": 195155,
+      "sha256": "52c480fc62137f118f855f65343b8839c4726bbf727815c3700de572a0541753",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H35_Superseded_by_H36.md",
+      "bytes": 197578,
+      "sha256": "a8e3abf79121253ec29a62b54e44d655febb0cdb4ce0682d77f83edaf667d9df",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H36_Superseded_by_H37.md",
+      "bytes": 201235,
+      "sha256": "678cc0586768bf34830cdcf600f520bcdc06d38c518511ed3508f69b6cfec004",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H37_Superseded_by_H38.md",
+      "bytes": 201235,
+      "sha256": "678cc0586768bf34830cdcf600f520bcdc06d38c518511ed3508f69b6cfec004",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H38_Superseded_by_H39.md",
+      "bytes": 209900,
+      "sha256": "6342500f5c6a79f065b62deea12069968ff31e1cbe2edf3cc79124aaa3dfcfb5",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H39_Superseded_by_H40.md",
+      "bytes": 212954,
+      "sha256": "6600485b0d4424a5b01091efeb2189f608416a78b6f268a1ee4dd821884e50f1",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H3_Superseded_by_H4.md",
+      "bytes": 12398,
+      "sha256": "cc1400a176302f344fe04a9f53a8ca9bd8e6c853deb0e5d047d3c0a459aec430",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H40_Superseded_by_H41.md",
+      "bytes": 217200,
+      "sha256": "3a3ea920e171fb04f4da140a013e9272c0fffe14c5b2f763b84a4e0cd93784de",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H41_Superseded_by_H42.md",
+      "bytes": 219560,
+      "sha256": "2168dd59b20a4961c2d49010495689241510dc34e488e4ada6a91f397695613e",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H42_Superseded_by_H43.md",
+      "bytes": 219138,
+      "sha256": "a4cac13ef9852446209262b2bf668cda4e923dcfdc07b85b9f257d640e7aa72d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H43_Superseded_by_H44.md",
+      "bytes": 221442,
+      "sha256": "32415961f71248bf6caebf274f5fe46c30159f73491de49d50964985ac9e9396",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H44_Superseded_by_H45.md",
+      "bytes": 223480,
+      "sha256": "806eef16cdef97d80985c02fb8d88b96c7bac216617831a254d602fc756ba114",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H45_Superseded_by_H46.md",
+      "bytes": 224875,
+      "sha256": "8b4ccd6210000737f8d990b7f533752bc5bc36803235625bf38324bfc8b3ebf3",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H46_Superseded_by_H47.md",
+      "bytes": 225540,
+      "sha256": "805b3add656abc94fb000617b222520f5aef8e5da7d6200e122d2e63a1c3981f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H47_Superseded_by_H48.md",
+      "bytes": 226488,
+      "sha256": "5f51d8bd233a64cf68761cf60b99e46a75f16b8b0ffd0c79be2f5f7ffdaad0b8",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H48_Superseded_by_H49.md",
+      "bytes": 227426,
+      "sha256": "018f58da6ac481862440ebf3c4670c13a6986cc648e466d60c0ab5f61ca88de9",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H49_Superseded_by_H50.md",
+      "bytes": 229054,
+      "sha256": "70d5314e449ebcf7b1a558692a745b1d88ae475c65ec5da4020d8f78c6c064f6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H4_Superseded_by_H5.md",
+      "bytes": 15203,
+      "sha256": "e8f5007f224f9d6330aeeb332e5930ec96b61bd467912bee93bbe51a0621dc44",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H50_Superseded_by_H51.md",
+      "bytes": 230578,
+      "sha256": "7f9d1e141e20448c921c1afb896b82796ff2408cc847b92dabdb65aee9d26326",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H51_Superseded_by_H52.md",
+      "bytes": 231759,
+      "sha256": "99393c1687368b0d54b116e1b9c638957a38163f274e7283d3f897efe6fa9089",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H52_Superseded_by_H53.md",
+      "bytes": 233006,
+      "sha256": "60f3b30955cc8bb223789e9227d89bd6dde826c54b57411c8e384735e12cdb63",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H53_Superseded_by_H54.md",
+      "bytes": 234214,
+      "sha256": "92e99c5c209bc2291775b1daec2f81f4c89c71be4a92640cae29ac309a9a3d2e",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H54_Superseded_by_H55.md",
+      "bytes": 235147,
+      "sha256": "2e73edaeef3a3d3906f3ad0577591b06590d4284a51f66ded549993d8e60cb48",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H55_Superseded_by_H56.md",
+      "bytes": 236421,
+      "sha256": "6408a353be32ec96e55871a32f3871f992e256f71c9fb26471d70c5556800eca",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H56_Superseded_by_H57.md",
+      "bytes": 237242,
+      "sha256": "fb21cacaa64c3d4a6f6ac94068cdc1837e0db97159a490913b0c939144836698",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H57_Superseded_by_H58.md",
+      "bytes": 238056,
+      "sha256": "5ba4902cd56f99605ee91b2e28b62d1a5c69b2660c346add21b9827a6840bcde",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H58_Superseded_by_H59.md",
+      "bytes": 238898,
+      "sha256": "8c226f3758ec9531c8b29f034e9cabba725af4d4798b84b85bf4178e8c63f6a1",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H5_Superseded_by_H6.md",
+      "bytes": 17489,
+      "sha256": "0aabd7b5da266a9649a6d24a8c0f847f50f7d0e9dde096c0508f54b846ce20e8",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H6_Superseded_by_H7.md",
+      "bytes": 22664,
+      "sha256": "29236aec40e9c5787bfb74e53676577f338f214ad4b5d0115a08b58a37af5965",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H7_Superseded_by_H8.md",
+      "bytes": 27842,
+      "sha256": "ce7b33f503210cccdf3d8819a5e111d26369cc367bebc4a978cf28fd037ab81c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H8_Superseded_by_H9.md",
+      "bytes": 29852,
+      "sha256": "7ba5072a16785abfbb59f1a7a2312117c83c0495ee46ad7480376d40ad1f5c93",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H9_Superseded_by_H10.md",
+      "bytes": 36449,
+      "sha256": "67cf132d5446e5c0ffe916178f98c6825ed522d27414d392bd8da5f4be99ee7c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/REEF_Design_Guide_and_Cross_Conversation_Handoff_Original.md",
+      "bytes": 30605,
+      "sha256": "9f00886e8875963eefeba2f9e9e9be00d3a0e1aa78c569002cada1c901c31f19",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/Restored_Drafts/00_Design_Guide_H38_Restored_Draft.md",
+      "bytes": 138301,
+      "sha256": "588f08970f0104006a545c69ed235429cd376b05ff65b0333738a47cf160671a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/Restored_Drafts/02_Decision_Register_H38_Restored_Draft.md",
+      "bytes": 235561,
+      "sha256": "b14177bf56a9dc6ed90d34d27a70b3783fd160fcdbf84544b08262e0b2a85b2c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/Restored_Drafts/03_Integrated_Design_H37_Restored_Draft.md",
+      "bytes": 206521,
+      "sha256": "524fe533fdb8b07c6296ec496b1c5c0519f569ce91169fc85e050d5ee919fe62",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H1.md",
+      "bytes": 73729,
+      "sha256": "1324a4483a66b89d78374d7337c0cf3801676988893b7592e52bc6fde64723d2",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md",
+      "bytes": 52602,
+      "sha256": "088e3c144f21b3112649d2000a750271bb09e88f17e1d3967d33d319d9dea3e4",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H3.md",
+      "bytes": 13754,
+      "sha256": "3972d39d20617d9a186f9a3659d8b5ad88baa0930c33c235d0d6408bc151352b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H1.md",
+      "bytes": 79279,
+      "sha256": "7f75c2c64becaffd0786bac019f5da27132dda2bb26883ec29f310d3319adccf",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H2.md",
+      "bytes": 66250,
+      "sha256": "c56d1ff78fccaa570e28f60f0cdbdb9069e496376ed2bd72cda2debb2f3a14c6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H3.md",
+      "bytes": 15574,
+      "sha256": "78ec42ced4c39572138b4d5aaa2b199bbef7a3a0082031fc7d2993a7003a2e2a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D03_Autonomy_Interests_and_Activity_Rhythms_H1.md",
+      "bytes": 52548,
+      "sha256": "ee5454a580e9a70f9252dd81a0cc28c4207e8b62b890fab679024db3acc48b27",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H1.md",
+      "bytes": 54106,
+      "sha256": "fb023498c12e98341696173d8171ccb00c41c5006b96a0c2d580395c074ab578",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H2.md",
+      "bytes": 15500,
+      "sha256": "3e79e9d0ed8b0967697ef547e45af286d3df08db5a6fd8b621afcf7eece534fe",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H1.md",
+      "bytes": 82196,
+      "sha256": "0e8ddacc2f19593c2f0bb6e07f3f0b469a5857c0e932e3c6fa04f124e95cac64",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H10.md",
+      "bytes": 18185,
+      "sha256": "cd4d1973881ac8f6a7755011ba47ed9069f3e9dc97a9cf247594b723bca3a0df",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H11.md",
+      "bytes": 65924,
+      "sha256": "8f62a4e97efdf4a05122b30f32e08a934c28b530c2ab942c8f4d0f3531b1c9a2",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H12.md",
+      "bytes": 70290,
+      "sha256": "d1efc3ca28320b8d9666703c95a3c3d984818fb516861728ce4ab0955312a4ed",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H13.md",
+      "bytes": 17802,
+      "sha256": "9855e74269b07d47969e0912d964536195804bee4478bebabd1708e403955489",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H2.md",
+      "bytes": 23368,
+      "sha256": "4f51cb8ecab7bd0df20ef9f87be285801982580e8ea8a7e33f202570ff3f4b34",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H3.md",
+      "bytes": 68824,
+      "sha256": "8bd878aae353f50ee21e7ea43fcb6760d83b1880eac626c49a640f6a86e3576a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H4.md",
+      "bytes": 68510,
+      "sha256": "b715781370f35bf39e2f46b8ddea1285473c097b8bc22f157ef543c70ade6546",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H5.md",
+      "bytes": 77920,
+      "sha256": "316d41649e1bc2490a99f50b2bbfd1001ba79f366e1a74a3f0c8e409104c9a42",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H6.md",
+      "bytes": 21236,
+      "sha256": "0f609d327b60de92e17cb9d9ba28eebbdbcbb2b459dff844d920602297aeed9b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H7.md",
+      "bytes": 57138,
+      "sha256": "4fd12e6324b84a4aa0ec61006cb112bc09daed8b9aa754f383f14b8b4ee11ff7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H8.md",
+      "bytes": 17710,
+      "sha256": "0973fa73fd36c3f6eb7a774722599b3d80588da9ba0fdf76846243670700757b",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H9.md",
+      "bytes": 71806,
+      "sha256": "dabca2d6f9c0812638babe0474a50dd2c7db5d01b96e8a09ee82d2fa9d4276e6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H1.md",
+      "bytes": 14391,
+      "sha256": "318adbd6bf2b649adc07c04c69e396e933b1aa51b59f8d34997040aa77f7aaea",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H2.md",
+      "bytes": 554,
+      "sha256": "9bad4e4286aaaa00e78fcc1f4886635bb836baa70009c89744b991270b3218e6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H3.md",
+      "bytes": 10045,
+      "sha256": "4c006ac031146c9eae5fe8b244fa7de19134199a137204be9a195756883c713d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H1.md",
+      "bytes": 93192,
+      "sha256": "bdc33649165e9fd5c9408801c0b016dd384ad9f74deebedc633125a69e471637",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H2.md",
+      "bytes": 17517,
+      "sha256": "2d0b1c6fc67ebab7ee3451523c767d8cfe02ecda0a803f79cbcadd83c3495620",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H3.md",
+      "bytes": 61195,
+      "sha256": "a17ea0ec5467ba974c0a322095dba7b5cdfed235c07895061a21ba87a2809746",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H4.md",
+      "bytes": 19648,
+      "sha256": "d9bf0116e9ae6f539816a4b139b16df2eb8fd201ad787c534842b3af8b46319f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H5.md",
+      "bytes": 73806,
+      "sha256": "ce44041cec4d5c57e1ddefa2e79a3ebe992ce2c3943fb9d4f4cb8071f331390f",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H6.md",
+      "bytes": 22573,
+      "sha256": "22786993a7697a8eea945e81d7ad641426bd3586060728d36cb66de8fad7c875",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D09_Core_Service_Boundaries_Management_Interfaces_and_Human_Participation_H1.md",
+      "bytes": 93801,
+      "sha256": "086cfc7838161a561bb3331de2602456fd4105e87afd0c40c01b1bd0b5ff6b34",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D09_Core_Service_Boundaries_Management_Interfaces_and_Human_Participation_H2.md",
+      "bytes": 72524,
+      "sha256": "5babee05e4d1da9326e6a1d32c31f0be9beb9612fda65b3e922a13a31238a3a1",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D09_Core_Service_Boundaries_Management_Interfaces_and_Human_Participation_H3.md",
+      "bytes": 66276,
+      "sha256": "374671f394d870c31061203d79374283aad23a6c35e49bd56c037c908d7f724a",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D09_Core_Service_Boundaries_Management_Interfaces_and_Human_Participation_H4.md",
+      "bytes": 17099,
+      "sha256": "f22a6078c0690705a278b9a4d08484e1acb37024e8a319df405c99aa7189bbe7",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+      "bytes": 9100,
+      "sha256": "57738e77c07ed8250028b3688166b6d83e9d6e3937abeb1731f66ad93dba7ad8",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/cases.py",
+      "bytes": 13209,
+      "sha256": "0a8fc01efb2a8d0d8a44911cce204891bdceb81219684695249d16b0c18dc488",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/driver.py",
+      "bytes": 18073,
+      "sha256": "c9970f2146342cc2575ad50d2433ff14ec72c1d747145491acd5fef83a0f6c4a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/fault_cases.py",
+      "bytes": 5944,
+      "sha256": "008f5b384745e169e7cde1404fa3011600e09762de03b5aa80a606b8c66e3e8f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/fixture.py",
+      "bytes": 13197,
+      "sha256": "3fa79e42f4222a34a87fcc8d21caafe9900b95c35ebd5559add6752cefeeea0e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/verifier.py",
+      "bytes": 2349,
+      "sha256": "2bd2d6803abac89e631afcefb5ab3a54dda9bece1c24fe9365663c913572213b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md",
+      "bytes": 17123,
+      "sha256": "f3f5f1e4ae44bf16489db72b449647b63ebc3c52a1c6399d6b3bdc52505f4bcb",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Spec.md",
+      "bytes": 17132,
+      "sha256": "a98e8d44f8f538634cc086cb0cb677b7c34b88b9cda6245a21beb314ad6a5b45",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+      "bytes": 55830,
+      "sha256": "51cb3b95eb999498219b2c7fafdcf42377c56e7d621024e8e7836eae6d0aad80",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md",
+      "bytes": 21801,
+      "sha256": "6b7626bf3bab0698f721e2ae424120d384f5893f548b2a4fc091efa5d6020c8d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/README.md",
+      "bytes": 5663,
+      "sha256": "9c5ebfda856ffbfcdbd0c329cd502508ede3ffc020740b95889e09c42fb92142",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/collect.py",
+      "bytes": 18469,
+      "sha256": "c160bc2c8ea5d52cf046ebfe04226f5d652c7ee62d892a7b530b943b7315ab22",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/host-readback.ps1",
+      "bytes": 20330,
+      "sha256": "92a665957efd41ab68145805c7eddfd7976d2eb0a9f69db2f427bf116c027cca",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/new-evidence-root.ps1",
+      "bytes": 2305,
+      "sha256": "9e0398fc9bd179724b141969021881e99e8497e859d8a83b7dfcee1d4e1cf323",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/reef_readback.py",
+      "bytes": 14872,
+      "sha256": "e51c8e58763f651de18bfc7ce39472308ab2d34d9c644812f45b3f8fcec50fd6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md",
+      "bytes": 46124,
+      "sha256": "de5abba54bfeec4c79b7c71798bf3f2d5def8cd8c2b4269110b3322e3d52d6cf",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md",
+      "bytes": 10726,
+      "sha256": "042bef72d81a7eb1303d8732d63bc7c87926ebd5ac37a0412a65d1418ee26b2e",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/README.md",
+      "bytes": 9562,
+      "sha256": "1cf3179c222e088588a7d4e9ba7fb3f4506df4f2bff14c63cb7fb8ce8c748112",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/active_reclaim.py",
+      "bytes": 11524,
+      "sha256": "0b2c456495566cdf0a7be16b5ed876b4494558f9ec23f502f0c9c80ef6d19966",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/bindings.deployed.json",
+      "bytes": 1941,
+      "sha256": "2a858ea3e3221ab5318f94c8dcb74b659518cb8db2d0e6ee66b27610a15f3e84",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/bindings.example.json",
+      "bytes": 853,
+      "sha256": "22cf7fe5f9da4cc8c0eebbb933bbc37b82349a7dcee19099947aede7119d2d6e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/bindings.launcher.json",
+      "bytes": 1945,
+      "sha256": "7e85aa0b4b94de9f7bdcd1dd127dbbb46e6697c63f5431b69c3fcf37a56d46c5",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/bindings.offline-preflight.json",
+      "bytes": 1585,
+      "sha256": "2d9754f13eae2de325774de37433bafa2a2536c42b8274287f380e6d18aa30fb",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/bindings.online-preflight.json",
+      "bytes": 1585,
+      "sha256": "2d9754f13eae2de325774de37433bafa2a2536c42b8274287f380e6d18aa30fb",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/bindings.py",
+      "bytes": 15814,
+      "sha256": "5ad3b5c3cf62d4768e4c5394003eae089d363e63b991b7d8b4ee9347c6617b8a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/bindings.resources.json",
+      "bytes": 2034,
+      "sha256": "31ed63f1f5b53dbd6d8c822975a271ad08f145375cb13a248c8e3138e1399ae5",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/bindings.stop.json",
+      "bytes": 2069,
+      "sha256": "2600b417e7b9c168c04d60b21413db791090d2d87b929d4ae7d4e146f957ba3d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/build_initramfs.py",
+      "bytes": 3062,
+      "sha256": "ef442682ec9fbaad58cb06e3119099fcda7aa25491d540d30926f200b498cf3b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/guest-init",
+      "bytes": 819,
+      "sha256": "613cc1beb4fc6b0a3f18985ccc5ce5ee5e49bba88247c518a745982fb55a9400",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/lifecycle.py",
+      "bytes": 24717,
+      "sha256": "cd8e5b613de3f0e942c11e99add415dc0e41153ed532a0b224919993973ec369",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/observe.py",
+      "bytes": 15718,
+      "sha256": "30b5f630f1749669731c4159d7563d6b5f982b86211a7c5c1f301ffee86d7e96",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/stop.py",
+      "bytes": 5713,
+      "sha256": "93caa445cb8090c632b14fba136931991b3c4c7bf89170528127e2e81cb2e097",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/stop_client.py",
+      "bytes": 1673,
+      "sha256": "4137f53ab8bab1e8b594909031e2ffccd4116891e8591d9946e53d49a1690ed9",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/stop_gate.py",
+      "bytes": 10878,
+      "sha256": "1c84bfb67c3b108c504095287e4fa8f1d92b3a620e70f2a0476e5307d21c8ec0",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/stop_target.py",
+      "bytes": 9851,
+      "sha256": "a5352dfa26b1c56609f28eb8f5dafbda0993e2f9af9186192128ae70e34e84eb",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/ACCEPTANCE.md",
+      "bytes": 15207,
+      "sha256": "7bf45d24b41277e7df2e0f84de25d165418390526da85d6e850d1203e7df6ab5",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md",
+      "bytes": 29062,
+      "sha256": "9a51f8046c7aeda2d59679e2ed2e9243dda0c417f451bea6151b82a4268f9fc6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md",
+      "bytes": 15351,
+      "sha256": "6b4c31a5950dab16218de316febf25c157d1f0e6db0fbf0adc199aa93c1cd525",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREPARATION.md",
+      "bytes": 10288,
+      "sha256": "177adbb3c5427acf1db86cc9cd7d88f0b98ab0c3a465e0d63d88f9710b706edc",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/a_stop_controls.py",
+      "bytes": 5865,
+      "sha256": "d20c3248eee418a94e53960e5d25b428b1f6f36193947a891bae332a992dc912",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/a_stop_receiver.py",
+      "bytes": 10643,
+      "sha256": "9ee54e57341320e08c844a888892f3b7f9644cfd9dbf6bf3be1198f607ac7f7a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/a_stop_registration.py",
+      "bytes": 2889,
+      "sha256": "0881a71a09ac60599ab39257d372bed03c61a4e1cbb63e37652ab4481bbd96f4",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/b-guest-init",
+      "bytes": 2517,
+      "sha256": "ad191f27da299df83090ae0ef62805a7121b89d6d1d420e34d5d46470863580a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/b-offline-checks.json",
+      "bytes": 6686,
+      "sha256": "d4504067c8347941b42a8070bcd81ae17672efc70fbaa8434ea05c377b77cce7",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/b_image_controls.py",
+      "bytes": 6306,
+      "sha256": "1db35711302c564af36639907d1115f53b61aab24c3ec0ac0414806a5c5cb6f3",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/b_live_observer.py",
+      "bytes": 11405,
+      "sha256": "e34a2c89cfe87a2d9d643109e9074bbd7870064ae5d5315efdf34de034fe4b07",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/b_work_verify.py",
+      "bytes": 7479,
+      "sha256": "fee46297d5d0cf11a133b2d583980cda5e3d4efc322b91c50cea5239f4d8a67b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/b_worker.sh",
+      "bytes": 3558,
+      "sha256": "0cdbcd96cc6291c0f982143dfbf511daa598f752c7aeef5d93caafbd8e67b443",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/build_b_initramfs.py",
+      "bytes": 2427,
+      "sha256": "6d04d0d43d81b8860a743daf4d58af8a878eec0c1949b464dadb6004bfab080c",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/dual-launchers.sysusers",
+      "bytes": 302,
+      "sha256": "1bcbf00d6823c0de1daa08d088510b239cfc1add58a28eed786beb63dc50c0c6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/dual_install.py",
+      "bytes": 12826,
+      "sha256": "75c36c5cfbdcdf85af381929a30445c0dffd315cf51e7d6e52797105a61ce264",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/dual_launch_inputs.pending.json",
+      "bytes": 309,
+      "sha256": "9383286186cf0917a3dda14d3c53f03ce7e1638c037d4b1b43950278e231e760",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/dual_launch_inputs.reef.json",
+      "bytes": 473,
+      "sha256": "ef6da345243b1ff40e3407fddfee4890d4903e1ef96ecb1bfc439483e6469dc6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/dual_launch_profiles.py",
+      "bytes": 9575,
+      "sha256": "f555ef9940388fc5c83c9448c089df4a93964d6684a9e330bd54fa58101eaba8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/dual_permission_probe.py",
+      "bytes": 16729,
+      "sha256": "28833ac923fecf3ff00b1d31b9a46ed8be54ff228c02b733df4785a9fad1e3c5",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/inspect_dual_setup.py",
+      "bytes": 9217,
+      "sha256": "9e9201619e6f4e76eaae857ad05b628896d12455a1be5abf71ce66fff7374757",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/launch_profile_controls.py",
+      "bytes": 6020,
+      "sha256": "e3b0b8a4d0bb47563007e8997db145ec80952a2b656f42949c0d7b9ba558b808",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/local_supervisor.py",
+      "bytes": 13158,
+      "sha256": "f1acbe975352900553854c4e3673927e34d4583838f692e81ca735051f3f7b11",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/preflight_reef.py",
+      "bytes": 17027,
+      "sha256": "349e121e0ce0b36b430b376509b6b7dba25b072565a36dbf99160001dde471c2",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/rehearsal_admin.py",
+      "bytes": 21904,
+      "sha256": "79dbc4915f9535dfe59de779176049d3024056d2462772445ce8245f97177260",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/rehearsal_notice.py",
+      "bytes": 1976,
+      "sha256": "c6ff0a835af49318c6628a797f56a2619dcb40e934ede8331b95295be213fc6c",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/rehearsal_service.py",
+      "bytes": 25891,
+      "sha256": "688c7bf5e9b06f9766a89b4f10606a6448be7a68b920439c18390604db5b81fb",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/rehearsal_witness.py",
+      "bytes": 14329,
+      "sha256": "6cc600ad0651bc8233d58bfd9543abf38457309b03c9c8518039f29c223ad3aa",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/supervisor_offline_checks.py",
+      "bytes": 14588,
+      "sha256": "77ec365286280c4e4ea09054e2c23206059664b4a63b8516c957d40b21ec5909",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md",
+      "bytes": 31868,
+      "sha256": "753b8a97cd866a89de1880c7f9af7b86ceb5f7ae4a9af0f7a931a320513cdd5c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/coordinator.py",
+      "bytes": 35010,
+      "sha256": "e50bab1f6504c65ceae09b4707b81e77fb53a44e8fa5efc97f9fd0a743b7b727",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/driver.py",
+      "bytes": 15158,
+      "sha256": "b3d8d9b2ba05646ef8c37bd1d63c3483a8dbcde9a1ffd586e17be6ad83b0c998",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/healthy_archive.py",
+      "bytes": 8618,
+      "sha256": "773dae6ca28ad080eee5dafa01cc35a416991b15931a53ba5465260ec447d885",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/healthy_console.py",
+      "bytes": 8815,
+      "sha256": "a07e38b4d6793eb453df244ee0a3dfb1236215ab76749c43d9704a68ef5ba036",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/healthy_remote_stage.py",
+      "bytes": 3426,
+      "sha256": "a5979f4d0f9d0c0a15a8966dc783ce9b1a8936b593f8fc646d65e2bfdaca116c",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/healthy_ssh_probes.py",
+      "bytes": 14367,
+      "sha256": "71d51550d0df459906d2a440cee4692a48b4295e69e590bf878f0aa11bf969a8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/healthy_stop_retest.py",
+      "bytes": 9612,
+      "sha256": "32df805208324ecada383c18de1fcbb7ca419604bb49f5a45f6113fc9c03ba8f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/healthy_stop_retest_driver.py",
+      "bytes": 9880,
+      "sha256": "d8dc7161f5d3e469657e5b3af190b7638edaf4b92e0c3324f9e4df3b15f6c363",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/healthy_verify.py",
+      "bytes": 23968,
+      "sha256": "b51c4c1dc98224ad85269ac46123f6ce686058af5e5f3379121654f624d16458",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/no_child_control.py",
+      "bytes": 16120,
+      "sha256": "e6bee93de94dc836ef99c1e3428427a696a827ac93e0be0989bfb7e87d2ba745",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/panic_driver.py",
+      "bytes": 14034,
+      "sha256": "6617bbdb688fab5b3d0cc43e02ab4bd1b92b68039e82d375a0555f7991e85bd8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/panic_operator.py",
+      "bytes": 5178,
+      "sha256": "d0770d80c7de7f6cf3546a16850784c345e4cc229f87ededcd2695ae4ff61776",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/panic_retest.py",
+      "bytes": 16648,
+      "sha256": "a8a3cc1492aa70117b62be86715301bd2750f3955d7cc4424633e8998332302f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/panic_verify.py",
+      "bytes": 28349,
+      "sha256": "efb907a738a6a6866c5f2b181b2c02be2b6894a18f29066fc067154637af856e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/ssh_console.py",
+      "bytes": 11231,
+      "sha256": "da75d623068e269126efed9f60812eb1eb0b973e02992c64cd2dbeb6cfe3f064",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/access.py",
+      "bytes": 12152,
+      "sha256": "31658aa24f7d84cdf8c0af47d1420b3fc73928ac87ea70c279b4c56e1c4e6a83",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/custody.py",
+      "bytes": 1296,
+      "sha256": "4e3285dfd0f4b08d348ba386763f570ea29f8fb264ec31ca9a731d0de7fed789",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/final-recovery-hold.json",
+      "bytes": 1526,
+      "sha256": "824696d9b584db32fce27dae31b9a9def75f7aaf172061a2f0774246a4aca085",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/fixture.py",
+      "bytes": 12667,
+      "sha256": "c133f42239f62709d3b84cf82ac3b16fbdf975aa1c5f0c5869f93c26db56d228",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/initial-recovery-hold.json",
+      "bytes": 1761,
+      "sha256": "1f37ed5cae64cf90042aaa6c7a0ee0c81364733127483af16f64118135c2f717",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/pending_delivery.py",
+      "bytes": 5003,
+      "sha256": "99cb243fe4d91344d79787bfdb97bf64b7dcd3779fa4c2d8513c0cc2ae243083",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/principal.py",
+      "bytes": 8465,
+      "sha256": "136bd7a2385ad29d01f6d90f2ed1170572ff69eeee515cd08dcc63cd5c6e27af",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/recovery_hold.py",
+      "bytes": 1516,
+      "sha256": "8cb2507eb3e725e058ebbcb14dfc04ce5b3f71a86901f87b42eba6313418294f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/results.json",
+      "bytes": 156593,
+      "sha256": "83a7459c6890741116e7c0bcb993edb291ffc7d0c3e06ba4c8b51cb2451496a2",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/run_probe.py",
+      "bytes": 2997,
+      "sha256": "cbc4b5454c60e3037bcaf4ac57b47d7195387ebe4309fdad1d8183ee096cb206",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/transport.py",
+      "bytes": 6506,
+      "sha256": "20d2f6769039636a447e478224b63da88abba4dfe80243bc085f1f016db0dbfc",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H12_Evidence/variants.py",
+      "bytes": 27032,
+      "sha256": "2ab44b5079bb362d9b92a30fa997a9eb6c31b7a428539dfd6bde5e158a230a71",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H13_Evidence/h12-control.json",
+      "bytes": 2252,
+      "sha256": "9d7b9a824d38153e71771f1d086a102a2c0ad6f78bf2b6b5a0d2a67ba30754b6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H13_Evidence/h12_control.py",
+      "bytes": 4547,
+      "sha256": "c6fb41faff864c35211b4785a5b12adf37b9f30accc29fcd4c0fec3920fcc27d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H13_Evidence/recovery_service.py",
+      "bytes": 9922,
+      "sha256": "d3bcdd4ec6acd5b7192a7b4362026e69e3ccec22be37ce8c50ed4dc6c3fbcc46",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H13_Evidence/results.json",
+      "bytes": 65926,
+      "sha256": "506bb017376191a501e0d6bd168d818c3811a1b80de7e607feb19e7265c97b41",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H13_Evidence/run_probe.py",
+      "bytes": 13794,
+      "sha256": "d07e884b8800ff7995a585e300ff4a71a314a11f28ab343a2ba94eade92c0962",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H13_Evidence/witness-controls.json",
+      "bytes": 3326,
+      "sha256": "398816ecf2b096fe2c70842fbace993ca42830b18a17f11baf4dfa6d4d095553",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H13_Evidence/witness_controls.py",
+      "bytes": 4123,
+      "sha256": "e3230e57c45691c62171c8040295be883c088b49d34051530b9c39777588c232",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H14_Evidence/external_service.py",
+      "bytes": 11127,
+      "sha256": "fb7710a7fe45a0210ede3937d93cc299420c36f0edd802b6295b201f71f285c2",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H14_Evidence/host_witness.py",
+      "bytes": 9452,
+      "sha256": "0b1a120b27d3955bbe350e3399726e6501430edb09d8b673de1d7202700a55f3",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H14_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 45056,
+      "sha256": "f011082d86aa047dc710b28d515bcd4f50dd71fdcdafb2028173a1e8a39d5fd1",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H14_Evidence/run/host-record.json",
+      "bytes": 26600,
+      "sha256": "fb5ad6c8a652b9064a061a9ccaf7236b20bfc873bd0c0ef404c7b4e4b5d97b35",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H14_Evidence/run/results.json",
+      "bytes": 136939,
+      "sha256": "0f6dc004a90d28a32d94f84deb11a83efc4a53398332c3e1b37ca6b0b2751f14",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H14_Evidence/run/run-control.json",
+      "bytes": 5222,
+      "sha256": "15586015e9b2c95957c095d9739fd2638fc932b8c6c16a6646aaf7270ea878f9",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H14_Evidence/run_live.py",
+      "bytes": 10365,
+      "sha256": "ca7ad86b8e548567bb66968aa473c19c35d7df6726a860231be17d24540bb76f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H14_Evidence/run_probe.py",
+      "bytes": 15728,
+      "sha256": "1f4013c40a57aaaae507be55e5dd01f33e0a8aaa52cad3d3fcc75b1ff7fb4996",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H14_Evidence/setup-attempt.json",
+      "bytes": 552,
+      "sha256": "9d1e453e689a078aea19035d334169efbcc4a3267701f1709facbcb094107c5e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H15_Evidence/pending_service.py",
+      "bytes": 13076,
+      "sha256": "cc10b5bcb17b2558fc3ba1a15be78f245d64b98444bb7af94ad8f2881a98e3c9",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H15_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 45056,
+      "sha256": "7d45de6c69ce393dca78dc0fba288e74240909d08c4ae6ca98057f5aca3bdae1",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H15_Evidence/run/host-record.json",
+      "bytes": 29255,
+      "sha256": "56ef2597d66565cc97e09a278365a6cfba2305b735234413ad7325bc9ce29fee",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H15_Evidence/run/results.json",
+      "bytes": 157631,
+      "sha256": "c87807823f34cdfeebd10daa9a0dea570b408ca440bf399f33f98c1c851d17c4",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H15_Evidence/run/run-control.json",
+      "bytes": 11570,
+      "sha256": "c948f4df7b892c93b4977a1e14036a4fa554792606fda5fcd09f7efb1bc5443f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H15_Evidence/run_live.py",
+      "bytes": 10440,
+      "sha256": "e15a7089c7c83b86e2c88da7bb1b8e90232a8d12d608214a9d8e420ee631cc3d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H15_Evidence/run_probe.py",
+      "bytes": 23742,
+      "sha256": "810ea68f7cdedd0db5d82c12a4bea00ea8c5134b61b5cf8575c49ba35f66130f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H16_Evidence/boundary_service.py",
+      "bytes": 3568,
+      "sha256": "e2ec7722f9d827f10784927a938c1e9a3a7c918af346ff064d70075ea71b4495",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H16_Evidence/reply_relay.py",
+      "bytes": 3520,
+      "sha256": "1aa3bb2a31c6e600e1a2972057338343a88168a976a16a25e4351a4eaccd21f6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H16_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 49152,
+      "sha256": "25fd7c73c85160f608235fd816a7f5d41b5acf75c98ce36ac5fcf8a0cef79fad",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H16_Evidence/run/host-record.json",
+      "bytes": 32365,
+      "sha256": "9da20c1bdd3595f1a60fb7bd7f8f50711e1898e64531fd663435be183fbd611f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H16_Evidence/run/results.json",
+      "bytes": 226199,
+      "sha256": "598e0257d90ae69f9b9659c81679cdc139c4984209a5e916e1ae9137c2497c9d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H16_Evidence/run/run-control.json",
+      "bytes": 14690,
+      "sha256": "7eb1b70cec21c5c325586367a969759214503736d3775c86f54d34c58021af7d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H16_Evidence/run_live.py",
+      "bytes": 10138,
+      "sha256": "3123a10a5e50be3baa7bdd878254e1e069d8c907a9c4cea645366e99ef379178",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H16_Evidence/run_probe.py",
+      "bytes": 21313,
+      "sha256": "5a0ddce4a202f497d8f3861920801cbf4609d181eb88d3c0e457bfa6237ae556",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H17_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 45056,
+      "sha256": "4db4cbea85bbada771d94ab1479f24dac703fc223ed254a7a26af1b142588306",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H17_Evidence/run/host-record.json",
+      "bytes": 26208,
+      "sha256": "64cd7ba6e9e4b25de5f11e5bf2320d17ef1d77dd60f392b0711826e70a7e918c",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H17_Evidence/run/results.json",
+      "bytes": 153595,
+      "sha256": "d93c9528c0565a1ecd9229bfb2edc667168f3f744f2853c947fb0c2c86636029",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H17_Evidence/run/run-control.json",
+      "bytes": 16003,
+      "sha256": "715699ca5cb260dfebd5e566db4d7918892132979f64dd4ea292a3ccf7e9b9d0",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H17_Evidence/run_live.py",
+      "bytes": 9561,
+      "sha256": "88394dcef36644185248aa165d8f731f36bb97402d08451a5b9a8cb9a8387ba3",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H17_Evidence/run_probe.py",
+      "bytes": 18299,
+      "sha256": "508fa0a75213b5dafbdb0d36a6b4d2adf084280d4da90dd2f361ba590a6d5918",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H18_Evidence/proof_service.py",
+      "bytes": 8097,
+      "sha256": "3c4deb4ce170b7484f40ccc720e99734a7432891317613e2917a5e9a30e00c38",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H18_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 53248,
+      "sha256": "402c59c4c9b231708db796582b1a2d7de9fb7466835c66beb05c060bb6383bad",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H18_Evidence/run/host-record.json",
+      "bytes": 41126,
+      "sha256": "789101f8897a2f9d4a24c8774a13e8bc832208f2a3e0600d36f8e8a67dcb48f9",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H18_Evidence/run/results.json",
+      "bytes": 239619,
+      "sha256": "fb85e291ab182199b6efd9ea20fa67c330ececb60973d175192fbbf18f6715e8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H18_Evidence/run/run-control.json",
+      "bytes": 27847,
+      "sha256": "9d11683f3aca983935849d7acd7b1afff5dd0da8f450dae0ffd7ee2f23ce078a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H18_Evidence/run_live.py",
+      "bytes": 10676,
+      "sha256": "68badaae2de80affc6edb10f5982c3af94e68d2151d3d24ee492499694449b3d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H18_Evidence/run_probe.py",
+      "bytes": 17535,
+      "sha256": "ea365701ad4731347b05269f5ac6987c74b7479ea2705b4a4b9597ec7d3ec17f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H19_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 45056,
+      "sha256": "96664eea86fbbefd72b9cd8ff78b343797e2860ac4cb7a23b5082941f90a6b2f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H19_Evidence/run/history-rollback.json",
+      "bytes": 13927,
+      "sha256": "794e337cfd7bdbd6f5ad8586d6a64e474372eb064af24b193a339d84f8d1ada8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H19_Evidence/run/history-uncommitted.json",
+      "bytes": 13104,
+      "sha256": "d6675621ded64cc1fed0952f60896e8c9cd7a26be3889cf3050c133d688371a7",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H19_Evidence/run/host-record.json",
+      "bytes": 29252,
+      "sha256": "93d74c29037cef2b15cd96d09c8ed14b9e7007b4bfceb46718f1b18a88df1265",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H19_Evidence/run/results.json",
+      "bytes": 178585,
+      "sha256": "c76fd623412d2fa40f99c54d60d2204a290f207cce87ba8e15678421c3bea8db",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H19_Evidence/run/run-control.json",
+      "bytes": 10632,
+      "sha256": "48b9d4e47c50a3a40f5891f2db979448d3bb9538b08c064456b16156fa448fbb",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H19_Evidence/run_live.py",
+      "bytes": 11147,
+      "sha256": "820e0c152cd273094f61b6ae5883f580be9e7951ef2c6c880c668de1c47e6bf2",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H19_Evidence/run_probe.py",
+      "bytes": 15103,
+      "sha256": "4a4eaae7241cfa7985ea1275089b0d3fb2f7313d26fe8da3580ccf35fe2a96d2",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H19_Evidence/snapshot.py",
+      "bytes": 8462,
+      "sha256": "45d841ec686e1495ec9c9b16a52f662f08a4ec9e98cb462466e1b1388d2d30a1",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/decision_service.py",
+      "bytes": 12569,
+      "sha256": "d044bbf15b6473d61ab8f1f327760ebba57e8c6db22d446391fe5c3c9d7f3679",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/decision_witness.py",
+      "bytes": 14668,
+      "sha256": "cb62599194633690dfd90787f2e17310eb4c9521015bd1c03fc4363874ad9a39",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 86016,
+      "sha256": "a1ed303284aae2a4482d14b82f04f624edbe2648c378bed5ed2c7c3eabef0cf5",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/run/history-rollback.json",
+      "bytes": 16161,
+      "sha256": "cdfd59aa53ba0178714028fa6fb97b162479cfd889c7869580fbf8d74e088978",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/run/history-uncommitted.json",
+      "bytes": 14590,
+      "sha256": "516529ea833b7351cac5c9c218d45f8d206a524bbd2d03128d4f760440278365",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/run/host-record.json",
+      "bytes": 52055,
+      "sha256": "e25b24277127fa4e55a58b8ff80b003532717359342db5b1826f4e8959ec9805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/run/results.json",
+      "bytes": 208097,
+      "sha256": "0986165accd58b3e4eb96a7e6d452118b39ac12e6e9652762b0165483db90b8c",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/run/run-control.json",
+      "bytes": 21319,
+      "sha256": "9d365c27c10a68845828b459be0a264a4df0a6e3ffa0903773a2f2c4f843fdf3",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/run_live.py",
+      "bytes": 10893,
+      "sha256": "ad3bea4cf2be697ec7a1d29b784de50a32ed1a62e0f70b06b5a9e564516d2e1d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H20_Evidence/run_probe.py",
+      "bytes": 28403,
+      "sha256": "6b303fe8a48e042d2a6924c6d48ffad66ebfe244abb21a82c0555621a05bd212",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H21_Evidence/kill_boundary.py",
+      "bytes": 7591,
+      "sha256": "9b33414d77af0d36bc9de995a9dda84953c320df2ec3f62cc2f4a624cd3ec3a2",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H21_Evidence/run/before-kill-decided.json",
+      "bytes": 9359,
+      "sha256": "1dc1409deaf29cff1169fa68a4c15e7ee13648e80b48bfbb1e4b5155b2dead8a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H21_Evidence/run/before-kill-undecided.json",
+      "bytes": 8633,
+      "sha256": "44a8738e3614b65a131d51c63a20406eea91d2f22eacde191a193d4f15d3f31b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H21_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 81920,
+      "sha256": "392a0b6f1e2545cd646dac9d58a173e30ef1b7940be1640437a17094e6b06041",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H21_Evidence/run/host-record.json",
+      "bytes": 50030,
+      "sha256": "d8a4e6b5e8a754aa33661ba5c59fea0e493d3d299b07c1bc5c3c54b5e0f729de",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H21_Evidence/run/results.json",
+      "bytes": 194476,
+      "sha256": "b75756f57005ff671a102ff4990647debf3381c55fc315e900990cd60ca49c79",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H21_Evidence/run/run-control.json",
+      "bytes": 24951,
+      "sha256": "a21dfda3c16dd47d583add6c25b0a3517b8e9fd11ed5251a4b6eb81dde4f50e2",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H21_Evidence/run_live.py",
+      "bytes": 12129,
+      "sha256": "4dddf4d48596bd20b0e5e9ef83633656b4859023368a127066747be1675de851",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H21_Evidence/run_probe.py",
+      "bytes": 22494,
+      "sha256": "3193d72b6f6fb73b957ff2ac8fc441a525c12c0e45a1b1e09856b141cfdd12cd",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H22_Evidence/run/before-witness-kill-decided.json",
+      "bytes": 8582,
+      "sha256": "2674dd771cae42fbfa0a6a9f3f976808b1276d145f38f7a07115a340e1904ead",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H22_Evidence/run/before-witness-kill-undecided.json",
+      "bytes": 7818,
+      "sha256": "c1b1bb7c235fd4004f92568d0fe1dcae7c88a5f202bc1d1e45bedc67415e7c62",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H22_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 81920,
+      "sha256": "0ad4c45918b4ff13ad44463c98a2e51e3c3da39a34f3da3d99929fc249d0563b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H22_Evidence/run/host-record.json",
+      "bytes": 47600,
+      "sha256": "4fd8e3e3c6b8db3e8c6ef40db4023ccd5a0d0c8985bb616976a9abf67da03322",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H22_Evidence/run/results.json",
+      "bytes": 251890,
+      "sha256": "fbeb96a3ce5c528d4d98e8086597964d29a9fe84a698113364fc767ee3cf406a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H22_Evidence/run/run-control.json",
+      "bytes": 47322,
+      "sha256": "544be17bd12767559e928753e2745c816ad7d823f014acf8238fb7d3d8a832f4",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H22_Evidence/run_live.py",
+      "bytes": 14576,
+      "sha256": "e6c3c46592161de4ae5e152308fc7835b99e664808069885b337ec0a704acf72",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H22_Evidence/run_probe.py",
+      "bytes": 11645,
+      "sha256": "b01d9bf8c3a2824f7584c7770e58b4958b0a2419a37d78d1c00c454852a96012",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H22_Evidence/witness_boundary.py",
+      "bytes": 9398,
+      "sha256": "199cde0df976bafe35ebbcbb9be52d8a04980c90e4512542de0a07f2b30dec27",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H23_Evidence/run/before-witness-kill-decided.json",
+      "bytes": 9573,
+      "sha256": "c6e870a92733c7259fbf5e1a653067c2320c1714df3aed422fc6124718cb3013",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H23_Evidence/run/before-witness-kill-undecided.json",
+      "bytes": 10142,
+      "sha256": "9adb21cd12b97cf3ee5224aa511334d94d4ca4bee7c6a47d74efad37ad69de8e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H23_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 81920,
+      "sha256": "e3a110d7ccb8c45c0337100db76dce77b1c382ff572f87efc00eadc2441d022e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H23_Evidence/run/host-record.json",
+      "bytes": 47600,
+      "sha256": "f17e668c322201bab8ceb4ae6cb489fa390d34a746c809898330fdcb3c4a877d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H23_Evidence/run/results.json",
+      "bytes": 251995,
+      "sha256": "1ab7473e334d5a590fe6d7963fb236256f87ab65280c28865cfb9fa03ba0e568",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H23_Evidence/run/run-control.json",
+      "bytes": 48756,
+      "sha256": "6d7347381ee9a821a17b9cbdb7704ea7b73244bfcc3e8f5756db228208d18e55",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H23_Evidence/run_live.py",
+      "bytes": 18162,
+      "sha256": "fbc84921f80a5bb9de4786b6eaebe214ae6784d1ff779d8a26dae07166773801",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H23_Evidence/run_probe.py",
+      "bytes": 2914,
+      "sha256": "2ae71c04caa52284cc0fdb913c74851442ee5edb54c301dfd3ee0f0a642852a8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H23_Evidence/witness_boundary.py",
+      "bytes": 9827,
+      "sha256": "f648e1a5180a46feb832a89fb9132973c96fcd6277358e5dbdb5f39c9da3c333",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/journal_vfs.py",
+      "bytes": 6530,
+      "sha256": "38805505a6df89c5ac09a788fef225b5c4af2ee29b6c481c0dc43ca08182f86d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/page_evidence.py",
+      "bytes": 10679,
+      "sha256": "2fa02a853f8f4c86d098cbb55d8ac9b7e6cf63a357b0156c79de7422cf393585",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/before-witness-kill-decided.json",
+      "bytes": 10113,
+      "sha256": "6a74bfb0bdba2a113b94f93c3a6c13b3ff8ae52d1219a23ef264588e7f46cc53",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/before-witness-kill-undecided.json",
+      "bytes": 10400,
+      "sha256": "9b623f9e44b8799b2edfc84ad3ff580cc66adf8706b4b4d266feb1a0ac25e2c8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 81920,
+      "sha256": "4a733b175417aebcadd3ec970cde8ea8f2ec3678a34ce99c1aed71ef333e2744",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/host-record.json",
+      "bytes": 47599,
+      "sha256": "a3b40eae5b01d99f045bdd052e2fb3bca7387cec749dafb902f5b7af3f3afa48",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/page-analysis-decided.json",
+      "bytes": 4925,
+      "sha256": "facfb03f48a1ffff741833ae1322c746d4ff215de1142095199e75006eb057ea",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/page-analysis-undecided.json",
+      "bytes": 5902,
+      "sha256": "c2fe20d08e27eb857ef12cab7a23a31316adb76df65f37a1225baa436d72ad4b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/page-images-decided.zip",
+      "bytes": 73848,
+      "sha256": "ddad6518c83d3b5f2aa831aa456c2b8ff0ec7a2c5f2506acffa30525b2f0775f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/page-images-undecided.zip",
+      "bytes": 70410,
+      "sha256": "c0b344d9e61269f62a0f280395b6ee5577bbe2e01c1cf66565ae21374f3236ea",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/results.json",
+      "bytes": 251995,
+      "sha256": "ecac546efe2eb9c5448a7d03290f2a6d26a6da0caf3ca1e4edd35a79dd5c8931",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/run-control.json",
+      "bytes": 46468,
+      "sha256": "93b7c9f407ccebc304e8752f2db83df35f00f2bf6b897eab37f1cc05d6904471",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run_live.py",
+      "bytes": 18489,
+      "sha256": "716fc1d4e3bdd2fa02293732e32f743eb8bfca3955b81f76e908c8907aaca351",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run_probe.py",
+      "bytes": 2910,
+      "sha256": "410bac84131bd7409a07161c2c73ecdfa69a3a30a081d93874bb38e3ebce0f73",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/witness_boundary.py",
+      "bytes": 9397,
+      "sha256": "9ca5e8505abf216c9116a0e4f79c47fb968942d2fac94ec8cf24f425e807b6a4",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H25_Evidence/replay_boundary.py",
+      "bytes": 11007,
+      "sha256": "3af296fad3c7cd8f821f2106f25debe8432b08a32f0c73128df4feb0532a3095",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H25_Evidence/replay_evidence.py",
+      "bytes": 3066,
+      "sha256": "44bfe986befee1a6f46e9b2acc49d13a9c0171c24b4bac2db651aa21c71ab097",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H25_Evidence/run_live.py",
+      "bytes": 17708,
+      "sha256": "ee374fb8d05431a6ceff9d72763cb6b9c132407213324615ba54a7328ab55856",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H25_Evidence/run_probe.py",
+      "bytes": 6797,
+      "sha256": "607c904917202084ef2a825e8bbea411b9bec4b365c6206cd3aa7ac0de35f942",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/replay_boundary.py",
+      "bytes": 6000,
+      "sha256": "3a15bc1ab06a9a2ae9e26d1ae46a0ca2199c8adacc2162953eee248810872b8f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/replay_vfs.py",
+      "bytes": 10229,
+      "sha256": "57296063680d0f618ec67690d761b79eae932ebbc94643b9f16d92b993668213",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/before-replay-kill-synced.json",
+      "bytes": 9419,
+      "sha256": "bd63d61c462e69ac3b5dd063ed1ea2b48ae76f6934c3b83588af57e8ca734b95",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/before-replay-kill-unsynced.json",
+      "bytes": 9352,
+      "sha256": "99bf3a31c2c4244b16c903c09f77133b71de18fea0c9d7d3d39f0604b69be9fc",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/external-checkpoint.sqlite",
+      "bytes": 81920,
+      "sha256": "393f641e5090cab6cb9289e2a73f40a9d537e74df671561371d6ba5cbe0e465e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/h24-before-witness-kill-synced.json",
+      "bytes": 10362,
+      "sha256": "8ada90a7b1e411563f7801c0d7d50499486ab34b338fa568e06ffcdc4401de99",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/h24-before-witness-kill-unsynced.json",
+      "bytes": 10386,
+      "sha256": "9caa14c0ed307e4e2bf720d96ce0baa5eb431e63d4b6a33824c87998b592149e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/h24-images-synced.zip",
+      "bytes": 90890,
+      "sha256": "22ea28c4cf712b8d39eda410ba27c6806438053b590d911358b5317396da3e55",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/h24-images-unsynced.zip",
+      "bytes": 70410,
+      "sha256": "f25e5149c92a79bf63aef4d688a2e50c0d1337df05cfd688effc6e02da144dc5",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/h24-source-analysis-synced.json",
+      "bytes": 5894,
+      "sha256": "7e9f1ea6baf591b311a638be2b3c370607a1b90b51e5b026c5d0df86eee02163",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/h24-source-analysis-unsynced.json",
+      "bytes": 5898,
+      "sha256": "bc9c9f493597f5d609b2852bd547ae8421262cf243bd3f5eff388fbb8d9d6feb",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/host-record.json",
+      "bytes": 46602,
+      "sha256": "3a962841639767334a1fdda86aa27c464d95dd7a81a9e01c2ae1c40258d5b33d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/replay-images-synced.zip",
+      "bytes": 82698,
+      "sha256": "bea6f048bfaebcf4e4c25ac4c3d49da00430398306b1c30d07c00035f63beb29",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/replay-images-unsynced.zip",
+      "bytes": 70410,
+      "sha256": "0a8866e33fd7c8d8c0b86afbde409f44ec363dcbbb49cad1fc7265113fa650c1",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/results.json",
+      "bytes": 243259,
+      "sha256": "f1b4c56839293280b657761b8b835868c950118dcf4725e22e18684d42554653",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/run-control.json",
+      "bytes": 46265,
+      "sha256": "2e21ec929a8f3734219a93e9fcaa039ed4f10950d9d9e21fa3019a7380efdad8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/verification.json",
+      "bytes": 4375,
+      "sha256": "7cf3ffe328b52ec78df5f48e6b0fad5faf2242e2039e57523fece2b6f9f867db",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run_live.py",
+      "bytes": 19163,
+      "sha256": "24abdd8cd03e0f792c27909fa9e3467652c8fd10b08f9c6c872be8dfcc0170ba",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run_probe.py",
+      "bytes": 3273,
+      "sha256": "b80e1d77cddb5e7d9ead71ed8c2b39418882a2ce21f8282e52f2b07ec49d5615",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/verify_run.py",
+      "bytes": 8547,
+      "sha256": "43fb8bd53ed0c3f0a27695bde461aad6f4f705c74488178d906b80cfc1e37ead",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Archive_Verification.md",
+      "bytes": 11547,
+      "sha256": "465fd08c89860b57fedbc693846472573de04c840789106baf26d60eeb7617f9",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/READING.md",
+      "bytes": 2065,
+      "sha256": "0b73cc875d0de846b3b5d9fe64c6c2614136d7fdb656ff37a873da6b0f527243",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/README.md",
+      "bytes": 3784,
+      "sha256": "411e4fcaffd26ba0f71a69439ce16fbdb279c561b23efee828065742b7b29783",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/aborted-prep-cleanup.json",
+      "bytes": 2465,
+      "sha256": "3111f3bbde2350dab9202e5ea4865faed2115d3fb18de292ad2a3736d3378cc1",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/archive-manifest.json",
+      "bytes": 6512,
+      "sha256": "12034f40366af6b43ab7dc8e0845fb20e55adc9ed2ba1ba65eb5173433d9ae89",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/bare-metal-impact-review.md",
+      "bytes": 20188,
+      "sha256": "68f5e76a4bb3b2e904d630ad6a8944b30af5493c97446d611046ddc4b01bfade",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/new-witness-vm-plan.md",
+      "bytes": 7027,
+      "sha256": "5d1609c58030805fe8e3e9a3a1f6f3d1cf4ce45c223b7acf0a3b5dd0a219c9fc",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/preflight.json",
+      "bytes": 5704,
+      "sha256": "5b00bff9b5853dcf29a9e0ff5d034d7663249331f195223f0c14eb5216ab1db9",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/barrier.json",
+      "bytes": 306,
+      "sha256": "d1df5f0d3ef0f0bfcf2774831667a9026e195b0b3cd1e34bf7aaf5e5d4982d9c",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/branch.json",
+      "bytes": 7871,
+      "sha256": "f6005080c6269aad491767e4782d7237f70973e2a36c2a4a5d01f71eccff0db3",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/post-boot-before-sqlite/files.json",
+      "bytes": 709,
+      "sha256": "9e79d2e6df1daf676e6940547b193704861ca2710491b954bc554bfc20a4939b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 12824,
+      "sha256": "ccf162b364ab2ed747b1c9ba5688bd8df72ec557fc3f7d10fb2940061ce1b078",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "fff7023f1495a0ae52484c8fb8ebdecbae09b9e29d521abd1ce8df6ab88fe4c6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f64da17525cb451e5295268a10cc7bfe53d372ccea97e39192db613f98227f0a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/pre-poweroff/files.json",
+      "bytes": 687,
+      "sha256": "84d71be63bd0676f007bc5a39f37b8378b54198635f385e29e8136bb4dcc155d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/pre-poweroff/state.sqlite-journal",
+      "bytes": 33344,
+      "sha256": "5a16272950f078a50da30a6eb2565b86f0b3583383874c48f77c20af480f8be4",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-partial-journal-no-markers/recovery.json",
+      "bytes": 466,
+      "sha256": "19ed4249be243cc17f0c65891543c7640f2b50d77c6c477f77684fb5e4e16bf6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/barrier-after.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/barrier.json",
+      "bytes": 307,
+      "sha256": "8fdfea1a2c6e78237b0084673b74bdc9b4299108281e91d8dafa12c36517d109",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/branch.json",
+      "bytes": 7843,
+      "sha256": "c2fb631a98d05c123d276b6933c0707f5c6bbef202a89e715cfb3e88b21d4633",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/post-boot-before-sqlite/files.json",
+      "bytes": 709,
+      "sha256": "7bc110652881f87532df1ab08647d79148667a89b44d67680c9e4ae196dc4cc2",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 12824,
+      "sha256": "b8b57c4abfe7d2e8eca8904d01a4e344bbe1f7986a0d7c4a22ca5144ac028f3e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "fff7023f1495a0ae52484c8fb8ebdecbae09b9e29d521abd1ce8df6ab88fe4c6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f64da17525cb451e5295268a10cc7bfe53d372ccea97e39192db613f98227f0a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/pre-poweroff/files.json",
+      "bytes": 687,
+      "sha256": "4787c4004a746db626de68dbdaa6910c682d3d793624568cf30d8b35853b4a9f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/pre-poweroff/state.sqlite-journal",
+      "bytes": 33344,
+      "sha256": "433663c575fe69ce5a2ce725520829304cb55995452e0afbddce840003d90d58",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A-raw-torn-journal/recovery.json",
+      "bytes": 479,
+      "sha256": "2f6b11b780cfbc6ac0f42258ebb32d43b243459814da6eb3fffb3a7f96e34b6d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/barrier-after.json",
+      "bytes": 294,
+      "sha256": "e70bfbb701751f06152cc25e8f15d42465c8268d2bf81f4f4a445bc8a376c86e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/barrier.json",
+      "bytes": 306,
+      "sha256": "9b2fc750f2d3a527ca6072cebb3bd104e4319813442aac6898eb50c75b0e32b1",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/branch.json",
+      "bytes": 8935,
+      "sha256": "24b40f6fb19c3996c1ee884626226298ff7f73073a2eba899addf5b059558cd6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/intent.json",
+      "bytes": 130,
+      "sha256": "a211fc214058b0035537877cc3ea79b9fb2e2f23b0168a1e7798315ac569740c",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/post-boot-before-sqlite/files.json",
+      "bytes": 705,
+      "sha256": "e746a32c88d452ffe5487858a0426b241089e810b234d2e471516f1a5d4ed675",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/post-recover/files.json",
+      "bytes": 683,
+      "sha256": "b924d3cee5aaa99e562468b03748d9d45480bfc528d9800f9032d7b97bebf50e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/post-recover/state.sqlite-journal",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/pre-poweroff/files.json",
+      "bytes": 687,
+      "sha256": "3de791657bc859b1e4e4b276e09ca3ab74eb783bf8be138c7acda651a31521b1",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/pre-poweroff/state.sqlite-journal",
+      "bytes": 33344,
+      "sha256": "a6f0f743251cc0ff1adb804c9f9e678550efd4d26d914fc6b188595c8f19b003",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/A/recovery.json",
+      "bytes": 566,
+      "sha256": "16c484cdd27ff7a05c4f9e6ddd37a046eb9a699944be0e39ed592d4127bfa6a1",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/barrier.json",
+      "bytes": 323,
+      "sha256": "4af1b5c8a158f7ed5feaac330e5379fcdd678384ea977a8ce943101cc1c855d2",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/branch.json",
+      "bytes": 7740,
+      "sha256": "f53b6407ce3acd7038bf57f35e26e8ea97b2d745f726d185f3938b800966e957",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/post-boot-before-sqlite/files.json",
+      "bytes": 709,
+      "sha256": "87f15f5201f72f1721c942610ef058d26f45abe9e272be96909efa04ba4b8f86",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "8f28e2f9b8268f658f0078b10060faee0bea907f0fec11b9240a8d6b70f3b3c8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 37448,
+      "sha256": "92c6990431a4d7b35b15c9cec580083088943033dd3430a2cb6469cea6f830f9",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "725d6c083ecff2c696cfbba9355c5b636165142c0f4110958c709a8ca2436588",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/pre-poweroff/files.json",
+      "bytes": 464,
+      "sha256": "56b6b48f12adcf119941c6248473a8dd9cdbd98855eade4563b801d816dbec02",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "8f28e2f9b8268f658f0078b10060faee0bea907f0fec11b9240a8d6b70f3b3c8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B-raw-commit-lost/recovery.json",
+      "bytes": 508,
+      "sha256": "d41ab8f4dff1bc48b91d9a2e6aa90171a71d4911d44f42f55d8a582981b78fee",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/barrier-after.json",
+      "bytes": 311,
+      "sha256": "233c4492ab621cbc267f97410d13308bbf5b6598dd8afc1e4153ccb507a71756",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/barrier.json",
+      "bytes": 323,
+      "sha256": "063d7fb985b4f623252620fc7cea33bdd407a7b21fb27cab236c09f33880191f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/branch.json",
+      "bytes": 10315,
+      "sha256": "4bad6908323392c52ab172de30dcd1abd036af0e828fcacb74307c17024d1cc8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/committed.json",
+      "bytes": 596,
+      "sha256": "b230ce6314cfc22b356f53fe875d7859bbec2921d76da0a43686abd6b8421f63",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/intent.json",
+      "bytes": 130,
+      "sha256": "ec8b0c0de72c4eb78e8a09d3b0ffee58b0c5aa05c7d6478f139944bc1fb7be53",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/post-boot-before-sqlite/files.json",
+      "bytes": 475,
+      "sha256": "447333e35bf59c5b8151d1ad6a310db8fc4f904d926bbebe48bb63272cabb096",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "29d4a3d5759bda32ed63ebcf545bb938358e9ca076b331c7d29b526f480afed0",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "a7f8c1364aabb136179faae3aac332678accbb606a89b0ef33e4d2e00bd60d91",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "29d4a3d5759bda32ed63ebcf545bb938358e9ca076b331c7d29b526f480afed0",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/pre-poweroff/files.json",
+      "bytes": 464,
+      "sha256": "cd35120253e217f9dbbaca36a56bd6304a551a47df5fd6bdcd2fe6a806ea31b8",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "29d4a3d5759bda32ed63ebcf545bb938358e9ca076b331c7d29b526f480afed0",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/receipt-C1.json",
+      "bytes": 596,
+      "sha256": "b230ce6314cfc22b356f53fe875d7859bbec2921d76da0a43686abd6b8421f63",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/B/recovery.json",
+      "bytes": 1159,
+      "sha256": "16b32854fd23513a3b82e39282c613b50e182903af901e28f9a76da60b7eba7b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/barrier.json",
+      "bytes": 321,
+      "sha256": "a7ca599297fb3e67425afeed9d437a0e30ccffa245a9556d0e1345a380736833",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/branch.json",
+      "bytes": 7738,
+      "sha256": "24c426cef18e07599e4de50b805c77cb75a1cf549f601884e58222457e800e2c",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/post-boot-before-sqlite/files.json",
+      "bytes": 709,
+      "sha256": "2d625a916b95a1931c317ce07b8667a81a3933e4603e52662581912cc0af6079",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "3340eecbbfce762607686d0d1e11408c4f5c6c56f30e742cea717d49353a880f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 37448,
+      "sha256": "8cd6aba9a4fecac5b86047b553b4c2c5812e1d5e8285159f03e762cf440396be",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "c9551f49860762f7977bfbb69a1fc1337cc7cadeded375157751d61892091001",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/pre-poweroff/files.json",
+      "bytes": 464,
+      "sha256": "9454d3d87efc3e3ec7cb5ae1e9286d5e5bed822c1e82d4f3d631d6ec170939cf",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "3340eecbbfce762607686d0d1e11408c4f5c6c56f30e742cea717d49353a880f",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C-raw-commit-lost/recovery.json",
+      "bytes": 508,
+      "sha256": "ced2a4802eb1c1450e029ba812d862cdba5bfa801804217af8b2b9ec88462d72",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/barrier-after.json",
+      "bytes": 309,
+      "sha256": "a069f2d76a2f77711db3b7b949bdcfd2e4718416d8979d26f8119b59ea6ce60d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/barrier.json",
+      "bytes": 321,
+      "sha256": "4fa229a563acd57f114edb58a255bd8f3391d70da8557e0ab251bb17315aa98d",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/branch.json",
+      "bytes": 10628,
+      "sha256": "6085c1a269be57b97d99d0b9618af33f19b14f47465bbfb4b14853f12e1f48f6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/committed.json",
+      "bytes": 596,
+      "sha256": "becd12a0e092325f84db941a80cf4431b94b9ce12c0bb0588f8a3cb1b760aa20",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/intent.json",
+      "bytes": 130,
+      "sha256": "fd2c5e802e0b5ebab5d8b56c0381f5b3d64791ca65f92a7cf2fb5637f75a1d2e",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/post-boot-before-sqlite/files.json",
+      "bytes": 475,
+      "sha256": "1f65a5a95814c7d8315fbe6a9a3925e4d815027854d5a3f6376041eece2c53ae",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "234d25604b3542f9db936d53a7e94322d9ba8528cd7783a189ef13568383f510",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "f9efda0a9316e4b5e2095667584f21f72a04d5e6d3e946b3088d1bd49ecbecec",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "234d25604b3542f9db936d53a7e94322d9ba8528cd7783a189ef13568383f510",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/pre-poweroff/files.json",
+      "bytes": 464,
+      "sha256": "9899d13a0596fcfab7b3b26ab2aa6fe57e2ab5d072f81f3aa5a3c00d885477ae",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "234d25604b3542f9db936d53a7e94322d9ba8528cd7783a189ef13568383f510",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/receipt-C1.json",
+      "bytes": 596,
+      "sha256": "becd12a0e092325f84db941a80cf4431b94b9ce12c0bb0588f8a3cb1b760aa20",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/recovery.json",
+      "bytes": 1158,
+      "sha256": "8f98119cc3d552e7b1b08a5f3ca57cb4d234d9257a95004b8c424186821f41fb",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/C/response.json",
+      "bytes": 636,
+      "sha256": "1d2e41a77901d28790e0cb04f9158e3c0836af57546dd388f835f8792644c6fb",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/D-snapshot/branch.json",
+      "bytes": 10529,
+      "sha256": "cbfdc5c2530c4b579fd6adb7e18a382bea962fb0ef2bcf6be07f52c7f38e5d25",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/D-snapshot/d1-recovery.json",
+      "bytes": 717,
+      "sha256": "61628e7a796cab9b45771155ddb1d8cff65381dbe66d250d371a29b85b659141",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/D-snapshot/d2-recovery.json",
+      "bytes": 1968,
+      "sha256": "9681bd45311078498101f2a4971fe3ce4a735727ea1c5179d379fca7dca8200b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/D-snapshot/external-copy/snapshot-1.sqlite",
+      "bytes": 49152,
+      "sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/D-snapshot/external-copy/snapshot-2.sqlite",
+      "bytes": 49152,
+      "sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/evidence-manifest.json",
+      "bytes": 19285,
+      "sha256": "455eada86009126c80cd9f6977c3b4f283292fac586940f473645b15bb3ef1c0",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/summary.json",
+      "bytes": 25866,
+      "sha256": "38972fcfd96671ecb214bddec960307417e1ddd28ad956f04921b4476f08891b",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/selfrecovery/REPORT.md",
+      "bytes": 12418,
+      "sha256": "69f1017c29ac6c4ab947e3d98aade95ece78e21b656c71b1783eed3de800a978",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/selfrecovery/controller.py",
+      "bytes": 10640,
+      "sha256": "de398e0873ed67d0d74e651cc32c1cfb576ff1062404128d538d7979e14357f6",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/selfrecovery/launch.py",
+      "bytes": 436,
+      "sha256": "a415fc20502b2b879b69146bd287442b58e85675646ebd9f322e1b66579358b0",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/selfrecovery/service.py",
+      "bytes": 13534,
+      "sha256": "f1d5f6ad271a6a1c7b050b2f8becf5e46ce96f3bdbfc89a3a80505b25c879a43",
+      "markdown_snapshot": false
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Witness_Preflight_Blocked.md",
+      "bytes": 13008,
+      "sha256": "f995a25d2b2e319a641522fc102147605b5d6949088352398aa408f48a66181d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H1.md",
+      "bytes": 75414,
+      "sha256": "9329de0e5ca28470e7bdd790e10477cf299e749e77a2b880494c1dd6543ce966",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H10.md",
+      "bytes": 34417,
+      "sha256": "efaf84e0708e2f4c0c54ff56eebb1d6cb04e059663e2a1680e185f3afb3f8722",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H11.md",
+      "bytes": 13698,
+      "sha256": "91f125c02ae36feaeced6753fbdebe4f7ce47d935f6bdc1fea829e75cc5ef29d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H12.md",
+      "bytes": 14067,
+      "sha256": "ba7e19620377de83c3d360a7f91e019bfb57cc267ba674bb41ec77bd653e7767",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H13.md",
+      "bytes": 9154,
+      "sha256": "8dbbdfcb48e533f54feda8ca16860e5ba60ce0c28a8911676d8d9662e8b4a33d",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H14.md",
+      "bytes": 9516,
+      "sha256": "5fe74839f1db522cff6e2f1073c12010765e5d5537f52bf0013a691562fcc02c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H15.md",
+      "bytes": 7406,
+      "sha256": "1c12162a8eff270bebea45c62d63ab4104d8acf7c8f6ee68e5598df656330299",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H16.md",
+      "bytes": 7643,
+      "sha256": "f908a3df9f9b40c5fb40ee6b1e59d2f5772c57a33917122d106cf6bec672bc0c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H17.md",
+      "bytes": 6962,
+      "sha256": "6d34a82bc2ed98cccf2f603e0dcec04193e8a53fcbeefd4eb05f4cf86285ef96",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H18.md",
+      "bytes": 7533,
+      "sha256": "c3adc4af308665a2e1d5028e7cfdbdb7143c2d0f7ff37e9f141e7e12d13c12ed",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H19.md",
+      "bytes": 7239,
+      "sha256": "69502d18893eb19d9af8eb027458ea3277fe85963105220f4a92700822da8d3e",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H2.md",
+      "bytes": 60418,
+      "sha256": "9913d87f9fa360e350fb1e4de89945dc5e11c308c590133eb476bb259f91ce63",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H20.md",
+      "bytes": 7462,
+      "sha256": "e146210687fd07d2e049518e43f7cf77819797241f0ff218efeb488dcdfd5bf2",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H21.md",
+      "bytes": 8007,
+      "sha256": "13cef0e6ece7ed81bc46a6e27e7d668960258834340088e4af8e5ec24e6e26f6",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H22.md",
+      "bytes": 8863,
+      "sha256": "d1b42f93a3cd83c54e80db4e56cde00744cd88326b197d7a2457772458d9d756",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H23.md",
+      "bytes": 9207,
+      "sha256": "033b13907736ec6d68ddb1dbec7ea3f0bb1e205ff1137d8eb3c0917bef719ad2",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H24.md",
+      "bytes": 10444,
+      "sha256": "03f9a1906d4984d0db48e23cf63ef86d43de70c585b326e19ceb87e9d2c61c97",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H26.md",
+      "bytes": 10256,
+      "sha256": "20d3e23b17edf5eb5ce8843d23abe8ef38d73f6599970641bc02097703a62699",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H27.md",
+      "bytes": 9414,
+      "sha256": "d6bd4098e39b6a489e85266ee9aa47dfa75d979273bbb1b4a43f572401c60f83",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H3.md",
+      "bytes": 52957,
+      "sha256": "78d75e8cc82b72df456f62015e5d7b4cd71172ce0ac0cb25e6ad4c11ad9f06ba",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H4.md",
+      "bytes": 27236,
+      "sha256": "d6272408620794655f3a3fbe87b7c5ea4f3f07ab2b7cdf7e568267f4f3243cf1",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H5.md",
+      "bytes": 32785,
+      "sha256": "2a5ee450d5d0d89568b487f934a921edd2b1bf2d3830d78ab2096859ae5016fa",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H6.md",
+      "bytes": 17468,
+      "sha256": "33320da4da8d7cb123339ea56ce24b1c08b275758f51fdf5872ef707e10df48c",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H7.md",
+      "bytes": 14161,
+      "sha256": "84f53f704c1444fe986caee1c95b774bc91937e2c264b4c7a2107b4131fe6c51",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H8.md",
+      "bytes": 22727,
+      "sha256": "eb98126f087b1029ad9a759ae673b342e7396d9adada2b3fb9914be7ad329424",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H9.md",
+      "bytes": 28032,
+      "sha256": "180807f1f1d7664e6052dc61bcda884e48be4814f69e1f14e3016b38a6e169bd",
+      "markdown_snapshot": true
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md",
+      "bytes": 5435,
+      "sha256": "cc5f9394403a786917ae330bfbbc16ef77ad4feae5032504a98e3779e242630f",
+      "markdown_snapshot": true
+    }
+  ]
+}

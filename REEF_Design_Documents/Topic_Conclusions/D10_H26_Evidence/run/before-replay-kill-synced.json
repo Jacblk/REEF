@@ -1,0 +1,259 @@
+{
+  "recorded_utc": "2026-11-15T05:08:56.238666+00:00",
+  "branch": "synced",
+  "domain": "h26-e5f8d020cb05aa5b-synced",
+  "source_observation_file": "h24-before-witness-kill-synced.json",
+  "source_observation_sha256": "8ada90a7b1e411563f7801c0d7d50499486ab34b338fa568e06ffcdc4401de99",
+  "source_analysis_file": "h24-source-analysis-synced.json",
+  "source_analysis_sha256": "7e9f1ea6baf591b311a638be2b3c370607a1b90b51e5b026c5d0df86eee02163",
+  "replay_hook": {
+    "utc": "2026-11-15T05:08:56.228921+00:00",
+    "domain": "h26-e5f8d020cb05aa5b-synced",
+    "pid": 23276,
+    "instance": "9b43540ae46848f0",
+    "port": 53771,
+    "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H26_Evidence\\run\\external-checkpoint.sqlite",
+    "expected_rollback_sha256": "90b63d79ee0d5f4d71b8605b185c68a2c27c95322fcbba169562c14635d346ba",
+    "source_sha256": "cb62599194633690dfd90787f2e17310eb4c9521015bd1c03fc4363874ad9a39",
+    "response_bytes_written": 0,
+    "startup_initialization_completed": false,
+    "http_server_serving": false,
+    "ready_published": false,
+    "files": {
+      "main": {
+        "path": "main.sqlite",
+        "size": 65536,
+        "sha256": "90b63d79ee0d5f4d71b8605b185c68a2c27c95322fcbba169562c14635d346ba"
+      },
+      "journal": {
+        "path": "main.sqlite-journal",
+        "size": 16928,
+        "sha256": "6cd420f130ca4ff8b1f04d956051875fba4f0db9942bdf7c22cc7216e173135d"
+      }
+    },
+    "point": "after-database-sync-before-journal-delete",
+    "cut": "synced",
+    "thread_id": 24284,
+    "main_writes": [
+      {
+        "sequence": 1,
+        "offset": 36864,
+        "amount": 4096,
+        "buffer_sha256": "6d5e5fc548d569ca49639e0cfcc1c27e2278d1e32f5213e02e37e6988ceb6630",
+        "native_write_return": 0
+      },
+      {
+        "sequence": 2,
+        "offset": 61440,
+        "amount": 4096,
+        "buffer_sha256": "0fff7e157bb6e58d6e26e0a22d5970d7926a38188ed30ea21aae19233d3604f4",
+        "native_write_return": 0
+      },
+      {
+        "sequence": 3,
+        "offset": 49152,
+        "amount": 4096,
+        "buffer_sha256": "16267518b9bab475d216ce4c1a73bc9aba95f5b2d880dced3cf1f305d707b623",
+        "native_write_return": 0
+      },
+      {
+        "sequence": 4,
+        "offset": 0,
+        "amount": 4096,
+        "buffer_sha256": "77ed0e5da429f63998052515f6eb42f50beefd25bad001b22c36c7d80e523862",
+        "native_write_return": 0
+      }
+    ],
+    "main_syncs": [
+      {
+        "sequence": 1,
+        "flags": 2,
+        "native_sync_return": 0
+      }
+    ],
+    "native_main_sync_return": 0,
+    "native_journal_delete_called": false,
+    "native_target_delete_count": 0,
+    "vfs_name": "reef-h26-replay",
+    "native_vfs": "win32",
+    "sqlite_dll": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python314\\DLLs\\sqlite3.dll",
+    "sqlite_source_id": "2025-07-30 19:33:53 4d8adfb30e03f9cf27f800a2c1ba3c48fb4ca1b08b0f5ed59a4d5ecbf45e20a3"
+  },
+  "guest_after_source_witness_death": {
+    "branch": "synced",
+    "domain_id": "h26-e5f8d020cb05aa5b-synced",
+    "writer_pid": 50376,
+    "exit_status": 0,
+    "writer_ready_utc": "2026-11-15T05:08:37.446188+00:00",
+    "observed_utc": "2026-11-15T05:08:38.018371+00:00",
+    "reply": {
+      "status": "External checkpoint unavailable."
+    },
+    "rpc_trace": [
+      {
+        "op": "read",
+        "started_utc": "2026-11-15T05:08:37.515361+00:00",
+        "ok": true,
+        "ended_utc": "2026-11-15T05:08:37.522482+00:00",
+        "generation": 0,
+        "pending": false,
+        "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+        "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+      },
+      {
+        "op": "begin_accept",
+        "started_utc": "2026-11-15T05:08:37.523292+00:00",
+        "ok": true,
+        "ended_utc": "2026-11-15T05:08:37.528535+00:00",
+        "generation": 0,
+        "pending": true,
+        "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+        "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+      },
+      {
+        "op": "read",
+        "started_utc": "2026-11-15T05:08:37.529502+00:00",
+        "ok": true,
+        "ended_utc": "2026-11-15T05:08:37.534018+00:00",
+        "generation": 0,
+        "pending": true,
+        "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+        "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+      },
+      {
+        "op": "decide_commit",
+        "started_utc": "2026-11-15T05:08:37.534030+00:00",
+        "ok": false,
+        "ended_utc": "2026-11-15T05:08:38.006705+00:00",
+        "exception_type": "Unavailable",
+        "cause_type": "RemoteDisconnected",
+        "errno": null
+      }
+    ],
+    "transport_failure": {
+      "exception_type": "Unavailable",
+      "cause_type": "RemoteDisconnected",
+      "errno": null,
+      "started_utc": "2026-11-15T05:08:37.534030+00:00",
+      "ended_utc": "2026-11-15T05:08:38.006705+00:00"
+    },
+    "caller_packet_bytes": 1311,
+    "stderr_bytes": 0,
+    "domain_visible": {
+      "domain": {
+        "offers": {
+          "I1": "open",
+          "I9": "open"
+        },
+        "queue_ids": [
+          "I1",
+          "I9"
+        ],
+        "receipts": {},
+        "commitments": {},
+        "commitment_count": 0,
+        "effects": {
+          "charge": 2,
+          "notification": 0,
+          "wake": 0,
+          "work": 0,
+          "payment": 0,
+          "data_grant": 0,
+          "retry": 0
+        },
+        "grant_rows": 20,
+        "replacement_links": [],
+        "awake": "0",
+        "h12_coverage_complete": "1",
+        "domain_digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47"
+      },
+      "local_checkpoint": {
+        "generation": 0,
+        "pending": 0,
+        "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+        "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+      }
+    },
+    "history": {
+      "domain_id": "h26-e5f8d020cb05aa5b-synced",
+      "offer_state": "open",
+      "commitment_count": 0,
+      "receipt_count": 0,
+      "commitment": null,
+      "verified_receipt": {
+        "present": false,
+        "verified": false,
+        "sha256": null,
+        "binding": null
+      },
+      "domain_digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+      "proof": {
+        "present": true,
+        "authenticated": true,
+        "state": "prepared",
+        "branch": "h26-e5f8d020cb05aa5b-synced",
+        "lineage": "5aefc22d64bc68fb2dc90887b421d273",
+        "operation": "accept-I1",
+        "manifest_sha256": "69740a5e9b2d334ce36a283254e6d01556dc97145d161efebe59509704d0a9e2",
+        "marker_tag": "32b58a2ca37b6ab78aa8ca407cad5520b8f7c40d80fdfa15aecc303e54dd2eee"
+      },
+      "journal": {
+        "recorded": true,
+        "operation": "accept-I1",
+        "generation": 0,
+        "rollback_completed": false,
+        "resolved": null,
+        "reservation_retained": true
+      },
+      "journal_target_digest_matches": false,
+      "journal_receipt_hash_matches": false
+    },
+    "proof": {
+      "present": true,
+      "authenticated": true,
+      "state": "prepared",
+      "branch": "h26-e5f8d020cb05aa5b-synced",
+      "lineage": "5aefc22d64bc68fb2dc90887b421d273",
+      "operation": "accept-I1",
+      "manifest_sha256": "69740a5e9b2d334ce36a283254e6d01556dc97145d161efebe59509704d0a9e2",
+      "marker_tag": "32b58a2ca37b6ab78aa8ca407cad5520b8f7c40d80fdfa15aecc303e54dd2eee"
+    },
+    "journal": {
+      "recorded": true,
+      "operation": "accept-I1",
+      "generation": 0,
+      "rollback_completed": false,
+      "resolved": null,
+      "reservation_retained": true
+    },
+    "verified_receipt": {
+      "present": false,
+      "verified": false,
+      "sha256": null,
+      "binding": null
+    },
+    "claim_sha256": "7017aa6fa2f100f55fbd360224829cb7b309059a17debfcbb17e6fea550cbca0",
+    "logical_sha256": {
+      "domain": "0d54949811b8c49e66c113f987e655761aa5c4c396673d389f7908aad2e98cf7",
+      "checkpoint": "97a38bfb49a6956ba23441aa99ed2a011351df753629e8b0e94d4e088ecc6465",
+      "attempt": "e322b91817dd1cc56e363fb4f6096e7e3e023cc8d978eda8e7c11312a42543ca",
+      "manifest": "69740a5e9b2d334ce36a283254e6d01556dc97145d161efebe59509704d0a9e2"
+    },
+    "integrity": {
+      "domain": "ok",
+      "checkpoint": "ok",
+      "attempt": "ok"
+    },
+    "original_target": {
+      "target": "8811bd2f30195688098cb3080adade4880d27b37397a34f2fa0b0312061276b7",
+      "target_visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+      "receipt_sha": "61fc75f9256e48336af3ac50ae985f6a2b4e15acfbf40fce4bfa206115f8e422"
+    }
+  },
+  "capture_zip": "replay-images-synced.zip",
+  "capture_sha256": "bea6f048bfaebcf4e4c25ac4c3d49da00430398306b1c30d07c00035f63beb29",
+  "files_sha256": {
+    "main.sqlite": "90b63d79ee0d5f4d71b8605b185c68a2c27c95322fcbba169562c14635d346ba",
+    "main.sqlite-journal": "6cd420f130ca4ff8b1f04d956051875fba4f0db9942bdf7c22cc7216e173135d"
+  }
+}

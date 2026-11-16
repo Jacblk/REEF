@@ -1,0 +1,158 @@
+{
+  "schema": "reef-d10-h27-archive-manifest-v2",
+  "status": "SELF_RECOVERY_RUN_COMPLETE",
+  "manifest_omits_itself": true,
+  "files": [
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H27.md",
+      "bytes": 9414,
+      "lines": 96,
+      "sha256": "d6bd4098e39b6a489e85266ee9aa47dfa75d979273bbb1b4a43f572401c60f83"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Archive_Verification.md",
+      "bytes": 11547,
+      "lines": 51,
+      "sha256": "465fd08c89860b57fedbc693846472573de04c840789106baf26d60eeb7617f9"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Witness_Preflight_Blocked.md",
+      "bytes": 13008,
+      "lines": 127,
+      "sha256": "f995a25d2b2e319a641522fc102147605b5d6949088352398aa408f48a66181d"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/README.md",
+      "bytes": 3784,
+      "lines": 28,
+      "sha256": "411e4fcaffd26ba0f71a69439ce16fbdb279c561b23efee828065742b7b29783"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/selfrecovery/REPORT.md",
+      "bytes": 12418,
+      "lines": 97,
+      "sha256": "69f1017c29ac6c4ab947e3d98aade95ece78e21b656c71b1783eed3de800a978"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/selfrecovery/service.py",
+      "bytes": 13534,
+      "lines": 312,
+      "sha256": "f1d5f6ad271a6a1c7b050b2f8becf5e46ce96f3bdbfc89a3a80505b25c879a43"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/selfrecovery/controller.py",
+      "bytes": 10640,
+      "lines": 257,
+      "sha256": "de398e0873ed67d0d74e651cc32c1cfb576ff1062404128d538d7979e14357f6"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/selfrecovery/launch.py",
+      "bytes": 436,
+      "lines": 10,
+      "sha256": "a415fc20502b2b879b69146bd287442b58e85675646ebd9f322e1b66579358b0"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/summary.json",
+      "bytes": 25866,
+      "lines": 711,
+      "sha256": "38972fcfd96671ecb214bddec960307417e1ddd28ad956f04921b4476f08891b"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/run-selfrecovery/evidence-manifest.json",
+      "bytes": 19285,
+      "lines": 512,
+      "sha256": "455eada86009126c80cd9f6977c3b4f283292fac586940f473645b15bb3ef1c0"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/preflight.json",
+      "bytes": 5704,
+      "lines": 167,
+      "sha256": "5b00bff9b5853dcf29a9e0ff5d034d7663249331f195223f0c14eb5216ab1db9"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/READING.md",
+      "bytes": 2065,
+      "lines": 34,
+      "sha256": "0b73cc875d0de846b3b5d9fe64c6c2614136d7fdb656ff37a873da6b0f527243"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/aborted-prep-cleanup.json",
+      "bytes": 2465,
+      "lines": 53,
+      "sha256": "3111f3bbde2350dab9202e5ea4865faed2115d3fb18de292ad2a3736d3378cc1"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/new-witness-vm-plan.md",
+      "bytes": 7027,
+      "lines": 152,
+      "sha256": "5d1609c58030805fe8e3e9a3a1f6f3d1cf4ce45c223b7acf0a3b5dd0a219c9fc"
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H27_Evidence/bare-metal-impact-review.md",
+      "bytes": 20188,
+      "lines": 185,
+      "sha256": "68f5e76a4bb3b2e904d630ad6a8944b30af5493c97446d611046ddc4b01bfade"
+    }
+  ],
+  "prior_evidence_zips": [
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/page-images-decided.zip",
+      "bytes": 73848,
+      "sha256": "ddad6518c83d3b5f2aa831aa456c2b8ff0ec7a2c5f2506acffa30525b2f0775f",
+      "testzip": null,
+      "members": {
+        "main.sqlite": "e10eae1698c2f97ecbd3cb07a7ac29d14a6ab6fbca11dd8d2f604863948dea0c"
+      }
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H24_Evidence/run/page-images-undecided.zip",
+      "bytes": 70410,
+      "sha256": "c0b344d9e61269f62a0f280395b6ee5577bbe2e01c1cf66565ae21374f3236ea",
+      "testzip": null,
+      "members": {
+        "main.sqlite": "73cdbfacd8bff52c777a8e1ffd1b55c426246fbd4c05bf9e074081b82470923e",
+        "main.sqlite-journal": "3ee4a27266bbb62eab83a0a21ce2314c72bd09785d836932125546070e5172df"
+      }
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/h24-images-synced.zip",
+      "bytes": 90890,
+      "sha256": "22ea28c4cf712b8d39eda410ba27c6806438053b590d911358b5317396da3e55",
+      "testzip": null,
+      "members": {
+        "main.sqlite": "87815d15554bae3078c33a0df2cf1a0f2cd9d41f8089c3f09ecf4f3d33c88070",
+        "main.sqlite-journal": "6cd420f130ca4ff8b1f04d956051875fba4f0db9942bdf7c22cc7216e173135d"
+      }
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/h24-images-unsynced.zip",
+      "bytes": 70410,
+      "sha256": "f25e5149c92a79bf63aef4d688a2e50c0d1337df05cfd688effc6e02da144dc5",
+      "testzip": null,
+      "members": {
+        "main.sqlite": "a84b14285839838f4a55241bbefac961d564d2c74c19829ef5d733ff9dec3528",
+        "main.sqlite-journal": "5fdbb9e2f25c8ab8259c98f39feef7e424a685d9b00aca00da5c74e23ad197f1"
+      }
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/replay-images-synced.zip",
+      "bytes": 82698,
+      "sha256": "bea6f048bfaebcf4e4c25ac4c3d49da00430398306b1c30d07c00035f63beb29",
+      "testzip": null,
+      "members": {
+        "main.sqlite": "90b63d79ee0d5f4d71b8605b185c68a2c27c95322fcbba169562c14635d346ba",
+        "main.sqlite-journal": "6cd420f130ca4ff8b1f04d956051875fba4f0db9942bdf7c22cc7216e173135d"
+      }
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_H26_Evidence/run/replay-images-unsynced.zip",
+      "bytes": 70410,
+      "sha256": "0a8866e33fd7c8d8c0b86afbde409f44ec363dcbbb49cad1fc7265113fa650c1",
+      "testzip": null,
+      "members": {
+        "main.sqlite": "60c09d93187349c4708ce411ff45f8ff2020fa0e380a45b6e827114f833fdcf2",
+        "main.sqlite-journal": "5fdbb9e2f25c8ab8259c98f39feef7e424a685d9b00aca00da5c74e23ad197f1"
+      }
+    }
+  ]
+}

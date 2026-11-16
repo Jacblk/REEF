@@ -1,0 +1,166 @@
+{
+  "schema": "reef-d10-h27-preflight-v1",
+  "captured_local": "2026-11-15T13:49:39.4418408+08:00",
+  "status": "BLOCKED_NO_QUALIFYING_WITNESS_VM",
+  "experiment_performed": false,
+  "branches_executed": [],
+  "power_operations": [],
+  "document_versions": {
+    "design_guide": "H61",
+    "shared_baseline": "H18",
+    "decision_register": "H61",
+    "integrated_design": "H59",
+    "d10_current_package": "H26",
+    "d10_h25_present": false,
+    "d10_h27_present_before_this_record": false
+  },
+  "host": {
+    "hostname": "PC-20260808MZPC",
+    "os": "Microsoft Windows 11 Pro",
+    "version": "10.0.26200",
+    "build": "26200",
+    "manufacturer": "ASUS",
+    "model": "System Product Name",
+    "hypervisor_present": false,
+    "last_boot_local": "2026-11-15T07:08:13.4430400+08:00",
+    "virtualization_product": "VMware Workstation 26.0.1 build-25688693",
+    "hypervisor_type": "type-2 hosted"
+  },
+  "vm_inventory": {
+    "running": [
+      "D:\\VMs\\dalongxia-gateway-v2.0.2\\dalongxia-gateway-v2.0.2.vmx",
+      "F:\\VMs\\Reef\\Reef.vmx"
+    ],
+    "windows_candidates": [
+      "D:\\VMs\\Windows 11 x64\\Windows 11 x64.vmx"
+    ],
+    "windows_candidate_running": false,
+    "qualifying_dedicated_disposable_windows_vm_found": false
+  },
+  "candidate_vm": {
+    "vmx": "D:\\VMs\\Windows 11 x64\\Windows 11 x64.vmx",
+    "display_name": "Windows 11 x64",
+    "guest_os": "windows11-64",
+    "configured_vcpus": 4,
+    "configured_memory_mb": 8192,
+    "firmware": "efi",
+    "encryption": "partial",
+    "clean_shutdown": true,
+    "snapshot_metadata_present": false,
+    "guest_build_from_vmx": "26300.9974",
+    "system_disk": "D:\\VMs\\Windows 11 x64\\Windows 11 x64.vmdk",
+    "data_disk": "E:\\VMs\\Windows 11 x64\\Windows 11 x64-1.vmdk",
+    "last_power_off_log_utc": "2026-11-15T00:41:25Z",
+    "offline_ntfs_method": "custom read-only VMDK sparse-extent reader plus dissect.ntfs; no mount, no VM start, no writes",
+    "disqualifiers": [
+      "interactive personal user profile present",
+      "personal documents and coding-agent state present",
+      "Git, VS Code and a Python 3.15.2 installer present",
+      "no marker, note or image policy identifying it as an H27-dedicated or disposable witness",
+      "no snapshot or revert point",
+      "encrypted general-purpose desktop configuration (sound, 3D, 8 GB graphics memory)",
+      "not a clean test image and not safe to hard-power off without separate authorization"
+    ],
+    "used_for_h27": false
+  },
+  "other_vms": {
+    "reef": {
+      "vmx": "F:\\VMs\\Reef\\Reef.vmx",
+      "guest_os": "ubuntu",
+      "running": true,
+      "note": "Linux guest; not a Windows witness"
+    },
+    "gateway": {
+      "vmx": "D:\\VMs\\dalongxia-gateway-v2.0.2\\dalongxia-gateway-v2.0.2.vmx",
+      "guest_os": "other6xlinux-64",
+      "running": true,
+      "note": "Linux gateway; not a Windows witness"
+    }
+  },
+  "reef": {
+    "host": "reef-core-01",
+    "address": "192.168.184.45",
+    "host_key_type": "ssh-ed25519",
+    "host_key_sha256": "SHA256:sWook8aJxP2iW87Vfggloo3HyqX7DwBDMueAbOnAuVc",
+    "host_key_verified_against_known_hosts": true,
+    "user": "reef-admin",
+    "groups": [
+      "reef-admin",
+      "adm",
+      "cdrom",
+      "sudo",
+      "dip",
+      "plugdev",
+      "users",
+      "lxd",
+      "kvm"
+    ],
+    "kernel": "Linux 7.0.0-43-generic x86_64",
+    "virtualization": "vmware",
+    "python": "3.14.4",
+    "sqlite": "3.46.1",
+    "var_tmp_filesystem": "ext4",
+    "var_tmp_scratch_left_by_this_preflight": false,
+    "read_only_commands_only": true,
+    "root_login_attempted": true,
+    "root_login_succeeded": false,
+    "root_session_used": false,
+    "vm_inventory": {
+      "captured_local": "2026-11-15T13:57:00+08:00",
+      "virsh": "not installed",
+      "libvirtd": "inactive",
+      "virtqemud": "inactive",
+      "qemu_processes": [],
+      "libvirt_images_dir": "absent",
+      "windows_vm_or_image_found": false,
+      "only_image_found": "/home/reef-admin/reef-lab/iso/ubuntu-26.04.1-live-server-amd64.iso"
+    }
+  },
+  "prior_evidence": {
+    "h26_run_id": "e5f8d020cb05aa5b",
+    "h26_cases": 66,
+    "h26_assertions": 184,
+    "h26_verification": "PASS",
+    "h26_scope": "process termination with Windows OS, NTFS volume and SSH tunnel running; no power-loss durability",
+    "h24_run_id": "ec514f0dae40f8e5",
+    "h24_cases": 67,
+    "h24_assertions": 189,
+    "zip_bundles_checked": 6,
+    "zip_testzip_failures": 0,
+    "zip_members_and_sha256_match_archived_json": true
+  },
+  "authorization_required": [
+    "Designate an existing Windows 11 VM as dedicated and disposable for D10/H27, or explicitly authorize creation of a new one.",
+    "Authorize hypervisor hard power-off of that VM at each selected boundary.",
+    "Confirm that no personal, production or shared workload depends on that VM.",
+    "Confirm the offline-capture and restart procedure for its virtual disk.",
+    "Provide or authorize the Windows CPython 3.14.7 and SQLite 3.50.4 installation and the NTFS data volume."
+  ],
+  "cleanup": {
+    "cleanup_utc": "2026-11-15T05:52:11.793Z",
+    "vm_started": false,
+    "vm_stopped": false,
+    "vm_snapshotted": false,
+    "vm_config_modified": false,
+    "virtual_disk_written": false,
+    "reef_written": false,
+    "synthetic_invitation_created": false,
+    "witness_started": false,
+    "temporary_scripts_removed": true,
+    "temporary_python_packages_removed": true,
+    "removed_python_packages": [
+      "pytsk3",
+      "dissect.ntfs",
+      "dissect.util",
+      "dissect.cstruct",
+      "paramiko",
+      "invoke",
+      "pynacl",
+      "bcrypt",
+      "cryptography",
+      "cffi",
+      "pycparser"
+    ],
+    "vm_inventory_unchanged": true
+  }
+}

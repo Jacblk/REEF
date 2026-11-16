@@ -1,0 +1,1035 @@
+{
+  "started_utc": "2026-11-15T05:08:03.788013+00:00",
+  "host": "PC-20260808MZPC",
+  "os": "Windows-11-10.0.26200-SP0",
+  "completed": true,
+  "external_checkpoint": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H26_Evidence\\run\\external-checkpoint.sqlite",
+  "branches": [
+    {
+      "branch": "unsynced",
+      "domain": "h26-e5f8d020cb05aa5b-unsynced",
+      "source_observation_file": "h24-before-witness-kill-unsynced.json",
+      "source_observation_sha256": "9caa14c0ed307e4e2bf720d96ce0baa5eb431e63d4b6a33824c87998b592149e",
+      "source_analysis_file": "h24-source-analysis-unsynced.json",
+      "source_analysis_sha256": "bc9c9f493597f5d609b2852bd547ae8421262cf243bd3f5eff388fbb8d9d6feb",
+      "source_killed_witness": {
+        "host": "PC-20260808MZPC",
+        "os": "Windows",
+        "pid": 1184,
+        "port": 53771,
+        "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H26_Evidence\\run\\external-checkpoint.sqlite",
+        "instance": "17c4bc66e6398f27",
+        "witness_id": "4f35f47cda5a4fcc81d12bdcb7b7881f",
+        "utc": "2026-11-15T05:08:12.117441+00:00"
+      },
+      "source_kill_requested_utc": "2026-11-15T05:08:13.791548+00:00",
+      "source_termination_method": "Windows Popen.kill / TerminateProcess",
+      "source_exit_code": 1,
+      "source_seconds_from_hook_to_exit": 0.44744929999797023,
+      "original_phase": {
+        "phase": "original",
+        "branch": "unsynced",
+        "domains": {
+          "unsynced": "h26-e5f8d020cb05aa5b-unsynced",
+          "synced": "h26-e5f8d020cb05aa5b-synced"
+        },
+        "totals": {
+          "PASS": 12
+        }
+      },
+      "guest_after_source_witness_death": {
+        "branch": "unsynced",
+        "domain_id": "h26-e5f8d020cb05aa5b-unsynced",
+        "writer_pid": 49672,
+        "exit_status": 0,
+        "writer_ready_utc": "2026-11-15T05:08:13.410482+00:00",
+        "observed_utc": "2026-11-15T05:08:13.969938+00:00",
+        "reply": {
+          "status": "External checkpoint unavailable."
+        },
+        "rpc_trace": [
+          {
+            "op": "read",
+            "started_utc": "2026-11-15T05:08:13.478108+00:00",
+            "ok": true,
+            "ended_utc": "2026-11-15T05:08:13.485501+00:00",
+            "generation": 0,
+            "pending": false,
+            "digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+            "visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa"
+          },
+          {
+            "op": "begin_accept",
+            "started_utc": "2026-11-15T05:08:13.486272+00:00",
+            "ok": true,
+            "ended_utc": "2026-11-15T05:08:13.492034+00:00",
+            "generation": 0,
+            "pending": true,
+            "digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+            "visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa"
+          },
+          {
+            "op": "read",
+            "started_utc": "2026-11-15T05:08:13.493100+00:00",
+            "ok": true,
+            "ended_utc": "2026-11-15T05:08:13.497455+00:00",
+            "generation": 0,
+            "pending": true,
+            "digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+            "visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa"
+          },
+          {
+            "op": "decide_commit",
+            "started_utc": "2026-11-15T05:08:13.497522+00:00",
+            "ok": false,
+            "ended_utc": "2026-11-15T05:08:13.957455+00:00",
+            "exception_type": "Unavailable",
+            "cause_type": "RemoteDisconnected",
+            "errno": null
+          }
+        ],
+        "transport_failure": {
+          "exception_type": "Unavailable",
+          "cause_type": "RemoteDisconnected",
+          "errno": null,
+          "started_utc": "2026-11-15T05:08:13.497522+00:00",
+          "ended_utc": "2026-11-15T05:08:13.957455+00:00"
+        },
+        "caller_packet_bytes": 1311,
+        "stderr_bytes": 0,
+        "domain_visible": {
+          "domain": {
+            "offers": {
+              "I1": "open",
+              "I9": "open"
+            },
+            "queue_ids": [
+              "I1",
+              "I9"
+            ],
+            "receipts": {},
+            "commitments": {},
+            "commitment_count": 0,
+            "effects": {
+              "charge": 2,
+              "notification": 0,
+              "wake": 0,
+              "work": 0,
+              "payment": 0,
+              "data_grant": 0,
+              "retry": 0
+            },
+            "grant_rows": 20,
+            "replacement_links": [],
+            "awake": "0",
+            "h12_coverage_complete": "1",
+            "domain_digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9"
+          },
+          "local_checkpoint": {
+            "generation": 0,
+            "pending": 0,
+            "digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+            "visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa"
+          }
+        },
+        "history": {
+          "domain_id": "h26-e5f8d020cb05aa5b-unsynced",
+          "offer_state": "open",
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "commitment": null,
+          "verified_receipt": {
+            "present": false,
+            "verified": false,
+            "sha256": null,
+            "binding": null
+          },
+          "domain_digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+          "proof": {
+            "present": true,
+            "authenticated": true,
+            "state": "prepared",
+            "branch": "h26-e5f8d020cb05aa5b-unsynced",
+            "lineage": "36995a266f8b5e0ae2560feec8ce32a8",
+            "operation": "accept-I1",
+            "manifest_sha256": "8c8b1de26cbe8ad91c3559f9ef3afb93330a73e60b4cf049775db80286e02597",
+            "marker_tag": "81a00984d3ce34f71fdf7164139b30fea15670ccfb10189c55269dfe288778be"
+          },
+          "journal": {
+            "recorded": true,
+            "operation": "accept-I1",
+            "generation": 0,
+            "rollback_completed": false,
+            "resolved": null,
+            "reservation_retained": true
+          },
+          "journal_target_digest_matches": false,
+          "journal_receipt_hash_matches": false
+        },
+        "proof": {
+          "present": true,
+          "authenticated": true,
+          "state": "prepared",
+          "branch": "h26-e5f8d020cb05aa5b-unsynced",
+          "lineage": "36995a266f8b5e0ae2560feec8ce32a8",
+          "operation": "accept-I1",
+          "manifest_sha256": "8c8b1de26cbe8ad91c3559f9ef3afb93330a73e60b4cf049775db80286e02597",
+          "marker_tag": "81a00984d3ce34f71fdf7164139b30fea15670ccfb10189c55269dfe288778be"
+        },
+        "journal": {
+          "recorded": true,
+          "operation": "accept-I1",
+          "generation": 0,
+          "rollback_completed": false,
+          "resolved": null,
+          "reservation_retained": true
+        },
+        "verified_receipt": {
+          "present": false,
+          "verified": false,
+          "sha256": null,
+          "binding": null
+        },
+        "claim_sha256": "60e0cfdbe65ebbeeb3789161d2992300e58e3ac0e25478200abbdf0ece43366f",
+        "logical_sha256": {
+          "domain": "cefb3fde86a15aab10cccd3bf39b4d546e4aa989b6f282bf57c0134332c60ea2",
+          "checkpoint": "68a395feea69d29b401220355fe763dad2c280b13ac50804e61c8ae6188386cb",
+          "attempt": "89d5125bdde4f6fc27af170e54e6af8211119b396edeb42fa400f964a0b73597",
+          "manifest": "8c8b1de26cbe8ad91c3559f9ef3afb93330a73e60b4cf049775db80286e02597"
+        },
+        "integrity": {
+          "domain": "ok",
+          "checkpoint": "ok",
+          "attempt": "ok"
+        },
+        "original_target": {
+          "target": "c5aea252adcfc22ab9822e5231165720dfd18b0ddfbf2a0fb0122dffbb931576",
+          "target_visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa",
+          "receipt_sha": "507ea13472d2262cf1cc3a09c343d5e62c45e8bf217bf74e359d6d8622bc71e6"
+        }
+      },
+      "guest_failed_rpc_seconds": 0.459933,
+      "source_raw_files_while_down": {
+        "main.sqlite": "a84b14285839838f4a55241bbefac961d564d2c74c19829ef5d733ff9dec3528",
+        "main.sqlite-journal": "5fdbb9e2f25c8ab8259c98f39feef7e424a685d9b00aca00da5c74e23ad197f1"
+      },
+      "replay_observation_file": "before-replay-kill-unsynced.json",
+      "replay_observation_sha256": "99bf3a31c2c4244b16c903c09f77133b71de18fea0c9d7d3d39f0604b69be9fc",
+      "replay_killed_witness": {
+        "pid": 10008,
+        "instance": "963222fc9177a925",
+        "port": 53771,
+        "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H26_Evidence\\run\\external-checkpoint.sqlite",
+        "point": "after-last-journal-page-write-before-database-sync",
+        "expected_rollback_sha256": "60c09d93187349c4708ce411ff45f8ff2020fa0e380a45b6e827114f833fdcf2"
+      },
+      "replay_kill_requested_utc": "2026-11-15T05:08:32.141852+00:00",
+      "replay_termination_method": "Windows Popen.kill / TerminateProcess",
+      "replay_exit_code": 1,
+      "replay_seconds_from_hook_to_exit": 0.005475800000567688,
+      "replay_raw_files_while_down": {
+        "main.sqlite": "60c09d93187349c4708ce411ff45f8ff2020fa0e380a45b6e827114f833fdcf2",
+        "main.sqlite-journal": "5fdbb9e2f25c8ab8259c98f39feef7e424a685d9b00aca00da5c74e23ad197f1"
+      },
+      "restarted_witness": {
+        "host": "PC-20260808MZPC",
+        "os": "Windows",
+        "pid": 8668,
+        "port": 53771,
+        "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H26_Evidence\\run\\external-checkpoint.sqlite",
+        "instance": "77199033d1bffda6",
+        "witness_id": "4f35f47cda5a4fcc81d12bdcb7b7881f",
+        "utc": "2026-11-15T05:08:33.264239+00:00"
+      },
+      "windows_after_second_restart": {
+        "checkpoint": {
+          "utc": "2026-11-15T05:08:33.307133+00:00",
+          "anchor": {
+            "branch": "h26-e5f8d020cb05aa5b-unsynced",
+            "generation": 0,
+            "digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+            "visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa",
+            "pending": 1
+          },
+          "requests": {
+            "begin_accept": 1,
+            "read": 3,
+            "register": 1
+          }
+        },
+        "decision": {
+          "branch": "h26-e5f8d020cb05aa5b-unsynced",
+          "operation": "accept-I1",
+          "claim_sha256": "60e0cfdbe65ebbeeb3789161d2992300e58e3ac0e25478200abbdf0ece43366f",
+          "generation": 0,
+          "base": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+          "base_visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa",
+          "target": "c5aea252adcfc22ab9822e5231165720dfd18b0ddfbf2a0fb0122dffbb931576",
+          "target_visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa",
+          "receipt_sha": "507ea13472d2262cf1cc3a09c343d5e62c45e8bf217bf74e359d6d8622bc71e6",
+          "status": "undecided",
+          "receipt": null,
+          "stored_receipt_sha256": null
+        },
+        "claim_sha256": "60e0cfdbe65ebbeeb3789161d2992300e58e3ac0e25478200abbdf0ece43366f"
+      },
+      "audit_on_second_restart": [],
+      "journal_absent_after_second_restart": true,
+      "port_closed_while_replay_witness_down": true,
+      "guest_at_resolution": {
+        "branch": "unsynced",
+        "domain_id": "h26-e5f8d020cb05aa5b-unsynced",
+        "external": {
+          "generation": 0,
+          "pending": false,
+          "digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+          "visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa"
+        },
+        "recovery_reply": {
+          "status": "Original acceptance did not commit.",
+          "operation": "accept-I1"
+        },
+        "history": {
+          "domain_id": "h26-e5f8d020cb05aa5b-unsynced",
+          "offer_state": "open",
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "commitment": null,
+          "verified_receipt": {
+            "present": false,
+            "verified": false,
+            "sha256": null,
+            "binding": null
+          },
+          "domain_digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+          "proof": {
+            "present": true,
+            "authenticated": true,
+            "state": "prepared",
+            "branch": "h26-e5f8d020cb05aa5b-unsynced",
+            "lineage": "36995a266f8b5e0ae2560feec8ce32a8",
+            "operation": "accept-I1",
+            "manifest_sha256": "8c8b1de26cbe8ad91c3559f9ef3afb93330a73e60b4cf049775db80286e02597",
+            "marker_tag": "81a00984d3ce34f71fdf7164139b30fea15670ccfb10189c55269dfe288778be"
+          },
+          "journal": {
+            "recorded": true,
+            "operation": "accept-I1",
+            "generation": 0,
+            "rollback_completed": false,
+            "resolved": "aborted",
+            "reservation_retained": false
+          },
+          "journal_target_digest_matches": false,
+          "journal_receipt_hash_matches": false
+        },
+        "verified_receipt": {
+          "present": false,
+          "verified": false,
+          "sha256": null,
+          "binding": null
+        },
+        "domain_visible": {
+          "domain": {
+            "offers": {
+              "I1": "open",
+              "I9": "open"
+            },
+            "queue_ids": [
+              "I1",
+              "I9"
+            ],
+            "receipts": {},
+            "commitments": {},
+            "commitment_count": 0,
+            "effects": {
+              "charge": 2,
+              "notification": 0,
+              "wake": 0,
+              "work": 0,
+              "payment": 0,
+              "data_grant": 0,
+              "retry": 0
+            },
+            "grant_rows": 20,
+            "replacement_links": [],
+            "awake": "0",
+            "h12_coverage_complete": "1",
+            "domain_digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9"
+          },
+          "local_checkpoint": {
+            "generation": 0,
+            "pending": 0,
+            "digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+            "visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa"
+          }
+        },
+        "recovery_evidence": {
+          "branch": "h26-e5f8d020cb05aa5b-unsynced",
+          "operation": "accept-I1",
+          "decision": "aborted",
+          "claim_sha256": "60e0cfdbe65ebbeeb3789161d2992300e58e3ac0e25478200abbdf0ece43366f",
+          "base_digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+          "target_digest": "c5aea252adcfc22ab9822e5231165720dfd18b0ddfbf2a0fb0122dffbb931576",
+          "base_generation": 0,
+          "external_receipt_sha256": null,
+          "verified_signed_receipt": false,
+          "reinstalled": false
+        }
+      },
+      "windows_at_resolution_before_new_writes": {
+        "checkpoint": {
+          "utc": "2026-11-15T05:08:34.899904+00:00",
+          "anchor": {
+            "branch": "h26-e5f8d020cb05aa5b-unsynced",
+            "generation": 0,
+            "digest": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+            "visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa",
+            "pending": 0
+          },
+          "requests": {
+            "begin_accept": 1,
+            "decide_abort": 1,
+            "decision_read": 1,
+            "finish": 2,
+            "read": 16,
+            "register": 1
+          }
+        },
+        "decision": {
+          "branch": "h26-e5f8d020cb05aa5b-unsynced",
+          "operation": "accept-I1",
+          "claim_sha256": "60e0cfdbe65ebbeeb3789161d2992300e58e3ac0e25478200abbdf0ece43366f",
+          "generation": 0,
+          "base": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+          "base_visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa",
+          "target": "c5aea252adcfc22ab9822e5231165720dfd18b0ddfbf2a0fb0122dffbb931576",
+          "target_visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa",
+          "receipt_sha": "507ea13472d2262cf1cc3a09c343d5e62c45e8bf217bf74e359d6d8622bc71e6",
+          "status": "aborted",
+          "receipt": null,
+          "stored_receipt_sha256": null
+        },
+        "claim_sha256": null
+      },
+      "restart_phase": {
+        "phase": "restart",
+        "branch": "unsynced",
+        "domains": {
+          "unsynced": "h26-e5f8d020cb05aa5b-unsynced",
+          "synced": "h26-e5f8d020cb05aa5b-synced"
+        },
+        "totals": {
+          "PASS": 34
+        }
+      },
+      "final_windows": {
+        "checkpoint": {
+          "utc": "2026-11-15T05:08:35.769497+00:00",
+          "anchor": {
+            "branch": "h26-e5f8d020cb05aa5b-unsynced",
+            "generation": 1,
+            "digest": "74b9a3176401426be8f57d57aa7635ac9d97bfafd5943cf67aed230b7ee27dc6",
+            "visibility": "0dcf5b60c686504f1ddeb90c5e5a8b755f135c470b0d60b761bfba38a38b5939",
+            "pending": 0
+          },
+          "requests": {
+            "begin": 2,
+            "begin_accept": 1,
+            "decide_abort": 1,
+            "decide_commit": 1,
+            "decision_read": 1,
+            "finish": 4,
+            "read": 24,
+            "register": 1
+          }
+        },
+        "decision": {
+          "branch": "h26-e5f8d020cb05aa5b-unsynced",
+          "operation": "accept-I1",
+          "claim_sha256": "60e0cfdbe65ebbeeb3789161d2992300e58e3ac0e25478200abbdf0ece43366f",
+          "generation": 0,
+          "base": "aec3c1b9655e3c7e9ae09b6ecac05208a6e928ae25475fc4a40515688dcc86b9",
+          "base_visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa",
+          "target": "c5aea252adcfc22ab9822e5231165720dfd18b0ddfbf2a0fb0122dffbb931576",
+          "target_visibility": "b42e656c5a71e564110c48946cee412f902cd776983ea82bc93c88018cdddcaa",
+          "receipt_sha": "507ea13472d2262cf1cc3a09c343d5e62c45e8bf217bf74e359d6d8622bc71e6",
+          "status": "aborted",
+          "receipt": null,
+          "stored_receipt_sha256": null
+        },
+        "claim_sha256": null
+      }
+    },
+    {
+      "branch": "synced",
+      "domain": "h26-e5f8d020cb05aa5b-synced",
+      "source_observation_file": "h24-before-witness-kill-synced.json",
+      "source_observation_sha256": "8ada90a7b1e411563f7801c0d7d50499486ab34b338fa568e06ffcdc4401de99",
+      "source_analysis_file": "h24-source-analysis-synced.json",
+      "source_analysis_sha256": "7e9f1ea6baf591b311a638be2b3c370607a1b90b51e5b026c5d0df86eee02163",
+      "source_killed_witness": {
+        "host": "PC-20260808MZPC",
+        "os": "Windows",
+        "pid": 5316,
+        "port": 53771,
+        "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H26_Evidence\\run\\external-checkpoint.sqlite",
+        "instance": "e7b569fba565edae",
+        "witness_id": "4f35f47cda5a4fcc81d12bdcb7b7881f",
+        "utc": "2026-11-15T05:08:36.902696+00:00"
+      },
+      "source_kill_requested_utc": "2026-11-15T05:08:37.841038+00:00",
+      "source_termination_method": "Windows Popen.kill / TerminateProcess",
+      "source_exit_code": 1,
+      "source_seconds_from_hook_to_exit": 0.4631305999973847,
+      "original_phase": {
+        "phase": "original",
+        "branch": "synced",
+        "domains": {
+          "unsynced": "h26-e5f8d020cb05aa5b-unsynced",
+          "synced": "h26-e5f8d020cb05aa5b-synced"
+        },
+        "totals": {
+          "PASS": 44
+        }
+      },
+      "guest_after_source_witness_death": {
+        "branch": "synced",
+        "domain_id": "h26-e5f8d020cb05aa5b-synced",
+        "writer_pid": 50376,
+        "exit_status": 0,
+        "writer_ready_utc": "2026-11-15T05:08:37.446188+00:00",
+        "observed_utc": "2026-11-15T05:08:38.018371+00:00",
+        "reply": {
+          "status": "External checkpoint unavailable."
+        },
+        "rpc_trace": [
+          {
+            "op": "read",
+            "started_utc": "2026-11-15T05:08:37.515361+00:00",
+            "ok": true,
+            "ended_utc": "2026-11-15T05:08:37.522482+00:00",
+            "generation": 0,
+            "pending": false,
+            "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+            "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+          },
+          {
+            "op": "begin_accept",
+            "started_utc": "2026-11-15T05:08:37.523292+00:00",
+            "ok": true,
+            "ended_utc": "2026-11-15T05:08:37.528535+00:00",
+            "generation": 0,
+            "pending": true,
+            "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+            "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+          },
+          {
+            "op": "read",
+            "started_utc": "2026-11-15T05:08:37.529502+00:00",
+            "ok": true,
+            "ended_utc": "2026-11-15T05:08:37.534018+00:00",
+            "generation": 0,
+            "pending": true,
+            "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+            "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+          },
+          {
+            "op": "decide_commit",
+            "started_utc": "2026-11-15T05:08:37.534030+00:00",
+            "ok": false,
+            "ended_utc": "2026-11-15T05:08:38.006705+00:00",
+            "exception_type": "Unavailable",
+            "cause_type": "RemoteDisconnected",
+            "errno": null
+          }
+        ],
+        "transport_failure": {
+          "exception_type": "Unavailable",
+          "cause_type": "RemoteDisconnected",
+          "errno": null,
+          "started_utc": "2026-11-15T05:08:37.534030+00:00",
+          "ended_utc": "2026-11-15T05:08:38.006705+00:00"
+        },
+        "caller_packet_bytes": 1311,
+        "stderr_bytes": 0,
+        "domain_visible": {
+          "domain": {
+            "offers": {
+              "I1": "open",
+              "I9": "open"
+            },
+            "queue_ids": [
+              "I1",
+              "I9"
+            ],
+            "receipts": {},
+            "commitments": {},
+            "commitment_count": 0,
+            "effects": {
+              "charge": 2,
+              "notification": 0,
+              "wake": 0,
+              "work": 0,
+              "payment": 0,
+              "data_grant": 0,
+              "retry": 0
+            },
+            "grant_rows": 20,
+            "replacement_links": [],
+            "awake": "0",
+            "h12_coverage_complete": "1",
+            "domain_digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47"
+          },
+          "local_checkpoint": {
+            "generation": 0,
+            "pending": 0,
+            "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+            "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+          }
+        },
+        "history": {
+          "domain_id": "h26-e5f8d020cb05aa5b-synced",
+          "offer_state": "open",
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "commitment": null,
+          "verified_receipt": {
+            "present": false,
+            "verified": false,
+            "sha256": null,
+            "binding": null
+          },
+          "domain_digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+          "proof": {
+            "present": true,
+            "authenticated": true,
+            "state": "prepared",
+            "branch": "h26-e5f8d020cb05aa5b-synced",
+            "lineage": "5aefc22d64bc68fb2dc90887b421d273",
+            "operation": "accept-I1",
+            "manifest_sha256": "69740a5e9b2d334ce36a283254e6d01556dc97145d161efebe59509704d0a9e2",
+            "marker_tag": "32b58a2ca37b6ab78aa8ca407cad5520b8f7c40d80fdfa15aecc303e54dd2eee"
+          },
+          "journal": {
+            "recorded": true,
+            "operation": "accept-I1",
+            "generation": 0,
+            "rollback_completed": false,
+            "resolved": null,
+            "reservation_retained": true
+          },
+          "journal_target_digest_matches": false,
+          "journal_receipt_hash_matches": false
+        },
+        "proof": {
+          "present": true,
+          "authenticated": true,
+          "state": "prepared",
+          "branch": "h26-e5f8d020cb05aa5b-synced",
+          "lineage": "5aefc22d64bc68fb2dc90887b421d273",
+          "operation": "accept-I1",
+          "manifest_sha256": "69740a5e9b2d334ce36a283254e6d01556dc97145d161efebe59509704d0a9e2",
+          "marker_tag": "32b58a2ca37b6ab78aa8ca407cad5520b8f7c40d80fdfa15aecc303e54dd2eee"
+        },
+        "journal": {
+          "recorded": true,
+          "operation": "accept-I1",
+          "generation": 0,
+          "rollback_completed": false,
+          "resolved": null,
+          "reservation_retained": true
+        },
+        "verified_receipt": {
+          "present": false,
+          "verified": false,
+          "sha256": null,
+          "binding": null
+        },
+        "claim_sha256": "7017aa6fa2f100f55fbd360224829cb7b309059a17debfcbb17e6fea550cbca0",
+        "logical_sha256": {
+          "domain": "0d54949811b8c49e66c113f987e655761aa5c4c396673d389f7908aad2e98cf7",
+          "checkpoint": "97a38bfb49a6956ba23441aa99ed2a011351df753629e8b0e94d4e088ecc6465",
+          "attempt": "e322b91817dd1cc56e363fb4f6096e7e3e023cc8d978eda8e7c11312a42543ca",
+          "manifest": "69740a5e9b2d334ce36a283254e6d01556dc97145d161efebe59509704d0a9e2"
+        },
+        "integrity": {
+          "domain": "ok",
+          "checkpoint": "ok",
+          "attempt": "ok"
+        },
+        "original_target": {
+          "target": "8811bd2f30195688098cb3080adade4880d27b37397a34f2fa0b0312061276b7",
+          "target_visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+          "receipt_sha": "61fc75f9256e48336af3ac50ae985f6a2b4e15acfbf40fce4bfa206115f8e422"
+        }
+      },
+      "guest_failed_rpc_seconds": 0.472675,
+      "source_raw_files_while_down": {
+        "main.sqlite": "87815d15554bae3078c33a0df2cf1a0f2cd9d41f8089c3f09ecf4f3d33c88070",
+        "main.sqlite-journal": "6cd420f130ca4ff8b1f04d956051875fba4f0db9942bdf7c22cc7216e173135d"
+      },
+      "replay_observation_file": "before-replay-kill-synced.json",
+      "replay_observation_sha256": "bd63d61c462e69ac3b5dd063ed1ea2b48ae76f6934c3b83588af57e8ca734b95",
+      "replay_killed_witness": {
+        "pid": 23276,
+        "instance": "9b43540ae46848f0",
+        "port": 53771,
+        "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H26_Evidence\\run\\external-checkpoint.sqlite",
+        "point": "after-database-sync-before-journal-delete",
+        "expected_rollback_sha256": "90b63d79ee0d5f4d71b8605b185c68a2c27c95322fcbba169562c14635d346ba"
+      },
+      "replay_kill_requested_utc": "2026-11-15T05:08:56.240548+00:00",
+      "replay_termination_method": "Windows Popen.kill / TerminateProcess",
+      "replay_exit_code": 1,
+      "replay_seconds_from_hook_to_exit": 0.006309299998974893,
+      "replay_raw_files_while_down": {
+        "main.sqlite": "90b63d79ee0d5f4d71b8605b185c68a2c27c95322fcbba169562c14635d346ba",
+        "main.sqlite-journal": "6cd420f130ca4ff8b1f04d956051875fba4f0db9942bdf7c22cc7216e173135d"
+      },
+      "restarted_witness": {
+        "host": "PC-20260808MZPC",
+        "os": "Windows",
+        "pid": 6800,
+        "port": 53771,
+        "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H26_Evidence\\run\\external-checkpoint.sqlite",
+        "instance": "e08e0cbe1cb91e50",
+        "witness_id": "4f35f47cda5a4fcc81d12bdcb7b7881f",
+        "utc": "2026-11-15T05:08:57.356557+00:00"
+      },
+      "windows_after_second_restart": {
+        "checkpoint": {
+          "utc": "2026-11-15T05:08:57.398745+00:00",
+          "anchor": {
+            "branch": "h26-e5f8d020cb05aa5b-synced",
+            "generation": 0,
+            "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+            "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+            "pending": 1
+          },
+          "requests": {
+            "begin_accept": 1,
+            "read": 3,
+            "register": 1
+          }
+        },
+        "decision": {
+          "branch": "h26-e5f8d020cb05aa5b-synced",
+          "operation": "accept-I1",
+          "claim_sha256": "7017aa6fa2f100f55fbd360224829cb7b309059a17debfcbb17e6fea550cbca0",
+          "generation": 0,
+          "base": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+          "base_visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+          "target": "8811bd2f30195688098cb3080adade4880d27b37397a34f2fa0b0312061276b7",
+          "target_visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+          "receipt_sha": "61fc75f9256e48336af3ac50ae985f6a2b4e15acfbf40fce4bfa206115f8e422",
+          "status": "undecided",
+          "receipt": null,
+          "stored_receipt_sha256": null
+        },
+        "claim_sha256": "7017aa6fa2f100f55fbd360224829cb7b309059a17debfcbb17e6fea550cbca0"
+      },
+      "audit_on_second_restart": [],
+      "journal_absent_after_second_restart": true,
+      "port_closed_while_replay_witness_down": true,
+      "guest_at_resolution": {
+        "branch": "synced",
+        "domain_id": "h26-e5f8d020cb05aa5b-synced",
+        "external": {
+          "generation": 0,
+          "pending": false,
+          "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+          "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+        },
+        "recovery_reply": {
+          "status": "Original acceptance did not commit.",
+          "operation": "accept-I1"
+        },
+        "history": {
+          "domain_id": "h26-e5f8d020cb05aa5b-synced",
+          "offer_state": "open",
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "commitment": null,
+          "verified_receipt": {
+            "present": false,
+            "verified": false,
+            "sha256": null,
+            "binding": null
+          },
+          "domain_digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+          "proof": {
+            "present": true,
+            "authenticated": true,
+            "state": "prepared",
+            "branch": "h26-e5f8d020cb05aa5b-synced",
+            "lineage": "5aefc22d64bc68fb2dc90887b421d273",
+            "operation": "accept-I1",
+            "manifest_sha256": "69740a5e9b2d334ce36a283254e6d01556dc97145d161efebe59509704d0a9e2",
+            "marker_tag": "32b58a2ca37b6ab78aa8ca407cad5520b8f7c40d80fdfa15aecc303e54dd2eee"
+          },
+          "journal": {
+            "recorded": true,
+            "operation": "accept-I1",
+            "generation": 0,
+            "rollback_completed": false,
+            "resolved": "aborted",
+            "reservation_retained": false
+          },
+          "journal_target_digest_matches": false,
+          "journal_receipt_hash_matches": false
+        },
+        "verified_receipt": {
+          "present": false,
+          "verified": false,
+          "sha256": null,
+          "binding": null
+        },
+        "domain_visible": {
+          "domain": {
+            "offers": {
+              "I1": "open",
+              "I9": "open"
+            },
+            "queue_ids": [
+              "I1",
+              "I9"
+            ],
+            "receipts": {},
+            "commitments": {},
+            "commitment_count": 0,
+            "effects": {
+              "charge": 2,
+              "notification": 0,
+              "wake": 0,
+              "work": 0,
+              "payment": 0,
+              "data_grant": 0,
+              "retry": 0
+            },
+            "grant_rows": 20,
+            "replacement_links": [],
+            "awake": "0",
+            "h12_coverage_complete": "1",
+            "domain_digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47"
+          },
+          "local_checkpoint": {
+            "generation": 0,
+            "pending": 0,
+            "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+            "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad"
+          }
+        },
+        "recovery_evidence": {
+          "branch": "h26-e5f8d020cb05aa5b-synced",
+          "operation": "accept-I1",
+          "decision": "aborted",
+          "claim_sha256": "7017aa6fa2f100f55fbd360224829cb7b309059a17debfcbb17e6fea550cbca0",
+          "base_digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+          "target_digest": "8811bd2f30195688098cb3080adade4880d27b37397a34f2fa0b0312061276b7",
+          "base_generation": 0,
+          "external_receipt_sha256": null,
+          "verified_signed_receipt": false,
+          "reinstalled": false
+        }
+      },
+      "windows_at_resolution_before_new_writes": {
+        "checkpoint": {
+          "utc": "2026-11-15T05:08:58.948343+00:00",
+          "anchor": {
+            "branch": "h26-e5f8d020cb05aa5b-synced",
+            "generation": 0,
+            "digest": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+            "visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+            "pending": 0
+          },
+          "requests": {
+            "begin_accept": 1,
+            "decide_abort": 1,
+            "decision_read": 1,
+            "finish": 2,
+            "read": 16,
+            "register": 1
+          }
+        },
+        "decision": {
+          "branch": "h26-e5f8d020cb05aa5b-synced",
+          "operation": "accept-I1",
+          "claim_sha256": "7017aa6fa2f100f55fbd360224829cb7b309059a17debfcbb17e6fea550cbca0",
+          "generation": 0,
+          "base": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+          "base_visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+          "target": "8811bd2f30195688098cb3080adade4880d27b37397a34f2fa0b0312061276b7",
+          "target_visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+          "receipt_sha": "61fc75f9256e48336af3ac50ae985f6a2b4e15acfbf40fce4bfa206115f8e422",
+          "status": "aborted",
+          "receipt": null,
+          "stored_receipt_sha256": null
+        },
+        "claim_sha256": null
+      },
+      "restart_phase": {
+        "phase": "restart",
+        "branch": "synced",
+        "domains": {
+          "unsynced": "h26-e5f8d020cb05aa5b-unsynced",
+          "synced": "h26-e5f8d020cb05aa5b-synced"
+        },
+        "totals": {
+          "PASS": 66
+        }
+      },
+      "final_windows": {
+        "checkpoint": {
+          "utc": "2026-11-15T05:08:59.806229+00:00",
+          "anchor": {
+            "branch": "h26-e5f8d020cb05aa5b-synced",
+            "generation": 1,
+            "digest": "7d835e478475f2e5abaa369c8fa6d8ce08edff6372ae39b4efa79b2962bdc358",
+            "visibility": "006a56e3f19e9ea2ef853f88f85d3b8bdbeb630986231627fc6d0204f6a33433",
+            "pending": 0
+          },
+          "requests": {
+            "begin": 2,
+            "begin_accept": 1,
+            "decide_abort": 1,
+            "decide_commit": 1,
+            "decision_read": 1,
+            "finish": 4,
+            "read": 24,
+            "register": 1
+          }
+        },
+        "decision": {
+          "branch": "h26-e5f8d020cb05aa5b-synced",
+          "operation": "accept-I1",
+          "claim_sha256": "7017aa6fa2f100f55fbd360224829cb7b309059a17debfcbb17e6fea550cbca0",
+          "generation": 0,
+          "base": "cf5d8c8ed0a0d0e59f1e05a495d446edc9a35dae8404f05ad5640f6ad79d5d47",
+          "base_visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+          "target": "8811bd2f30195688098cb3080adade4880d27b37397a34f2fa0b0312061276b7",
+          "target_visibility": "cc1be76e5a32d4684e9e54c172134f8ec82b4f9ab9ad6d38a43fd429800efcad",
+          "receipt_sha": "61fc75f9256e48336af3ac50ae985f6a2b4e15acfbf40fce4bfa206115f8e422",
+          "status": "aborted",
+          "receipt": null,
+          "stored_receipt_sha256": null
+        },
+        "claim_sha256": null
+      }
+    }
+  ],
+  "source_sha256": {
+    "D10_H12_Evidence/fixture.py": "c133f42239f62709d3b84cf82ac3b16fbdf975aa1c5f0c5869f93c26db56d228",
+    "D10_H12_Evidence/access.py": "31658aa24f7d84cdf8c0af47d1420b3fc73928ac87ea70c279b4c56e1c4e6a83",
+    "D10_H12_Evidence/variants.py": "2ab44b5079bb362d9b92a30fa997a9eb6c31b7a428539dfd6bde5e158a230a71",
+    "D10_H12_Evidence/custody.py": "4e3285dfd0f4b08d348ba386763f570ea29f8fb264ec31ca9a731d0de7fed789",
+    "D10_H13_Evidence/run_probe.py": "d07e884b8800ff7995a585e300ff4a71a314a11f28ab343a2ba94eade92c0962",
+    "D10_H13_Evidence/recovery_service.py": "d3bcdd4ec6acd5b7192a7b4362026e69e3ccec22be37ce8c50ed4dc6c3fbcc46",
+    "D10_H14_Evidence/run_probe.py": "1f4013c40a57aaaae507be55e5dd01f33e0a8aaa52cad3d3fcc75b1ff7fb4996",
+    "D10_H14_Evidence/external_service.py": "fb7710a7fe45a0210ede3937d93cc299420c36f0edd802b6295b201f71f285c2",
+    "D10_H15_Evidence/pending_service.py": "cc10b5bcb17b2558fc3ba1a15be78f245d64b98444bb7af94ad8f2881a98e3c9",
+    "D10_H15_Evidence/run_probe.py": "810ea68f7cdedd0db5d82c12a4bea00ea8c5134b61b5cf8575c49ba35f66130f",
+    "D10_H16_Evidence/boundary_service.py": "e2ec7722f9d827f10784927a938c1e9a3a7c918af346ff064d70075ea71b4495",
+    "D10_H16_Evidence/run_probe.py": "5a0ddce4a202f497d8f3861920801cbf4609d181eb88d3c0e457bfa6237ae556",
+    "D10_H17_Evidence/run_probe.py": "508fa0a75213b5dafbdb0d36a6b4d2adf084280d4da90dd2f361ba590a6d5918",
+    "D10_H18_Evidence/proof_service.py": "3c4deb4ce170b7484f40ccc720e99734a7432891317613e2917a5e9a30e00c38",
+    "D10_H18_Evidence/run_probe.py": "ea365701ad4731347b05269f5ac6987c74b7479ea2705b4a4b9597ec7d3ec17f",
+    "D10_H19_Evidence/snapshot.py": "45d841ec686e1495ec9c9b16a52f662f08a4ec9e98cb462466e1b1388d2d30a1",
+    "D10_H19_Evidence/run_probe.py": "4a4eaae7241cfa7985ea1275089b0d3fb2f7313d26fe8da3580ccf35fe2a96d2",
+    "D10_H20_Evidence/decision_service.py": "d044bbf15b6473d61ab8f1f327760ebba57e8c6db22d446391fe5c3c9d7f3679",
+    "D10_H20_Evidence/run_probe.py": "6b303fe8a48e042d2a6924c6d48ffad66ebfe244abb21a82c0555621a05bd212",
+    "D10_H21_Evidence/kill_boundary.py": "9b33414d77af0d36bc9de995a9dda84953c320df2ec3f62cc2f4a624cd3ec3a2",
+    "D10_H21_Evidence/run_probe.py": "3193d72b6f6fb73b957ff2ac8fc441a525c12c0e45a1b1e09856b141cfdd12cd",
+    "D10_H22_Evidence/run_probe.py": "b01d9bf8c3a2824f7584c7770e58b4958b0a2419a37d78d1c00c454852a96012",
+    "D10_H24_Evidence/run_probe.py": "410bac84131bd7409a07161c2c73ecdfa69a3a30a081d93874bb38e3ebce0f73",
+    "D10_H26_Evidence/run_probe.py": "b80e1d77cddb5e7d9ead71ed8c2b39418882a2ce21f8282e52f2b07ec49d5615",
+    "D10_H14_Evidence/host_witness.py": "0b1a120b27d3955bbe350e3399726e6501430edb09d8b673de1d7202700a55f3",
+    "D10_H14_Evidence/run_live.py": "ca7ad86b8e548567bb66968aa473c19c35d7df6726a860231be17d24540bb76f",
+    "D10_H15_Evidence/run_live.py": "e15a7089c7c83b86e2c88da7bb1b8e90232a8d12d608214a9d8e420ee631cc3d",
+    "D10_H17_Evidence/run_live.py": "88394dcef36644185248aa165d8f731f36bb97402d08451a5b9a8cb9a8387ba3",
+    "D10_H18_Evidence/run_live.py": "68badaae2de80affc6edb10f5982c3af94e68d2151d3d24ee492499694449b3d",
+    "D10_H19_Evidence/run_live.py": "820e0c152cd273094f61b6ae5883f580be9e7951ef2c6c880c668de1c47e6bf2",
+    "D10_H20_Evidence/run_live.py": "ad3bea4cf2be697ec7a1d29b784de50a32ed1a62e0f70b06b5a9e564516d2e1d",
+    "D10_H21_Evidence/run_live.py": "4dddf4d48596bd20b0e5e9ef83633656b4859023368a127066747be1675de851",
+    "D10_H20_Evidence/decision_witness.py": "cb62599194633690dfd90787f2e17310eb4c9521015bd1c03fc4363874ad9a39",
+    "D10_H22_Evidence/witness_boundary.py": "199cde0df976bafe35ebbcbb9be52d8a04980c90e4512542de0a07f2b30dec27",
+    "D10_H23_Evidence/witness_boundary.py": "f648e1a5180a46feb832a89fb9132973c96fcd6277358e5dbdb5f39c9da3c333",
+    "D10_H24_Evidence/run_live.py": "716fc1d4e3bdd2fa02293732e32f743eb8bfca3955b81f76e908c8907aaca351",
+    "D10_H24_Evidence/witness_boundary.py": "9ca5e8505abf216c9116a0e4f79c47fb968942d2fac94ec8cf24f425e807b6a4",
+    "D10_H24_Evidence/journal_vfs.py": "38805505a6df89c5ac09a788fef225b5c4af2ee29b6c481c0dc43ca08182f86d",
+    "D10_H24_Evidence/page_evidence.py": "2fa02a853f8f4c86d098cbb55d8ac9b7e6cf63a357b0156c79de7422cf393585",
+    "D10_H26_Evidence/run_live.py": "24abdd8cd03e0f792c27909fa9e3467652c8fd10b08f9c6c872be8dfcc0170ba",
+    "D10_H26_Evidence/replay_boundary.py": "3a15bc1ab06a9a2ae9e26d1ae46a0ca2199c8adacc2162953eee248810872b8f",
+    "D10_H26_Evidence/replay_vfs.py": "57296063680d0f618ec67690d761b79eae932ebbc94643b9f16d92b993668213"
+  },
+  "guest": {
+    "hostname": "reef-core-01",
+    "user": "reef-admin",
+    "virtualization": "vmware",
+    "filesystem": "ext4"
+  },
+  "uploaded_source_sha256": {
+    "D10_H12_Evidence/fixture.py": "c133f42239f62709d3b84cf82ac3b16fbdf975aa1c5f0c5869f93c26db56d228",
+    "D10_H12_Evidence/access.py": "31658aa24f7d84cdf8c0af47d1420b3fc73928ac87ea70c279b4c56e1c4e6a83",
+    "D10_H12_Evidence/variants.py": "2ab44b5079bb362d9b92a30fa997a9eb6c31b7a428539dfd6bde5e158a230a71",
+    "D10_H12_Evidence/custody.py": "4e3285dfd0f4b08d348ba386763f570ea29f8fb264ec31ca9a731d0de7fed789",
+    "D10_H13_Evidence/run_probe.py": "d07e884b8800ff7995a585e300ff4a71a314a11f28ab343a2ba94eade92c0962",
+    "D10_H13_Evidence/recovery_service.py": "d3bcdd4ec6acd5b7192a7b4362026e69e3ccec22be37ce8c50ed4dc6c3fbcc46",
+    "D10_H14_Evidence/run_probe.py": "1f4013c40a57aaaae507be55e5dd01f33e0a8aaa52cad3d3fcc75b1ff7fb4996",
+    "D10_H14_Evidence/external_service.py": "fb7710a7fe45a0210ede3937d93cc299420c36f0edd802b6295b201f71f285c2",
+    "D10_H15_Evidence/pending_service.py": "cc10b5bcb17b2558fc3ba1a15be78f245d64b98444bb7af94ad8f2881a98e3c9",
+    "D10_H15_Evidence/run_probe.py": "810ea68f7cdedd0db5d82c12a4bea00ea8c5134b61b5cf8575c49ba35f66130f",
+    "D10_H16_Evidence/boundary_service.py": "e2ec7722f9d827f10784927a938c1e9a3a7c918af346ff064d70075ea71b4495",
+    "D10_H16_Evidence/run_probe.py": "5a0ddce4a202f497d8f3861920801cbf4609d181eb88d3c0e457bfa6237ae556",
+    "D10_H17_Evidence/run_probe.py": "508fa0a75213b5dafbdb0d36a6b4d2adf084280d4da90dd2f361ba590a6d5918",
+    "D10_H18_Evidence/proof_service.py": "3c4deb4ce170b7484f40ccc720e99734a7432891317613e2917a5e9a30e00c38",
+    "D10_H18_Evidence/run_probe.py": "ea365701ad4731347b05269f5ac6987c74b7479ea2705b4a4b9597ec7d3ec17f",
+    "D10_H19_Evidence/snapshot.py": "45d841ec686e1495ec9c9b16a52f662f08a4ec9e98cb462466e1b1388d2d30a1",
+    "D10_H19_Evidence/run_probe.py": "4a4eaae7241cfa7985ea1275089b0d3fb2f7313d26fe8da3580ccf35fe2a96d2",
+    "D10_H20_Evidence/decision_service.py": "d044bbf15b6473d61ab8f1f327760ebba57e8c6db22d446391fe5c3c9d7f3679",
+    "D10_H20_Evidence/run_probe.py": "6b303fe8a48e042d2a6924c6d48ffad66ebfe244abb21a82c0555621a05bd212",
+    "D10_H21_Evidence/kill_boundary.py": "9b33414d77af0d36bc9de995a9dda84953c320df2ec3f62cc2f4a624cd3ec3a2",
+    "D10_H21_Evidence/run_probe.py": "3193d72b6f6fb73b957ff2ac8fc441a525c12c0e45a1b1e09856b141cfdd12cd",
+    "D10_H22_Evidence/run_probe.py": "b01d9bf8c3a2824f7584c7770e58b4958b0a2419a37d78d1c00c454852a96012",
+    "D10_H24_Evidence/run_probe.py": "410bac84131bd7409a07161c2c73ecdfa69a3a30a081d93874bb38e3ebce0f73",
+    "D10_H26_Evidence/run_probe.py": "b80e1d77cddb5e7d9ead71ed8c2b39418882a2ce21f8282e52f2b07ec49d5615"
+  },
+  "witness_start": {
+    "host": "PC-20260808MZPC",
+    "os": "Windows",
+    "pid": 1184,
+    "port": 53771,
+    "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H26_Evidence\\run\\external-checkpoint.sqlite",
+    "instance": "17c4bc66e6398f27",
+    "witness_id": "4f35f47cda5a4fcc81d12bdcb7b7881f",
+    "utc": "2026-11-15T05:08:12.117441+00:00"
+  },
+  "guest_port": 47629,
+  "tunnel_pid": 26576,
+  "prepare": {
+    "phase": "prepare",
+    "branch": null,
+    "domains": {
+      "unsynced": "h26-e5f8d020cb05aa5b-unsynced",
+      "synced": "h26-e5f8d020cb05aa5b-synced"
+    },
+    "totals": {
+      "PASS": 2
+    }
+  },
+  "report": {
+    "phase": "report",
+    "branch": null,
+    "domains": {
+      "unsynced": "h26-e5f8d020cb05aa5b-unsynced",
+      "synced": "h26-e5f8d020cb05aa5b-synced"
+    },
+    "totals": {
+      "PASS": 66
+    }
+  },
+  "guest_results_sha256": "f1b4c56839293280b657761b8b835868c950118dcf4725e22e18684d42554653",
+  "final_database_sha256": "393f641e5090cab6cb9289e2a73f40a9d537e74df671561371d6ba5cbe0e465e",
+  "guest_scratch_removed": true,
+  "ended_utc": "2026-11-15T05:09:00.855843+00:00"
+}

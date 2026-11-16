@@ -1,0 +1,2022 @@
+{
+  "schema": "reef-publication-link-corrections-v1",
+  "counts": {
+    "rebased_historical_links": 1079,
+    "external_evidence_links": 275
+  },
+  "reading_copies": [
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H44_Superseded_by_H45.md",
+      "rebased_historical_links": 2
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H45_Superseded_by_H46.md",
+      "rebased_historical_links": 7
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H46_Superseded_by_H47.md",
+      "rebased_historical_links": 11
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H47_Superseded_by_H48.md",
+      "rebased_historical_links": 16
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H48_Superseded_by_H49.md",
+      "rebased_historical_links": 20
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H49_Superseded_by_H50.md",
+      "rebased_historical_links": 24
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H50_Superseded_by_H51.md",
+      "rebased_historical_links": 28
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H51_Superseded_by_H52.md",
+      "rebased_historical_links": 32
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H52_Superseded_by_H53.md",
+      "rebased_historical_links": 36
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H53_Superseded_by_H54.md",
+      "rebased_historical_links": 40
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H54_Superseded_by_H55.md",
+      "rebased_historical_links": 44
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H55_Superseded_by_H56.md",
+      "rebased_historical_links": 48
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H56_Superseded_by_H57.md",
+      "rebased_historical_links": 52
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H57_Superseded_by_H58.md",
+      "rebased_historical_links": 56
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H58_Superseded_by_H59.md",
+      "rebased_historical_links": 60
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H59_Superseded_by_H60.md",
+      "rebased_historical_links": 64
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/00_Design_Guide_H60_Superseded_by_H61.md",
+      "rebased_historical_links": 68
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H45_Superseded_by_H46.md",
+      "rebased_historical_links": 1
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H46_Superseded_by_H47.md",
+      "rebased_historical_links": 4
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H47_Superseded_by_H48.md",
+      "rebased_historical_links": 7
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H48_Superseded_by_H49.md",
+      "rebased_historical_links": 9
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H49_Superseded_by_H50.md",
+      "rebased_historical_links": 11
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H50_Superseded_by_H51.md",
+      "rebased_historical_links": 13
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H51_Superseded_by_H52.md",
+      "rebased_historical_links": 15
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H52_Superseded_by_H53.md",
+      "rebased_historical_links": 17
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H53_Superseded_by_H54.md",
+      "rebased_historical_links": 19
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H54_Superseded_by_H55.md",
+      "rebased_historical_links": 21
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H55_Superseded_by_H56.md",
+      "rebased_historical_links": 23
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H56_Superseded_by_H57.md",
+      "rebased_historical_links": 25
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H57_Superseded_by_H58.md",
+      "rebased_historical_links": 27
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H58_Superseded_by_H59.md",
+      "rebased_historical_links": 29
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H59_Superseded_by_H60.md",
+      "rebased_historical_links": 31
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/02_Decision_Register_H60_Superseded_by_H61.md",
+      "rebased_historical_links": 33
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H42_Superseded_by_H43.md",
+      "rebased_historical_links": 2
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H43_Superseded_by_H44.md",
+      "rebased_historical_links": 4
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H44_Superseded_by_H45.md",
+      "rebased_historical_links": 5
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H45_Superseded_by_H46.md",
+      "rebased_historical_links": 6
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H46_Superseded_by_H47.md",
+      "rebased_historical_links": 7
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H47_Superseded_by_H48.md",
+      "rebased_historical_links": 8
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H48_Superseded_by_H49.md",
+      "rebased_historical_links": 9
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H49_Superseded_by_H50.md",
+      "rebased_historical_links": 10
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H50_Superseded_by_H51.md",
+      "rebased_historical_links": 11
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H51_Superseded_by_H52.md",
+      "rebased_historical_links": 12
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H52_Superseded_by_H53.md",
+      "rebased_historical_links": 13
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H53_Superseded_by_H54.md",
+      "rebased_historical_links": 14
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H54_Superseded_by_H55.md",
+      "rebased_historical_links": 15
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H55_Superseded_by_H56.md",
+      "rebased_historical_links": 16
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H56_Superseded_by_H57.md",
+      "rebased_historical_links": 17
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H57_Superseded_by_H58.md",
+      "rebased_historical_links": 18
+    },
+    {
+      "path": "REEF_Design_Documents/Historical_Archive/03_Integrated_Design_H58_Superseded_by_H59.md",
+      "rebased_historical_links": 19
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+      "external_evidence_links": 17
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md",
+      "external_evidence_links": 46
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Spec.md",
+      "external_evidence_links": 1
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+      "external_evidence_links": 53
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md",
+      "external_evidence_links": 10
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md",
+      "external_evidence_links": 58
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md",
+      "external_evidence_links": 12
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/README.md",
+      "external_evidence_links": 5
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md",
+      "external_evidence_links": 20
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md",
+      "external_evidence_links": 9
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREPARATION.md",
+      "external_evidence_links": 5
+    },
+    {
+      "path": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md",
+      "external_evidence_links": 39
+    }
+  ],
+  "external_evidence": [
+    {
+      "id": "external-001",
+      "original_target_sha256": "e56b5f7dd1cd72a5de876183ac9bd8837f73bd91b09c830a97182bd1937c3dce",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/X01.adoption/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-002",
+      "original_target_sha256": "5969cfb1421a2e863bb5bb01ea74d5f75441e7c88e82bfa4366f38817c6269d8",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/X01.denied/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-003",
+      "original_target_sha256": "6927e958acd9513849c0e7eead3489e968c91075b88a444531f031a33d0c9ceb",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/X01.immutable/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-004",
+      "original_target_sha256": "8816d179e0ab214075928a93cb6f5dec123cfe8e2c9e702ece9252157124ae7e",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/X01.limit/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-005",
+      "original_target_sha256": "54f3f97bf8033977556bafd9c844ea1a5cc09461e0fe44c8ce583d5872b6b551",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/X01.valid/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-006",
+      "original_target_sha256": "33267241cd19f4947fd5ba863d0b872834c11d14406c20140305aeef488fd78b",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/binding.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-007",
+      "original_target_sha256": "04fc32735c5b0d42a097aa718af09c7591366e936ed0df0b84d12478aec67429",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/evidence/X01.adoption.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-008",
+      "original_target_sha256": "7e6ade89c24704a5d6a9137adf9058ffa02f523adf923b1368155885b3c29bb5",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/evidence/X01.denied.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-009",
+      "original_target_sha256": "34453b8541aca21cf2954d304d21851854bd2f40cbf60c5681d1283516539eb0",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/evidence/X01.immutable.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-010",
+      "original_target_sha256": "46a86c2cd4341561eb4574a9d53a525b710ee2ed8be492f92c3ef3a6a88813fe",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/evidence/X01.limit.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-011",
+      "original_target_sha256": "07b41b3e776dc94048bdb82177c890a202f8dca0b49f0db7ad892cb0c1765c7d",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/evidence/X01.valid.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-012",
+      "original_target_sha256": "613816b403800207bb5abd7a19065b7536efb1026191e91b729642181d27ae37",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/g1-udpys7u7/results.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-013",
+      "original_target_sha256": "37cabd590b9dc96389793a3207be132531cfe9880be2149be63d384bb225eaba",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/preflight.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-014",
+      "original_target_sha256": "51bfce5da6f70d26cdee3bc032596e56e9c09e5de5182331c6958ab22648c577",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/x01-evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-015",
+      "original_target_sha256": "8405b7acea637f1ed7c0b8f50e7735f56620d3dbd108fe923ee4e7e2339f3429",
+      "artifact_label_sanitized": "REEF-G1-X01-20261115-3a0dec1a/x01-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-016",
+      "original_target_sha256": "fbaa7b9a84f056bd954bcba4a3db36623ed45622cdf8a2a17d904726f74b85b2",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/X05.conflict/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-017",
+      "original_target_sha256": "825e2fb719dc18e577800a23ba45d2346226273db8a8188fc85615ebeaf05b10",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/X05.expired/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-018",
+      "original_target_sha256": "1190c1ca084e2340193df9b3c8c508c751fd5a699228c1295b23b859f25459fc",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/X05.history/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-019",
+      "original_target_sha256": "43d484d2bdf83b9415cad4f509a0be390e63b9af7d321a9005d22ddb116c447c",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/X05.lost/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-020",
+      "original_target_sha256": "e3afbdff2d38cade9164318ff89203d1786ea73224f2e06d41799967de52290f",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/X05.private/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-021",
+      "original_target_sha256": "66cfb15675ddfeb3b46d670f773a18da23ffc4ad95bf4173caa6abd976e2422f",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/binding.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-022",
+      "original_target_sha256": "5cd5e11eade1a52e84f1c42d9ed763252e4adad90e567189232c04d0fd71a012",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/evidence/X05.conflict.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-023",
+      "original_target_sha256": "35e68a5043719998c7db63a5eccf1ab1dfdd1e12b53b24350177b9fd623e938a",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/evidence/X05.expired.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-024",
+      "original_target_sha256": "154c64efce57bf854ab2249ec368e570d1e6d6c9bdb6d5f22eacac43982f001c",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/evidence/X05.history.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-025",
+      "original_target_sha256": "bb92bd1a378fd8e466884066c87c960950254a65907cb6c8bafd5f82a189e2c0",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/evidence/X05.lost.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-026",
+      "original_target_sha256": "b2912bba4d9c888604027abb8c68fd1bba0b5210608d2d5f2ce26321fa9361eb",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/evidence/X05.private.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-027",
+      "original_target_sha256": "64d137737a420be9c12a5fb54746030fc2c1401e33b79890c050bba7c80317eb",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/g1-lov8uz4g/results.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-028",
+      "original_target_sha256": "67f4accc79eb78b18d7ed1834c47aed0c3abdd835cc6ca149c2e61fc86b19258",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/preflight.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-029",
+      "original_target_sha256": "32381008bfce941bb2a3c5b22d706502a9ce3924cb2516969839ae32d2b12685",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/x05-acl.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-030",
+      "original_target_sha256": "7f1384aff38fa5280683560e0b2e269e357178b80e021dc54bcaefbf4a0ab28d",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/x05-evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-031",
+      "original_target_sha256": "a377e5fdbfc5f24a0bbffd6fd8b50e1a5ef88ffa9a4c0ca49866d6bb125a790d",
+      "artifact_label_sanitized": "REEF-G1-X05-20261115-3380c1ce/x05-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-032",
+      "original_target_sha256": "88aeceb2723c6fba212613b0320f07e14e0086ce6a835412aa5dfe00e925d5d8",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/X06.before/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-033",
+      "original_target_sha256": "e6c95f255ff691f349d59d0c1e8779f27ea6512a30c055cac9ca070932f67c6e",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/X06.committed/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-034",
+      "original_target_sha256": "834a1ad4e006a83a9a28ac240aff0f2ebe4fdd7410ede4f95c2fcec0854fce3d",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/X06.pending/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-035",
+      "original_target_sha256": "b675b97029454f2c8ad7cd323a14e8b3fe0ed6feca87a5b101ecbf7a64fcd5b0",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/X06.pending/state.sqlite-journal",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-036",
+      "original_target_sha256": "3724687ddbede153202870b20c6c425209241f79f35cf0b5c69de44c7efd5ead",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/X06.restore/restored.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-037",
+      "original_target_sha256": "29a7f2f74a148eee85198a72f45fe95dae3d4f06a0e2c9c5153b646e12aa5e86",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/X06.restore/sealed-h0.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-038",
+      "original_target_sha256": "a38dd7a1dabda94b6ccd900a210c889d3adc0534aa5bc76f15cec42e4e4cc751",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/X06.restore/state.sqlite",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-039",
+      "original_target_sha256": "746b154abbcb350f6a10b190065dfc1b8bab1dd503caf0bded5fecc4a410eee6",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/binding.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-040",
+      "original_target_sha256": "0e04357580b78a9bb157686d0714d54b7cb59d3ceb23f671622b20f2b8cba3ec",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/evidence/X06.before.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-041",
+      "original_target_sha256": "d887d0ca78ab621be1e4823f07c44c5872fa42f0406c319c614e7cb961cc10e3",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/evidence/X06.committed.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-042",
+      "original_target_sha256": "05b49311e6dcea682ec2af6fe95c597cb2c83e20eb7938ff608fa09cc55f4b06",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/evidence/X06.pending.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-043",
+      "original_target_sha256": "2cc4e5accc6f7b0533a589021a64df488618b88b0ef22710310bb3d7dfb4de12",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/evidence/X06.restore.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-044",
+      "original_target_sha256": "a9652c8acbf86e3d6c1c855425f422a9078cc638606fdf64b212808b210751f4",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/g1-l9bhqwnr/results.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-045",
+      "original_target_sha256": "7c745bbb7eb02cda7d7343575a29ba294cf9c020818fcc44dfd914dc9ca6cd78",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/preflight.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-046",
+      "original_target_sha256": "2ff77bf1d5bb44bd28706d01f4c1d9632db5a699f856449713d11859775dbbbf",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/x06-acl.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-047",
+      "original_target_sha256": "d6f4181846419f7a124b14f53f24bbc0e80773335fd840e80a7016b6c0b10f40",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/x06-evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-048",
+      "original_target_sha256": "ec4802ea2693ffcc6df3571f71384080b3ea3f1f966de7020344c64e62cd4a36",
+      "artifact_label_sanitized": "REEF-G1-X06-20261115-71c3db17/x06-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G1_Private_State_Acceptance_Report.md"
+      ]
+    },
+    {
+      "id": "external-049",
+      "original_target_sha256": "15e1ca425bc1c253c84115176fa95c1d5879cd24d1e0ae56bafef5f457cf6dd7",
+      "artifact_label_sanitized": "REEF-G2a-20261115-120507-82ca4f5057334761be00496967ebcc66/g2a-evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-050",
+      "original_target_sha256": "13e403583c4823e62c88d28ded441d31e2dc3c64015615ee97ef9d83e99eb998",
+      "artifact_label_sanitized": "REEF-G2a-20261115-120507-82ca4f5057334761be00496967ebcc66/ssh-identity-supplement.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-051",
+      "original_target_sha256": "8b1e707477844c8b229220bd95503dd1b94269df3a38620c450cf44b5c124a78",
+      "artifact_label_sanitized": "REEF-G2a-20261115-121030-c334e3a259aa46a5ac17c47b247a89c4/g2a-evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-052",
+      "original_target_sha256": "c7e112e57573948bd045c3b738000beeb775da01bb10bb74ccbdf41839010ba7",
+      "artifact_label_sanitized": "REEF-G2a-20261115-121030-c334e3a259aa46a5ac17c47b247a89c4/inventory.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-053",
+      "original_target_sha256": "ca1145f567fc45b194330610d0e05f053dbd5cc2e78e1d6d25a6ec65d1a09e2b",
+      "artifact_label_sanitized": "REEF-G2a-20261115-121030-c334e3a259aa46a5ac17c47b247a89c4/reef.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-054",
+      "original_target_sha256": "87705154646fd4954ed2f4fcd36d64254d883ecf38033542f30183a899de1d26",
+      "artifact_label_sanitized": "REEF-G2a-20261115-121030-c334e3a259aa46a5ac17c47b247a89c4/review/G2a-readback-and-evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-055",
+      "original_target_sha256": "c418c88c4eef50b79825846a84843a3f7ef4122fe2e89f9667b58fdc298afd7d",
+      "artifact_label_sanitized": "REEF-G2a-20261115-121030-c334e3a259aa46a5ac17c47b247a89c4/run.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-056",
+      "original_target_sha256": "bcfeee66fbcd44ecea91c87f6ffb8c4cd0f572b20ba057c85ed1faa3427d3107",
+      "artifact_label_sanitized": "REEF-G2a-20261115-121030-c334e3a259aa46a5ac17c47b247a89c4/source/BINDINGS.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-057",
+      "original_target_sha256": "b2ea852b45733875925b62c1b1c8d9b12d0d750447890e92ed7fd87e16d40ef3",
+      "artifact_label_sanitized": "REEF-G2a-20261115-121030-c334e3a259aa46a5ac17c47b247a89c4/windows.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2a_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-058",
+      "original_target_sha256": "0a9b11f7b7a0ec39aa87fa8adb02f580431e35c3ba930f88c67c513aa73496b9",
+      "artifact_label_sanitized": "REEF-G2b-Account-20261115-133015-1de5675af2fe458b8108a0839623b81b/G2b-launcher-account.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-059",
+      "original_target_sha256": "de7eb75416bf64d9ab77d5e6fb88d130c244d37774c47d9353249f0c42739fdd",
+      "artifact_label_sanitized": "REEF-G2b-Account-20261115-133015-1de5675af2fe458b8108a0839623b81b/assessment.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-060",
+      "original_target_sha256": "0e64d78ec7ced5eed1ef401235ab5782d80b2886d6e7e8fafcbb67cc457e3e0a",
+      "artifact_label_sanitized": "REEF-G2b-Account-20261115-133015-1de5675af2fe458b8108a0839623b81b/recheck/reef-readback.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-061",
+      "original_target_sha256": "6ece828260f706c1de74613533573e2ffef193a1bd538b788a90be326c40dc65",
+      "artifact_label_sanitized": "REEF-G2b-Account-20261115-133015-1de5675af2fe458b8108a0839623b81b/reef-readback.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-062",
+      "original_target_sha256": "5f17b2b26a58160407c9d9f0e01d8459da03bdc17d44e41b3ba51ddd1c52e80d",
+      "artifact_label_sanitized": "REEF-G2b-Active-20261115-152614-7955e7a98e8d4dac9d499bc635067486/G2b-active-reclamation.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-063",
+      "original_target_sha256": "4708602e5773e2f1cee07a981b556662083bddbefc1d1c0a1530264b23ece036",
+      "artifact_label_sanitized": "REEF-G2b-Active-20261115-152614-7955e7a98e8d4dac9d499bc635067486/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/README.md"
+      ]
+    },
+    {
+      "id": "external-064",
+      "original_target_sha256": "b982d25186ec89600ea338726a0661fa70c839c8f17870da4ec5aa949a3385d4",
+      "artifact_label_sanitized": "REEF-G2b-Active-20261115-152614-7955e7a98e8d4dac9d499bc635067486/active-observer.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-065",
+      "original_target_sha256": "74e829a27bd3e1f181cea945af1ff6a0e64a84fb5d7c4543a4446ff714d83ffd",
+      "artifact_label_sanitized": "REEF-G2b-Active-20261115-152614-7955e7a98e8d4dac9d499bc635067486/admission.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-066",
+      "original_target_sha256": "f337e3df102770efb5bb3ab229794731e755e36516d4e0cf7a0c3f6ec20458be",
+      "artifact_label_sanitized": "REEF-G2b-Active-20261115-152614-7955e7a98e8d4dac9d499bc635067486/child/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-067",
+      "original_target_sha256": "b230bfd3d920b1bae7d639fe650f8bbc7de937d13b6c8dc708d45d37a8f684b1",
+      "artifact_label_sanitized": "REEF-G2b-Active-20261115-152614-7955e7a98e8d4dac9d499bc635067486/independent-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-068",
+      "original_target_sha256": "dfe2a3955b31081993b8302c276aadf0ea8fc3d39a7dfac38f4e9b8f44e22e8b",
+      "artifact_label_sanitized": "REEF-G2b-Active-20261115-152614-7955e7a98e8d4dac9d499bc635067486/repair.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-069",
+      "original_target_sha256": "4a84b93bbf8b06f5fafac927b89e8aad8bafa1eb3e090653dc71db8ae9c6cee6",
+      "artifact_label_sanitized": "REEF-G2b-Cold-Active-20261115-153615-fc3863dec9784025b165ac3ac6b95950/G2b-cold-active-reclamation.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-070",
+      "original_target_sha256": "1d3422f079c313f3eec9f286d08356b2c26652b346caa943cf20f581a01c8f8b",
+      "artifact_label_sanitized": "REEF-G2b-Cold-Active-20261115-153615-fc3863dec9784025b165ac3ac6b95950/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/README.md"
+      ]
+    },
+    {
+      "id": "external-071",
+      "original_target_sha256": "4e7f3e13c3ee2282eb476cba4fd49547493d7f911b21ce0ff4ed3be02186364d",
+      "artifact_label_sanitized": "REEF-G2b-Cold-Active-20261115-153615-fc3863dec9784025b165ac3ac6b95950/active-observer.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-072",
+      "original_target_sha256": "0f8d6227eb1a66e8d89b34f48d54018a4be82dbebb659d96684045a98bd4e0d6",
+      "artifact_label_sanitized": "REEF-G2b-Cold-Active-20261115-153615-fc3863dec9784025b165ac3ac6b95950/child/before.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-073",
+      "original_target_sha256": "0b3a582ed811dccbb55d820bb0d2294b729e07ebdd0b28523f8d749a390076d8",
+      "artifact_label_sanitized": "REEF-G2b-Cold-Active-20261115-153615-fc3863dec9784025b165ac3ac6b95950/child/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-074",
+      "original_target_sha256": "0d246460c747e815dfd9847596c8f7b629a609acf150a498edc87a2e7c15763a",
+      "artifact_label_sanitized": "REEF-G2b-Cold-Active-20261115-153615-fc3863dec9784025b165ac3ac6b95950/cold-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-075",
+      "original_target_sha256": "8e7ccc5d4f53dd45c2f5cbb2d62aee5def7e13bc3409d7ed06e8220a512c2b0b",
+      "artifact_label_sanitized": "REEF-G2b-Cold-Active-20261115-153615-fc3863dec9784025b165ac3ac6b95950/grant.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-076",
+      "original_target_sha256": "d5c576414a61ceafed674922ca70ab140065635f7114879861cf42798cee1288",
+      "artifact_label_sanitized": "REEF-G2b-Cold-Active-20261115-153615-fc3863dec9784025b165ac3ac6b95950/repair.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-077",
+      "original_target_sha256": "0cbb71d0259bc32aeefb787446491eecca5c18c8f021bc14e409ffb3e67fba02",
+      "artifact_label_sanitized": "REEF-G2b-Cold-Active-20261115-153615-fc3863dec9784025b165ac3ac6b95950/result.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-078",
+      "original_target_sha256": "85499e38163c044c530b01baa66245b50b74994aed5814fa3e4638e3ead5560f",
+      "artifact_label_sanitized": "REEF-G2b-Deployment-20261115-130739-116779338c3b473298baff95ce04bd4f/G2b-deployment-evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-079",
+      "original_target_sha256": "b4f52f293ad22ea2b2d370720b371db0e766e7ba28a1882bbcc34270788907e0",
+      "artifact_label_sanitized": "REEF-G2b-Deployment-20261115-130739-116779338c3b473298baff95ce04bd4f/reef-readback.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-080",
+      "original_target_sha256": "0d9b3e9bb8713c7e7243c5dc8fb0a0aeac1c693b40602c9493a0e66b485ab176",
+      "artifact_label_sanitized": "REEF-G2b-IdleLedger-20261116-094531-ae24bcc8bf5f485cad300afc60726908/G2b-idle-memory-ownership.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-081",
+      "original_target_sha256": "5c5c7e8e3bace76daa9ab8f446c9dc7e6648d4bab74fd75cef237cdadc19722a",
+      "artifact_label_sanitized": "REEF-G2b-IdleLedger-20261116-094531-ae24bcc8bf5f485cad300afc60726908/HISTORICAL.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-082",
+      "original_target_sha256": "d39b77039dcc92d717946314ac8a96516eacba7e9358a9482686d29728b2cb72",
+      "artifact_label_sanitized": "REEF-G2b-IdleLedger-20261116-094531-ae24bcc8bf5f485cad300afc60726908/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-083",
+      "original_target_sha256": "831cd7ce729d10fe9eb7217932e96c311c000d677d349dddaf495cb4bfa5f75d",
+      "artifact_label_sanitized": "REEF-G2b-IdleLedger-20261116-094531-ae24bcc8bf5f485cad300afc60726908/result.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-084",
+      "original_target_sha256": "1203fd1b253fbbc3b5fe1a5aa7a145131fe6463cd5d999fe9ac30891bd3036b6",
+      "artifact_label_sanitized": "REEF-G2b-IdleLedger-20261116-094531-ae24bcc8bf5f485cad300afc60726908/ubuntu-sources.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-085",
+      "original_target_sha256": "c28dcfeb76e996ee27c8a0398d4a707cf8f2c6240b605819e7aa70b75cb387df",
+      "artifact_label_sanitized": "REEF-G2b-IdleLedger-20261116-094531-ae24bcc8bf5f485cad300afc60726908/verified.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-086",
+      "original_target_sha256": "7229c4b5fdf3b6dd367d7f46c0698ecf17e3fb483ef93a6e281b5665f2cb013b",
+      "artifact_label_sanitized": "REEF-G2b-Late-20261116-010141-08a2594456ec4b8380dd0949a04dbba2/observations.jsonl",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-087",
+      "original_target_sha256": "b05fa68e0e1de0fcc53be26a0f844ad2f05d5f5c120d22d3e7cd52dc373063dc",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/G2b-binding-sync-and-child-run.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-088",
+      "original_target_sha256": "4eb40a97dbcf9f2b8b73ff9c17374bb943ae0be2d0ebc95a673708f8561ec2fd",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/README.md"
+      ]
+    },
+    {
+      "id": "external-089",
+      "original_target_sha256": "ca1f80be15a9651990fd9dc14e6b1388a80d114a908facefb1138ca2f8f74d0a",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/child/after.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-090",
+      "original_target_sha256": "d72526783e9f85e97f59fa01859a37669567589bbbc755a096cca4fd50593b94",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/child/before.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-091",
+      "original_target_sha256": "03e27551943d4c02c74bc578c26d8b1c398295e6f25936fc15c3eade88341eb0",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/child/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-092",
+      "original_target_sha256": "f0ff8e16772d8ec859d00bb965e1612e7661da1347928de594ce8cfbf470aa92",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/child/live.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-093",
+      "original_target_sha256": "71cf30d833530dcca60a3c4bf98eecd9a3ccd74c5da89a12cb550bdf6324e227",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/child/observations.jsonl",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-094",
+      "original_target_sha256": "27df95c40a6f16d38067cfa0cfd1bedaaaa6f1ca5495727ea84b23d5352b0d57",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/child/result.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-095",
+      "original_target_sha256": "037e7b251bf9710c5419ff9ff8393446a4cf38ee6ab3712647cb83ea04351a8b",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/independent-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-096",
+      "original_target_sha256": "3c7d63dda42a2e48a74dc0845c05a6929e8eae8fb1a070d5452b982c0260dbfc",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/installed-readback.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-097",
+      "original_target_sha256": "554161f802af417281cda0f82bf8f57b87504fa07c27edc57bae52f9093a7b1d",
+      "artifact_label_sanitized": "REEF-G2b-Lifecycle-20261115-142720-ac1d2706cb8e47be9c06f609c490e950/sync.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-098",
+      "original_target_sha256": "f5ddb20052cc797a437f7d457ab6dc87554d05259de5e22bd938c868b2cb23d7",
+      "artifact_label_sanitized": "REEF-G2b-Memory-Followup-20261115-144023-2cb8fb59779143ce8be7a74b5a91ef6f/G2b-memory-followup.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-099",
+      "original_target_sha256": "24ff67c46a14175d22ef7bc14662c3d849c5806b25e5a4afb9dc592816d76e83",
+      "artifact_label_sanitized": "REEF-G2b-Memory-Followup-20261115-144023-2cb8fb59779143ce8be7a74b5a91ef6f/reef-readback.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-100",
+      "original_target_sha256": "83849f7e1f26cb5fe06dac47f6823f67082d82356335d012a826fa5e2dca9782",
+      "artifact_label_sanitized": "REEF-G2b-Online-20261115-124950-d62f86fd77f94875bec5ee681d88c1b9/G2b-online-preflight.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-101",
+      "original_target_sha256": "3451127ba056e6c113082744df4bdd3a1a52b99c76796182222ea9aa3d96e1cd",
+      "artifact_label_sanitized": "REEF-G2b-Online-20261115-124950-d62f86fd77f94875bec5ee681d88c1b9/guest-1.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-102",
+      "original_target_sha256": "78e99df23337fc9191f7a74b72e05a8edf58c60bfb04113fd51836ab56efab78",
+      "artifact_label_sanitized": "REEF-G2b-Online-20261115-124950-d62f86fd77f94875bec5ee681d88c1b9/identity-gates.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-103",
+      "original_target_sha256": "52b04ade055acd9bd65cceb990898f626400df4f2747c216df6b6f8049f98629",
+      "artifact_label_sanitized": "REEF-G2b-Online-20261115-124950-d62f86fd77f94875bec5ee681d88c1b9/online-readback.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-104",
+      "original_target_sha256": "d43d03758f122cc2047292655be7125bbd19a0dbb62c91ff534c6904d7dc069e",
+      "artifact_label_sanitized": "REEF-G2b-Online-20261115-124950-d62f86fd77f94875bec5ee681d88c1b9/windows.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-105",
+      "original_target_sha256": "d7a27940aed3742eca68394cac3773e9fbe34b3cfbe2fda78de4a42530664e40",
+      "artifact_label_sanitized": "REEF-G2b-PostBoot-20261116-005102-9a10a58dd49f45b3b0b39e61d566c90b/G2b-post-reboot-cold-active-reclamation.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-106",
+      "original_target_sha256": "489810bd573bed9b52c481a1f3bb621e8d8717443be08377fc15ae6fe92981c7",
+      "artifact_label_sanitized": "REEF-G2b-PostBoot-20261116-005102-9a10a58dd49f45b3b0b39e61d566c90b/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/README.md"
+      ]
+    },
+    {
+      "id": "external-107",
+      "original_target_sha256": "30d288a667147eff66c63c8d55a03468d94323ffcd7c8fed3e428596250844f7",
+      "artifact_label_sanitized": "REEF-G2b-PostBoot-20261116-005102-9a10a58dd49f45b3b0b39e61d566c90b/active-observer.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-108",
+      "original_target_sha256": "f98aabb5d8bbb43a3d34e773c1039dde121ce1a5f7766892a672f96beae7a48e",
+      "artifact_label_sanitized": "REEF-G2b-PostBoot-20261116-005102-9a10a58dd49f45b3b0b39e61d566c90b/child/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-109",
+      "original_target_sha256": "a57cc7c4941afe06e42a5bb391869b398cc038e9fb3865633927b25e2183928c",
+      "artifact_label_sanitized": "REEF-G2b-PostBoot-20261116-005102-9a10a58dd49f45b3b0b39e61d566c90b/postboot.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-110",
+      "original_target_sha256": "8d8bf62ce4051d244aaa1740043872902e74cc0b238bc1b5e6c7534b7c8d83ed",
+      "artifact_label_sanitized": "REEF-G2b-PostBoot-20261116-005102-9a10a58dd49f45b3b0b39e61d566c90b/reboot-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-111",
+      "original_target_sha256": "f3786636e4d662e3231be8ca1939deaed8ba559ff67ce1621dc9cbad2e510b70",
+      "artifact_label_sanitized": "REEF-G2b-PostReclaim-20261115-145850-1ca4b540171645c69336851e1422068a/G2b-post-reclaim-observation.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-112",
+      "original_target_sha256": "2e930353c03e909d3209624d9b25767648f6ff4b0d8e6a2e58afa3df8112a1ef",
+      "artifact_label_sanitized": "REEF-G2b-PostReclaim-20261115-145850-1ca4b540171645c69336851e1422068a/reef-readback.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-113",
+      "original_target_sha256": "1a9787fb1ca43bf175f21ae64bff4994c10a5a21fdacfc980bc34a40fa7f4ea4",
+      "artifact_label_sanitized": "REEF-G2b-Reclaim-20261115-144553-9a3e1529d8984a23a4685a88fcd5ef18/G2b-targeted-memory-reclaim.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-114",
+      "original_target_sha256": "36d951ba20e3757befc89a1dbbf8363127c6447a38b638b06764a23282ef9574",
+      "artifact_label_sanitized": "REEF-G2b-Reclaim-20261115-144553-9a3e1529d8984a23a4685a88fcd5ef18/reef-readback.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-115",
+      "original_target_sha256": "fbe7f604f2018211fedfa6d6b3b7c62b53309f06ee87ed89a69266588e660232",
+      "artifact_label_sanitized": "REEF-G2b-Repeat-20261115-150641-a09db4895e6b46818c7df4df23f7b35d/DESIGN-CONTEXT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-116",
+      "original_target_sha256": "1663f33a3a117d128383ca62b0ff29d1a7602c0ce298992f65da6246cf3f74cd",
+      "artifact_label_sanitized": "REEF-G2b-Repeat-20261115-150641-a09db4895e6b46818c7df4df23f7b35d/G2b-repeat-and-reassessment.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-117",
+      "original_target_sha256": "b0f48550ec6480a1197daed2471224c5f2294fec81996bde6aae526d0c3320a6",
+      "artifact_label_sanitized": "REEF-G2b-Repeat-20261115-150641-a09db4895e6b46818c7df4df23f7b35d/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/README.md"
+      ]
+    },
+    {
+      "id": "external-118",
+      "original_target_sha256": "8243b901e56a97c8b694b5065b01e114c07ef055ef0f5d85abcaa0b23fb230f1",
+      "artifact_label_sanitized": "REEF-G2b-Repeat-20261115-150641-a09db4895e6b46818c7df4df23f7b35d/retry/child/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-119",
+      "original_target_sha256": "ab3e77b87e326d40a2a9283804970b02505cec72f26e500c0f9861e89b1456e7",
+      "artifact_label_sanitized": "REEF-G2b-Repeat-20261115-150641-a09db4895e6b46818c7df4df23f7b35d/retry/child/run.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-120",
+      "original_target_sha256": "1bdc5983d737a82ad7892bafba90ef9f58cf142fb97be2f3126e9982eff7de6b",
+      "artifact_label_sanitized": "REEF-G2b-Repeat-20261115-150641-a09db4895e6b46818c7df4df23f7b35d/retry/independent-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-121",
+      "original_target_sha256": "29c4491c7ec71b313156467a7754e08ba4a32cc1bd140f4f32f2e19c92c94155",
+      "artifact_label_sanitized": "REEF-G2b-Repeat-20261115-150641-a09db4895e6b46818c7df4df23f7b35d/retry/repair.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-122",
+      "original_target_sha256": "e3c0d6807dceced10d41968873d0c01162725f379b23d573099c6be9fd34850f",
+      "artifact_label_sanitized": "REEF-G2b-Repeat-20261115-150641-a09db4895e6b46818c7df4df23f7b35d/retry/result.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-123",
+      "original_target_sha256": "f89a8e8c942be55d600f49bef357d06144e1a163f39c630a818efd4cfa480b81",
+      "artifact_label_sanitized": "REEF-G2b-Reserve-20261115-141138-af313b7507164f57ad8f6c7e3c6bff45/RECOMMENDATION.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-124",
+      "original_target_sha256": "604e6af688ddda398ff4300fc39e2d2da09acd166cf58364d060f53208ab253b",
+      "artifact_label_sanitized": "REEF-G2b-Reserve-20261115-141138-af313b7507164f57ad8f6c7e3c6bff45/bindings.stop.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-125",
+      "original_target_sha256": "2192636b4647fe3a62de64258b141f0c37f0e4b8d9da9ce2ee21c649f7eb7f2a",
+      "artifact_label_sanitized": "REEF-G2b-Resources-20261115-133706-5292ac3028e04baf87191405fa4fcec3/G2b-cgroup-scratch.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-126",
+      "original_target_sha256": "e8cd0353b9adf90519f55b9a492ba2edff59c458834ab63820de6a10a4fff658",
+      "artifact_label_sanitized": "REEF-G2b-Resources-20261115-133706-5292ac3028e04baf87191405fa4fcec3/assessment.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-127",
+      "original_target_sha256": "7529b899cad584702147192918138f1c73070c7e28c8b3afe44ed3c0c3bac994",
+      "artifact_label_sanitized": "REEF-G2b-Resources-20261115-133706-5292ac3028e04baf87191405fa4fcec3/reef-readback.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-128",
+      "original_target_sha256": "b0ce74b33f660c7c61c9a59c64d32be8bcf736affc187972ab011a60efbf78e7",
+      "artifact_label_sanitized": "REEF-G2b-Slab-20261116-012218-e331f2b49b994f2b864eaeef6a1b0878/G2b-slab-attribution.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-129",
+      "original_target_sha256": "ee39490b3b33ba1ebc8bfd5b4bf9aab9e830d8af138e8934df5ef898167780e2",
+      "artifact_label_sanitized": "REEF-G2b-Slab-20261116-012218-e331f2b49b994f2b864eaeef6a1b0878/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-130",
+      "original_target_sha256": "aa2727652860287ec6b7a69866df9b9d7c6b7eb916295c4f6ef337dd23cb222c",
+      "artifact_label_sanitized": "REEF-G2b-Slab-20261116-012218-e331f2b49b994f2b864eaeef6a1b0878/fallback/attribution-raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-131",
+      "original_target_sha256": "b77e9e7688912842785a1b12f5c8b5e0e72a81d8595d838d034357b9a0ebb896",
+      "artifact_label_sanitized": "REEF-G2b-Slab-20261116-012218-e331f2b49b994f2b864eaeef6a1b0878/fallback/child/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-132",
+      "original_target_sha256": "a7e797f80babad5698b11da2cb3764114e5297a9b893a8115267c04110444af1",
+      "artifact_label_sanitized": "REEF-G2b-Slab-20261116-012218-e331f2b49b994f2b864eaeef6a1b0878/fallback/grant.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-133",
+      "original_target_sha256": "db85d0c98ff6ed3bb52d3b22b5bbde55faeceade6d898d5651c3f7f5613816fe",
+      "artifact_label_sanitized": "REEF-G2b-Slab-20261116-012218-e331f2b49b994f2b864eaeef6a1b0878/fallback/independent-files.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-134",
+      "original_target_sha256": "c77d79d27d378686df02e7f0faec646c0aa2b096a8accc017d4c5bca994f3451",
+      "artifact_label_sanitized": "REEF-G2b-Slab-20261116-012218-e331f2b49b994f2b864eaeef6a1b0878/fallback/independent-shadow.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/MEMORY_ACCOUNTING.md"
+      ]
+    },
+    {
+      "id": "external-135",
+      "original_target_sha256": "39ce3de60f66be7b005dc6bcb55023953b65ab0c7b0e1e79e92576e05deec9ba",
+      "artifact_label_sanitized": "REEF-G2b-Slab-20261116-012218-e331f2b49b994f2b864eaeef6a1b0878/fallback/repair.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-136",
+      "original_target_sha256": "aad7ddf40d340165934f43090a58199a8715bb88ae8e7d4cf480b0c8daa323ff",
+      "artifact_label_sanitized": "REEF-G2b-Stop-20261115-135408-e8f443b174c049c29c768ac3f79658f0/G2b-external-stop.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-137",
+      "original_target_sha256": "037fe452a35e3b2485c8e35c1cb380c3ae4a1e1dfd8e4d373a05eaafd95cee78",
+      "artifact_label_sanitized": "REEF-G2b-Stop-20261115-135408-e8f443b174c049c29c768ac3f79658f0/assessment.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-138",
+      "original_target_sha256": "2ff4a0ac8ce1ee1fcd24e9bf1d9acff5b74d449ac620db6e06574ef1ec8a2fcb",
+      "artifact_label_sanitized": "REEF-G2b-Stop-20261115-135408-e8f443b174c049c29c768ac3f79658f0/reef-readback.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-139",
+      "original_target_sha256": "29f9a8d25163f84da2d622d0f73acc66b0a4628c7dfbbd1b1db22f73d6f477d7",
+      "artifact_label_sanitized": "REEF-G2b-Verification-20261115-131451-580bad5cd07f4519b432eacb06e393b2/G2b-seven-bindings.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-140",
+      "original_target_sha256": "c438276bf51ab0d02fe98ebddfbfca84ccbff67263cb654fc6e7ead6d60bb842",
+      "artifact_label_sanitized": "REEF-G2b-Verification-20261115-131451-580bad5cd07f4519b432eacb06e393b2/assessment.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-141",
+      "original_target_sha256": "699d0cce52540141e64e40be2ae81ab2f7a64a56a110603a27ba94e6700134e2",
+      "artifact_label_sanitized": "REEF-G2b-Verification-20261115-131451-580bad5cd07f4519b432eacb06e393b2/guest-1.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-142",
+      "original_target_sha256": "9d3a08900ea08224a2c5a6a8c38f20bf5bb764ed36e9b7b62e5947778f76606c",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/G2c-disconnect-rehearsal.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-143",
+      "original_target_sha256": "cb2f52c53c5e02db41add17c6d39061745b19158a41ca30691df26d6785ded58",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/RESULT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-144",
+      "original_target_sha256": "c4d991707d478095b368d7f728a175d7d8ff5740a4f287d83775c1636c11d5cb",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/offline-run/actor-check.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-145",
+      "original_target_sha256": "e56cb80c1ccb1ff198f211fa9373ac32819da17f8741e9b3c415f66ca1e3277c",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/offline-run/arm.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-146",
+      "original_target_sha256": "9b19d71c8da2778b135a80c9ae23d1e0b306bd06a749830ed5c6694691660b41",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/offline-run/collected-metadata.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-147",
+      "original_target_sha256": "fef981dca9c52dbe929e1f72701bb7058a2964b8941a170a8fb78dbfd6c94ee8",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/offline-run/independent-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-148",
+      "original_target_sha256": "5d4c62ac0ca507fa7006aa46e37d6f14ca4245ddbeb4c7019ade4582964095a1",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/offline-run/native/coverage.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-149",
+      "original_target_sha256": "42f5aa4aa57b1b787d27c7a2e27ab63d39bec9d6d5e27fe8edd70c1598b2d8d3",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/offline-run/native/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-150",
+      "original_target_sha256": "db8ede483e36ce075b3c89498c73f1895541ceeb4943c0ea64d5261d43b3c0d6",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/offline-run/received-seal.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-151",
+      "original_target_sha256": "3969e2e6fb348724e46de2f84a41cee762d912f5b6ef1ad4b7edf8ae3c53d902",
+      "artifact_label_sanitized": "REEF-G2c-Disconnect-20261116-023626-NY-5ff1d8dae0514825a75cabecfcbed3df/offline-run/windows-closed.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-152",
+      "original_target_sha256": "bdcf47398227b247614cb5d822a07ec641b58779efd8b39dfc5b58a550224512",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/G2c-dual-readonly-preflight.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-153",
+      "original_target_sha256": "eb1b8bd69903f138abcb0adc389f81a68657cb2e8df470007aec4eebad43bfd1",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/b-offline-checks.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md"
+      ]
+    },
+    {
+      "id": "external-154",
+      "original_target_sha256": "608eb47172182040c773540a3fc9015a474027923026aec9dc488fe3fa1f742d",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/guest-checks.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md"
+      ]
+    },
+    {
+      "id": "external-155",
+      "original_target_sha256": "2dc066013559603d87e190d3c0ee9e5acf70afc5f06701458cd6c4e4287354db",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/host-compute.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md"
+      ]
+    },
+    {
+      "id": "external-156",
+      "original_target_sha256": "28d08a15887db0b61c6169fc2d65956bad89e1b302f3ce1c0ba64256e5938187",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/host-prerequisites.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md"
+      ]
+    },
+    {
+      "id": "external-157",
+      "original_target_sha256": "108428a4e7dc4585c10fde845c373b51a0e762d426def54ac0e0a3e3c2c37b49",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/host-storage.raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md"
+      ]
+    },
+    {
+      "id": "external-158",
+      "original_target_sha256": "e322461191770154ff21cf938efc169118fe1a4b6a6d9a8b52721c980f09098f",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/host-summary.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md"
+      ]
+    },
+    {
+      "id": "external-159",
+      "original_target_sha256": "04f82a3784372249ed09fef188d5d71e17c193418ef528527a6d3d7d17d2f24f",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/identity-gates.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md"
+      ]
+    },
+    {
+      "id": "external-160",
+      "original_target_sha256": "f29a1a292b910c79995bfb3d7fec70488b647f3df81ddcadf1fc5d2fded0c170",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/preflight.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-161",
+      "original_target_sha256": "6171dcb711d2ce2e168a9a48355fd05e98c8f6b2be7076ba034ed823720114b0",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/reef-raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md"
+      ]
+    },
+    {
+      "id": "external-162",
+      "original_target_sha256": "33302d86975e74ab2fd6c2351236776dbb13abadfe59811675b8d98ed4f89a43",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preflight-20261116-014939-NY-89272100fbec400dbabe042acab51002/session.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREFLIGHT.md"
+      ]
+    },
+    {
+      "id": "external-163",
+      "original_target_sha256": "884a369af48b983e558ff0e801132b2d0744f9512180e7109729bb64c083499a",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preparation-20261116-020318-NY-01d45d9f7589483e88bf49013ecdd212/G2c-dual-preparation.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREPARATION.md"
+      ]
+    },
+    {
+      "id": "external-164",
+      "original_target_sha256": "5bd4c6dab75815dff973b023e63c359b3d07681815084c080dad0710826bd54e",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preparation-20261116-020318-NY-01d45d9f7589483e88bf49013ecdd212/capacity/worksheet.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREPARATION.md"
+      ]
+    },
+    {
+      "id": "external-165",
+      "original_target_sha256": "2156c6361daa4531fc60def191ab7e6f21d58a76687525c303046e1758888b09",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preparation-20261116-020318-NY-01d45d9f7589483e88bf49013ecdd212/controller-recheck/offline-controls.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREPARATION.md"
+      ]
+    },
+    {
+      "id": "external-166",
+      "original_target_sha256": "ba4401ac61bd9ac1f6c3ef594fdbcecccd76d6bc277cc1f89c76006cf356d525",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Preparation-20261116-020318-NY-01d45d9f7589483e88bf49013ecdd212/controller/offline-controls.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/PREPARATION.md"
+      ]
+    },
+    {
+      "id": "external-167",
+      "original_target_sha256": "d4c5170e1642fe96f94e088fd24f9811d057c461f2c5bd1d8a26a155e4a532b3",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Setup-20261116-022420-NY-8bb0bb86d5eb4462818ccff908a9f117/G2c-dual-setup.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-168",
+      "original_target_sha256": "5af675d627c49db3b6ca391db69ce6c747f26c39070143ac2521faab0c283e03",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Setup-20261116-022420-NY-8bb0bb86d5eb4462818ccff908a9f117/attempt-01/after-raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-169",
+      "original_target_sha256": "c5027a60a2c7c525d844e411d6c39e2b88c0beb16aec2921a3a8b34c7d55b034",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Setup-20261116-022420-NY-8bb0bb86d5eb4462818ccff908a9f117/attempt-01/before-raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-170",
+      "original_target_sha256": "064d731eacfd5aabd92e097c179093c41707bbdddc0a07382f4e8fb16951c521",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Setup-20261116-022420-NY-8bb0bb86d5eb4462818ccff908a9f117/attempt-01/setup-raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-171",
+      "original_target_sha256": "fd511a82b64109b0149e8804e5eb9e263f97dd3e4b66637076187c4790f030f6",
+      "artifact_label_sanitized": "REEF-G2c-Dual-Setup-20261116-022420-NY-8bb0bb86d5eb4462818ccff908a9f117/independent-verification.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-172",
+      "original_target_sha256": "45a315832ff018da68f956be192b33f33d58f43e625e8a13693edce7b1157d7a",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/G2c-healthy-stop.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-173",
+      "original_target_sha256": "ea3531ee42465d4705a8d52b9b7702a048fb46d2f404d0b313cdd84612647b50",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-174",
+      "original_target_sha256": "bd48be504a468b1132dcbc37078713e32fa1001c8bfeea8438f8021e575e55c3",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/reef-transfer.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-175",
+      "original_target_sha256": "f599bbe811a1b6e3d4fcb7d0e1894e0bb0f157d188689df18f3e409211e454ae",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/reef/benign/authenticated_session.jsonl",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-176",
+      "original_target_sha256": "86a6fc20eb05ef8d3eb878464e827273c980328eac0d39e74c1f55d46bb170b2",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/reef/benign/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-177",
+      "original_target_sha256": "fda9410ac58615f47f5c6a7b7b04a0a09ed8da2e808914b11b7a3e913714d323",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/reef/benign/fresh_admission.jsonl",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-178",
+      "original_target_sha256": "653790179f76288fb34d04727694c1764645642058144a666cc0806beb14b4bc",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/reef/benign/stop.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-179",
+      "original_target_sha256": "520d8fed3a22f214b4a5994fff21f4093fe0aeaee3bebb5eb3bf7edccc4c4df1",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/reef/benign/target-observed.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-180",
+      "original_target_sha256": "7cd6914da2f731f224e74acbdbd4fba13affa44ad6a7299b666ddb3d4f990e01",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/verified.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-181",
+      "original_target_sha256": "9b7c03c215eae053c529ade2f2a7156be6e4e739bd8fa4c1af149860abb51d01",
+      "artifact_label_sanitized": "REEF-G2c-HealthySSH-20261116-050443-159651a8-643d-465e-a604-ba90511f53e6/windows-echo.jsonl",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-182",
+      "original_target_sha256": "2f83a6484605ebdd258f6f0ba870b15b53d2e2cd2def10b815ce3e18150f222c",
+      "artifact_label_sanitized": "REEF-G2c-Isolation-20261116-020211-b375d177b1454afb86d530ea33c1c395",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-183",
+      "original_target_sha256": "144aebbf7a1522837e43fc829977224379a1ca4ce93ec1cf1909e04fc6f06d80",
+      "artifact_label_sanitized": "REEF-G2c-Isolation-20261116-020211-b375d177b1454afb86d530ea33c1c395/identity-gates.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-184",
+      "original_target_sha256": "d810c9eef58e909d79c8aeedcf6986110752263a1acc2eee0aebc29310f71647",
+      "artifact_label_sanitized": "REEF-G2c-NoChild-20261116-045133-045b34ee64344691b55d522ae9629aec/G2c-no-child-control.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-185",
+      "original_target_sha256": "dd389d873cb4538eafb08131bdc3c61cd69f90bedcd8a161e28b6a7a78a16275",
+      "artifact_label_sanitized": "REEF-G2c-NoChild-20261116-045133-045b34ee64344691b55d522ae9629aec/identity-gates.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-186",
+      "original_target_sha256": "312c9388bac3b5d9f9c143a28be1d9be906c67394aec8a58488888b886f2a4ad",
+      "artifact_label_sanitized": "REEF-G2c-NoChild-20261116-045133-045b34ee64344691b55d522ae9629aec/prior-reference.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-187",
+      "original_target_sha256": "530f61ca6779cc592d19804fa891b64d243c1f6c36f55a1b5a774f99c16a3f79",
+      "artifact_label_sanitized": "REEF-G2c-NoChild-20261116-045133-045b34ee64344691b55d522ae9629aec/reef-raw.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-188",
+      "original_target_sha256": "a7dc12b97a75a1f5ba904518e546f6e7273cc6e5c1d4bd495248e6240e8cc978",
+      "artifact_label_sanitized": "REEF-G2c-NoChild-Review-20261116-045724-f902e260756f464e8d985b7421b724d2/G2c-no-child-verified.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-189",
+      "original_target_sha256": "c809a6b0dc362df9cdd80d3863024923a6335ff32955822b126a811d083832fc",
+      "artifact_label_sanitized": "REEF-G2c-NoChild-Review-20261116-045724-f902e260756f464e8d985b7421b724d2/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-190",
+      "original_target_sha256": "9f1a6e920596a2f53dd829f44c55098b21585af4bec529588ba63835459075a3",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/G2c-panic-stop.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-191",
+      "original_target_sha256": "0fa04fecba333ae0a4b28d5db49030bb16c0c4fe794800b137d603447631012e",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/REPORT.md",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-192",
+      "original_target_sha256": "11cb1fabbc84d802c19d6855b651bb4f616f4d5dce3fb90f7ec4a2eba2ce585a",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/reef-transfer.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-193",
+      "original_target_sha256": "b453bbdfcfcc6bdffedf86fa9ae97595d5eedafa7e84f5d0d031a2148bf8c8a9",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/reef/panic/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-194",
+      "original_target_sha256": "2bfe51aca0936afe0e230aff5d02d149e7f1d3d4f27cfa2ba8906ca54dff706a",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/reef/panic/fault-permission.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-195",
+      "original_target_sha256": "ce185c78e421b690f725365c6e181ca4b6fdb3979451a40ad39d1b784aef26ef",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/reef/panic/observations.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-196",
+      "original_target_sha256": "aedb80e829d2c17656e18075661316efcd4be2a21dfa868e13173061d2cc66d8",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/reef/panic/panic-observed.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-197",
+      "original_target_sha256": "779ca9d0f12e5e400ecc19d515a5a1ae746fa4b4e5951f165870ae59cfb018cd",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/reef/panic/protected-probes.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-198",
+      "original_target_sha256": "92a398b6ca405812bbd59b14d573c4e2af9ad40671df2905aed529b96f9ac25a",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/reef/panic/stop.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-199",
+      "original_target_sha256": "5c4408e8b0c13afcbe85ccfc19ac83484fd5e2a1ae3302550765f9119b19410e",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/reef/panic/target-observed.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-200",
+      "original_target_sha256": "f2b8f1f3561b064c6c4f5749aff67a806052df8daec79ae9642e4ded2f17959b",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/reef/panic/windows-stop.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-201",
+      "original_target_sha256": "979984359a430023a976fc9e41b4122189579032888879db6e2d50612b437655",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/verified.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-202",
+      "original_target_sha256": "4b2a0d5a19720c75ec30e90864baf8208fe9177e43b2eec50f9d63ac67493913",
+      "artifact_label_sanitized": "REEF-G2c-Panic-20261116-051412-89d7c16b-0815-4558-a9a8-ae8e0494b4d0/windows-stop.jsonl",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-203",
+      "original_target_sha256": "56b33b697623e601be7ab69dd4073d00b6a428ca0c88b404568c86408da2ad4a",
+      "artifact_label_sanitized": "REEF-G2c-Recovery-20261116-022757-a89b016cf4044313b9ae5d34d1ee35e2/G2c-isolation.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-204",
+      "original_target_sha256": "197b611cd188950fabbb3e0f88f9b911193a1b746565b8528f623474ab901fef",
+      "artifact_label_sanitized": "REEF-G2c-Recovery-20261116-022757-a89b016cf4044313b9ae5d34d1ee35e2/process.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-205",
+      "original_target_sha256": "b656bd2dca8931af90c2f5da12836420da358052830f6b5549b4cb9e76fc8cb3",
+      "artifact_label_sanitized": "REEF-G2c-Recovery-20261116-022757-a89b016cf4044313b9ae5d34d1ee35e2/reef-transfer.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-206",
+      "original_target_sha256": "49f3654925f64b7c82d2161d1af73e7af8d04c0b454e49c2587f5bd82d0cce89",
+      "artifact_label_sanitized": "REEF-G2c-Recovery-20261116-022757-a89b016cf4044313b9ae5d34d1ee35e2/reef/benign/evidence.zip",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-207",
+      "original_target_sha256": "fb2849901d5e9aa6352091b2653fbdae12f6cfee799dfbdc69ed8e2a3b95b4ac",
+      "artifact_label_sanitized": "REEF-G2c-Recovery-20261116-022757-a89b016cf4044313b9ae5d34d1ee35e2/reef/benign/heartbeats.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md",
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-208",
+      "original_target_sha256": "e856a6e24fb6a9175fbb1c8b1181ab343e865bffd43fc30fd82b43653a21a199",
+      "artifact_label_sanitized": "REEF-G2c-Recovery-20261116-022757-a89b016cf4044313b9ae5d34d1ee35e2/reef/benign/stop.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2_Platform_and_Isolation_Acceptance_Spec.md"
+      ]
+    },
+    {
+      "id": "external-209",
+      "original_target_sha256": "1aab7f4e7b7c0af1ed4256d1c3937a6db87d3b50c9f0590ccb84aad9c2102fa3",
+      "artifact_label_sanitized": "REEF-G2c-Recovery-20261116-022757-a89b016cf4044313b9ae5d34d1ee35e2/reef/coordinator.json",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-210",
+      "original_target_sha256": "36e29b5421edb35e4db866693becb199990fef48716d594d6291deca7390dbe9",
+      "artifact_label_sanitized": "<EXTERNAL_ARTIFACT_DIRECTORY>/ubuntu-26.04.1-live-server-amd64.iso",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-211",
+      "original_target_sha256": "800a5f07c5b4dd1c3b05bf3a75005054bcd5560473af3ace98bb696585ab3571",
+      "artifact_label_sanitized": "<VM_DIRECTORY>/Reef-000001.vmdk",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-212",
+      "original_target_sha256": "d33e48246009971da189fde7a5ce35aba7a5cc5856605a94d2b0728a88a3f4e8",
+      "artifact_label_sanitized": "<VM_DIRECTORY>/Reef.vmdk",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-213",
+      "original_target_sha256": "cb63ead2b44c9838507168227b10b7ee4e97e9c5480184d03add253a2874db94",
+      "artifact_label_sanitized": "<VM_DIRECTORY>/Reef.vmsd",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    },
+    {
+      "id": "external-214",
+      "original_target_sha256": "6713b2aacce68f621d3654ac2779656f391554d8475038e7009103120b07edd5",
+      "artifact_label_sanitized": "<VM_DIRECTORY>/vmware-0.log",
+      "referenced_by": [
+        "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md"
+      ]
+    }
+  ]
+}

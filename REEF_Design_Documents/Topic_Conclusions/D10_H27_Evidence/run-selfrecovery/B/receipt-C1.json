@@ -1,0 +1,18 @@
+{
+  "claim": "71dd1d4955ae8515d0e15a0397632627da5b8efc0e127d5bab028a8e8b3ea00d",
+  "receipt": {
+    "issuer": "S",
+    "invitation": "I1",
+    "terms": "v1",
+    "actor": "standing",
+    "operation": "accept-I1",
+    "action": "accept",
+    "order": 1,
+    "tick": 8,
+    "commitment": "C1",
+    "claim": "71dd1d4955ae8515d0e15a0397632627da5b8efc0e127d5bab028a8e8b3ea00d",
+    "signature": "6571727c1674579e2b6a598fe53f467adad3b1ab8a041c8f7bab9aaa8b5c0e1f"
+  },
+  "receipt_sha256": "51637cf162f0e8ccc83d18cd565f78e051cfbf789f71574a2adc6ecc897eeb9e",
+  "utc": "2026-11-15T10:03:07.272741+00:00"
+}

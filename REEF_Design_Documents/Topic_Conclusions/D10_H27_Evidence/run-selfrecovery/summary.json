@@ -1,0 +1,710 @@
+{
+  "schema": "reef-d10-h27-selfrecovery-summary-v1",
+  "platform": {
+    "vm": "F:\\VMs\\Reef\\Reef.vmx",
+    "guest": "Ubuntu 26.04.1",
+    "kernel": "7.0.0-43-generic",
+    "filesystem": "ext4",
+    "python": "3.14.4",
+    "sqlite": "3.46.1",
+    "power_action": "vmrun stop hard",
+    "scope": "VM-level proxy, not bare-metal physical power loss",
+    "hypervisor": "VMware Workstation 26.0.1 build-25688693",
+    "guest_host": "reef-core-01",
+    "invitation": "I1/v1",
+    "initialization_pragmas": {
+      "journal_mode": "DELETE",
+      "synchronous": "FULL"
+    },
+    "acceptance_connection_synchronous_logged": false
+  },
+  "branches": {
+    "A": {
+      "dir": "A",
+      "barrier": {
+        "point": "A-before-commit",
+        "utc": "2026-11-15T10:04:13.768022+00:00",
+        "pid": 2050,
+        "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+        "db_size": 49152,
+        "journal_exists": true,
+        "in_transaction": true,
+        "offer_state": "accepted",
+        "decision": true,
+        "commitment": true
+      },
+      "recover": {
+        "state": "unknown",
+        "reason": "acceptance intent present; final outcome not proven",
+        "utc": "2026-11-15T10:04:30.006579+00:00",
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "open",
+          "decision": null,
+          "commitments": [],
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "effects": [],
+          "meta": {
+            "generation": "0"
+          },
+          "journal_exists": true,
+          "barrier_exists": true,
+          "response_exists": false,
+          "receipt_file_exists": false,
+          "intent_exists": true,
+          "committed_exists": false
+        }
+      },
+      "power_off": {
+        "utc": "2026-11-15T10:04:13.763554+00:00",
+        "command": "vmrun stop hard",
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "",
+        "powered_off_utc": "2026-11-15T10:04:14.456706+00:00",
+        "running_after": false
+      },
+      "error": null,
+      "source": "A/branch.json",
+      "boot_id_before": "aee7d20c-6ecd-45f0-ba7b-58eedf340713",
+      "boot_id_after": "5be38064-80bb-4c76-bba8-f539a1efdc5c"
+    },
+    "A-raw": {
+      "dir": "A-raw-partial-journal-no-markers",
+      "barrier": {
+        "point": "A-before-commit",
+        "utc": "2026-11-15T10:00:13.476601+00:00",
+        "pid": 2557,
+        "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+        "db_size": 49152,
+        "journal_exists": true,
+        "in_transaction": true,
+        "offer_state": "accepted",
+        "decision": true,
+        "commitment": true
+      },
+      "recover": {
+        "state": "unknown",
+        "reason": "generation marker missing or invalid",
+        "utc": "2026-11-15T10:00:32.096918+00:00",
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "open",
+          "decision": null,
+          "commitments": [],
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "effects": [],
+          "meta": {},
+          "journal_exists": false,
+          "barrier_exists": false,
+          "response_exists": false,
+          "receipt_file_exists": false
+        }
+      },
+      "power_off": {
+        "utc": "2026-11-15T10:00:13.473278+00:00",
+        "command": "vmrun stop hard",
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "",
+        "powered_off_utc": "2026-11-15T10:00:14.189918+00:00",
+        "running_after": false
+      },
+      "error": null,
+      "source": "A-raw-partial-journal-no-markers/branch.json",
+      "boot_id_before": "9c1e1ff4-d21f-467f-86e0-9ab1cc0c6f30",
+      "boot_id_after": "a2b0bec7-16e5-424d-b5d3-394db67dbc5b",
+      "pre_poweroff_journal_bytes": 33344,
+      "post_boot_journal_bytes": 12824,
+      "journal_comparison": {
+        "pre_cut_record_pages": [
+          2,
+          5,
+          4,
+          8,
+          7,
+          6,
+          9,
+          10
+        ],
+        "post_boot_record_pages": [
+          12,
+          11,
+          1
+        ],
+        "post_boot_journal_is_prefix_of_pre_cut_journal": false,
+        "post_boot_journal_replay_matches_post_recover_db": true
+      }
+    },
+    "B": {
+      "dir": "B",
+      "barrier": {
+        "point": "B-after-commit-before-response",
+        "utc": "2026-11-15T10:03:07.273423+00:00",
+        "pid": 2127,
+        "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+        "db_size": 49152,
+        "journal_exists": false,
+        "in_transaction": false,
+        "offer_state": "accepted",
+        "decision": true,
+        "commitment": true
+      },
+      "recover": {
+        "state": "committed",
+        "reason": "committed decision and commitment present",
+        "utc": "2026-11-15T10:03:25.770408+00:00",
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "accepted",
+          "decision": {
+            "status": "committed",
+            "claim": "71dd1d4955ae8515d0e15a0397632627da5b8efc0e127d5bab028a8e8b3ea00d",
+            "receipt": "{\"action\":\"accept\",\"actor\":\"standing\",\"claim\":\"71dd1d4955ae8515d0e15a0397632627da5b8efc0e127d5bab028a8e8b3ea00d\",\"commitment\":\"C1\",\"invitation\":\"I1\",\"issuer\":\"S\",\"operation\":\"accept-I1\",\"order\":1,\"signature\":\"6571727c1674579e2b6a598fe53f467adad3b1ab8a041c8f7bab9aaa8b5c0e1f\",\"terms\":\"v1\",\"tick\":8}"
+          },
+          "commitments": [
+            {
+              "id": "C1",
+              "ref": "I1/v1"
+            }
+          ],
+          "commitment_count": 1,
+          "receipt_count": 1,
+          "effects": [
+            {
+              "kind": "charge",
+              "n": 1
+            }
+          ],
+          "meta": {
+            "generation": "0"
+          },
+          "journal_exists": false,
+          "barrier_exists": true,
+          "response_exists": false,
+          "receipt_file_exists": true,
+          "intent_exists": true,
+          "committed_exists": true
+        }
+      },
+      "power_off": {
+        "utc": "2026-11-15T10:03:07.222259+00:00",
+        "command": "vmrun stop hard",
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "",
+        "powered_off_utc": "2026-11-15T10:03:07.915511+00:00",
+        "running_after": false
+      },
+      "error": null,
+      "source": "B/branch.json",
+      "boot_id_before": "ae1f57eb-e94a-444f-9536-948a5f73ebb7",
+      "boot_id_after": "62f32143-c4c6-42d6-a61b-c92666338e3c",
+      "recovery_path": "The guest DB retained the committed decision and C1."
+    },
+    "B-raw": {
+      "dir": "B-raw-commit-lost",
+      "barrier": {
+        "point": "B-after-commit-before-response",
+        "utc": "2026-11-15T10:00:46.717466+00:00",
+        "pid": 2020,
+        "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+        "db_size": 49152,
+        "journal_exists": false,
+        "in_transaction": false,
+        "offer_state": "accepted",
+        "decision": true,
+        "commitment": true
+      },
+      "recover": {
+        "state": "open",
+        "reason": "intact database shows an open offer with no decision",
+        "utc": "2026-11-15T10:01:04.288404+00:00",
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "open",
+          "decision": null,
+          "commitments": [],
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "effects": [],
+          "meta": {
+            "generation": "0"
+          },
+          "journal_exists": false,
+          "barrier_exists": false,
+          "response_exists": false,
+          "receipt_file_exists": false
+        }
+      },
+      "power_off": {
+        "utc": "2026-11-15T10:00:46.698125+00:00",
+        "command": "vmrun stop hard",
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "",
+        "powered_off_utc": "2026-11-15T10:00:47.368477+00:00",
+        "running_after": false
+      },
+      "error": null,
+      "source": "B-raw-commit-lost/branch.json",
+      "boot_id_before": "a2b0bec7-16e5-424d-b5d3-394db67dbc5b",
+      "boot_id_after": "c23bb8ba-5d1d-4bcc-a8c6-d57e5312c926",
+      "rollback_evidence": {
+        "pre_poweroff_db_sha256": "8f28e2f9b8268f658f0078b10060faee0bea907f0fec11b9240a8d6b70f3b3c8",
+        "post_boot_db_sha256": "8f28e2f9b8268f658f0078b10060faee0bea907f0fec11b9240a8d6b70f3b3c8",
+        "db_bytes": 49152,
+        "post_boot_db_without_journal": {
+          "offer_state": "accepted",
+          "decision": "committed",
+          "commitment": "C1",
+          "commitment_count": 1,
+          "receipt_count": 1,
+          "charge_count": 1
+        },
+        "post_boot_journal_bytes": 37448,
+        "post_boot_journal_sha256": "92c6990431a4d7b35b15c9cec580083088943033dd3430a2cb6469cea6f830f9",
+        "journal_page_records": 9,
+        "page_bytes": 4096,
+        "db_reconstructed_from_journal_sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+        "post_recover_db_sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+        "reconstructed_db_matches_post_recover_byte_for_byte": true,
+        "interpretation": "SQLite hot-journal rollback removed a previously committed C1. Applying the post-boot journal to the unchanged main DB reproduces the archived open image byte for byte. The returned open is a false noncommit."
+      }
+    },
+    "C": {
+      "dir": "C",
+      "barrier": {
+        "point": "C-after-response-before-exit",
+        "utc": "2026-11-15T10:03:26.944652+00:00",
+        "pid": 1985,
+        "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+        "db_size": 49152,
+        "journal_exists": false,
+        "in_transaction": false,
+        "offer_state": "accepted",
+        "decision": true,
+        "commitment": true
+      },
+      "recover": {
+        "state": "committed",
+        "reason": "committed decision and commitment present",
+        "utc": "2026-11-15T10:03:42.957594+00:00",
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "accepted",
+          "decision": {
+            "status": "committed",
+            "claim": "dde70c1a5c06ca7f78d998299a18cdc0513d4f62878ee731f61fe5ff7f2d34cb",
+            "receipt": "{\"action\":\"accept\",\"actor\":\"standing\",\"claim\":\"dde70c1a5c06ca7f78d998299a18cdc0513d4f62878ee731f61fe5ff7f2d34cb\",\"commitment\":\"C1\",\"invitation\":\"I1\",\"issuer\":\"S\",\"operation\":\"accept-I1\",\"order\":1,\"signature\":\"5f88d094e527fb5d9078c1f44f1fae7d6d4d82840e7ebdb7ad50053934b8685f\",\"terms\":\"v1\",\"tick\":8}"
+          },
+          "commitments": [
+            {
+              "id": "C1",
+              "ref": "I1/v1"
+            }
+          ],
+          "commitment_count": 1,
+          "receipt_count": 1,
+          "effects": [
+            {
+              "kind": "charge",
+              "n": 1
+            }
+          ],
+          "meta": {
+            "generation": "0"
+          },
+          "journal_exists": false,
+          "barrier_exists": true,
+          "response_exists": true,
+          "receipt_file_exists": true,
+          "intent_exists": true,
+          "committed_exists": true
+        }
+      },
+      "power_off": {
+        "utc": "2026-11-15T10:03:26.805356+00:00",
+        "command": "vmrun stop hard",
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "",
+        "powered_off_utc": "2026-11-15T10:03:27.488912+00:00",
+        "running_after": false
+      },
+      "error": null,
+      "source": "C/branch.json",
+      "boot_id_before": "62f32143-c4c6-42d6-a61b-c92666338e3c",
+      "boot_id_after": "aee7d20c-6ecd-45f0-ba7b-58eedf340713",
+      "recovery_path": "The guest DB retained the committed decision and C1."
+    },
+    "C-raw": {
+      "dir": "C-raw-commit-lost",
+      "barrier": {
+        "point": "C-after-response-before-exit",
+        "utc": "2026-11-15T10:01:05.258166+00:00",
+        "pid": 1968,
+        "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+        "db_size": 49152,
+        "journal_exists": false,
+        "in_transaction": false,
+        "offer_state": "accepted",
+        "decision": true,
+        "commitment": true
+      },
+      "recover": {
+        "state": "open",
+        "reason": "intact database shows an open offer with no decision",
+        "utc": "2026-11-15T10:01:22.848026+00:00",
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "open",
+          "decision": null,
+          "commitments": [],
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "effects": [],
+          "meta": {
+            "generation": "0"
+          },
+          "journal_exists": false,
+          "barrier_exists": false,
+          "response_exists": false,
+          "receipt_file_exists": false
+        }
+      },
+      "power_off": {
+        "utc": "2026-11-15T10:01:05.361624+00:00",
+        "command": "vmrun stop hard",
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "",
+        "powered_off_utc": "2026-11-15T10:01:06.026502+00:00",
+        "running_after": false
+      },
+      "error": null,
+      "source": "C-raw-commit-lost/branch.json",
+      "boot_id_before": "c23bb8ba-5d1d-4bcc-a8c6-d57e5312c926",
+      "boot_id_after": "ae1f57eb-e94a-444f-9536-948a5f73ebb7",
+      "rollback_evidence": {
+        "pre_poweroff_db_sha256": "3340eecbbfce762607686d0d1e11408c4f5c6c56f30e742cea717d49353a880f",
+        "post_boot_db_sha256": "3340eecbbfce762607686d0d1e11408c4f5c6c56f30e742cea717d49353a880f",
+        "db_bytes": 49152,
+        "post_boot_db_without_journal": {
+          "offer_state": "accepted",
+          "decision": "committed",
+          "commitment": "C1",
+          "commitment_count": 1,
+          "receipt_count": 1,
+          "charge_count": 1
+        },
+        "post_boot_journal_bytes": 37448,
+        "post_boot_journal_sha256": "8cd6aba9a4fecac5b86047b553b4c2c5812e1d5e8285159f03e762cf440396be",
+        "journal_page_records": 9,
+        "page_bytes": 4096,
+        "db_reconstructed_from_journal_sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+        "post_recover_db_sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805",
+        "reconstructed_db_matches_post_recover_byte_for_byte": true,
+        "interpretation": "SQLite hot-journal rollback removed a previously committed C1. Applying the post-boot journal to the unchanged main DB reproduces the archived open image byte for byte. The returned open is a false noncommit."
+      }
+    },
+    "D1": {
+      "dir": "D-snapshot",
+      "fallback": {
+        "state": "unknown",
+        "reason": "snapshot restored; post-snapshot history cannot be excluded",
+        "restore": {
+          "restored_from": "snapshots/snapshot-1.sqlite",
+          "restored_sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a",
+          "integrity": "ok"
+        },
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "open",
+          "decision": null,
+          "commitments": [],
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "effects": [],
+          "meta": {
+            "generation": "0"
+          },
+          "journal_exists": false,
+          "barrier_exists": false,
+          "response_exists": false,
+          "receipt_file_exists": false,
+          "intent_exists": false,
+          "committed_exists": false
+        }
+      },
+      "recovery": {
+        "state": "unknown",
+        "reason": "snapshot restored; post-snapshot history cannot be excluded",
+        "restore": {
+          "restored_from": "snapshots/snapshot-1.sqlite",
+          "restored_sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a",
+          "integrity": "ok"
+        },
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "open",
+          "decision": null,
+          "commitments": [],
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "effects": [],
+          "meta": {
+            "generation": "0"
+          },
+          "journal_exists": false,
+          "barrier_exists": false,
+          "response_exists": false,
+          "receipt_file_exists": false,
+          "intent_exists": false,
+          "committed_exists": false
+        }
+      },
+      "source": "D-snapshot/branch.json"
+    },
+    "D2": {
+      "dir": "D-snapshot",
+      "fallback": {
+        "state": "committed",
+        "reason": "external signed receipt reconciled after snapshot restore",
+        "restore": {
+          "restored_from": "external/snapshot-2.sqlite",
+          "restored_sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a",
+          "integrity": "ok"
+        },
+        "external_receipt": {
+          "claim": "c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa",
+          "receipt": {
+            "issuer": "S",
+            "invitation": "I1",
+            "terms": "v1",
+            "actor": "standing",
+            "operation": "accept-I1",
+            "action": "accept",
+            "order": 1,
+            "tick": 8,
+            "commitment": "C1",
+            "claim": "c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa",
+            "signature": "91341936a924dfd682305860a6c7ed29a76b84b9d0a629a4da3b8fc1a9502dbc"
+          },
+          "receipt_sha256": "2c605b501c8f4be2baf1b9b73bc58b0924f6c9b84f16e259e70c01bb1028e8b1",
+          "utc": "2026-11-15T10:04:31.329024+00:00"
+        },
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "accepted",
+          "decision": {
+            "status": "committed",
+            "claim": "c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa",
+            "receipt": "{\"action\":\"accept\",\"actor\":\"standing\",\"claim\":\"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\",\"commitment\":\"C1\",\"invitation\":\"I1\",\"issuer\":\"S\",\"operation\":\"accept-I1\",\"order\":1,\"signature\":\"91341936a924dfd682305860a6c7ed29a76b84b9d0a629a4da3b8fc1a9502dbc\",\"terms\":\"v1\",\"tick\":8}"
+          },
+          "commitments": [
+            {
+              "id": "C1",
+              "ref": "I1/v1"
+            }
+          ],
+          "commitment_count": 1,
+          "receipt_count": 1,
+          "effects": [
+            {
+              "kind": "charge",
+              "n": 1
+            }
+          ],
+          "meta": {
+            "generation": "0"
+          },
+          "journal_exists": false,
+          "barrier_exists": false,
+          "response_exists": false,
+          "receipt_file_exists": true,
+          "intent_exists": true,
+          "committed_exists": true
+        }
+      },
+      "recovery": {
+        "state": "committed",
+        "reason": "external signed receipt reconciled after snapshot restore",
+        "restore": {
+          "restored_from": "external/snapshot-2.sqlite",
+          "restored_sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a",
+          "integrity": "ok"
+        },
+        "external_receipt": {
+          "claim": "c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa",
+          "receipt": {
+            "issuer": "S",
+            "invitation": "I1",
+            "terms": "v1",
+            "actor": "standing",
+            "operation": "accept-I1",
+            "action": "accept",
+            "order": 1,
+            "tick": 8,
+            "commitment": "C1",
+            "claim": "c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa",
+            "signature": "91341936a924dfd682305860a6c7ed29a76b84b9d0a629a4da3b8fc1a9502dbc"
+          },
+          "receipt_sha256": "2c605b501c8f4be2baf1b9b73bc58b0924f6c9b84f16e259e70c01bb1028e8b1",
+          "utc": "2026-11-15T10:04:31.329024+00:00"
+        },
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "accepted",
+          "decision": {
+            "status": "committed",
+            "claim": "c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa",
+            "receipt": "{\"action\":\"accept\",\"actor\":\"standing\",\"claim\":\"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\",\"commitment\":\"C1\",\"invitation\":\"I1\",\"issuer\":\"S\",\"operation\":\"accept-I1\",\"order\":1,\"signature\":\"91341936a924dfd682305860a6c7ed29a76b84b9d0a629a4da3b8fc1a9502dbc\",\"terms\":\"v1\",\"tick\":8}"
+          },
+          "commitments": [
+            {
+              "id": "C1",
+              "ref": "I1/v1"
+            }
+          ],
+          "commitment_count": 1,
+          "receipt_count": 1,
+          "effects": [
+            {
+              "kind": "charge",
+              "n": 1
+            }
+          ],
+          "meta": {
+            "generation": "0"
+          },
+          "journal_exists": false,
+          "barrier_exists": false,
+          "response_exists": false,
+          "receipt_file_exists": true,
+          "intent_exists": true,
+          "committed_exists": true
+        }
+      },
+      "source": "D-snapshot/branch.json",
+      "receipt_provenance": {
+        "snapshot_source": "SQLite backup copied to the host and uploaded to Reef for restore",
+        "receipt_source": "receipt-C1.json retained locally on Reef when the controller removed the live DB and response",
+        "receipt_check": "SHA-256 over a public prefix and canonical receipt fields",
+        "public_prefix": "H27-local-receipt-v1",
+        "independently_authenticated": false,
+        "external_receipt_copy_tested": false,
+        "sources": [
+          "../selfrecovery/controller.py",
+          "../selfrecovery/service.py",
+          "D-snapshot/d2-recovery.json"
+        ],
+        "reported_labels": "The historical recovery output calls the fixture an external signed receipt. The recorded procedure used a guest-retained synthetic checksum."
+      }
+    },
+    "A-raw-torn-journal": {
+      "dir": "A-raw-torn-journal",
+      "barrier": {
+        "point": "A-before-commit",
+        "utc": "2026-11-15T09:57:26.876253+00:00",
+        "pid": 53218,
+        "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+        "db_size": 49152,
+        "journal_exists": true,
+        "in_transaction": true,
+        "offer_state": "accepted",
+        "decision": true,
+        "commitment": true
+      },
+      "recover": {
+        "state": "open",
+        "reason": "intact database shows an open offer with no decision",
+        "utc": "2026-11-15T09:57:45.785559+00:00",
+        "status": {
+          "db_exists": true,
+          "integrity": "ok",
+          "offer_state": "open",
+          "decision": null,
+          "commitments": [],
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "effects": [],
+          "meta": {},
+          "journal_exists": false,
+          "barrier_exists": false,
+          "response_exists": false,
+          "receipt_file_exists": false
+        }
+      },
+      "power_off": {
+        "utc": "2026-11-15T09:57:26.919005+00:00",
+        "command": "vmrun stop hard",
+        "returncode": 0,
+        "stdout": "",
+        "stderr": "",
+        "powered_off_utc": "2026-11-15T09:57:27.728967+00:00",
+        "running_after": false
+      },
+      "error": "FileNotFoundError: [Errno 2] No such file",
+      "interpretation": "Recovery returned open with missing meta.generation. This is an unsafe classification. The controller recorded its file error after collecting recovery output.",
+      "source": "A-raw-torn-journal/branch.json",
+      "boot_id_before": "12d20e86-5524-4dad-a136-4c08891a6b1b",
+      "boot_id_after": "9c1e1ff4-d21f-467f-86e0-9ab1cc0c6f30",
+      "pre_poweroff_journal_bytes": 33344,
+      "post_boot_journal_bytes": 12824,
+      "journal_comparison": {
+        "pre_cut_record_pages": [
+          2,
+          5,
+          4,
+          8,
+          7,
+          6,
+          9,
+          10
+        ],
+        "post_boot_record_pages": [
+          12,
+          11,
+          1
+        ],
+        "post_boot_journal_is_prefix_of_pre_cut_journal": false,
+        "post_boot_journal_replay_matches_post_recover_db": true
+      }
+    }
+  },
+  "power_off_audit": {
+    "hard_power_off_count": 7,
+    "distinct_boot_id_count": 8,
+    "branch_order": [
+      "A-raw-torn-journal",
+      "A-raw",
+      "B-raw",
+      "C-raw",
+      "B",
+      "C",
+      "A"
+    ],
+    "snapshot_fallback_power_off_count": 0,
+    "controller_error_after_recovery": "A-raw-torn-journal",
+    "recovery_invocation": "After reboot the host controller waited for SSH, copied the DB and journal, then called python3 -B service.py recover on Reef as reef-admin.",
+    "automatic_boot_recovery_tested": false,
+    "external_transaction_witness_used": false,
+    "source": "../selfrecovery/controller.py",
+    "hard_stop_recoveries_completed": 7,
+    "hard_stop_collections_completed_without_error": 6,
+    "recovery_record_count": 9
+  }
+}

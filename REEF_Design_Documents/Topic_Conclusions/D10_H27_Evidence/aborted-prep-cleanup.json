@@ -1,0 +1,52 @@
+{
+  "schema": "reef-d10-h27-aborted-prep-cleanup-v1",
+  "status": "REVERTED",
+  "recorded_local": "2026-11-15T06:20:23.482Z",
+  "user_instruction": "Revoke all changes to the Windows VM and plan a new lightweight witness VM.",
+  "guest": {
+    "hostname": "DESKTOP-8S8D6NN",
+    "address": "192.168.184.95",
+    "vm": "D:\\VMs\\Windows 11 x64\\Windows 11 x64.vmx",
+    "access": "VMware guest operations as Jacblk; no root on reef",
+    "vm_power_state": "left running as the user had started it",
+    "vm_config_modified": false,
+    "vm_disk_config_modified": false,
+    "snapshot_created": false
+  },
+  "python": {
+    "preexisting": true,
+    "version": "3.15.2",
+    "install_created_local": "2026-11-09T21:07:37-05:00",
+    "sqlite_version": "3.53.4",
+    "sqlite_source_id": "2026-07-24 19:02:57 bf7c7f30031888f4e796e429ab3978879485813aaca6f641c7b33e4e09459bcc",
+    "installed_python_3147": false,
+    "partial_python_3147_installer_bytes": 15114240,
+    "aborted_installer_invocation": "2026-11-15T01:11:00-05:00",
+    "aborted_installer_effect": "Removed the pre-existing Python 3.15.2 Lib\\test component and replaced the all-users launcher with a per-user launcher.",
+    "restoration": "Re-ran the pre-existing 3.15.2 installer with Include_test=1 and InstallLauncherAllUsers=1; Lib\\test is present with 522 entries and C:\\Windows\\py.exe is present.",
+    "uninstall_performed": false,
+    "reason_not_uninstalled": "Python 3.15.2 predated this attempt; uninstalling it would have removed the user's pre-existing environment, which is not a revert."
+  },
+  "removed_guest_files": [
+    "C:\\Users\\Jacblk\\h27_probe.txt",
+    "C:\\Users\\Jacblk\\h27_info.json",
+    "C:\\Users\\Jacblk\\h27_py315.json",
+    "C:\\Users\\Jacblk\\h27_py_origin.json",
+    "C:\\Users\\Jacblk\\h27_cleanup_audit.json",
+    "C:\\Users\\Jacblk\\h27_py_state.json",
+    "C:\\Users\\Jacblk\\h27_py_restored.json",
+    "C:\\Users\\Jacblk\\h27_cleanup_result.json",
+    "C:\\Users\\Jacblk\\h27_final_check.json",
+    "C:\\Users\\Jacblk\\python-3.14.7-amd64.exe (partial, 15,114,240 bytes)",
+    "C:\\Windows\\Temp\\h27_whoami.txt"
+  ],
+  "removed_guest_logs": [
+    "Python 3.15.2 (64-bit)_20261115011100.log",
+    "Python 3.15.2 (64-bit)_20261115011100_000_test_JustForMe.log",
+    "Python 3.15.2 (64-bit)_20261115011100_001_launcher_JustForMe.log"
+  ],
+  "remaining_guest_h27_files": [],
+  "witness_started": false,
+  "experiment_run": false,
+  "h27_branches_executed": []
+}

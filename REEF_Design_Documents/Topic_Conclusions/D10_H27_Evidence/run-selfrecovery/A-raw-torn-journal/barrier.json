@@ -1,0 +1,12 @@
+{
+  "point": "A-before-commit",
+  "utc": "2026-11-15T09:57:26.876253+00:00",
+  "pid": 53218,
+  "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+  "db_size": 49152,
+  "journal_exists": true,
+  "in_transaction": true,
+  "offer_state": "accepted",
+  "decision": true,
+  "commitment": true
+}

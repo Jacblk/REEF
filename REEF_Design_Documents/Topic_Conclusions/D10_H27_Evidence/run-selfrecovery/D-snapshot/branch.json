@@ -1,0 +1,92 @@
+{
+  "branch": "D",
+  "started_utc": "2026-11-15T10:04:30.761430+00:00",
+  "reset": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py reset",
+    "rc": 0,
+    "out": "{\n  \"db_exists\": true,\n  \"integrity\": \"ok\",\n  \"offer_state\": \"open\",\n  \"decision\": null,\n  \"commitments\": [],\n  \"commitment_count\": 0,\n  \"receipt_count\": 0,\n  \"effects\": [],\n  \"meta\": {\n    \"generation\": \"0\"\n  },\n  \"journal_exists\": false,\n  \"barrier_exists\": false,\n  \"response_exists\": false,\n  \"receipt_file_exists\": false,\n  \"intent_exists\": false,\n  \"committed_exists\": false\n}\n",
+    "err": "",
+    "utc": "2026-11-15T10:04:30.895767+00:00"
+  },
+  "snapshot": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py snapshot --gen 1",
+    "rc": 0,
+    "out": "{\n  \"generation\": 1,\n  \"utc\": \"2026-11-15T10:04:30.873429+00:00\",\n  \"db_sha256\": \"f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805\",\n  \"snapshot_sha256\": \"effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a\",\n  \"snapshot_size\": 49152\n}\n",
+    "err": "",
+    "utc": "2026-11-15T10:04:30.973826+00:00"
+  },
+  "snapshot_copy": {
+    "remote": "/home/reef-admin/h27/selfrecovery/snapshots/snapshot-1.sqlite",
+    "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\D-snapshot\\external-copy\\snapshot-1.sqlite",
+    "size": 49152,
+    "sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a"
+  },
+  "accept": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py accept --cut N",
+    "rc": 0,
+    "out": "{\n  \"status\": \"accepted\",\n  \"invitation\": \"I1\",\n  \"terms\": \"v1\",\n  \"commitment\": \"C1\",\n  \"claim\": \"0ae816c5e90cb13616f186d3dc547f605d05f92b9eff9aa4b4fc887df0c736c5\",\n  \"receipt\": {\n    \"issuer\": \"S\",\n    \"invitation\": \"I1\",\n    \"terms\": \"v1\",\n    \"actor\": \"standing\",\n    \"operation\": \"accept-I1\",\n    \"action\": \"accept\",\n    \"order\": 1,\n    \"tick\": 8,\n    \"commitment\": \"C1\",\n    \"claim\": \"0ae816c5e90cb13616f186d3dc547f605d05f92b9eff9aa4b4fc887df0c736c5\",\n    \"signature\": \"12e1e250409d6363184dec682a82ef902c5c02912c2f46504648ccb09eb8ce26\"\n  },\n  \"receipt_sha256\": \"a01e81c483c0d7b77534dbc820b0f38f0016abd9a737bdefec5bbe5a86030632\"\n}\n",
+    "err": "",
+    "utc": "2026-11-15T10:04:31.058437+00:00"
+  },
+  "d1_fallback": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py fallback --snapshot snapshots/snapshot-1.sqlite",
+    "rc": 0,
+    "out": "{\n  \"state\": \"unknown\",\n  \"reason\": \"snapshot restored; post-snapshot history cannot be excluded\",\n  \"restore\": {\n    \"restored_from\": \"snapshots/snapshot-1.sqlite\",\n    \"restored_sha256\": \"effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a\",\n    \"integrity\": \"ok\"\n  },\n  \"status\": {\n    \"db_exists\": true,\n    \"integrity\": \"ok\",\n    \"offer_state\": \"open\",\n    \"decision\": null,\n    \"commitments\": [],\n    \"commitment_count\": 0,\n    \"receipt_count\": 0,\n    \"effects\": [],\n    \"meta\": {\n      \"generation\": \"0\"\n    },\n    \"journal_exists\": false,\n    \"barrier_exists\": false,\n    \"response_exists\": false,\n    \"receipt_file_exists\": false,\n    \"intent_exists\": false,\n    \"committed_exists\": false\n  }\n}\n",
+    "err": "",
+    "utc": "2026-11-15T10:04:31.179271+00:00"
+  },
+  "d1_recovery": {
+    "remote": "/home/reef-admin/h27/selfrecovery/recovery.json",
+    "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\D-snapshot\\d1-recovery.json",
+    "size": 717,
+    "sha256": "61628e7a796cab9b45771155ddb1d8cff65381dbe66d250d371a29b85b659141"
+  },
+  "reset2": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py reset",
+    "rc": 0,
+    "out": "{\n  \"db_exists\": true,\n  \"integrity\": \"ok\",\n  \"offer_state\": \"open\",\n  \"decision\": null,\n  \"commitments\": [],\n  \"commitment_count\": 0,\n  \"receipt_count\": 0,\n  \"effects\": [],\n  \"meta\": {\n    \"generation\": \"0\"\n  },\n  \"journal_exists\": false,\n  \"barrier_exists\": false,\n  \"response_exists\": false,\n  \"receipt_file_exists\": false,\n  \"intent_exists\": false,\n  \"committed_exists\": false\n}\n",
+    "err": "",
+    "utc": "2026-11-15T10:04:31.266898+00:00"
+  },
+  "snapshot2": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py snapshot --gen 2",
+    "rc": 0,
+    "out": "{\n  \"generation\": 2,\n  \"utc\": \"2026-11-15T10:04:31.244722+00:00\",\n  \"db_sha256\": \"f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805\",\n  \"snapshot_sha256\": \"effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a\",\n  \"snapshot_size\": 49152\n}\n",
+    "err": "",
+    "utc": "2026-11-15T10:04:31.344890+00:00"
+  },
+  "snapshot2_copy": {
+    "remote": "/home/reef-admin/h27/selfrecovery/snapshots/snapshot-2.sqlite",
+    "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\D-snapshot\\external-copy\\snapshot-2.sqlite",
+    "size": 49152,
+    "sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a"
+  },
+  "accept2": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py accept --cut N",
+    "rc": 0,
+    "out": "{\n  \"status\": \"accepted\",\n  \"invitation\": \"I1\",\n  \"terms\": \"v1\",\n  \"commitment\": \"C1\",\n  \"claim\": \"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\",\n  \"receipt\": {\n    \"issuer\": \"S\",\n    \"invitation\": \"I1\",\n    \"terms\": \"v1\",\n    \"actor\": \"standing\",\n    \"operation\": \"accept-I1\",\n    \"action\": \"accept\",\n    \"order\": 1,\n    \"tick\": 8,\n    \"commitment\": \"C1\",\n    \"claim\": \"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\",\n    \"signature\": \"91341936a924dfd682305860a6c7ed29a76b84b9d0a629a4da3b8fc1a9502dbc\"\n  },\n  \"receipt_sha256\": \"2c605b501c8f4be2baf1b9b73bc58b0924f6c9b84f16e259e70c01bb1028e8b1\"\n}\n",
+    "err": "",
+    "utc": "2026-11-15T10:04:31.429895+00:00"
+  },
+  "d2_fallback": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py fallback --snapshot external/snapshot-2.sqlite --with-receipt",
+    "rc": 0,
+    "out": "{\n  \"state\": \"committed\",\n  \"reason\": \"external signed receipt reconciled after snapshot restore\",\n  \"restore\": {\n    \"restored_from\": \"external/snapshot-2.sqlite\",\n    \"restored_sha256\": \"effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a\",\n    \"integrity\": \"ok\"\n  },\n  \"external_receipt\": {\n    \"claim\": \"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\",\n    \"receipt\": {\n      \"issuer\": \"S\",\n      \"invitation\": \"I1\",\n      \"terms\": \"v1\",\n      \"actor\": \"standing\",\n      \"operation\": \"accept-I1\",\n      \"action\": \"accept\",\n      \"order\": 1,\n      \"tick\": 8,\n      \"commitment\": \"C1\",\n      \"claim\": \"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\",\n      \"signature\": \"91341936a924dfd682305860a6c7ed29a76b84b9d0a629a4da3b8fc1a9502dbc\"\n    },\n    \"receipt_sha256\": \"2c605b501c8f4be2baf1b9b73bc58b0924f6c9b84f16e259e70c01bb1028e8b1\",\n    \"utc\": \"2026-11-15T10:04:31.329024+00:00\"\n  },\n  \"status\": {\n    \"db_exists\": true,\n    \"integrity\": \"ok\",\n    \"offer_state\": \"accepted\",\n    \"decision\": {\n      \"status\": \"committed\",\n      \"claim\": \"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\",\n      \"receipt\": \"{\\\"action\\\":\\\"accept\\\",\\\"actor\\\":\\\"standing\\\",\\\"claim\\\":\\\"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\\\",\\\"commitment\\\":\\\"C1\\\",\\\"invitation\\\":\\\"I1\\\",\\\"issuer\\\":\\\"S\\\",\\\"operation\\\":\\\"accept-I1\\\",\\\"order\\\":1,\\\"signature\\\":\\\"91341936a924dfd682305860a6c7ed29a76b84b9d0a629a4da3b8fc1a9502dbc\\\",\\\"terms\\\":\\\"v1\\\",\\\"tick\\\":8}\"\n    },\n    \"commitments\": [\n      {\n        \"id\": \"C1\",\n        \"ref\": \"I1/v1\"\n      }\n    ],\n    \"commitment_count\": 1,\n    \"receipt_count\": 1,\n    \"effects\": [\n      {\n        \"kind\": \"charge\",\n        \"n\": 1\n      }\n    ],\n    \"meta\": {\n      \"generation\": \"0\"\n    },\n    \"journal_exists\": false,\n    \"barrier_exists\": false,\n    \"response_exists\": false,\n    \"receipt_file_exists\": true,\n    \"intent_exists\": true,\n    \"committed_exists\": true\n  }\n}\n",
+    "err": "",
+    "utc": "2026-11-15T10:04:31.600893+00:00"
+  },
+  "d2_recovery": {
+    "remote": "/home/reef-admin/h27/selfrecovery/recovery.json",
+    "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\D-snapshot\\d2-recovery.json",
+    "size": 1968,
+    "sha256": "9681bd45311078498101f2a4971fe3ce4a735727ea1c5179d379fca7dca8200b"
+  },
+  "d2_status": {
+    "cmd": "cd /home/reef-admin/h27/selfrecovery && python3 -B service.py status",
+    "rc": 0,
+    "out": "{\n  \"db_exists\": true,\n  \"integrity\": \"ok\",\n  \"offer_state\": \"accepted\",\n  \"decision\": {\n    \"status\": \"committed\",\n    \"claim\": \"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\",\n    \"receipt\": \"{\\\"action\\\":\\\"accept\\\",\\\"actor\\\":\\\"standing\\\",\\\"claim\\\":\\\"c46ee75bf9f82053ddb109cce73907f5e99aec001a6b8c39f8e7ef812de86caa\\\",\\\"commitment\\\":\\\"C1\\\",\\\"invitation\\\":\\\"I1\\\",\\\"issuer\\\":\\\"S\\\",\\\"operation\\\":\\\"accept-I1\\\",\\\"order\\\":1,\\\"signature\\\":\\\"91341936a924dfd682305860a6c7ed29a76b84b9d0a629a4da3b8fc1a9502dbc\\\",\\\"terms\\\":\\\"v1\\\",\\\"tick\\\":8}\"\n  },\n  \"commitments\": [\n    {\n      \"id\": \"C1\",\n      \"ref\": \"I1/v1\"\n    }\n  ],\n  \"commitment_count\": 1,\n  \"receipt_count\": 1,\n  \"effects\": [\n    {\n      \"kind\": \"charge\",\n      \"n\": 1\n    }\n  ],\n  \"meta\": {\n    \"generation\": \"0\"\n  },\n  \"journal_exists\": false,\n  \"barrier_exists\": false,\n  \"response_exists\": false,\n  \"receipt_file_exists\": true,\n  \"intent_exists\": true,\n  \"committed_exists\": true\n}\n",
+    "err": "",
+    "utc": "2026-11-15T10:04:31.684159+00:00"
+  },
+  "completed_utc": "2026-11-15T10:04:31.684228+00:00"
+}

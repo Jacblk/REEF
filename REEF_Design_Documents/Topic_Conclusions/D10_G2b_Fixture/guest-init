@@ -1,0 +1,28 @@
+#!/bin/busybox sh
+# PID 1 inside the disposable RAM-only guest.
+set -eu
+[ "$$" -eq 1 ] || exit 1
+bb=/bin/busybox
+exec </dev/ttyS0 >/dev/ttyS0 2>&1
+"$bb" stty -echo icanon icrnl -onlcr
+"$bb" mount -t proc proc /proc
+release=$("$bb" uname -r)
+IFS= read -r boot_id </proc/sys/kernel/random/boot_id
+printf 'G2B-READY\n'
+
+IFS= read -r request
+case "$request" in
+    'CHALLENGE '*) nonce=${request#CHALLENGE } ;;
+    *) exit 2 ;;
+esac
+[ "${#nonce}" -eq 32 ] || exit 2
+case "$nonce" in *[!0123456789abcdef]*) exit 2 ;; esac
+printf 'G2B-REPLY %s %s %s\n' "$nonce" "$release" "$boot_id"
+
+IFS= read -r request
+[ "$request" = "POWEROFF $nonce" ] || exit 2
+"$bb" umount /proc
+"$bb" sync
+printf 'G2B-POWEROFF %s\n' "$nonce"
+# The guest's init has finished cleanup. Invoke the guest kernel's poweroff syscall.
+exec "$bb" poweroff -f

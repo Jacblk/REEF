@@ -1,0 +1,499 @@
+# REEF | Design Guide
+
+> Current navigation version: H14 (2026-11-12); Initialization phase: H1. Current stage: Concept and architecture design. The implementation has not yet begun, and the architecture has not been finalized.
+> This update includes D08/H5, continues to reduce the interference with Q26's operation, limited forensic evidence collection, notifications, and review candidates; no new confirmation decisions have been made yet. The Shared Baseline remains at H6, the register at H14, and the Integrated Design at H13; for details on the navigation at H13, please refer to `Historical_Archive/00_Design_Guide_H13_Superseded_by_H14.md`. B01–B20 remain unchanged, while R01–R05 are still unresolved. Q26 remains uncertain.
+> Official archive: `/REEF/Design/` in the ChatGPT file library.
+> Sources: the REEF discussions available here and the original `REEF_Design_Guide_and_Cross_Conversation_Handoff.md`. The original is retained for historical reference. For the current agreements, consult the shared baseline and decision register in this directory.
+
+## 1. Where to start
+
+| File | Purpose | Current status |
+| --- | --- | --- |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entrance, H14 |
+| `01_Shared_Baseline.md` | Principles confirmed by the user and resource conditions they specified | Current baseline: H6; Areas B01–B20 remain within the original confirmed scope. |
+| `02_Decision_Register.md` | Sources of decisions, proposed options, open questions and which decisions supersede others | Current register: H14; Q26 candidates not confirmed; Q24 issues partially resolved, remaining unresolved |
+| `03_Integrated_Design.md` | Integration across topics, conflict checks and scenario validation | H13; Add Q26 for intervention, evidence collection, timeline, and relief options. Do not expand B19/B20. |
+| `Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md` | Handoff from the original long conversation to design work organized by topic | Initial findings package |
+| `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H1.md` | Identity continuity, birth, creator relationships, forks, representation, dormancy, recovery and termination | The original proposals are preserved in full. H2 adds detail, and H3 updates the previously open decision on finality |
+| `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md` | Birth handoff, limits on verifying continuity, prerequisites for operations and six scenarios traced on paper | The additional proposals are preserved. H3 confirms the finality principle. Other proposals remain open |
+| `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H3.md` | The user's explicit decision that identity termination is final, and the scope of that decision | Current D01 entry point. Adds B17 without finalizing D01 as a whole |
+| `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H1.md` | Persistent state, three types of startup, the self-model, model replacement, provenance and external disclosure | The original proposals are preserved in full. H2 refines them within the stated scope |
+| `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H2.md` | Current persistent records, adoption of self-reports, initial permission and its result, revocation, and handoff on dormancy | The additional proposals are preserved. H3 updates the previously open choice of an overall permission approach |
+| `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H3.md` | The user's explicit choice of limited initial permission and subsequent autonomous settings, and the scope of confirmation | Current D02 entry point. Adds B18 without finalizing D02 as a whole |
+| `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H1.md` | Full first-stage analysis of proposed options | Retained. H2 revised the deployment priorities. The other unconfirmed proposals remain available for reference |
+| `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H2.md` | Confirmation of a single outer VM and proposed options for internal isolation | Current D04 entry point. Some conclusions are confirmed. Implementation details remain open |
+| `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H1.md` | Threats and trust, permissions, limited startup, end-to-end egress, revocation, intervention, auditing, governance and recovery evidence | The proposals are preserved in full. H2 updates the previously open privacy goal |
+| `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H2.md` | The user's explicit choice of initial access isolation and the scope of trust in administrators, with the limits of that decision | Source for confirmation of B19. H3 does not change its scope or finalize D08 as a whole |
+| `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H3.md` | Q24 governance initialization, limited startup, role changes and succession, and review by the same person | The refined proposals are preserved in full. H4 updates the previously open source-of-authority principle. No collective approval of the other mechanisms |
+| `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H4.md` | The user's explicit choice of principles for initial authority, limited duties, the basis for changes and one party holding multiple roles | The D08 has now confirmed the entrance point. New entries for B20 and Q24 have been added, thereby partially resolving the issue. |
+| `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H5.md` | Q26 tiered containment, forensic collection under existing data permissions, notification and review, duration, lifting measures and evidence disposition | Current D08 candidate entrance points; no new confirmations yet. For the initial route selection, please refer to §5.3. |
+| `Historical_Archive/REEF_Design_Guide_and_Cross_Conversation_Handoff_Original.md` | Original guide retained as received for traceability | Historical reference. It does not supersede current documents |
+
+For a new topic, read `01_Shared_Baseline.md` and `02_Decision_Register.md` first. Then read the corresponding section of this guide and the findings packages identified in the register. A larger revision number or a later modification date does not establish that a proposal was approved.
+
+## 2. Discussion and archiving responsibilities
+
+M00 coordinates and consolidates the design. It is not an additional technical service. D01—D10 define the scope of the discussions, without implying ten services, models or virtual machines.
+
+Use conversations to reason through the design and files to hand it over. The user replied “Let's do that,” authorizing this directory as the design archive. Saving a proposal does not approve it, and approving a principle does not approve the entire implementation.
+
+### Archiving at the end of a stage
+
+1. Read the current versions of the relevant files and establish the scope and basis of this discussion.
+2. Prepare a topic findings package. List the user's expressly confirmed decisions, proposals, open questions and conflicts separately.
+3. Save the new version as `Topic_Conclusions/Dxx_Topic_Name_Hn.md`. Increment the H number within the topic and keep earlier findings packages. H1 created only the initial M00 package. Use the register and actual findings packages to establish subsequent progress. Do not present other topics as complete without records.
+4. Update sources and statuses in the decision register. Merge a decision into the shared baseline only after explicit confirmation and a check that it is consistent with the current baseline. Refer conflicts between confirmed decisions to M00 for coordination rather than resolving them unilaterally.
+5. Before updating the shared baseline or integrated design, save the version being replaced to `Historical_Archive/` with its original version number and retain the supersession record. When several conversations write to the same documents, reread the current file before writing to avoid overwriting findings from elsewhere.
+6. Check the tool's actual save result, then inspect the directory or read the document back. Return the filename, version, actual path and file reference. If a write fails, report the failure or partial success. An unsuccessful write does not complete archiving.
+
+This is a working agreement carried out during interactions. A new conversation cannot claim to have read the files solely because the directory exists. If file access is unavailable, say so and work from the documents the user provides without guessing at their contents.
+
+The ChatGPT file library, the `/mnt/data/` working directory for generated files, the user's computer and `reef-core-01` are different locations. No virtual machine modification, local synchronization or public sharing is part of this operation.
+
+## 3. Working terminology
+
+
+| Term | Working meaning in this project |
+| --- | --- |
+| REEF | An ecosystem comprising a management layer, public services and multiple independent Agents. |
+| Core | The infrastructure management layer responsible for resources, registration, environment lifecycles and security boundaries. It is not a super-Agent by default. |
+| Agent | A digital individual with a persistent identity and private state that can choose its activities autonomously. |
+| Habitat | An execution and working environment an Agent can use, modify, request or release. |
+| Persistent individual state | State, such as identity associations, memories and intentions, that may outlast the stopping or release of an environment. The storage method remains open. |
+| Cognitive backend | A model or other cognitive mechanism an Agent invokes, distinct from the individual's identity. |
+| Registration information | Identifiers, ownership, locations, status and resource records needed for management. These should not include all private content by default. |
+| Commons | A proposed space for public discussion and publication of resources. It would not automatically collect private memories in a database. |
+
+These definitions may be revised. Coordinate changes through M00 so that the same term retains the same meaning across topics.
+
+## 4. Topic map
+
+### D01 | Individual identity, birth and lifecycle
+
+**Main question:** What makes an Agent the same individual after a restart, model replacement or environment rebuild?
+
+Scope: identity registration, how birth is initiated, initial state, origins and inheritance, creator powers, the difference between running instances and identity, copying and forking, dormancy, suspension, isolation, recovery, termination and the minimum termination record.
+
+Questions to answer:
+- What state still exists when there is no Habitat? How does existing differ from actively thinking?
+- Can one identity have multiple execution instances? Who may represent it in external actions?
+- When a new individual inherits data from an earlier one, how are its identity and the provenance of its memories identified?
+- How do stopping execution, terminating identity and deleting private data relate to one another?
+
+Out of scope: choosing a virtualization product, a disk layout or a specific model.
+
+Deliverables: a definition of an individual, rules for identity continuity, conceptual state transitions, birth and termination rules, and requirements for D02/D04/D06/D08.
+
+### D02 | Cognition, memory and the lightweight self-model
+
+**Main question:** How can a replaceable model use private history to make decisions without tying the individual's state to a particular backend?
+
+Scope: adapting cognitive backends, building context, the provenance and ownership of memories, distinguishing facts from summaries, objective observations and subjective understanding in the self-model, model replacement, and data disclosure when using external models.
+
+Questions to answer:
+- Which state must persist, and which can be reconstructed?
+- How can the self-model and memory avoid storing the same material twice?
+- What information may be sent to an external model service?
+- How should model changes be evaluated and recovery handled without promising identical behavior?
+
+Out of scope: assigning permanent goals on an Agent's behalf or making all memories part of a centralized public knowledge base.
+
+Deliverables: information categories, rules for reading, writing and sharing, context sources, requirements for switching models, and storage and permission requirements for D06/D08.
+
+The current entry point is `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H3.md`. B18 confirms limited permission for the first use of external cognition, subsequent autonomous settings within existing rights and the option to wait when prerequisites are lacking. The grantor, data scope and mechanism remain open. H2 and H1 retain the detailed and original proposals in full. D08/H1 proposes startup authority, private data and actual egress mechanisms. H2 confirms the initial privacy goal and scope of trust in administrators. H3 refines Q24's proposed source of authority, limited delegations, minimum materials and handoff. H4/B20 confirms only the initial source of governance authority and limited duties. Actual startup data, parties and mechanisms remain open. D06 continues work on retention, budgets, persistence and recovery guarantees.
+
+### D03 | Autonomy, interests, intentions and activity rhythms
+
+**Main question:** How does an Agent choose whether to act when it has no external task or compulsory intrinsic motivation?
+
+Scope: event triggers, self-initiated wake-up requests, interest formation, intentions and commitments, rest, refusal, help-seeking, changing goals and allocation of opportunities for activity.
+
+Questions to answer:
+- Which events only present an opportunity, and which are infrastructure notices that must be processed?
+- How can inactivity be distinguished from failure?
+- How does authority to initiate action differ from permission to use the resources it actually needs?
+- How can autonomous choices be observed without turning evaluation scores into compulsory goals?
+
+Out of scope: prescribing personalities for all Agents, forcing continuous work or requiring everyone to maximize the same reward function.
+
+Deliverables: an activity cycle, triggering events, rest rules, the distinction between intentions and commitments, and minimum information needs.
+
+### D04 | Habitats, execution locations and operating system boundaries
+
+**Main question:** Where does an Agent run, and how can it have a separate environment and a modifiable kernel while remaining isolated from Core and other individuals?
+
+Scope: the relationship between the management and execution layers, execution location, primary and temporary environments, operating system choice, environment registration, the location of the cognitive runtime, environment reconstruction and the state without a Habitat.
+
+Questions to answer:
+- Does Core managing a Habitat mean that Core hosts it? Examine the two responsibilities separately.
+- Core already runs in a VMware virtual machine. Where would the other environments run? What host permissions and hardware capabilities does each option require?
+- When an Agent modifies its own kernel, who maintains its identity service, memory connection and recovery control?
+- How can an Agent without a persistent Habitat wake up, and where does it obtain execution resources?
+- Can one individual use several environments concurrently? How are identity and concurrent activities coordinated?
+
+Out of scope: declaring containers or VMs selected in advance, or interpreting an independent space as permanent occupancy of an entire VM.
+
+Deliverables: logical deployment boundaries, the environment lifecycle, the relationship between environment and identity, isolation conditions requiring validation, and requirements for D06/D08/D09.
+
+### D05 | Self-modification, experimentation and evolution
+
+**Main question:** How can an individual modify its cognitive programs, memory structure, runtime components or even its kernel while handling failure, state transitions and identity continuity?
+
+Scope: what may be modified, experimental candidate versions, state migration, testing, activating new versions, recovery options, self-authorization and effects on others.
+
+Questions to answer:
+- Which parts may the individual change, and which are external protocols or security boundaries?
+- Is a trial copy purely an experiment, or can it become a new independent individual?
+- Should restoring older code and rolling back private memories be separate operations?
+- Which modifications require reserving recovery space? May an Agent choose to assume the risk of irreversible loss?
+
+Out of scope: defining automatic snapshots, compulsory rollback or central approval as confirmed rules in advance.
+
+Deliverables: a conceptual process for a modification transaction, failure modes, authorization boundaries and requirements for D01/D02/D04/D06/D08.
+
+### D06 | Resources, storage, costs and recovery
+
+**Main question:** How can multiple individuals be sustained within 200GB of disk and finite computing resources without allowing environments, snapshots or memories to exhaust them as they grow?
+
+Scope: quotas, requests and releases, distinctions among system data, private state, environments, cache and backups, spending budgets, storage shortages, log growth, backup and recovery, and resource contention.
+
+Questions to answer:
+- How are resource requests accepted, deferred or refused?
+- Which resources does dormancy release, and what does it retain?
+- Which data can be reconstructed, and which data may only be deleted at the owner's discretion?
+- Where are backups stored, what is the recovery objective, and which failures can be tolerated?
+- How are compute, model-call and disk budgets accounted for separately?
+
+Out of scope: promising how many Agents can be accommodated before measuring system overhead, free space, memory and actual workloads.
+
+Deliverables: resource categories, budgeting methods, retention and reclamation rules, a process for handling insufficient capacity, recovery targets and a list of measurements to obtain.
+
+### D07 | Communication, collaboration, relationships and public spaces
+
+**Main question:** How can independent individuals communicate and collaborate without treating every message as a mandatory task?
+
+Scope: direct communication, public posting, capability discovery, invitations, acceptance and refusal, commitments, withdrawal, authorized sharing, relationship records and public services.
+
+Questions to answer:
+- How do messages, requests, commitments and resource authorizations differ?
+- Who can contact whom? How are messages delivered during dormancy, and how are duplicates handled?
+- How does sharing data differ from direct access to private memories?
+- How is work handed over if collaboration ends or the other party is unavailable?
+
+Out of scope: assigning absolute authority to a master Agent by default or requiring all individuals to join one organization.
+
+Deliverables: interaction types, collaboration states, public and private boundaries, and requirements for identity and permission systems.
+
+### D08 | Security, permissions, privacy and governance
+
+**Main question:** Given autonomous action and kernel modification, who enforces each boundary, and how can interventions stay within a limited administrative mandate?
+
+Scope: trust boundaries, authentication and authorization, isolation requirements, network access, keys, external models, auditing, abuse handling, authority to suspend, isolate or terminate, and amendments to governance rules.
+
+Questions to answer:
+- Against whom is data “private”: other Agents, Core services, host administrators, model providers or all of them?
+- What mechanisms, assumptions and administrative permissions does each confidentiality or isolation commitment depend on?
+- Where is the boundary between self-modification and authority over the underlying infrastructure?
+- Which emergency interventions may proceed immediately, and which require an explanation, review or appeal?
+- How can resource managers observe what they need without gaining default access to all memories?
+
+Out of scope: claiming technical confidentiality against all administrators solely on the strength of design principles.
+
+Deliverables: a threat model, permission matrix, trust assumptions, intervention rules and security requirements that the other topics must address.
+
+The current candidate entry file is `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H5.md`. Let’s first retrieve the confirmation details for H4/B20 and H2/B19. H5 consolidates Q26 into limited operational containment within the current authorization, limited forensic evidence collection under existing authorization, as well as notifications, reviews, six types of deadlines, termination procedures, and handling of evidence. The exception for involuntary forensics collection has not yet been established. Q26/P34/P35 remains a candidate. H5 §5.3 provides for a next round of limited choices. The option “continue” should not be considered an approval. Q24: The issue related to the scope of principles is still being addressed only in column B20. The scope specified in columns B18 for Q20/Q21 remains unchanged. Questions such as Q13/Q15/Q11/Q25 have not been closed yet. Next, D06 will handle matters related to budget allocation, minimum requirements, evidence retention, restrictions on appeals, and guarantees for recovery.
+
+### D09 | Core service boundaries, management interfaces and human participation
+
+**Main question:** What is the minimum Core must manage, what capabilities should it provide to Agents and humans, and what must it leave to each individual?
+
+Scope: Agent, environment and resource registration, lifecycle management, execution control, health status, management permissions, human observation and invitations, management interfaces and degraded operation after failure.
+
+Questions to answer:
+- Which metadata does Core register? Who maintains it, and which records are the sole authoritative sources?
+- How can humans create individuals, invite collaboration and inspect resources without directly manipulating private goals?
+- When Core is unavailable, which functions continue and which stop?
+- How are identity existence, runtime health and task progress presented separately?
+- How can Core connect to the execution layer that hosts environments while keeping management responsibility distinct from deployment location?
+
+Out of scope: assigning every function to Core before the other topics define their boundaries.
+
+Deliverables: Core's minimum responsibilities, a list of external capabilities, management views, metadata boundaries and the meaning of failures.
+
+### D10 | Validation, feasibility and initial scope
+
+**Main question:** How can the preceding design be checked for consistency, and which capabilities belong in the first prototype or should remain options for later expansion?
+
+Scope: scenario validation, plans for resource measurement, comparison of alternatives, costs, risks, irreversible operations and the minimum prototype boundary.
+
+Questions to answer:
+- Which proposed architectures can the current hardware and virtualization setup support?
+- Within the 200GB budget, how can expected growth for each type of state be measured?
+- How can private memory, identity continuity, the right to refuse, dormancy and recovery be verified?
+- Which boundary failures would affect other Agents or the host system?
+- Which unknowns affect the architecture enough to require experiments before a decision?
+
+Out of scope: making unmeasured capacity or performance promises to make a plan look attractive.
+
+Deliverables: a scenario matrix, acceptance criteria, known limitations, hypotheses to test and draft prototype scope.
+
+## 5. Suggested discussion order
+
+This sequence allows parallel work and does not require opening ten conversations immediately.
+
+**First round — establish boundaries:** start with D04 (execution environment) and D01 (identity). D08 supplies minimum security requirements in parallel, and D06 supplies resource constraints.
+
+**Second round — design how individuals act:** D02 (cognition and memory), D03 (autonomy), D05 (self-modification) and D07 (collaboration). Use the first round's conclusions and retain its boundaries.
+
+**Third round — integrate and verify:** D09 consolidates Core's necessary responsibilities, D10 checks feasibility and end-to-end scenarios, and M00 resolves conflicts before updating the shared baseline.
+
+D06 and D08 impose constraints throughout and should be involved from the start. D09 can collect requirements early while keeping its service interfaces open.
+
+## 6. Template for starting a new topic
+
+```text
+This is the REEF design discussion for D__ | [topic name]. The project remains in the design stage.
+First read the following in the ChatGPT file library at /REEF/Design/:
+- The scope for this topic in 00_Design_Guide.md.
+- 01_Shared_Baseline.md.
+- 02_Decision_Register.md.
+- Findings packages cited in the register that are relevant to this topic.
+State which versions you actually read. List anything you could not read as a missing dependency and leave it open.
+
+Priority question for this discussion: [enter question]
+Distinguish confirmed decisions, proposals, open questions and rejected options during the discussion.
+Do not change another topic's findings unilaterally or proceed to code implementation by default.
+Verify sources for external technical capabilities, costs and constraints. Distinguish documented facts from the project's own choices.
+At the end of the stage, use the common template for the findings package, save it according to this directory's conventions and return its location.
+```
+
+## 7. Common findings package template
+
+
+```text
+REEF Topic Findings Package
+
+Topic: D__ | Name
+Handoff version: H1 (increment when revising the same topic. This identifies the handoff content and does not indicate an architecture freeze.)
+Basis: shared baseline version/date and the other topic findings packages cited
+Status: under discussion / awaiting user confirmation / some findings confirmed
+
+1. Questions Addressed in This Round
+[Cover only the current scope without reproducing the entire conversation.]
+
+2. Decisions Explicitly Confirmed by the User
+- D__-001: State the decision.
+  Basis for confirmation: the user's explicit choice or a short account of what they said.
+[If there are none, explicitly state “No new decisions were confirmed in this discussion.”]
+
+3. Design Options and Trade-offs
+[Describe the proposals, reasons, costs and conditions of applicability. Keep these separate from item 2.]
+
+4. External relationships and boundaries
+- What information or capabilities are needed, and from whom:
+- What information or capabilities are provided, and to whom:
+- Who owns the relevant state, and who has authority to change it:
+- What happens on refusal, failure or resource shortage:
+[Start with a conceptual contract. No API code is required here.]
+
+5. Open questions, assumptions and dependencies
+[Identify the topic, user decision or experiment needed to resolve each item.]
+
+6. Conflicts with the existing design
+[Identify both sides of a conflict, why they cannot both hold and possible resolutions. If none have been found, state “None identified so far.”]
+
+7. Rejected options and reasons
+[If there are none, state “None” to prevent an option from being reintroduced later without justification.]
+
+8. Matters for overall design coordination
+[Identify recommended updates to baselines, terms or topics, and whether user confirmation is required.]
+```
+
+Additional handoff fields: the actual save path, save result and the shared documents modified, with their versions. List any file that was not successfully updated and report the archive operation as incomplete.
+
+## 8. Current questions requiring coordination across topics
+
+The current status of all open questions is recorded in `02_Decision_Register.md`. The initial register retains Q01—Q08 and adds Q09 (ambiguity over the choice of environment) and Q10 (creation relationships and authority). Separate, independently maintained status tables will no longer be kept in multiple files.
+
+## 9. How to consolidate the design
+
+
+Do more than assemble the ten topic documents. Check the following end-to-end scenarios at each consolidation:
+
+1. A new Agent is born, learns the essentials of its environment, and then chooses to rest without taking on a task.
+2. An Agent receives an invitation to collaborate and chooses whether to accept. Dormancy and resource shortages must not be mistaken for compliance or breach of commitment.
+3. An Agent creates a temporary Habitat, completes its work, saves selected results, and releases the environment. Its identity and essential private state are retained.
+4. An Agent has no Habitat, then receives an event and decides whether to resume activity.
+5. An Agent changes models. Its identity continues, although its capabilities and behavior may change.
+6. A change to an Agent's kernel or programs fails. Recovery proceeds under authorization, with code restoration and memory rollback handled separately.
+7. As disk space runs low, the system refuses new allocations or reclaims material it is allowed to clean up. It must not silently delete private memories.
+8. An Agent poses a security risk. The infrastructure restricts or isolates it without expanding access to the private data of other individuals.
+9. Core recovers from failure. Registration, resource state, and execution instances can be reconciled so that two instances cannot act simultaneously under the same identity.
+10. An Agent requests termination. Ending execution, identity records, private data, and backups are each handled under their own rules.
+
+Trace each scenario from initiator → authorizer → data and execution locations → resources consumed → state changes → failure path → recovery or exit.
+
+The final integrated design should include at least the following:
+- Confirmed principles and terminology.
+- System boundaries and responsibilities.
+- Relationships among individuals, environments, and resources.
+- Information ownership and authorization boundaries.
+- Lifecycles and key interactions.
+- Resource and recovery rules.
+- Technical proposals, assumptions to validate, and known limitations.
+- Unresolved questions and the scope of subsequent research.
+
+## 10. Suggested first topic
+
+The initial recommendation was to begin with **D04 | Habitats, execution locations and operating system boundaries**; the first set of proposals has now been compiled. See the handoff below.
+
+Start with a narrowly defined question:
+
+> Given the existing reef-core-01 and the 200GB disk budget, what logical boundaries and execution locations should apply to Core, the Agent cognitive runtime, and the Habitat with a modifiable kernel?
+
+This step establishes the proposed structure, permission prerequisites, and conditions to verify. It neither selects a virtualization product nor calls for creating more VMs now.
+
+
+### D04 handoff: phase 1 (2026-11-12, H1 historical record)
+
+`Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H1.md` has been included with the status “A candidate design exists. Key trade-offs await confirmation.” This phase included reading the H1 baseline and relevant archives and checking official technical documentation on container kernels, nested VMware virtualization, Firecracker, and QEMU. No user device was accessed and no runtime test was completed.
+
+This package proposes a separation between management and hosting, environment capability descriptions, three deployment approaches, placement of the cognitive runtime, waking after there are no active environments, authority to act across multiple environments, recovery from kernel experiments, and environment release. The user confirmed no new technical decisions. The package has not been approved as a whole.
+
+The above describes the H1 handoff. H2 subsequently established the outer hosting location. For further D04 work, use the H2 entry below and the current register. Peer VMs are no longer the preferred direction.
+
+
+### D04 handoff: phase 2 (2026-11-12, current H2)
+
+The user explicitly said, “They stay in one virtual machine.” This was archived as D04-001/B16: Core and Agent execution environments share one outer VM. Develop the current design around the existing `reef-core-01`. The VM name and future migration arrangements remain open. H1's T1 peer Agent VM and T2 peer execution node are no longer current deployment directions.
+
+This round confirms only the outer boundary. The choice of containers, nested VMs/microVMs, or a combination inside the outer VM remains open, as do operating systems, backends, resources, and recovery rules. The B07 requirements for autonomous kernel modification and isolation remain in force. Next, investigate how separate kernels can run within a single outer VM and test feasibility. Ordinary containers are not equivalent substitutes. Read `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H2.md`, then consult H1 within H2's stated scope of supersession.
+
+
+### D01 handoff: phase 1 (2026-11-12, H1 historical record)
+
+The file `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H1.md` has been added to the collection. This phase included reading guide H3, shared baseline H2, register H3, integrated design H2, M00/H1, and D04/H1/H2 in full. It produced proposals on identity continuity, birth commits, relationships with creators, inheritance and forks, authority to represent an identity across multiple instances, multiple lifecycle dimensions, recovery, termination, and minimum registration.
+
+There are no new technical or governance decisions to confirm. The Shared Baseline remains at H2; navigation and register updates to H4, while the Integrated Design is updated to H3. The original versions of the three documents that have been replaced have been included in the historical archive list for this stage. The save operation is successful, subject to actual operation and verification.
+
+D01 recommends separating identity from execution, memory, and permissions, and formal birth from first cognition. Initially, one current representative would be supplemented by scoped delegations. An independently developing branch would receive a new identity. Identity termination, stopping execution, revoking permissions, and deleting data would each be authorized and reported separately. All of these are proposals. Their inclusion here does not constitute approval.
+
+New cross-topic concern: rolling back the entire outer VM can roll back both termination records and permissions. A generation counter inside that VM alone cannot ensure that an old identity cannot act again. D06/D08/D09 must specify trustworthy recovery evidence and actual enforcement points. D01 neither changed B16 nor selected an additional Core VM.
+
+Before continuing D01, read this package and the current register. Prioritize identity continuity, creator powers, authority to represent forks, and whether identity termination is final. Q13–Q16 respectively record questions on the birth commit point, finality and recovery, total loss of private state, and retention of a minimal termination record. D02 will next specify the minimum private state, with D06/D08 participating throughout. There are currently no real-system test results or deployable implementation.
+
+
+### D01 handoff: phase 2 (2026-11-12, H2 historical record)
+
+The user replied “Continue.” This round advanced the design and archived it. The reply did not approve H1 as a whole. Guide H4, baseline H2, register H4, integrated design H3, and D01/H1 were reread. `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md` was added. H1 remains the full account of the original proposals.
+
+The list of candidates for this round is narrowing down: Identity continuity verification does not rely on similarities in personality or goals as a criterion; the permissions required for creation will be finalized upon completion of the official transition process; initial rules are separated from optional invitations; if A ends, B that has already been created will not automatically end; critical operations are based on verifiable submission facts and current judgment criteria. A fork involves permission to use source materials, birth of the target, and reserved funds. Checking the source permission once cannot establish that a commit is safe.
+
+Newly added P20/Q17: Six execution tracks are based on theoretical calculations, with no actual system tests conducted. The register has been updated to H5, and the Integrated Design has been changed to H4. Three original documents remain as historical records; the Shared Baseline remains at H2, with B01—B16 remaining unchanged.
+
+H2 recommended prioritizing Q14 as the preferred option, and suggested using it as the final choice. This status has been updated by H3. H2’s other proposals continue to be considered as potential candidates for future discussions. For more information on the current options, please refer to H3’s details below.
+
+
+### D01 handoff: phase 3 (2026-11-12, current H3)
+
+The user answered option 1 of Q14 with "1", confirming that D01-001/B17: identity termination is final. The original identity cannot be restored or reactivated after the formal termination has been legally completed. When it is necessary to continue activities in the future, use recoverable states such as hibernation, pausing, or stopping an instance. Any subsequent authorization for this purpose must be explicitly approved and the instance should be treated as a new identity.
+
+This round involves re-reading the navigation data for H5, the Shared Baseline for H2, the register for H5, the Integrated Design for H4, as well as D01/H2. New file added: `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H3.md`. The original files for H1/H2 remain unchanged, while H3 represents the pending state of the final questions. Q14 has been resolved according to the principle. Part of P18 has been confirmed. R05 records the final identity status, and the recovery route allows exiting the current direction. Other candidates are not automatically approved.
+
+The Shared Baseline is updated to H3, the navigation and register updates are to H6, and the Integrated Design is updated to H5. All four documents have been replaced and are now included in the historical archive. The right to stop the operation of infrastructure has not been extended to the finality of identity termination or the right to delete data; the conditions for establishing the finality, withdrawing before the finality, genuine execution, backup, and minimal recording will still be handled by Q08/Q12/Q16/Q17. Currently, there are no new implementation details or test results available.
+
+When continuing with D01, first read H3, then review H2/H1 within its range. Proceed with the confirmation of final principles, as well as the restoration and implementation of mechanisms. Do not repeat the process of listing both routes for Q14 as candidates again.
+
+
+### D02 handoff: phase 1 (2026-11-12, H1 historical record)
+
+The file `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H1.md` has been added to the collection. This round of navigation readings include H6, Shared Baseline H3, register H6, Integrated Design H5, M00/H1, D01/H1/H2/H3, and D04/H1/H2. It has been verified that the relevant model data is controlled, embedded/rearranged, and the input trust is official. No implementation or device tests have been conducted.
+
+Eight candidate items formed: the lowest persistent state and nullable content; sources and derived relationships; objective views, subjective descriptions, and memory references; first cognition, awakening, and fault recovery contexts; item-based model switching; disclosure permissions covering the entire processing chain; limited first cognition permissions; item-based persistence submission, recovery, and recycling. Memory does not equal current authorization. The self-model does not replicate the entire history. When starting for the first time, no false consent is provided. Old backups are not used to bypass confirmed outcomes.
+
+No new users have confirmed the decision, nor have any users rejected it. The Shared Baseline remains unchanged at H3, B01—B17, and R01—R05; the registers have added P21—P28, Q18—Q23. Issues related to D01's Q13/Q15 and D04's Q11 remain unresolved. There are no independent conclusion packages for D06/D08. Section 4 of this package provides clear guidelines for input requirements, guarantees to be returned, and what to do in case of missing values.
+
+Navigation and register updates for H7, Integrated Design updates for H6. The original versions of the three old shared files are retained as historical records. D01/D04/M00 should remain unchanged; actual storage should be based on the results of this round of tools and directory verification.
+
+The next step suggests first converging the state of D02 with the self-model framework, and then discussing the first use of an external model for cognition with D08. Additionally, discussions should be held with D06 regarding minimum retention requirements, submission guarantees, and the disposition of derived objects. Users generally do not automatically approve these candidates, nor do they automatically proceed to the code implementation phase.
+
+
+### D02 handoff: phase 2 (2026-11-12, H2 historical record)
+
+The user replied “Continue.” This round advanced the design and archive. It approved neither H1 nor the recommended approach. Guide H7, shared baseline H3, register H7, integrated design H6, and D02/H1 were reread. The relevant topic directories were checked and were unchanged. `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H2.md` was added. The original H1 text was retained.
+
+The candidates for this round clearly identify five types of logical persistent records, along with their respective sources. Interests/preferences are related to the current self-statement; goals/intentions are related to the current transaction. The self-view simply combines these references together. The model’s outputs, the agents’ adoption strategies, persistent submissions, and any resulting external effects are all processed separately. Late responses cannot directly override the most recent choices made.
+
+The first cognition distinguishes between five criteria: eligibility, access/use, disclosure to the designated recipient, resources, and execution/reception/writing. Limited startup permission does not create an independent personality, nor does it expand the rights of the creator or agent regarding third-party materials. The revocation, sending, and response to usage and adoption are verified separately. When handling dormant transitions, it is necessary to specify the boundaries within which certain actions or operations are still allowed. Unknown external results cannot be concealed.
+
+Following the patterns used in P21–P28 and Q18–Q23, Q17 is added as an additional concurrency point. There are no new B/P/Q/R numbers assigned to this point. The Shared Baseline remains at H3, B01—B17, and R01—R05. The mechanisms related to Q13/Q15/Q11 and D06/D08 remain unresolved. The eight trajectories are theoretical calculations based on paper analyses. They have not been tested in terms of performance, failures, or capacity.
+
+Navigation and register H7 → H8, Integrated Design H6 → H7. Three copies have been replaced to preserve the original history. Subsequent discussions should focus on H2 §3.6: limited initial authorization, autonomous setup within existing rights, and waiting until conditions are met before proceeding. Even if this principle is explicitly selected, it does not automatically approve any specific authorization subjects, fields, quotas, revocation mechanisms, or the entire H2 process.
+
+
+### D02 handoff: phase 3 (2026-11-12, current H3)
+
+The user explicitly replied “1” to option 1 in the previous round, confirming D02-001/B18. First use of external cognition requires limited startup permission from a party with the corresponding authority. An Agent may then choose disclosures within its existing rights and effective permissions, including scoped standing permission. If necessary permissions or resources are missing, it may wait or use another authorized route whose conditions are met.
+
+This round rereads the navigation H8, shared Baseline H3, register H8, Integrated Design H7, and D02/H2. A new file named `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H3.md` has been added. The original text of H1/H2 remains unchanged; H3 only replaces the pending status of the overall permission route. No records are approved, processes are not initiated, mechanisms are not revoked, nor are upstream candidates considered.
+
+P26/P27 have been verified within the specified range; issues related to Q20/Q21 have been partially resolved. The specific details regarding the entity responsible for initiating the process, initial data, quota limits, actual exports, and any guarantees related to storage remain pending decision-making in phases D06/D08, Q13/Q15/Q11, etc. Manual confirmation and local recognition can still be used in appropriate situations. No new R numbers will be assigned; B01–B17 and R01–R05 remain unchanged.
+
+Shared Baseline H3 → H4, Navigation/Register H8 → H9, Integrated Design H7 → H8. Four copies have been saved as historical records instead of the original text. Currently, there are no new implementations or tests available for testing. When continuing to read D02, first read H3. Then, use it as a reference to determine the boundaries of H2/H1. For the next topic, it is recommended to prioritize D08. D06 can be used in conjunction with other resources and conditions to ensure proper preservation.
+
+
+### D08 handoff: phase 1 (2026-11-12, H1 historical record)
+
+`Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H1.md` has been included. For this round of reading, the navigation parameters are H9, the baseline is H4, and the register is H9. The Integrated Design is H8. It is necessary to verify the confirmation scope and related handovers for M00, D01, D02, and D04. The technical boundaries should be verified using official materials from NIST, QEMU, IETF, OWASP, and Microsoft. No new users have confirmed the decision, nor have any users rejected it. The experiments have been carried out or are currently being tested in practice.
+
+The nine candidates cover aspects such as privacy commitments for individual entities, authorization for specific actions, limited functional activation, full-link exits, revocation and failure handling, hierarchical operational interventions and complaints, key management/auditing/data disposition, governance basis of authority, and evidence for complete system recovery. Specific guarantees are provided for other agents, standard core services, components responsible for processing plaintext data, administrators, and external recipients. By default, private information is not automatically disclosed to the host administrator, ensuring technical confidentiality.
+
+Two key implementation gaps remain: When the executable entity has both the ability to store restricted plaintext and the capability to send data externally, the gateway, tags, and scans cannot ensure that all leaks are prevented. Additionally, when all records and checks are backed up along with the entire VM, the version number cannot guarantee their authenticity. The right to intervene during operation is not extended to the finality of identity termination, nor to the right to delete data. The creation/payment-related rights are not extended to the right to disclose all data.
+
+Navigation and register updates are in H10; Integrated Design updates are in H9. The three versions are used to replace the original version, thus preserving the historical records. The Shared Baseline remains unchanged at H4, B01—B18, and R01—R05. New areas such as P29—P37 and Q24—Q26 have been added. Other related issues are being addressed with candidate solutions, but the systems are not shut down completely. D01/D02/D04/D04/M00 – The original packages are retained.
+
+It is recommended that we discuss H1 §5.3 next: whether to implement clear access isolation and make the assumption that administrators have trust in these mechanisms from the beginning. The corresponding baseline will only be updated if the user explicitly selects the listed principles. The “Continue” option merely continues the process of reasoning. Subsequently, the basis of authority for Q24’s limited initiation was determined, as well as the intervention/border for evidence collection for Q26. These details were then submitted to D06 for further processing, including retention, budget allocation, and recovery guarantees.
+
+
+### D08 handoff: phase 2 (2026-11-12, H2 confirmation record)
+
+The user explicitly responded with "1" to the previous option 1, confirming D08-001/B19: initially, least privilege access should be applied to other agents and general management services. Management roles will not automatically gain the right to read private content for daily use. The scope of explicit handling for entrusted matters is clearly defined. The assumption of trust in the highest-privilege holder of the external VM/host is not promised at this stage, and technical confidentiality will not be guaranteed for them.
+
+This round involves re-reading the navigation data for H10, baseline data for H4, register information for H10, Integrated Design data for H9, and D08/H1. New file `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H2.md` has been added. It only replaces the corresponding sections in H1 §5.3. The text of H1 remains intact, while the other candidates are not approved as a whole. Section P29 has confirmed the principles, while Section Q06 has been resolved. Sections Q24/Q25/Q26 still require further consideration regarding startup fields, forensic exceptions, key management, as well as retention and recovery mechanisms.
+
+Shared Baseline updated in H5, Navigation/Register updated in H11, Integrated Design updated in H10. Four copies of the original documents remain as historical records. B01–B18, R01–R05 remain unchanged. No new P/Q/R numbers have been added. The technical capabilities of the administrator do not equal an arbitrary authority to dispose of data; no additional runtime verification was performed this time, and option 2 is not recorded as a permanent prohibition.
+
+It is recommended to continue converging the basis of authority and the scope of data during the completion of H2. The candidate has been refined by H3 below, and H2 continues to serve as the basis for confirmation of B19. Do not re-select the selected privacy targets as unselected, nor expand the "1" to include all D08 approvals.
+
+
+### D08 handoff: phase 3 (2026-11-12, H3 historical record)
+
+The user requested that the options for Q24 be narrowed down. This round of re-verification involves checking the related start and confirmation boundaries for Navigation H11, Baseline H5, Register H11, Integrated Design H10, D08/H1/H2, and D01/D02. Additionally, the file `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H3.md` has been added. No new confirmation decisions have been made. Codes B01–B19 and R01–R05 remain unchanged. No additional B/P/Q/R numbers will be added.
+
+It is recommended that the candidate be someone who has established initial governance records and serve as the maintainer of the initial public rules. They should have limited authority for operation, initialization, and review. Information/resources and their relationships should be carefully verified. Each time they initiate operations, they must bind objects, materials, paths, and cumulative boundaries properly. After completing these tasks, they should exit the role associated with the initiation process. The changes to the rules are based on the permissions that existed before the changes were made. There is no need for separate procedures for credential rotation, job changes, or public authorizations. Individuals who hold multiple positions are marked as non-independent reviewers.
+
+Q24 has been identified as a candidate for confirmation. Additional information from P31/P36 will be provided later. For the first time, it has been agreed that no falsification should be carried out. Metadata is not considered sufficient evidence in all cases. The names of characters involved will not be approved for use in the text of the document. Questions Q20/Q21 are still only partially resolved within the range of B18. Questions Q13/Q15/Q25/Q26, as well as issues related to undo, consistency, and recovery mechanisms, remain unresolved. The 18 scenarios are based on theoretical calculations; the information provided by NIST and IETF only includes technical details, with no experiments or product selections mentioned.
+
+Shared Baseline → H11 → H12; Integrated Design → H10 → H11. The original documents for these three cases will remain as historical records. The Shared Baseline will remain at H5, and the original packages of the existing topics will not be changed. The next step is to clearly select H3 §5.3. Even if the recommended principles are chosen, only the initial basis of authority, limited delegation, basis for changes, and co-occupation by individuals need to be confirmed. The launch field, evidence collection, succession restoration, P02, or other thematic candidates will not be approved as a whole. Next, move to Q26. Have D06 allocate the necessary budget, save the current state of affairs, and preserve all relevant evidence. Confirm the save against the operation response and a read-back check.
+
+
+### D08 handoff: phase 4 (2026-11-12, H4 confirmation record)
+
+The user confirmed option 1 in H3 §5.3 and the previous round of responses, stating "1". This confirms D08-002/B20: Initially, the project users will establish a public governance framework and serve as the maintainers of initial public rules. Operations/limited initiation/review will be carried out with active authorization. The Core does not have governance rights; role changes will be based on existing authority. The same person will handle both roles, with clear explanations for each role. All types of authority sources will be checked separately.
+
+This round involves re-reading the navigation data for H12, the baseline for H5, the register for H12, the Integrated Design for H11, and D08/H3. New file `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H4.md` has been added. This file merely replaces the unselected option corresponding to H3 §5.3, option 1. P31/P36 outlines the principles, while Q24 addresses the principles themselves. Q20 focuses on the progress of governing the basis of authority. The specific categories of materials, the actual entities involved, the recipients, the quotas, the certifications, the procedures for succession restoration, and the rules for obtaining evidence remain to be determined. The P02 comprehensive plan cannot be approved simultaneously with Q13/Q15/Q25/Q26, etc.
+
+Shared Baseline: H5 → H6; Navigation/Register: H12 → H13; Integrated Design: H11 → H12. The four original documents remain as historical records. B01—B19 and R01—R05 remain in effect. No P/Q/R IDs were added, and the original H1/H2/H3 texts are retained. The initial functions assigned to users in the design do not necessarily mean that those accounts or permissions are permanently bound to certain roles. In fact, transfers under various governance mechanisms and effective procedures can still take place without being permanently denied. No engineering implementation or runtime verification has been carried out in this round.
+
+When continuing on D08, first read H4, then refer to the scope of H3/H2/H1; do not repeat the principle of using the selected basis of authority as a pending choice, nor expand the "1" to include all governance mechanisms that have been approved. The next steps suggest reducing the operational interference related to Q26, limited forensic evidence collection, notifications, and reviews. D06 should cooperate in replenishing budgets, ensuring evidence preservation, and guaranteeing restoration capabilities. Confirm the save against the operation response and a read-back check.
+
+
+### D08 handoff: phase 5 (2026-11-12, current proposal H5)
+
+The user replied “Continue.” This round advanced and archived the Q26 design without adding any user confirmations or rejections. Recheck the navigation H13, shared Baseline H6, register H13, Integrated Design H12, and D08/H1—H4. Also, read D01/H2/H3, D02/H2/H3, D04/H2, and M00/H1. Add the new file `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H5.md`. B01–B20, R01–R05 remain unchanged. No new B/P/Q/R numbers will be added.
+
+In H5, operational containment should be implemented separately. Data collection/copying should be done in a sealed manner. Text reading/analysis should be carried out accordingly. External transmission and retention/disposal procedures should also be established. It is recommended to use existing rights over the data for initial implementation. In cases where rights are not available, investigations can retain unknown data. Rights over the data should not be used to fulfill governance duties or emergency situations. The six types of deadlines, notifications, reviews by the same person, appeals, overdue situations, and termination conditions are all clearly defined. The permanent boundaries are handled according to the original rules. Event restrictions cannot be renamed to avoid reviews. The 20 scenarios are based on theoretical calculations and have not been verified through actual implementation or runtime testing.
+
+P34/P35 have been updated to indicate that they are candidates for convergence. P33/P37 need further work to ensure a smooth transition between execution and recovery phases. P18/P29 only require minor adjustments in their source code. P06’s progress has been updated. Q26 remains unresolved. Q06/Q08/Q12/Q17/Q23 are still in the process of being finalized as candidates for improvement. Q24, Q20/Q21, and other unresolved issues remain unresolved. The Shared Baseline H6 remains unchanged. The navigation/register H13 is changed to H14, and the Integrated Design H12 is changed to H13. The three original documents remain as historical records. The existing topic packages remain unchanged.
+
+When proceeding further, first read H5. Then, use H4/H2 to determine the boundaries. Next, it is necessary to clearly select the basis of authority for H5 §5.3. Even if the recommended route is chosen, it only confirms the initial basis of authority for obtaining evidence and the principles of procedural events. No specific cases, fields, subjects, numerical time limits, independent review requirements, overdue mechanisms, full permissions, or products will be approved. Furthermore, no operational permissions will be granted. subsequently, D06 will replenish resources, maintain existing resources, and ensure their recovery. Confirm the save against the write response and a check of the document contents.

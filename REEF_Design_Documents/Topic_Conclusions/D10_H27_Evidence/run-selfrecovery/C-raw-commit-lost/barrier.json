@@ -1,0 +1,12 @@
+{
+  "point": "C-after-response-before-exit",
+  "utc": "2026-11-15T10:01:05.258166+00:00",
+  "pid": 1968,
+  "db": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+  "db_size": 49152,
+  "journal_exists": false,
+  "in_transaction": false,
+  "offer_state": "accepted",
+  "decision": true,
+  "commitment": true
+}

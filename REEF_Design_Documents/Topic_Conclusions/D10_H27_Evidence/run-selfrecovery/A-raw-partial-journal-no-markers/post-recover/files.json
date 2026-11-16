@@ -1,0 +1,12 @@
+{
+  "state.sqlite": {
+    "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite",
+    "local": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H27_Evidence\\run-selfrecovery\\A\\post-recover\\state.sqlite",
+    "size": 49152,
+    "sha256": "f64da17525cb451e5295268a10cc7bfe53d372ccea97e39192db613f98227f0a"
+  },
+  "state.sqlite-journal": {
+    "remote": "/home/reef-admin/h27/selfrecovery/state.sqlite-journal",
+    "present": false
+  }
+}

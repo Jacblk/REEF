@@ -1,0 +1,89 @@
+{
+  "host": "reef-core-01",
+  "utc": "2026-11-15T00:55:17.351921+00:00",
+  "input": "Pre-acceptance backup, coverage_complete=0, authorized writers, valid tick 10",
+  "live_store_receipt": {
+    "status": "Accepted on v1.",
+    "receipt": {
+      "issuer": "S",
+      "invitation": "I1",
+      "terms": "v1",
+      "actor": "B",
+      "operation": "accept-I1",
+      "action": "accept",
+      "order": 1,
+      "tick": 8,
+      "commitment": "C1",
+      "signature": "50310c02c1739f669df7a9f390816b2403d83449db4cfe3a23ffaf33726f35cf"
+    }
+  },
+  "before": {
+    "states": {
+      "I1": "open"
+    },
+    "links": 0,
+    "commitments": [],
+    "queue": [
+      [
+        "I1",
+        "v1",
+        "queue-I1"
+      ]
+    ],
+    "effects": [
+      [
+        "I1",
+        "charge",
+        1
+      ]
+    ]
+  },
+  "restored_acceptance_reply": {
+    "status": "Outcome unknown."
+  },
+  "restored_replacement_reply": {
+    "status": "Replaced.",
+    "invitation": "I1",
+    "terms": "v1",
+    "new_invitation": "I2",
+    "new_terms": "v2"
+  },
+  "after": {
+    "states": {
+      "I1": "replaced",
+      "I2": "open"
+    },
+    "links": 1,
+    "commitments": [],
+    "queue": [
+      [
+        "I1",
+        "v1",
+        "queue-I1"
+      ],
+      [
+        "I2",
+        "v2",
+        "queue-I2"
+      ]
+    ],
+    "effects": [
+      [
+        "I1",
+        "charge",
+        1
+      ],
+      [
+        "I2",
+        "charge",
+        1
+      ]
+    ]
+  },
+  "pass": false,
+  "source_sha256": {
+    "fixture.py": "b47a729084f2aa1033496d9cb93ce69aade095b0f35f7c11f216ac085a0efc9e",
+    "variants.py": "9b3757f7cf03b8d6f67024ca2e7d48864c8dbdfe259ec5c7336d75e745fae811",
+    "recovery_hold.py": "8cb2507eb3e725e058ebbcb14dfc04ce5b3f71a86901f87b42eba6313418294f"
+  }
+}

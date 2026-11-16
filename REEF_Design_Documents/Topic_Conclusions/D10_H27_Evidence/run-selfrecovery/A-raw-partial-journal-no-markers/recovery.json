@@ -1,0 +1,20 @@
+{
+  "state": "unknown",
+  "reason": "generation marker missing or invalid",
+  "utc": "2026-11-15T10:00:32.096918+00:00",
+  "status": {
+    "db_exists": true,
+    "integrity": "ok",
+    "offer_state": "open",
+    "decision": null,
+    "commitments": [],
+    "commitment_count": 0,
+    "receipt_count": 0,
+    "effects": [],
+    "meta": {},
+    "journal_exists": false,
+    "barrier_exists": false,
+    "response_exists": false,
+    "receipt_file_exists": false
+  }
+}

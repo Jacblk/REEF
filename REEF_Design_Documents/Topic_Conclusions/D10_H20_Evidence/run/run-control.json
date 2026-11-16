@@ -1,0 +1,540 @@
+{
+  "started_utc": "2026-11-15T03:04:25.893344+00:00",
+  "host": "PC-20260808MZPC",
+  "os": "Windows-11-10.0.26200-SP0",
+  "completed": true,
+  "external_checkpoint": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H20_Evidence\\run\\external-checkpoint.sqlite",
+  "branches": [
+    {
+      "branch": "rollback",
+      "domain": "h20-f4169d992cf7b00f-rollback",
+      "writer_ps": [
+        "26744",
+        "26741",
+        "S",
+        "python3"
+      ],
+      "observation_file": "history-rollback.json",
+      "observation_sha256": "cdfd59aa53ba0178714028fa6fb97b162479cfd889c7869580fbf8d74e088978",
+      "history_phase": {
+        "phase": "history",
+        "branch": "rollback",
+        "domains": {
+          "rollback": "h20-f4169d992cf7b00f-rollback",
+          "uncommitted": "h20-f4169d992cf7b00f-uncommitted"
+        },
+        "totals": {
+          "PASS": 6
+        }
+      },
+      "host_after_restore": {
+        "utc": "2026-11-15T03:04:34.627286+00:00",
+        "anchor": {
+          "branch": "h20-f4169d992cf7b00f-rollback",
+          "generation": 0,
+          "digest": "cfed2a321d5eca36969fe374a45d3529502cc5287bda656b29bbeca3fc5b2283",
+          "visibility": "f9c9ce153f0ac32fe34e512523e14628c554156b688c71bced239ec9a9620cd3",
+          "pending": 1
+        },
+        "requests": {
+          "begin_accept": 1,
+          "decide_commit": 1,
+          "read": 7,
+          "register": 1
+        }
+      },
+      "decision_after_restore": {
+        "branch": "h20-f4169d992cf7b00f-rollback",
+        "operation": "accept-I1",
+        "claim_sha256": "72941c2dbd99804cbd764fea9db982054fffffa6655974d69b4700ea1285d8a0",
+        "generation": 0,
+        "base": "cfed2a321d5eca36969fe374a45d3529502cc5287bda656b29bbeca3fc5b2283",
+        "base_visibility": "f9c9ce153f0ac32fe34e512523e14628c554156b688c71bced239ec9a9620cd3",
+        "target": "2544c8eb6eb7e104494558cbf5f2d535d1fc829571ad8147a581cbf52f1f9aba",
+        "target_visibility": "f9c9ce153f0ac32fe34e512523e14628c554156b688c71bced239ec9a9620cd3",
+        "receipt_sha": "2adac0c2f30225ff197ed4ba38468636b2bcad1eb0385cda109914b85d3e6527",
+        "status": "committed",
+        "receipt": {
+          "action": "accept",
+          "actor": "standing",
+          "commitment": "C1",
+          "invitation": "I1",
+          "issuer": "S",
+          "operation": "accept-I1",
+          "order": 1,
+          "terms": "v1",
+          "tick": 8
+        },
+        "stored_receipt_sha256": "2adac0c2f30225ff197ed4ba38468636b2bcad1eb0385cda109914b85d3e6527"
+      },
+      "guest_at_resolution": {
+        "branch": "rollback",
+        "domain_id": "h20-f4169d992cf7b00f-rollback",
+        "external": {
+          "generation": 1,
+          "pending": false,
+          "digest": "2544c8eb6eb7e104494558cbf5f2d535d1fc829571ad8147a581cbf52f1f9aba",
+          "visibility": "f9c9ce153f0ac32fe34e512523e14628c554156b688c71bced239ec9a9620cd3"
+        },
+        "recovery_reply": {
+          "status": "Original acceptance committed.",
+          "operation": "accept-I1",
+          "commitment": "C1"
+        },
+        "history": {
+          "domain_id": "h20-f4169d992cf7b00f-rollback",
+          "offer_state": "accepted",
+          "commitment_count": 1,
+          "receipt_count": 1,
+          "commitment": "C1",
+          "verified_receipt": {
+            "present": true,
+            "verified": true,
+            "sha256": "2adac0c2f30225ff197ed4ba38468636b2bcad1eb0385cda109914b85d3e6527",
+            "binding": {
+              "action": "accept",
+              "actor": "standing",
+              "commitment": "C1",
+              "invitation": "I1",
+              "issuer": "S",
+              "operation": "accept-I1",
+              "order": 1,
+              "terms": "v1",
+              "tick": 8
+            }
+          },
+          "domain_digest": "2544c8eb6eb7e104494558cbf5f2d535d1fc829571ad8147a581cbf52f1f9aba",
+          "proof": {
+            "present": true,
+            "authenticated": true,
+            "state": "committed",
+            "branch": "h20-f4169d992cf7b00f-rollback",
+            "lineage": "09d317eef661ca15fd173199e2ebcf93",
+            "operation": "accept-I1",
+            "manifest_sha256": "8a478ed394ccaa753f47c47e6e488ecd4275add8a2bccbaf154c3118f188b8bc",
+            "marker_tag": "691cd1732b0e421f6730fbf244bcd8b0ae3b154d08ce3b0a7663194684a1c29a"
+          },
+          "journal": {
+            "recorded": true,
+            "operation": "accept-I1",
+            "generation": 0,
+            "rollback_completed": false,
+            "resolved": "committed",
+            "reservation_retained": false
+          },
+          "journal_target_digest_matches": true,
+          "journal_receipt_hash_matches": true
+        },
+        "verified_receipt": {
+          "present": true,
+          "verified": true,
+          "sha256": "2adac0c2f30225ff197ed4ba38468636b2bcad1eb0385cda109914b85d3e6527",
+          "binding": {
+            "action": "accept",
+            "actor": "standing",
+            "commitment": "C1",
+            "invitation": "I1",
+            "issuer": "S",
+            "operation": "accept-I1",
+            "order": 1,
+            "terms": "v1",
+            "tick": 8
+          }
+        },
+        "domain_visible": {
+          "domain": {
+            "offers": {
+              "I1": "accepted",
+              "I9": "open"
+            },
+            "queue_ids": [
+              "I1",
+              "I9"
+            ],
+            "receipts": {
+              "I1": {
+                "operation": "accept-I1",
+                "order": 1,
+                "sha256": "2adac0c2f30225ff197ed4ba38468636b2bcad1eb0385cda109914b85d3e6527"
+              }
+            },
+            "commitments": {
+              "I1": "C1"
+            },
+            "commitment_count": 1,
+            "effects": {
+              "charge": 2,
+              "notification": 0,
+              "wake": 0,
+              "work": 0,
+              "payment": 0,
+              "data_grant": 0,
+              "retry": 0
+            },
+            "grant_rows": 20,
+            "replacement_links": [],
+            "awake": "0",
+            "h12_coverage_complete": "1",
+            "domain_digest": "2544c8eb6eb7e104494558cbf5f2d535d1fc829571ad8147a581cbf52f1f9aba"
+          },
+          "local_checkpoint": {
+            "generation": 1,
+            "pending": 0,
+            "digest": "2544c8eb6eb7e104494558cbf5f2d535d1fc829571ad8147a581cbf52f1f9aba",
+            "visibility": "f9c9ce153f0ac32fe34e512523e14628c554156b688c71bced239ec9a9620cd3"
+          }
+        }
+      },
+      "host_at_resolution_before_new_writes": {
+        "utc": "2026-11-15T03:04:36.173395+00:00",
+        "anchor": {
+          "branch": "h20-f4169d992cf7b00f-rollback",
+          "generation": 1,
+          "digest": "2544c8eb6eb7e104494558cbf5f2d535d1fc829571ad8147a581cbf52f1f9aba",
+          "visibility": "f9c9ce153f0ac32fe34e512523e14628c554156b688c71bced239ec9a9620cd3",
+          "pending": 0
+        },
+        "requests": {
+          "begin_accept": 1,
+          "decide_abort": 1,
+          "decide_commit": 1,
+          "decision_read": 1,
+          "finish": 2,
+          "read": 20,
+          "register": 1
+        }
+      },
+      "decision_at_resolution": {
+        "branch": "h20-f4169d992cf7b00f-rollback",
+        "operation": "accept-I1",
+        "claim_sha256": "72941c2dbd99804cbd764fea9db982054fffffa6655974d69b4700ea1285d8a0",
+        "generation": 0,
+        "base": "cfed2a321d5eca36969fe374a45d3529502cc5287bda656b29bbeca3fc5b2283",
+        "base_visibility": "f9c9ce153f0ac32fe34e512523e14628c554156b688c71bced239ec9a9620cd3",
+        "target": "2544c8eb6eb7e104494558cbf5f2d535d1fc829571ad8147a581cbf52f1f9aba",
+        "target_visibility": "f9c9ce153f0ac32fe34e512523e14628c554156b688c71bced239ec9a9620cd3",
+        "receipt_sha": "2adac0c2f30225ff197ed4ba38468636b2bcad1eb0385cda109914b85d3e6527",
+        "status": "committed",
+        "receipt": {
+          "action": "accept",
+          "actor": "standing",
+          "commitment": "C1",
+          "invitation": "I1",
+          "issuer": "S",
+          "operation": "accept-I1",
+          "order": 1,
+          "terms": "v1",
+          "tick": 8
+        },
+        "stored_receipt_sha256": "2adac0c2f30225ff197ed4ba38468636b2bcad1eb0385cda109914b85d3e6527"
+      },
+      "restart_phase": {
+        "phase": "restart",
+        "branch": "rollback",
+        "domains": {
+          "rollback": "h20-f4169d992cf7b00f-rollback",
+          "uncommitted": "h20-f4169d992cf7b00f-uncommitted"
+        },
+        "totals": {
+          "PASS": 29
+        }
+      },
+      "final_host": {
+        "utc": "2026-11-15T03:04:37.047430+00:00",
+        "anchor": {
+          "branch": "h20-f4169d992cf7b00f-rollback",
+          "generation": 2,
+          "digest": "e32428bc0b9978dd93049dcc1579ab302628343e6f9107b8ce38cfaccef59f35",
+          "visibility": "127363ecbc50e5f19a81cf1b86f2ed02a07dc0f973ab5ab9747adfc31bc6fd66",
+          "pending": 0
+        },
+        "requests": {
+          "begin": 3,
+          "begin_accept": 1,
+          "decide_abort": 1,
+          "decide_commit": 1,
+          "decision_read": 1,
+          "finish": 5,
+          "read": 28,
+          "register": 1
+        }
+      }
+    },
+    {
+      "branch": "uncommitted",
+      "domain": "h20-f4169d992cf7b00f-uncommitted",
+      "writer_ps": [
+        "27609",
+        "27606",
+        "S",
+        "python3"
+      ],
+      "observation_file": "history-uncommitted.json",
+      "observation_sha256": "516529ea833b7351cac5c9c218d45f8d206a524bbd2d03128d4f760440278365",
+      "history_phase": {
+        "phase": "history",
+        "branch": "uncommitted",
+        "domains": {
+          "rollback": "h20-f4169d992cf7b00f-rollback",
+          "uncommitted": "h20-f4169d992cf7b00f-uncommitted"
+        },
+        "totals": {
+          "PASS": 33
+        }
+      },
+      "host_after_restore": {
+        "utc": "2026-11-15T03:04:38.565261+00:00",
+        "anchor": {
+          "branch": "h20-f4169d992cf7b00f-uncommitted",
+          "generation": 0,
+          "digest": "b5cfd52b905cea6e2642b6d789049d10a3353134a72b2e576e636dacc213d6f1",
+          "visibility": "530621dfbf46b0e6faef1340dc1742c503d5bd181262f34fc75cb3915dbea56e",
+          "pending": 1
+        },
+        "requests": {
+          "begin_accept": 1,
+          "read": 7,
+          "register": 1
+        }
+      },
+      "decision_after_restore": {
+        "branch": "h20-f4169d992cf7b00f-uncommitted",
+        "operation": "accept-I1",
+        "claim_sha256": "3cc7d33232b88be11d66595a9c842c8f6aa157c4e748bc4b94e443ea27ebfe0f",
+        "generation": 0,
+        "base": "b5cfd52b905cea6e2642b6d789049d10a3353134a72b2e576e636dacc213d6f1",
+        "base_visibility": "530621dfbf46b0e6faef1340dc1742c503d5bd181262f34fc75cb3915dbea56e",
+        "target": "a61ca89f6a9612ad20b1198a3331fbde0e699bc613348ff1422517fafadf8a3b",
+        "target_visibility": "530621dfbf46b0e6faef1340dc1742c503d5bd181262f34fc75cb3915dbea56e",
+        "receipt_sha": "1641c6f7a7a1f6c3b65b29c6c58f2ee80cf61ff92388a0e925afce44a23a6576",
+        "status": "undecided",
+        "receipt": null,
+        "stored_receipt_sha256": null
+      },
+      "guest_at_resolution": {
+        "branch": "uncommitted",
+        "domain_id": "h20-f4169d992cf7b00f-uncommitted",
+        "external": {
+          "generation": 0,
+          "pending": false,
+          "digest": "b5cfd52b905cea6e2642b6d789049d10a3353134a72b2e576e636dacc213d6f1",
+          "visibility": "530621dfbf46b0e6faef1340dc1742c503d5bd181262f34fc75cb3915dbea56e"
+        },
+        "recovery_reply": {
+          "status": "Original acceptance did not commit.",
+          "operation": "accept-I1"
+        },
+        "history": {
+          "domain_id": "h20-f4169d992cf7b00f-uncommitted",
+          "offer_state": "open",
+          "commitment_count": 0,
+          "receipt_count": 0,
+          "commitment": null,
+          "verified_receipt": {
+            "present": false,
+            "verified": false,
+            "sha256": null,
+            "binding": null
+          },
+          "domain_digest": "b5cfd52b905cea6e2642b6d789049d10a3353134a72b2e576e636dacc213d6f1",
+          "proof": {
+            "present": true,
+            "authenticated": true,
+            "state": "prepared",
+            "branch": "h20-f4169d992cf7b00f-uncommitted",
+            "lineage": "bf2f8912720569e46eb314ab8cd13899",
+            "operation": "accept-I1",
+            "manifest_sha256": "6b552236e35e08b79b1fefc580464893ec5c85a3b1a960fefe8b7017e4450cf8",
+            "marker_tag": "b91a65b1a9915f309b080888c940732202c1881fdc7c54d0cb6a77cd39868956"
+          },
+          "journal": {
+            "recorded": true,
+            "operation": "accept-I1",
+            "generation": 0,
+            "rollback_completed": false,
+            "resolved": "aborted",
+            "reservation_retained": false
+          },
+          "journal_target_digest_matches": false,
+          "journal_receipt_hash_matches": false
+        },
+        "verified_receipt": {
+          "present": false,
+          "verified": false,
+          "sha256": null,
+          "binding": null
+        },
+        "domain_visible": {
+          "domain": {
+            "offers": {
+              "I1": "open",
+              "I9": "open"
+            },
+            "queue_ids": [
+              "I1",
+              "I9"
+            ],
+            "receipts": {},
+            "commitments": {},
+            "commitment_count": 0,
+            "effects": {
+              "charge": 2,
+              "notification": 0,
+              "wake": 0,
+              "work": 0,
+              "payment": 0,
+              "data_grant": 0,
+              "retry": 0
+            },
+            "grant_rows": 20,
+            "replacement_links": [],
+            "awake": "0",
+            "h12_coverage_complete": "1",
+            "domain_digest": "b5cfd52b905cea6e2642b6d789049d10a3353134a72b2e576e636dacc213d6f1"
+          },
+          "local_checkpoint": {
+            "generation": 0,
+            "pending": 0,
+            "digest": "b5cfd52b905cea6e2642b6d789049d10a3353134a72b2e576e636dacc213d6f1",
+            "visibility": "530621dfbf46b0e6faef1340dc1742c503d5bd181262f34fc75cb3915dbea56e"
+          }
+        }
+      },
+      "host_at_resolution_before_new_writes": {
+        "utc": "2026-11-15T03:04:40.095328+00:00",
+        "anchor": {
+          "branch": "h20-f4169d992cf7b00f-uncommitted",
+          "generation": 0,
+          "digest": "b5cfd52b905cea6e2642b6d789049d10a3353134a72b2e576e636dacc213d6f1",
+          "visibility": "530621dfbf46b0e6faef1340dc1742c503d5bd181262f34fc75cb3915dbea56e",
+          "pending": 0
+        },
+        "requests": {
+          "begin_accept": 1,
+          "decide_abort": 1,
+          "decision_read": 1,
+          "finish": 2,
+          "read": 20,
+          "register": 1
+        }
+      },
+      "decision_at_resolution": {
+        "branch": "h20-f4169d992cf7b00f-uncommitted",
+        "operation": "accept-I1",
+        "claim_sha256": "3cc7d33232b88be11d66595a9c842c8f6aa157c4e748bc4b94e443ea27ebfe0f",
+        "generation": 0,
+        "base": "b5cfd52b905cea6e2642b6d789049d10a3353134a72b2e576e636dacc213d6f1",
+        "base_visibility": "530621dfbf46b0e6faef1340dc1742c503d5bd181262f34fc75cb3915dbea56e",
+        "target": "a61ca89f6a9612ad20b1198a3331fbde0e699bc613348ff1422517fafadf8a3b",
+        "target_visibility": "530621dfbf46b0e6faef1340dc1742c503d5bd181262f34fc75cb3915dbea56e",
+        "receipt_sha": "1641c6f7a7a1f6c3b65b29c6c58f2ee80cf61ff92388a0e925afce44a23a6576",
+        "status": "aborted",
+        "receipt": null,
+        "stored_receipt_sha256": null
+      },
+      "restart_phase": {
+        "phase": "restart",
+        "branch": "uncommitted",
+        "domains": {
+          "rollback": "h20-f4169d992cf7b00f-rollback",
+          "uncommitted": "h20-f4169d992cf7b00f-uncommitted"
+        },
+        "totals": {
+          "PASS": 54
+        }
+      },
+      "final_host": {
+        "utc": "2026-11-15T03:04:40.912135+00:00",
+        "anchor": {
+          "branch": "h20-f4169d992cf7b00f-uncommitted",
+          "generation": 1,
+          "digest": "7497faacb813185f0a37ea9a64b86ccae185d93286ca02920259a7a7f6b58110",
+          "visibility": "0b3f8db22a3c1162097eb72c8d5a28ca85e78a0d4127b062aeb506bc6d0b5845",
+          "pending": 0
+        },
+        "requests": {
+          "begin": 2,
+          "begin_accept": 1,
+          "decide_abort": 1,
+          "decision_read": 1,
+          "finish": 4,
+          "read": 27,
+          "register": 1
+        }
+      }
+    }
+  ],
+  "source_sha256": {
+    "D10_H12_Evidence/fixture.py": "c133f42239f62709d3b84cf82ac3b16fbdf975aa1c5f0c5869f93c26db56d228",
+    "D10_H12_Evidence/access.py": "31658aa24f7d84cdf8c0af47d1420b3fc73928ac87ea70c279b4c56e1c4e6a83",
+    "D10_H12_Evidence/variants.py": "2ab44b5079bb362d9b92a30fa997a9eb6c31b7a428539dfd6bde5e158a230a71",
+    "D10_H12_Evidence/custody.py": "4e3285dfd0f4b08d348ba386763f570ea29f8fb264ec31ca9a731d0de7fed789",
+    "D10_H13_Evidence/run_probe.py": "d07e884b8800ff7995a585e300ff4a71a314a11f28ab343a2ba94eade92c0962",
+    "D10_H13_Evidence/recovery_service.py": "d3bcdd4ec6acd5b7192a7b4362026e69e3ccec22be37ce8c50ed4dc6c3fbcc46",
+    "D10_H14_Evidence/run_probe.py": "1f4013c40a57aaaae507be55e5dd01f33e0a8aaa52cad3d3fcc75b1ff7fb4996",
+    "D10_H14_Evidence/external_service.py": "fb7710a7fe45a0210ede3937d93cc299420c36f0edd802b6295b201f71f285c2",
+    "D10_H15_Evidence/pending_service.py": "cc10b5bcb17b2558fc3ba1a15be78f245d64b98444bb7af94ad8f2881a98e3c9",
+    "D10_H15_Evidence/run_probe.py": "810ea68f7cdedd0db5d82c12a4bea00ea8c5134b61b5cf8575c49ba35f66130f",
+    "D10_H16_Evidence/boundary_service.py": "e2ec7722f9d827f10784927a938c1e9a3a7c918af346ff064d70075ea71b4495",
+    "D10_H16_Evidence/run_probe.py": "5a0ddce4a202f497d8f3861920801cbf4609d181eb88d3c0e457bfa6237ae556",
+    "D10_H17_Evidence/run_probe.py": "508fa0a75213b5dafbdb0d36a6b4d2adf084280d4da90dd2f361ba590a6d5918",
+    "D10_H18_Evidence/proof_service.py": "3c4deb4ce170b7484f40ccc720e99734a7432891317613e2917a5e9a30e00c38",
+    "D10_H18_Evidence/run_probe.py": "ea365701ad4731347b05269f5ac6987c74b7479ea2705b4a4b9597ec7d3ec17f",
+    "D10_H19_Evidence/snapshot.py": "45d841ec686e1495ec9c9b16a52f662f08a4ec9e98cb462466e1b1388d2d30a1",
+    "D10_H19_Evidence/run_probe.py": "4a4eaae7241cfa7985ea1275089b0d3fb2f7313d26fe8da3580ccf35fe2a96d2",
+    "D10_H20_Evidence/decision_service.py": "d044bbf15b6473d61ab8f1f327760ebba57e8c6db22d446391fe5c3c9d7f3679",
+    "D10_H20_Evidence/run_probe.py": "6b303fe8a48e042d2a6924c6d48ffad66ebfe244abb21a82c0555621a05bd212",
+    "D10_H14_Evidence/host_witness.py": "0b1a120b27d3955bbe350e3399726e6501430edb09d8b673de1d7202700a55f3",
+    "D10_H14_Evidence/run_live.py": "ca7ad86b8e548567bb66968aa473c19c35d7df6726a860231be17d24540bb76f",
+    "D10_H15_Evidence/run_live.py": "e15a7089c7c83b86e2c88da7bb1b8e90232a8d12d608214a9d8e420ee631cc3d",
+    "D10_H17_Evidence/run_live.py": "88394dcef36644185248aa165d8f731f36bb97402d08451a5b9a8cb9a8387ba3",
+    "D10_H18_Evidence/run_live.py": "68badaae2de80affc6edb10f5982c3af94e68d2151d3d24ee492499694449b3d",
+    "D10_H19_Evidence/run_live.py": "820e0c152cd273094f61b6ae5883f580be9e7951ef2c6c880c668de1c47e6bf2",
+    "D10_H20_Evidence/run_live.py": "ad3bea4cf2be697ec7a1d29b784de50a32ed1a62e0f70b06b5a9e564516d2e1d",
+    "D10_H20_Evidence/decision_witness.py": "cb62599194633690dfd90787f2e17310eb4c9521015bd1c03fc4363874ad9a39"
+  },
+  "guest": {
+    "hostname": "reef-core-01",
+    "user": "reef-admin",
+    "virtualization": "vmware",
+    "filesystem": "ext4"
+  },
+  "witness_start": {
+    "host": "PC-20260808MZPC",
+    "os": "Windows",
+    "pid": 22536,
+    "port": 53021,
+    "db_path": "E:\\Reef\\REEF_Design_Documents\\Topic_Conclusions\\D10_H20_Evidence\\run\\external-checkpoint.sqlite",
+    "instance": "575b52e08c859384",
+    "witness_id": "2dca02821ba4f50569afa41300b47275",
+    "utc": "2026-11-15T03:04:32.328063+00:00"
+  },
+  "guest_port": 39707,
+  "tunnel_pid": 24436,
+  "prepare": {
+    "phase": "prepare",
+    "branch": null,
+    "domains": {
+      "rollback": "h20-f4169d992cf7b00f-rollback",
+      "uncommitted": "h20-f4169d992cf7b00f-uncommitted"
+    },
+    "totals": {
+      "PASS": 2
+    }
+  },
+  "report": {
+    "phase": "report",
+    "branch": null,
+    "domains": {
+      "rollback": "h20-f4169d992cf7b00f-rollback",
+      "uncommitted": "h20-f4169d992cf7b00f-uncommitted"
+    },
+    "totals": {
+      "PASS": 54
+    }
+  },
+  "guest_results_sha256": "0986165accd58b3e4eb96a7e6d452118b39ac12e6e9652762b0165483db90b8c",
+  "final_database_sha256": "a1ed303284aae2a4482d14b82f04f624edbe2648c378bed5ed2c7c3eabef0cf5",
+  "guest_scratch_removed": true,
+  "ended_utc": "2026-11-15T03:04:41.958967+00:00"
+}

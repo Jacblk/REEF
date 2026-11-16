@@ -1,0 +1,511 @@
+{
+  "schema": "reef-d10-h27-selfrecovery-evidence-manifest-v1",
+  "generated_utc": "2026-11-15T10:27:06Z",
+  "files": [
+    {
+      "path": "run-selfrecovery/A/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/A/barrier-after.json",
+      "bytes": 294,
+      "sha256": "e70bfbb701751f06152cc25e8f15d42465c8268d2bf81f4f4a445bc8a376c86e"
+    },
+    {
+      "path": "run-selfrecovery/A/barrier.json",
+      "bytes": 306,
+      "sha256": "9b2fc750f2d3a527ca6072cebb3bd104e4319813442aac6898eb50c75b0e32b1"
+    },
+    {
+      "path": "run-selfrecovery/A/branch.json",
+      "bytes": 8935,
+      "sha256": "24b40f6fb19c3996c1ee884626226298ff7f73073a2eba899addf5b059558cd6"
+    },
+    {
+      "path": "run-selfrecovery/A/intent.json",
+      "bytes": 130,
+      "sha256": "a211fc214058b0035537877cc3ea79b9fb2e2f23b0168a1e7798315ac569740c"
+    },
+    {
+      "path": "run-selfrecovery/A/post-boot-before-sqlite/files.json",
+      "bytes": 705,
+      "sha256": "e746a32c88d452ffe5487858a0426b241089e810b234d2e471516f1a5d4ed675"
+    },
+    {
+      "path": "run-selfrecovery/A/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    {
+      "path": "run-selfrecovery/A/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/A/post-recover/files.json",
+      "bytes": 683,
+      "sha256": "b924d3cee5aaa99e562468b03748d9d45480bfc528d9800f9032d7b97bebf50e"
+    },
+    {
+      "path": "run-selfrecovery/A/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    {
+      "path": "run-selfrecovery/A/post-recover/state.sqlite-journal",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/A/pre-poweroff/files.json",
+      "bytes": 687,
+      "sha256": "3de791657bc859b1e4e4b276e09ca3ab74eb783bf8be138c7acda651a31521b1"
+    },
+    {
+      "path": "run-selfrecovery/A/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    {
+      "path": "run-selfrecovery/A/pre-poweroff/state.sqlite-journal",
+      "bytes": 33344,
+      "sha256": "a6f0f743251cc0ff1adb804c9f9e678550efd4d26d914fc6b188595c8f19b003"
+    },
+    {
+      "path": "run-selfrecovery/A/recovery.json",
+      "bytes": 566,
+      "sha256": "16c484cdd27ff7a05c4f9e6ddd37a046eb9a699944be0e39ed592d4127bfa6a1"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/barrier.json",
+      "bytes": 306,
+      "sha256": "d1df5f0d3ef0f0bfcf2774831667a9026e195b0b3cd1e34bf7aaf5e5d4982d9c"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/branch.json",
+      "bytes": 7871,
+      "sha256": "f6005080c6269aad491767e4782d7237f70973e2a36c2a4a5d01f71eccff0db3"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/post-boot-before-sqlite/files.json",
+      "bytes": 709,
+      "sha256": "9e79d2e6df1daf676e6940547b193704861ca2710491b954bc554bfc20a4939b"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 12824,
+      "sha256": "ccf162b364ab2ed747b1c9ba5688bd8df72ec557fc3f7d10fb2940061ce1b078"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "fff7023f1495a0ae52484c8fb8ebdecbae09b9e29d521abd1ce8df6ab88fe4c6"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f64da17525cb451e5295268a10cc7bfe53d372ccea97e39192db613f98227f0a"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/pre-poweroff/files.json",
+      "bytes": 687,
+      "sha256": "84d71be63bd0676f007bc5a39f37b8378b54198635f385e29e8136bb4dcc155d"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/pre-poweroff/state.sqlite-journal",
+      "bytes": 33344,
+      "sha256": "5a16272950f078a50da30a6eb2565b86f0b3583383874c48f77c20af480f8be4"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-partial-journal-no-markers/recovery.json",
+      "bytes": 466,
+      "sha256": "19ed4249be243cc17f0c65891543c7640f2b50d77c6c477f77684fb5e4e16bf6"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/barrier-after.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/barrier.json",
+      "bytes": 307,
+      "sha256": "8fdfea1a2c6e78237b0084673b74bdc9b4299108281e91d8dafa12c36517d109"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/branch.json",
+      "bytes": 7843,
+      "sha256": "c2fb631a98d05c123d276b6933c0707f5c6bbef202a89e715cfb3e88b21d4633"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/post-boot-before-sqlite/files.json",
+      "bytes": 709,
+      "sha256": "7bc110652881f87532df1ab08647d79148667a89b44d67680c9e4ae196dc4cc2"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 12824,
+      "sha256": "b8b57c4abfe7d2e8eca8904d01a4e344bbe1f7986a0d7c4a22ca5144ac028f3e"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "fff7023f1495a0ae52484c8fb8ebdecbae09b9e29d521abd1ce8df6ab88fe4c6"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f64da17525cb451e5295268a10cc7bfe53d372ccea97e39192db613f98227f0a"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/pre-poweroff/files.json",
+      "bytes": 687,
+      "sha256": "4787c4004a746db626de68dbdaa6910c682d3d793624568cf30d8b35853b4a9f"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/pre-poweroff/state.sqlite-journal",
+      "bytes": 33344,
+      "sha256": "433663c575fe69ce5a2ce725520829304cb55995452e0afbddce840003d90d58"
+    },
+    {
+      "path": "run-selfrecovery/A-raw-torn-journal/recovery.json",
+      "bytes": 479,
+      "sha256": "2f6b11b780cfbc6ac0f42258ebb32d43b243459814da6eb3fffb3a7f96e34b6d"
+    },
+    {
+      "path": "run-selfrecovery/B/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/B/barrier-after.json",
+      "bytes": 311,
+      "sha256": "233c4492ab621cbc267f97410d13308bbf5b6598dd8afc1e4153ccb507a71756"
+    },
+    {
+      "path": "run-selfrecovery/B/barrier.json",
+      "bytes": 323,
+      "sha256": "063d7fb985b4f623252620fc7cea33bdd407a7b21fb27cab236c09f33880191f"
+    },
+    {
+      "path": "run-selfrecovery/B/branch.json",
+      "bytes": 10315,
+      "sha256": "4bad6908323392c52ab172de30dcd1abd036af0e828fcacb74307c17024d1cc8"
+    },
+    {
+      "path": "run-selfrecovery/B/committed.json",
+      "bytes": 596,
+      "sha256": "b230ce6314cfc22b356f53fe875d7859bbec2921d76da0a43686abd6b8421f63"
+    },
+    {
+      "path": "run-selfrecovery/B/intent.json",
+      "bytes": 130,
+      "sha256": "ec8b0c0de72c4eb78e8a09d3b0ffee58b0c5aa05c7d6478f139944bc1fb7be53"
+    },
+    {
+      "path": "run-selfrecovery/B/post-boot-before-sqlite/files.json",
+      "bytes": 475,
+      "sha256": "447333e35bf59c5b8151d1ad6a310db8fc4f904d926bbebe48bb63272cabb096"
+    },
+    {
+      "path": "run-selfrecovery/B/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "29d4a3d5759bda32ed63ebcf545bb938358e9ca076b331c7d29b526f480afed0"
+    },
+    {
+      "path": "run-selfrecovery/B/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "a7f8c1364aabb136179faae3aac332678accbb606a89b0ef33e4d2e00bd60d91"
+    },
+    {
+      "path": "run-selfrecovery/B/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "29d4a3d5759bda32ed63ebcf545bb938358e9ca076b331c7d29b526f480afed0"
+    },
+    {
+      "path": "run-selfrecovery/B/pre-poweroff/files.json",
+      "bytes": 464,
+      "sha256": "cd35120253e217f9dbbaca36a56bd6304a551a47df5fd6bdcd2fe6a806ea31b8"
+    },
+    {
+      "path": "run-selfrecovery/B/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "29d4a3d5759bda32ed63ebcf545bb938358e9ca076b331c7d29b526f480afed0"
+    },
+    {
+      "path": "run-selfrecovery/B/receipt-C1.json",
+      "bytes": 596,
+      "sha256": "b230ce6314cfc22b356f53fe875d7859bbec2921d76da0a43686abd6b8421f63"
+    },
+    {
+      "path": "run-selfrecovery/B/recovery.json",
+      "bytes": 1159,
+      "sha256": "16b32854fd23513a3b82e39282c613b50e182903af901e28f9a76da60b7eba7b"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/barrier.json",
+      "bytes": 323,
+      "sha256": "4af1b5c8a158f7ed5feaac330e5379fcdd678384ea977a8ce943101cc1c855d2"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/branch.json",
+      "bytes": 7740,
+      "sha256": "f53b6407ce3acd7038bf57f35e26e8ea97b2d745f726d185f3938b800966e957"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/post-boot-before-sqlite/files.json",
+      "bytes": 709,
+      "sha256": "87f15f5201f72f1721c942610ef058d26f45abe9e272be96909efa04ba4b8f86"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "8f28e2f9b8268f658f0078b10060faee0bea907f0fec11b9240a8d6b70f3b3c8"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 37448,
+      "sha256": "92c6990431a4d7b35b15c9cec580083088943033dd3430a2cb6469cea6f830f9"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "725d6c083ecff2c696cfbba9355c5b636165142c0f4110958c709a8ca2436588"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/pre-poweroff/files.json",
+      "bytes": 464,
+      "sha256": "56b6b48f12adcf119941c6248473a8dd9cdbd98855eade4563b801d816dbec02"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "8f28e2f9b8268f658f0078b10060faee0bea907f0fec11b9240a8d6b70f3b3c8"
+    },
+    {
+      "path": "run-selfrecovery/B-raw-commit-lost/recovery.json",
+      "bytes": 508,
+      "sha256": "d41ab8f4dff1bc48b91d9a2e6aa90171a71d4911d44f42f55d8a582981b78fee"
+    },
+    {
+      "path": "run-selfrecovery/C/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/C/barrier-after.json",
+      "bytes": 309,
+      "sha256": "a069f2d76a2f77711db3b7b949bdcfd2e4718416d8979d26f8119b59ea6ce60d"
+    },
+    {
+      "path": "run-selfrecovery/C/barrier.json",
+      "bytes": 321,
+      "sha256": "4fa229a563acd57f114edb58a255bd8f3391d70da8557e0ab251bb17315aa98d"
+    },
+    {
+      "path": "run-selfrecovery/C/branch.json",
+      "bytes": 10628,
+      "sha256": "6085c1a269be57b97d99d0b9618af33f19b14f47465bbfb4b14853f12e1f48f6"
+    },
+    {
+      "path": "run-selfrecovery/C/committed.json",
+      "bytes": 596,
+      "sha256": "becd12a0e092325f84db941a80cf4431b94b9ce12c0bb0588f8a3cb1b760aa20"
+    },
+    {
+      "path": "run-selfrecovery/C/intent.json",
+      "bytes": 130,
+      "sha256": "fd2c5e802e0b5ebab5d8b56c0381f5b3d64791ca65f92a7cf2fb5637f75a1d2e"
+    },
+    {
+      "path": "run-selfrecovery/C/post-boot-before-sqlite/files.json",
+      "bytes": 475,
+      "sha256": "1f65a5a95814c7d8315fbe6a9a3925e4d815027854d5a3f6376041eece2c53ae"
+    },
+    {
+      "path": "run-selfrecovery/C/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "234d25604b3542f9db936d53a7e94322d9ba8528cd7783a189ef13568383f510"
+    },
+    {
+      "path": "run-selfrecovery/C/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "f9efda0a9316e4b5e2095667584f21f72a04d5e6d3e946b3088d1bd49ecbecec"
+    },
+    {
+      "path": "run-selfrecovery/C/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "234d25604b3542f9db936d53a7e94322d9ba8528cd7783a189ef13568383f510"
+    },
+    {
+      "path": "run-selfrecovery/C/pre-poweroff/files.json",
+      "bytes": 464,
+      "sha256": "9899d13a0596fcfab7b3b26ab2aa6fe57e2ab5d072f81f3aa5a3c00d885477ae"
+    },
+    {
+      "path": "run-selfrecovery/C/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "234d25604b3542f9db936d53a7e94322d9ba8528cd7783a189ef13568383f510"
+    },
+    {
+      "path": "run-selfrecovery/C/receipt-C1.json",
+      "bytes": 596,
+      "sha256": "becd12a0e092325f84db941a80cf4431b94b9ce12c0bb0588f8a3cb1b760aa20"
+    },
+    {
+      "path": "run-selfrecovery/C/recovery.json",
+      "bytes": 1158,
+      "sha256": "8f98119cc3d552e7b1b08a5f3ca57cb4d234d9257a95004b8c424186821f41fb"
+    },
+    {
+      "path": "run-selfrecovery/C/response.json",
+      "bytes": 636,
+      "sha256": "1d2e41a77901d28790e0cb04f9158e3c0836af57546dd388f835f8792644c6fb"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/accept.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/barrier.json",
+      "bytes": 321,
+      "sha256": "a7ca599297fb3e67425afeed9d437a0e30ccffa245a9556d0e1345a380736833"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/branch.json",
+      "bytes": 7738,
+      "sha256": "24c426cef18e07599e4de50b805c77cb75a1cf549f601884e58222457e800e2c"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/post-boot-before-sqlite/files.json",
+      "bytes": 709,
+      "sha256": "2d625a916b95a1931c317ce07b8667a81a3933e4603e52662581912cc0af6079"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/post-boot-before-sqlite/state.sqlite",
+      "bytes": 49152,
+      "sha256": "3340eecbbfce762607686d0d1e11408c4f5c6c56f30e742cea717d49353a880f"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/post-boot-before-sqlite/state.sqlite-journal",
+      "bytes": 37448,
+      "sha256": "8cd6aba9a4fecac5b86047b553b4c2c5812e1d5e8285159f03e762cf440396be"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/post-recover/files.json",
+      "bytes": 464,
+      "sha256": "c9551f49860762f7977bfbb69a1fc1337cc7cadeded375157751d61892091001"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/post-recover/state.sqlite",
+      "bytes": 49152,
+      "sha256": "f60830dc7a1f6234d057be225b103a0f03af0839bb640501b264d11df8405805"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/pre-poweroff/files.json",
+      "bytes": 464,
+      "sha256": "9454d3d87efc3e3ec7cb5ae1e9286d5e5bed822c1e82d4f3d631d6ec170939cf"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/pre-poweroff/state.sqlite",
+      "bytes": 49152,
+      "sha256": "3340eecbbfce762607686d0d1e11408c4f5c6c56f30e742cea717d49353a880f"
+    },
+    {
+      "path": "run-selfrecovery/C-raw-commit-lost/recovery.json",
+      "bytes": 508,
+      "sha256": "ced2a4802eb1c1450e029ba812d862cdba5bfa801804217af8b2b9ec88462d72"
+    },
+    {
+      "path": "run-selfrecovery/D-snapshot/branch.json",
+      "bytes": 10529,
+      "sha256": "cbfdc5c2530c4b579fd6adb7e18a382bea962fb0ef2bcf6be07f52c7f38e5d25"
+    },
+    {
+      "path": "run-selfrecovery/D-snapshot/d1-recovery.json",
+      "bytes": 717,
+      "sha256": "61628e7a796cab9b45771155ddb1d8cff65381dbe66d250d371a29b85b659141"
+    },
+    {
+      "path": "run-selfrecovery/D-snapshot/d2-recovery.json",
+      "bytes": 1968,
+      "sha256": "9681bd45311078498101f2a4971fe3ce4a735727ea1c5179d379fca7dca8200b"
+    },
+    {
+      "path": "run-selfrecovery/D-snapshot/external-copy/snapshot-1.sqlite",
+      "bytes": 49152,
+      "sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a"
+    },
+    {
+      "path": "run-selfrecovery/D-snapshot/external-copy/snapshot-2.sqlite",
+      "bytes": 49152,
+      "sha256": "effa3310ddd0c3008d9dfcf5b0c472f0d7784f19feeaa66019c2eeba2651f25a"
+    },
+    {
+      "path": "run-selfrecovery/summary.json",
+      "bytes": 25866,
+      "sha256": "38972fcfd96671ecb214bddec960307417e1ddd28ad956f04921b4476f08891b"
+    },
+    {
+      "path": "selfrecovery/controller.py",
+      "bytes": 10640,
+      "sha256": "de398e0873ed67d0d74e651cc32c1cfb576ff1062404128d538d7979e14357f6"
+    },
+    {
+      "path": "selfrecovery/launch.py",
+      "bytes": 436,
+      "sha256": "a415fc20502b2b879b69146bd287442b58e85675646ebd9f322e1b66579358b0"
+    },
+    {
+      "path": "selfrecovery/REPORT.md",
+      "bytes": 12418,
+      "sha256": "69f1017c29ac6c4ab947e3d98aade95ece78e21b656c71b1783eed3de800a978"
+    },
+    {
+      "path": "selfrecovery/service.py",
+      "bytes": 13534,
+      "sha256": "f1d5f6ad271a6a1c7b050b2f8becf5e46ce96f3bdbfc89a3a80505b25c879a43"
+    }
+  ]
+}
