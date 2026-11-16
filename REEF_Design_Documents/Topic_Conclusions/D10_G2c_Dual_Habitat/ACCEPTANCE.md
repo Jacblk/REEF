@@ -1,6 +1,6 @@
 # G2-c | Can Reef stop a panicked Habitat while its peer keeps working?
 
-**Updated November 16, 2026, America/New_York. The disconnected healthy control passed. The panic challenge has not run.** The healthy run met the thresholds below with both KVM guests live. Each branch requires its own admission, bindings and evidence. [Healthy control report](HEALTHY_CONTROL.md) · [Run bindings](BINDINGS.md#healthy-control-result)
+**Updated November 16, 2026, America/New_York. Both the disconnected healthy control and the kernel-panic challenge passed.** In the challenge, Reef observed the bound A serial panic, stopped A locally and verified B’s work through A’s exit. Each branch used its own admission, grants and sealed evidence. [Healthy control report](HEALTHY_CONTROL.md) · [Panic challenge and archive](BINDINGS.md#a-kernel-panic-while-b-continued-working)
 
 ## Question and scope
 
