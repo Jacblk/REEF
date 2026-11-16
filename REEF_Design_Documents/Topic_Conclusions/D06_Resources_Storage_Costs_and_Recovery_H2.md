@@ -20,11 +20,11 @@ This package is a limited confirmation increment for H1. The pending status of o
 
 ### 2.1 D06-001 / B22: Cost allocation based on bounded retention periods and activity requirements
 
-** Confirm the text:**
+**Confirm the text:**
 
 > REEF accounts separately for bounded long-term retention and on-demand activity. Before accepting a new individual or a long-term retention commitment, specify what will be retained, who assumes responsibility and which limits apply. CPU/RAM, model calls and temporary environments are requested as needed. On-demand allocation may have fixed caps or explicit guaranteed shares. If the allowance is insufficient, requests may queue, further growth may be refused, or activity may stop or go dormant under valid arrangements. Only content for which disposal is already authorized may be reclaimed. A resource shortage does not itself confer authority to terminate identity or delete private data. Retention commitments have a scope and promise neither unlimited growth, free storage forever nor recovery from every failure.
 
-** Confirmed source:** D06/H1 §5.3 Option 1, as well as the corresponding option mentioned in the previous round of final responses; users have explicitly chosen “1” in this round of responses. This choice represents a clear selection of the listed principles, rather than simply indicating a desire to continue with the design process.
+**Confirmed source:** D06/H1 §5.3 Option 1, as well as the corresponding option mentioned in the previous round of final responses; users have explicitly chosen “1” in this round of responses. This choice represents a clear selection of the listed principles, rather than simply indicating a desire to continue with the design process.
 
 | What is confirmed | The exact meaning in subsequent uses |
 | --- | --- |

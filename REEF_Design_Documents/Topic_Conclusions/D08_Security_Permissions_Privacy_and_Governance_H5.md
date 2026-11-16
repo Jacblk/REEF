@@ -27,7 +27,7 @@ This is a candidate program design and paper-based reasoning. There were no actu
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** There are no new confirmation decisions available for this time.**“Continue” does not generate any reports for D08-003 or B21. Neither is P34/P35 marked as resolved, and Q26 is still not considered resolved.
+**There are no new confirmation decisions available for this time.**“Continue” does not generate any reports for D08-003 or B21. Neither is P34/P35 marked as resolved, and Q26 is still not considered resolved.
 
 ### 2.1 Residual constraints
 
@@ -216,7 +216,7 @@ Refusing to disclose private memory should not be used as a reason for adding ne
 
 ### 3.8 The authority, independence, and outcomes of the review process
 
-** The separate process for obtaining evidence and the independent review are two different things.** The former requires that the rights over the data and the rights of operation be established separately; the latter also involves issues such as control relationships, conflicts of interest, and procedural conditions. B20 allows the same entity to hold both roles, which does not mean that all future procedures do not require independence.
+**The separate process for obtaining evidence and the independent review are two different things.** The former requires that the rights over the data and the rights of operation be established separately; the latter also involves issues such as control relationships, conflicts of interest, and procedural conditions. B20 allows the same entity to hold both roles, which does not mean that all future procedures do not require independence.
 
 It is recommended to review the following aspects: whether the original authorization is valid, whether the facts support the measures taken, whether the narrow range of measures is sufficient to achieve the desired results, the actual impact versus the potential losses that were not recorded, the remaining risks, whether notifications/dates have been met, and whether any evidence collection has exceeded the allowed limits. Who will be responsible for the next steps?
 

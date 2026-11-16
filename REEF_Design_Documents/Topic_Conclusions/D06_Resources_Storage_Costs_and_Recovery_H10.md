@@ -18,11 +18,11 @@ What has been confirmed in this round is the design direction. It does not defau
 
 ### 2.1 D06-004/B25: Initial goals for independent storage media and controlled recovery
 
-** Confirm the main text (follow the narrow principles outlined in H9 §5.3):**
+**Confirm the main text (follow the narrow principles outlined in H9 §5.3):**
 
 > Set bounded initial recovery targets per object and failure scope. For objects protected against loss of the original host, keep authorized copies and any indispensable recovery material that would otherwise exist only there outside the original host, with a corresponding reconstruction path. Before recovery, check content, current eligibility, restrictions on prior execution and outstanding in-flight obligations separately. Withhold capabilities whose conditions are uncertain. Start with controlled recovery. Automatic high availability and protection against covert rollback or cloning during operation are not established guarantees.
 
-** Basis for confirmation:** The user explicitly replied “1” after the preceding round presented the two options in H9 §5.3 and repeated them in the final response. The choice covered option 1's objectives, the limits of its guarantees, and the qualifications stated for that option. It did not approve H9 as a whole.
+**Basis for confirmation:** The user explicitly replied “1” after the preceding round presented the two options in H9 §5.3 and repeated them in the final response. The choice covered option 1's objectives, the limits of its guarantees, and the qualifications stated for that option. It did not approve H9 as a whole.
 
 | Some have been confirmed. | Exact meaning |
 | --- | --- |

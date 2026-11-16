@@ -24,7 +24,7 @@ The user chose explicit initialization by the project user, followed by delegati
 
 ### D08-002 / B20 | Basis of Authority for Initial Governance and Limited Delegation of Responsibilities
 
-** Initially, the project user explicitly establishes REEF's public governance framework and serves as its first public rules maintainer. Humans, authorized Agents or restricted execution components receive operational, limited startup and review duties through grants with a known source and explicit scope. Core validates and enforces current authorizations and has no independent source of governance authority. One party may hold multiple roles, but the degree of review independence must be reported accurately. Appointments and changes use the authority and rules in force before the change. A party cannot use a power it has yet to receive to approve an increase in its own authority. Check data rights, resource permissions, creation relationships and governance appointments separately. None substitutes for another.**
+**Initially, the project user explicitly establishes REEF's public governance framework and serves as its first public rules maintainer. Humans, authorized Agents or restricted execution components receive operational, limited startup and review duties through grants with a known source and explicit scope. Core validates and enforces current authorizations and has no independent source of governance authority. One party may hold multiple roles, but the degree of review independence must be reported accurately. Appointments and changes use the authority and rules in force before the change. A party cannot use a power it has yet to receive to approve an increase in its own authority. Check data rights, resource permissions, creation relationships and governance appointments separately. None substitutes for another.**
 
 Basis for confirmation: The user explicitly responded with "1" to the previous round of options 1; both H3 §5.3 and the previous round of responses indicate that only the basis of authority, limited delegation, changes to the basis of authority, and co-occupation by individuals are confirmed. All start fields, evidence collection permissions, or successor recovery mechanisms are not approved at the same time.
 
@@ -48,7 +48,7 @@ Basis for confirmation: The user explicitly responded with "1" to the previous r
 - Specific milestones for preparation, initial results, or formal launch; Q13/Q15 and other upstream prerequisites remain separate.
 - Specific products, deployment methods, operational tests, or technical isolation measures.
 
-** B20 determines from which sources of authority limited functions can be authorized. In practice, it is still necessary to clarify the objects, data, recipients, resources, and scope of execution covered by this authorization.** The user's choice of option 1 does not authorize Core to send by default the necessary metadata listed in H3. Appointment to a governance role cannot supply missing rights over a third party's data.
+**B20 determines from which sources of authority limited functions can be authorized. In practice, it is still necessary to clarify the objects, data, recipients, resources, and scope of execution covered by this authorization.** The user's choice of option 1 does not authorize Core to send by default the necessary metadata listed in H3. Appointment to a governance role cannot supply missing rights over a third party's data.
 
 ### 2.2 Relationship to the existing baseline
 

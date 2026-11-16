@@ -25,7 +25,7 @@ This round has completed data verification, official technical fact checks, and 
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** No new confirmation decisions have been made for this time. Therefore, D06-001 will not be established, and no new B-number will be assigned.** The user’s authorization for this round begins on D06. The files will be designed and archived according to existing procedures. This does not mean that all candidate options have been selected.
+**No new confirmation decisions have been made for this time. Therefore, D06-001 will not be established, and no new B-number will be assigned.** The user’s authorization for this round begins on D06. The files will be designed and archived according to existing procedures. This does not mean that all candidate options have been selected.
 
 ### 2.1 Inherited confirmed constraints
 
@@ -88,7 +88,7 @@ Hard promises cannot rely on the assumption that “others might not be able to 
 
 The QEMU documentation clearly distinguishes between the virtual size and the disk size. In compact formats, the actual physical footprint can be smaller than the virtual capacity required. It is necessary to calculate both the underlying dependencies and the actual allocation requirements carefully. [S2] This supports separate configurations for capacity requirements. However, this does not necessarily mean that QEMU has been selected or that there is actual savings in space utilization.
 
-** This round does not divide the 200GB into fixed percentages. Additionally, the maximum number of agents is not taken into consideration.** Until minimum retention, peak working demand, image requirements, and recovery headroom have been measured, assigning tidy figures to each cannot produce a commitment the system can honor.
+**This round does not divide the 200GB into fixed percentages. Additionally, the maximum number of agents is not taken into consideration.** Until minimum retention, peak working demand, image requirements, and recovery headroom have been measured, assigning tidy figures to each cannot produce a commitment the system can honor.
 
 ### 3.3 Application, reservation, usage, and release (D06-P02 / P39)
 
@@ -358,11 +358,11 @@ All values need to be measured or determined through official procedures. This r
 
 The recommended order is first to choose “separate persistent retention from the activity budget,” then select the scope of fault protection, and finally set numerical values from measurements. The following choices are available for explicit user selection:
 
-** Option 1: Use bounded persistent billing along with on-demand activity-based billing (recommended).**
+**Option 1: Use bounded persistent billing along with on-demand activity-based billing (recommended).**
 
 Before accepting new individuals or maintaining commitments for the long term, clearly define the scope of retention, the sources of responsibilities, and the applicable boundaries. Apply CPU/RAM resources, model calls, and temporary environments as needed. On-demand allocation may be combined with a fixed cap or an explicit guaranteed minimum share. This round selects no particular scheduling algorithm. When the quota is insufficient, users can queue up, refuse new requests, or have their accounts suspended/dormant according to valid arrangements. The recovery of private data is limited to those that already have disposal bases; identity termination or the deletion of private data cannot be automatically carried out due to insufficient resources. There is a limit to the commitments that can be made. No unlimited growth, permanent free access, or ability to recover from any failures are included in these commitments.
 
-** Option 2: First, refine the settings for retention policies and funding interruptions. Only after that can we decide whether to confirm these principles or not.**
+**Option 2: First, refine the settings for retention policies and funding interruptions. Only after that can we decide whether to confirm these principles or not.**
 
 The next round will focus on discussions regarding notifications, renewals, migrations, and the final disposition of existing authorizations. For now, the candidates in this round will not be promoted to the baseline stage. Fixed activity shares, dynamic sharing, or a combination of both can still be compared. No matter which distribution method is used, the responsibilities for operation and retention, as well as the rights over the data, need to be specified separately. The fixed share does not automatically mean that a full operating system is required to be installed permanently.
 
@@ -388,7 +388,7 @@ In this round, there are two remaining issues regarding the connection of archiv
 
 ## 7. Rejected proposals and reasons
 
-** No new users have rejected this round. No new R numbers will be assigned.** The existing range of R01—R05 remains unchanged. In particular, multiple nodes are not enabled by default, independent self-cognitive models are not deployed in excess, and the original identities after the effective conclusion are not restored.
+**No new users have rejected this round. No new R numbers will be assigned.** The existing range of R01—R05 remains unchanged. In particular, multiple nodes are not enabled by default, independent self-cognitive models are not deployed in excess, and the original identities after the effective conclusion are not restored.
 
 The practices that are not recommended but have not been registered as user-excluded include: dividing all 200GB of storage into permanent personal disks; treating all summaries/indices as cancellable caches; automatically deleting private memory when resources are insufficient; treating timeouts as free options and continuously retrying with different numbers; restoring both old permissions and bills using whole-machine snapshots; referring to snapshots of the same disk as independent disaster recoveries; resolving all recovery issues through unlimited evidence retention. These are the evaluation opinions for the plan. No further expansion of existing R records is required.
 

@@ -10,7 +10,7 @@
 
 Screenshots and command output now fill the gaps H4 identified in the platform information, and this round records the user's explicit choice about host security features. The principal limitation goes beyond “the guest has no `/dev/kvm`.” On a host running Windows Hypervisor/VBS, Workstation can coexist with Hyper-V through Host VBS Mode. Broadcom's Workstation documentation states that this mode does not expose x86 VT/AMD-V extensions to the guest and does not support nested VMs. The `Monitor Mode` field in `vmware.log` was not read this round: Host VBS Mode is an explanation consistent with the documentation and the dialog, not a value observed in the log. When the user tried to enable `Virtualize Intel VT-x/EPT or AMD-V/RVI` in VMware's processor settings, the actual message was `Virtualized AMD-V/RVI is not supported on this platform`. This agrees with the absence of `svm` and `/dev/kvm` in Ubuntu.
 
-** Current Platform Conclusion:**
+**Current Platform Conclusion:**
 
 1. The features of VBS and Memory Integrity (HVCI) that are required for running Windows 11 remain as constraints in this iteration. They will not be disabled as the default settings for the current REEF configuration.
 2. In the current combination of Windows VBS and VMware Workstation 26H1, it is not possible to use Ubuntu as a guest operating system within a KVM/Firecracker environment as an available backend. This path is currently blocked. It does not mean that the capabilities of AMD CPUs can be ignored, nor does it constitute a permanent ban on all future platforms.
@@ -24,7 +24,7 @@ In this round, the deployment environment for B16:Core and Agent remains unchang
 
 ### 2.1 D10-002 / B27: Maintain the VBS and Memory Integrity settings of the current Windows host.
 
-** Decision: REEF currently prioritizes retaining Windows VBS and Memory Integrity in its platform evaluations. It is not recommended to disable these two host-level security features in order to enable nested AMD-V/RVI for the current VMware guests. The Habitat solution should be evaluated under these constraints.**
+**Decision: REEF currently prioritizes retaining Windows VBS and Memory Integrity in its platform evaluations. It is not recommended to disable these two host-level security features in order to enable nested AMD-V/RVI for the current VMware guests. The Habitat solution should be evaluated under these constraints.**
 
 The basis for confirmation is as stated by the user: “REEF prioritizes retaining Windows VBS and Memory Integrity, while continuing to evaluate other Habitat options.”
 

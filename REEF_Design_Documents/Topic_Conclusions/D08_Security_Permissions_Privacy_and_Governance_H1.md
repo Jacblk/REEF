@@ -22,7 +22,7 @@ This package also specifies two restrictions regarding implementation: It allows
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** There are no new confirmation decisions available for this time.** The user requested that design and archiving begin. This did not select the approach recommended here.
+**There are no new confirmation decisions available for this time.** The user requested that design and archiving begin. This did not select the approach recommended here.
 
 | Continuing to use the baseline | Constraints for this stage | Details that have not been confirmed yet |
 | --- | --- | --- |
@@ -156,7 +156,7 @@ Tips can be provided through messages, web pages, old memories, documents, and m
 
 #### 3.4.2 Limits on controlling the outward flow of data that must be disclosed
 
-** Engineering conclusion: A program that can be modified at will, which has access to restricted plaintext data, and is capable of sending any byte of the execution body, can be used to rewrite, encode, or conceal information within the requested content.** Therefore, relying solely on domain whitelists, data labels, keyword detections, or claims like “there are no secrets in the models” is not sufficient to prove that restricted materials cannot be transmitted outside the system. Even without public internet access, consider onward transfer through network-connected partners, public posting, and similar routes. [S4][S5] This is a conclusion based on the analysis of attack capabilities. It does not claim that any existing detection tools have been tested by this project.
+**Engineering conclusion: A program that can be modified at will, which has access to restricted plaintext data, and is capable of sending any byte of the execution body, can be used to rewrite, encode, or conceal information within the requested content.** Therefore, relying solely on domain whitelists, data labels, keyword detections, or claims like “there are no secrets in the models” is not sufficient to prove that restricted materials cannot be transmitted outside the system. Even without public internet access, consider onward transfer through network-connected partners, public posting, and similar routes. [S4][S5] This is a conclusion based on the analysis of attack capabilities. It does not claim that any existing detection tools have been tested by this project.
 
 It is recommended to distinguish three types of commitments:
 

@@ -24,7 +24,7 @@ The eight groups represent the categories of objects that need to be checked. Th
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** There are no new confirmation decisions available for this time.** The user has chosen to proceed without approving all the objects in this package, maintaining the current control settings, restoring the session, determining the storage location, setting budgets, or implementing any necessary changes.
+**There are no new confirmation decisions available for this time.** The user has chosen to proceed without approving all the objects in this package, maintaining the current control settings, restoring the session, determining the storage location, setting budgets, or implementing any necessary changes.
 
 Following the confirmed boundaries below:
 
@@ -71,7 +71,7 @@ The table below corresponds to the O-numbering system used in §3.1, establishin
 | O7: In flight and costs | The original request identifier is associated with the actual processing, results, and billing interfaces; the processing is still subject to the current basis of authority and irreversible boundaries. | Daily calls, recovery queries, incurred costs, unknown responsibilities, and future budget allocation | The expiration date of the duplicate records affects their verifiability; not knowing something does not mean that it has been reset to zero. The rights to handle responsibilities and maintain records must be handled separately. |
 | O8: Temporary storage and closeout | The selection of recovery scope, data processing, limited notification mechanisms, and cleanup procedures are all based on certain criteria. The claim of irrecoverable losses is used as a basis for expanding the scope of evidence collection. | Measured by peak values and duration, including failed retries, waiting, and simultaneous closeouts | The original arrangements are jointly determined with the current window period. If the window ends without automatically confirming that the resources have been cleared/released, then any remaining resources should be recorded accurately. In cases where there is no right to retain these resources, or where there is no basis for handling them, such situations should also be documented accordingly. |
 
-** Requirements for filling in candidate information:** Each actual object can answer questions regarding the scope of protection, complete dependencies, current source of authority, true recipients, each resource domain, costs involved, and the duration of each use. It is possible to refer to existing arrangements and evidence, without the need to copy the private content or complete history into a management table.
+**Requirements for filling in candidate information:** Each actual object can answer questions regarding the scope of protection, complete dependencies, current source of authority, true recipients, each resource domain, costs involved, and the duration of each use. It is possible to refer to existing arrangements and evidence, without the need to copy the private content or complete history into a management table.
 
 ### 3.3 Determine integrity based on the set of compatible objects required for the specified capabilities.
 
@@ -92,7 +92,7 @@ Example: The directory points to version v6 of the documentation. Only version v
 
 ### 3.4 Where should we start the process of restoring the original host when it is no longer available?
 
-** Candidate initial path: This process is conducted by individuals with appropriate permissions or restricted components to restore sessions. It never relies on damaged entry points that could lead to further problems.** An existing valid delegation can be used. The user need not come online again for each step. D08/D09 still need to select the specific principal, credentials, and trustworthy source.
+**Candidate initial path: This process is conducted by individuals with appropriate permissions or restricted components to restore sessions. It never relies on damaged entry points that could lead to further problems.** An existing valid delegation can be used. The user need not come online again for each step. D08/D09 still need to select the specific principal, credentials, and trustworthy source.
 
 It is necessary to establish three separate sets of conditions:
 
@@ -106,7 +106,7 @@ The loops that need to be checked include: the decrypted materials are only foun
 
 Independently stored recovery materials can be managed by external facilities or authorized custodians. There is no need to establish a second permanent REEF Core facility. The custodian and the reviewer can serve in the same role, but their true independence must be clearly stated in accordance with B20’s guidelines. If we rely solely on the current state of affairs, it’s impossible to restore the truth by saving a more outdated record or through manual intervention. The only option is to reconstruct from valid sources that are not affected by the issue, or else the affected capabilities must be limited.
 
-** The coverage of effective changes must also be filled in item by item.**
+**The coverage of effective changes must also be filled in item by item.**
 
 | Facts/Information Categories | Sources that need to be verified | Candidate processing during the recovery period |
 | --- | --- | --- |
@@ -156,7 +156,7 @@ The conditions in the diagram are aimed at specified capabilities, and they stil
 
 ### 3.6 An example of restoring an object after filling it in.
 
-** This section is purely a fictional design example. The values for A, B, version number, material location, and capabilities do not refer to any real agents, existing devices, or licensed items.**
+**This section is purely a fictional design example. The values for A, B, version number, material location, and capabilities do not refer to any real agents, existing devices, or licensed items.**
 
 Assuming the original host is unavailable, the obtained copies include both A’s private information and self-modified artifacts. Additionally, they also contain the historical data of B, which has been officially terminated after the backup process. In this case, it is assumed that the necessary resources for restoring the system, handling limited amounts of data, and utilizing temporary resources have been provided by the actual authorities. However, in actual projects, it’s still necessary to gather evidence for each and every aspect of the process.
 
@@ -186,7 +186,7 @@ The limited custody arrangement for H7 and the recovery objectives for H10 requi
 
 If it is stated that “all accidents that occur by T can be resolved”, then it must be explained how the resolution process can be carried out when accidents occur near T. It cannot be interpreted as meaning that all operations were completed within the specified time limit. Nor should the time limit be automatically extended after an accident occurs. For new commitments, a limited closeout window can be established with an actual source of authority before acceptance, or specific and narrow goals can be set. Commitments that have already been established cannot be changed or narrowed down after the fact.
 
-** Example of dependency duration:**
+**Example of dependency duration:**
 
 | Materials | Objects that still reference it | Candidate test results |
 | --- | --- | --- |
@@ -218,7 +218,7 @@ The list of resources to be restored includes:
 
 When the original host is no longer available, it is not necessary to duplicate the physical resources occupied by that host onto the replacement disk. Instead, any remaining external copies will be handled separately. Compression/deduplication/sparsification techniques can only be used when there is actual observation data available. Without such data, these methods cannot be utilized for optimistic access. The retention fees are calculated based on the actual usage and duration. Fees that have been settled, those still in flight, those that require further verification, and future budgets are separated from each other. The bookkeeping budget does not automatically become a hard limit on fees.
 
-** These are hypothetical capacity scenarios. All the values are used solely for illustrative purposes during calculations.**
+**These are hypothetical capacity scenarios. All the values are used solely for illustrative purposes during calculations.**
 
 A has 12 GiB of exclusive material and B has 8 GiB. Both actually share 6 GiB of base material that each is authorized to reference. Manifests and other material add 1 GiB. In the backup domain that is actually shared in this example, total usage is `12 + 8 + 6 + 1 = 27 GiB`. The two sets of permissions and time limits remain separate.
 
@@ -233,7 +233,7 @@ Component A has a target capacity of 19 GiB, which includes its own storage capa
 
 In this example, the 200GB of storage capacity represented by B11 was not utilized. Additionally, there is no information provided regarding the number of agents required or their purchase prices.
 
-** Continue to fill in the RPO/RTO values:**
+**Continue to fill in the RPO/RTO values:**
 
 | Object/Results | The basis for filling in this form is as follows: | Still to be obtained |
 | --- | --- | --- |

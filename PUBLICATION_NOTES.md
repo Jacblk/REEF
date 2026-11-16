@@ -25,6 +25,10 @@ The original non-Markdown files remain unchanged. The existing H27 archive and r
 
 Historical snapshots may retain superseded or erroneous wording. Their links are repaired for repository browsing, and this correction register governs the interpretation of the identified errors. The original historical bytes remain in the source archive.
 
+## Markdown emphasis corrections
+
+The reading copies remove one unintended space immediately after the opening `**` delimiter on 154 lines across 53 documents, including 19 historical snapshots. One affected line also moves a separator space before its second opening delimiter. These changes restore strong emphasis without changing the wording, line breaks or other source bytes. The preserved original Markdown ZIP, source manifest and experimental data remain unchanged.
+
 ## Links and external evidence
 
 Repository-local links resolve from the document that contains them. Historical snapshots were moved into an archive directory without rebasing some links; the reading copies repair those targets while preserving the originals in the ZIP.

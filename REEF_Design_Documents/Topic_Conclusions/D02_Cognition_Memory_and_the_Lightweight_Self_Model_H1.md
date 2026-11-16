@@ -21,7 +21,7 @@ At this stage, four distinct actions need to be distinguished: having a memory o
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** There are no new confirmation decisions available for this time.** Users have clearly defined the scope of design and archiving requirements for this round. No new technologies or governance solutions were chosen. The following are the confirmed constraints that will be inherited; these constraints will not be renumbered as D02.
+**There are no new confirmation decisions available for this time.** Users have clearly defined the scope of design and archiving requirements for this round. No new technologies or governance solutions were chosen. The following are the confirmed constraints that will be inherited; these constraints will not be renumbered as D02.
 
 | Baseline | Restrictions on D02 | Parts that remain uncertain |
 | --- | --- | --- |
@@ -373,7 +373,7 @@ If D01 makes different choices regarding the state of birth, authority to repres
 
 ## 7. Rejected proposals and reasons
 
-** No new users have rejected this round of voting.** The existing procedures, including R03 (no additional deployment of independent self-cognitive models), R04 (agents at the same level exit the current deployment direction), and R05 (return to the original identity after the official conclusion of the process), will continue to be used. The scope of application of these procedures will not expand.
+**No new users have rejected this round of voting.** The existing procedures, including R03 (no additional deployment of independent self-cognitive models), R04 (agents at the same level exit the current deployment direction), and R05 (return to the original identity after the official conclusion of the process), will continue to be used. The scope of application of these procedures will not expand.
 
 The practices that are not recommended in this round but have still been adopted by users include: permanently recording all conversations and reasoning processes; using personality traits to determine identities; using past memories to verify current permissions; treating summaries or vectors as public/anonymous data; treating the return to the model state as equivalent to a rollback to reality; and considering the creator’s initial permission as a permanent control mechanism. They must correspond to the characteristics of this package: lightweight nature, source, permissions, or recovery options. They must not be disguised as R-items that have been rejected by users.
 

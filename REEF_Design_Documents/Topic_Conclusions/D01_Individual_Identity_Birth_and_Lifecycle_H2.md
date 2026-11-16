@@ -26,7 +26,7 @@ The outcomes include a more detailed recommended combination of actions, prerequ
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** There are no new confirmation decisions available for this time.**
+**There are no new confirmation decisions available for this time.**
 
 Continue to inherit B01—B16; do not modify the autonomous objectives of B05, the rights to self-modification of B07, or the deployment boundaries of B16. Registers P02, P10, P13—P19 remain as candidates.
 
@@ -86,7 +86,7 @@ A submission point must meet two conditions simultaneously: the formal identity 
 
 If the creator also holds the roles of host or REEF administrator, their technical capabilities will not be lost as a result. It is essential for the system to distinguish between permissions related to creation, infrastructure management, and actual access mechanisms. The option to “exit with initialization permissions” does not constitute an assurance that the administrator’s technical secrets will remain confidential.
 
-** Optional methods for initial assistance:** If necessary, a clear scope, duration, and termination conditions can be established for the assistance authorization. In cases where there is no first cognition, such arrangements are based on initial rules specified in public statements. After the first activity, these arrangements can be reviewed and modified as agreed. It cannot be reclassified as a permanent authorization if there is no immediate objection to the first activity.
+**Optional methods for initial assistance:** If necessary, a clear scope, duration, and termination conditions can be established for the assistance authorization. In cases where there is no first cognition, such arrangements are based on initial rules specified in public statements. After the first activity, these arrangements can be reviewed and modified as agreed. It cannot be reclassified as a permanent authorization if there is no immediate objection to the first activity.
 
 ### 3.4 The smallest initial materials for individual individuals
 
@@ -120,7 +120,7 @@ Refine D01-P04/P15. Let A initiate a new individual B, whose initial content con
 
 Key concurrency requirements:
 
-** It cannot be considered a solution to the race condition problem to simply “check the permissions for A, and then create B later.”** Between the two steps, it is possible for license to be revoked, and resource reservations may become invalid. For D09, it is necessary to establish a submission mechanism that can coordinate the source licenses, target creation, and budget constraints. Simply sorting the requests for A or B individually is not sufficient.
+**It cannot be considered a solution to the race condition problem to simply “check the permissions for A, and then create B later.”** Between the two steps, it is possible for license to be revoked, and resource reservations may become invalid. For D09, it is necessary to establish a submission mechanism that can coordinate the source licenses, target creation, and budget constraints. Simply sorting the requests for A or B individually is not sufficient.
 
 Comparable implementation approaches involve consistent submissions within the same trusted registration boundary, or coordinated protocols that include clear definitions of preparation, confirmation, recovery, and failure scenarios. This framework does not rely on databases, nor does it claim that environment initialization, external payments, and all private files can be automatically treated as atomic transactions.
 
@@ -132,11 +132,11 @@ During the preparation phase, if the data has been copied to the controlled temp
 
 Continue to use the H1 method for separation, but refine those three points that could lead to misunderstandings.
 
-** Firstly, the termination of the process can be reversible. Whether the termination is reversible depends on the individual choice made.** It is currently recommended to put instances into a dormant state, pause them, or stop them from carrying out functions that may still be needed in the future. Identity termination implies a definitive end to the function of the instance. If restoration is chosen for termination, it is necessary to record who can restore it, under what conditions, and within what time frame. The intention to terminate the original individual cannot be arbitrarily changed by the backup administrator.
+**Firstly, the termination of the process can be reversible. Whether the termination is reversible depends on the individual choice made.** It is currently recommended to put instances into a dormant state, pause them, or stop them from carrying out functions that may still be needed in the future. Identity termination implies a definitive end to the function of the instance. If restoration is chosen for termination, it is necessary to record who can restore it, under what conditions, and within what time frame. The intention to terminate the original individual cannot be arbitrarily changed by the backup administrator.
 
-** Secondly, the decision to terminate does not require the completion of all tasks as a prerequisite.** If there are unfinished tasks, unrecovered resources, or unknown external results before termination, they can be registered separately. Without authorization, it is not possible to re-grant normal authority to represent the Agent in order to complete the cleanup process, nor can completed individuals be secretly awakened again. The cleanup process uses independent and limited processing rights; this does not imply that the individual continues to have any further understanding or makes any new commitments.
+**Secondly, the decision to terminate does not require the completion of all tasks as a prerequisite.** If there are unfinished tasks, unrecovered resources, or unknown external results before termination, they can be registered separately. Without authorization, it is not possible to re-grant normal authority to represent the Agent in order to complete the cleanup process, nor can completed individuals be secretly awakened again. The cleanup process uses independent and limited processing rights; this does not imply that the individual continues to have any further understanding or makes any new commitments.
 
-** Third, there is a real deadline for submitting a “withdrawal request”.** If the final semantics are adopted, it is possible to withdraw the request according to valid rules after the activity has been accepted and before the final submission. After the final submission occurs, no further withdrawals are allowed. Retrieving these credentials requires specialized authentication processes and restrictions on the lifecycle. It cannot be assumed that revoked common credential data is still available. When there are no resources available, or when no such intentions are expressed at present, the system cannot generate any requests for withdrawal.
+**Third, there is a real deadline for submitting a “withdrawal request”.** If the final semantics are adopted, it is possible to withdraw the request according to valid rules after the activity has been accepted and before the final submission. After the final submission occurs, no further withdrawals are allowed. Retrieving these credentials requires specialized authentication processes and restrictions on the lifecycle. It cannot be assumed that revoked common credential data is still available. When there are no resources available, or when no such intentions are expressed at present, the system cannot generate any requests for withdrawal.
 
 The final state only indicates the decisions made during registration. Operations, permissions, external results, and data processing continue to be verified separately. In case of storage failures, both emergency shutdowns and failed backups will be reported separately. H1 still applies restrictions regarding rollback of the entire VM, direct connection to credentials, and deletion of backups.
 
@@ -163,7 +163,7 @@ The “commit point” here refers to the time at which a certain registration o
 
 The completion of the acceptance process and the closure of new licenses represent two distinct boundaries. Revoking one request does not automatically terminate any other ongoing isolation processes or independent termination procedures. Multiple conflicting requests must be properly prioritized and handled by D08/D09. The principle of “last writer wins” cannot be used as a substitute for proper rules-based handling.
 
-** Candidate order rules:**
+**Candidate order rules:**
 
 1. When the operation is actually submitted or used, it’s necessary to re-evaluate the current conditions. We cannot rely indefinitely on the old judgments made during the queuing process.
 2. Upon termination of the establishment process, newly awakened, restored, or taken over entities cannot obtain new authority to represent the Agent based on the old premises. Reserved resources will be cleared according to the corresponding permissions.
@@ -239,7 +239,7 @@ No conflicts were found between the confirmed decisions. The following boundarie
 
 ## 7. Rejected proposals and reasons
 
-** No new users have been identified for rejection this time.** Continue to use the values from R01 to R04.
+**No new users have been identified for rejection this time.** Continue to use the values from R01 to R04.
 
 Estimates that are not recommended for this round:
 

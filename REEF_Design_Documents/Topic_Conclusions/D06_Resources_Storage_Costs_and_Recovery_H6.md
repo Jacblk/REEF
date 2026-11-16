@@ -20,11 +20,11 @@ The pending status of option 1 in H5 has been replaced by this package. The spec
 
 ### 2.1 D06-002 / B23: End of custody with a source of authority over the data
 
-** Confirm the text:**
+**Confirm the text:**
 
 > REEF may establish limited custody arrangements with an explicit end point. Resource supply, retention responsibility, limited handoff and eventual disposition each require an applicable basis. A party actually entitled to act on the data must validly establish disposal authority. Before acceptance, or when making a valid change, identify the objects, triggers, possible irrecoverable loss of the last copy and the effects and limits of changes, withdrawal and correction. Once conditions are met, established authority may be used to end the specified supply and dispose of the specified source copies. A fresh response or successful takeover is required only where the original terms require it. Silence is not new consent. Objects outside the scope and earlier commitments are not retroactively included. Prior obligations and final identity termination are handled separately. If no applicable authority exists, a resource shortage, creation, funding or administrative role cannot supply the missing disposal power.
 
-** Confirmed source:** D06/H5 §5.3 Option 1 and the route B mentioned in the previous round of final responses; users have explicitly chosen "B" in this round of responses. "Source of authority over the data" and "irrecoverable losses" are within the scope specified for this route and H5, and are not additional public systems or new procedures.
+**Confirmed source:** D06/H5 §5.3 Option 1 and the route B mentioned in the previous round of final responses; users have explicitly chosen "B" in this round of responses. "Source of authority over the data" and "irrecoverable losses" are within the scope specified for this route and H5, and are not additional public systems or new procedures.
 
 | What is confirmed | The exact meaning in subsequent uses |
 | --- | --- |

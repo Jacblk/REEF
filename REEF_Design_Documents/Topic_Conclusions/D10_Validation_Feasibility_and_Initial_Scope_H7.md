@@ -9,7 +9,7 @@
 
 H6 established that the current VMware → Ubuntu guest exposes AMD-V and has the prerequisite KVM device and kernel modules. This round obtained the results of the user's permission checks inside `reef-core-01`, the QEMU installation, and a backend initialization that explicitly selected KVM.
 
-** Key conclusion: The KVM backend initialization component of QEMU has been enabled. No guest operating system was launched.** This goes beyond simply stating that the module exists, or that KVM backend is included during QEMU compilation. It still cannot serve as proof of an independent guest kernel, isolation using Habitat, or its readiness for production use.
+**Key conclusion: The KVM backend initialization component of QEMU has been enabled. No guest operating system was launched.** This goes beyond simply stating that the module exists, or that KVM backend is included during QEMU compilation. It still cannot serve as proof of an independent guest kernel, isolation using Habitat, or its readiness for production use.
 
 Observations to date:
 

@@ -28,7 +28,7 @@ The concept of identity continuity here refers to the rules regarding how REEF r
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** There are no new confirmation decisions available for this time.**
+**There are no new confirmation decisions available for this time.**
 
 This launch and archiving authorization does not equal the approval of the following candidates. The relevant constraints are as follows. The complete specifications and basis for confirmation still follow the Shared Baseline H2 and the register:
 
@@ -81,7 +81,7 @@ Having an identity does not require the presence of running instances at that mo
 | The original instance continues to exist, with a separate and independent branch for continued development. | Apply for a new identity according to the branching rules. | Do not equate similar memories with the same current capabilities. |
 | Unauthorized instances with the same ID have been copied | The authority to represent the Agent is not obtained through copying. | It can be used as material for inspection purposes; its existence cannot be directly proven or denied through registration. |
 
-** Choice:** It’s simple to determine identities based solely on IDs, but this approach masks issues related to illegal modifications, outdated states, and memory losses. Additionally, requiring the model, memory, and program to remain identical contradicts the concept of interchangeable models and self-modifiable systems. It’s recommended to adopt the aforementioned approach of operational continuity, while still accurately reflecting any changes in content.
+**Choice:** It’s simple to determine identities based solely on IDs, but this approach masks issues related to illegal modifications, outdated states, and memory losses. Additionally, requiring the model, memory, and program to remain identical contradicts the concept of interchangeable models and self-modifiable systems. It’s recommended to adopt the aforementioned approach of operational continuity, while still accurately reflecting any changes in content.
 
 ### 3.2 D01-P02: The first cognition uses a clear submission point; the first cognition is recorded separately.
 
@@ -111,7 +111,7 @@ Individuales that have not yet been born cannot give consent in advance. Therefo
 
 After the submission is completed, even if the model service is unavailable, the status should still be displayed as “Submitted but not yet completed.” This state allows for further processing steps such as retention and recovery. If the new instance refuses the initial task or chooses to take a break, it cannot be claimed to have never been submitted at all.
 
-** Alternatives and Costs:** It is also possible to set the first cognition as the birth point. However, this will introduce a criterion for determining what constitutes a "cognition," and it will also lead to a coupling between model failures and identity registration. The current recommendation is to submit the identity information first, followed by recording the first activities. This remains subject to confirmation.
+**Alternatives and Costs:** It is also possible to set the first cognition as the birth point. However, this will introduce a criterion for determining what constitutes a "cognition," and it will also lead to a coupling between model failures and identity registration. The current recommendation is to submit the identity information first, followed by recording the first activities. This remains subject to confirmation.
 
 ### 3.3 D01-P03: Establish a separation between relationships, powers, and responsibilities related to funding.
 
@@ -158,7 +158,7 @@ Whether a "copy counts as a new individual" cannot be determined solely by wheth
 
 Attaching the labels "tool" and "sub-process" to it does not automatically circumvent individual rules. Conversely, calling a parallel model or launching a shell does not automatically generate new registered individuals. This candidate does not claim to be able to prove whether computation has consciousness through system detection.
 
-** Choice:** Using separate identities for independent branches facilitates clear delineation of permissions, commitments, and responsibilities. However, this comes at the cost of being unable to ignore aspects such as source tagging, authorization procedures, and credential management. Alternative solutions that allow multiple independent branches to share the same identity require additional protocols for handling conflicts. Therefore, these solutions are not recommended as default options in the initial stage.
+**Choice:** Using separate identities for independent branches facilitates clear delineation of permissions, commitments, and responsibilities. However, this comes at the cost of being unable to ignore aspects such as source tagging, authorization procedures, and credential management. Alternative solutions that allow multiple independent branches to share the same identity require additional protocols for handling conflicts. Therefore, these solutions are not recommended as default options in the initial stage.
 
 ### 3.5 D01-P05: The same identity can use multiple instances, and the authority to represent the Agent has a clear ownership.
 
@@ -262,7 +262,7 @@ Candidate recovery process:
 
 It is recommended to use stable request identifiers for initialization, startup, termination, and external operations. When a response is lost, check the original operation first; the same request identifier must correspond to the same intention. When external services do not follow idempotent or query contracts, local numbering will not automatically prevent duplicate side effects. The fault-tolerant API features provided by AWS truly highlight the importance of such restrictions and server-side contracts. [S3]
 
-** Key limitations of a single external VM:** If the Core registration, licensing steps, termination records, and all snapshots can be rolled back together, then when the old state is restored, there may be no evidence within the system indicating that any termination or cancellation events actually occurred. Only increasing the version number by one within the current snapshot is sufficient; it cannot compensate for the fact that some data has been lost. The etcd disaster recovery documentation provides examples of how old snapshots can lead to revisions being rolled back. The impact on REEF is based on assumptions related to this project, and does not necessarily correspond to the use of etcd. [S4]
+**Key limitations of a single external VM:** If the Core registration, licensing steps, termination records, and all snapshots can be rolled back together, then when the old state is restored, there may be no evidence within the system indicating that any termination or cancellation events actually occurred. Only increasing the version number by one within the current snapshot is sufficient; it cannot compensate for the fact that some data has been lost. The etcd disaster recovery documentation provides examples of how old snapshots can lead to revisions being rolled back. The impact on REEF is based on assumptions related to this project, and does not necessarily correspond to the use of etcd. [S4]
 
 D06/D08/D09 need to be compared:
 
@@ -287,7 +287,7 @@ It is recommended to define different operations instead of using a vague “Del
 | Delete the specified private data | Implementing deletion policy for the selected range | Erasing of replay protection records is complete; existing commitments are automatically revoked. |
 | Export or transfer | Transferring responsibilities or data within the authorized scope | Ensured that all copies from various sources have been deleted, and identities have been automatically transferred. |
 
-** Permissions scope:**
+**Permissions scope:**
 
 - An Agent may request its own stop, dormancy, or termination. The requested operation and its scope must be explicit so that a single natural-language statement is not interpreted more broadly than intended. D08 designs the current-identity verification, review, and replay-prevention requirements. D01 sets no fixed waiting period.
 - The infrastructure can be stopped execution under specified circumstances based on B06. Whether and when it can be terminated directly, how to review the situation, and whether it is possible to handle identities that cannot be recovered still require clarification from both users and D08.
@@ -297,11 +297,11 @@ It is recommended to define different operations instead of using a vague “Del
 
 It is recommended to adopt two verifiable stages. The specific waiting and review procedures still need to be determined.
 
-** Stage A: Finalizes the acceptance process and closes any additional activities that were initiated.**
+**Stage A: Finalizes the acceptance process and closes any additional activities that were initiated.**
 
 The record includes authorized end requests and boundaries; stops new awakenings, new representative authorizations, and new entrustments. The current instance is limited by existing permissions. Save the minimum information required for authorization, and verify pending actions. An individual's decision to end itself does not presuppose completing all tasks, handing over all memories, or repaying all resources.
 
-** Stage B: Persistently store final identity records, and verify the convergence results separately.**
+**Stage B: Persistently store final identity records, and verify the convergence results separately.**
 
 Record the termination of the final identity in a reliable manner, and ensure that any new authorizations related to that identity are revoked. Report the completion status of the process for revoking old permissions, stopping operations, reclaiming resources, and handling data properly. The results of external actions that have been submitted may still need to be verified; they cannot be simply dismissed without further investigation.
 
@@ -404,7 +404,7 @@ No new findings have been made so far.** Between the confirmed decisions** Confl
 
 ## 7. Rejected proposals and reasons
 
-** There are no additional proposals that require explicit rejection from users in this case.** Inherit registers R01—R04; no new records are created that appear to be vetoed by the user.
+**There are no additional proposals that require explicit rejection from users in this case.** Inherit registers R01—R04; no new records are created that appear to be vetoed by the user.
 
 In this round of analysis, the following assumptions are not recommended. They are considered reasons for excluding certain analyses from the candidate list:
 

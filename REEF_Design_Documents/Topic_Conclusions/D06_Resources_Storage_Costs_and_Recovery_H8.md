@@ -18,11 +18,11 @@ Therefore, option 1 under H7 §5.3 remains unselected. This option relates to po
 
 ### 2.1 D06-003 / B24: Principles for accepting limited custody for those with a stable for the agreed term
 
-** Confirm the text:**
+**Confirm the text:**
 
 > For the initial phase, REEF accepts limited custody commitments allowing a provider to leave on schedule only where the terms can remain stable for the agreed period. The applicable source of data rights and the identified objects must actually permit such stability. A change of preference or a new request alone does not extend an end point still valid under the original rules. Give effect to valid amendments, withdrawal allowed under the original authority, authorization or object errors, and other substantive obstacles. Revocable objects may have separate arrangements with conditional exit. A template cannot make a grant irrevocable or diminish an existing right to withdraw. Earlier commitments are not rewritten retroactively. Disposition and resource release cannot be guaranteed through every failure or loss of a prerequisite.
 
-** Basis for confirmation:** The user replied “1” after the two options were explicitly presented in the preceding round. This corresponds to option 1 in D06/H7 §5.3 and the same option in the final response. The H7 option and its qualifications already specified the grounds of actual authority, effective withdrawal and correction, revocable retention, non-retroactivity, and the limits of fault protection.
+**Basis for confirmation:** The user replied “1” after the two options were explicitly presented in the preceding round. This corresponds to option 1 in D06/H7 §5.3 and the same option in the final response. The H7 option and its qualifications already specified the grounds of actual authority, effective withdrawal and correction, revocable retention, non-retroactivity, and the limits of fault protection.
 
 | Some have been confirmed. | Exact meaning |
 | --- | --- |

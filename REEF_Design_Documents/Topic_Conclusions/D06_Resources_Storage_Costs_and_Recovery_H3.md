@@ -26,7 +26,7 @@ This document has completed conceptual design, official documentation verificati
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** No new confirmation decisions were made in this round.**“Continue” authorization allows for continued design work and archiving according to existing agreements. The entire process outlined in §3, or the recommendations stated in §5.3, cannot be approved.
+**No new confirmation decisions were made in this round.**“Continue” authorization allows for continued design work and archiving according to existing agreements. The entire process outlined in §3, or the recommendations stated in §5.3, cannot be approved.
 
 | Basis for confirmation confirmed | The boundaries that must be adhered to in this round |
 | --- | --- |
@@ -124,7 +124,7 @@ It is important to inform the approved recipients about the following: which arr
 
 The status of notifications can be recorded as generated, submitted, delivered, not delivered, confirmed, or unknown. Whether a response from the individual is required must be specified in the applicable arrangements, and cannot be changed during the closeout process.
 
-** No new consent is granted when no response is given, and the original arrangements that are still in effect do not automatically become invalid.**
+**No new consent is granted when no response is given, and the original arrangements that are still in effect do not automatically become invalid.**
 
 - Being missing, dormant, having no model quota, or not having the permission to participate in cognitive activities does not mean that the individual has chosen to give up, refuse to renew the contract, agree to delete, migrate, or terminate their identity.
 - If the original arrangements have been properly authorized and the conditions remain met, then the original procedures can be followed. It is not necessary to wake the individual again each time.
@@ -250,13 +250,13 @@ The engineering risks that need to be addressed include: peak capacity when mult
 
 ### 5.3 The principles that can be clearly selected in the next round of proceedings
 
-** Option 1: Adopt the principle of limited retention with prior specification, separate authorization, and bounded closeout (recommended).**
+**Option 1: Adopt the principle of limited retention with prior specification, separate authorization, and bounded closeout (recommended).**
 
 The new retention commitments should clearly specify the target and scope, sources of responsibility, applicable deadlines or conditions, notification prerequisites, renewal or transition paths, as well as the bounded closeout that can be undertaken within the authorized limits. The changes and renewals have clear criteria for activation. They will be processed according to the arrangements in effect before the changes. There is no need to use new templates to cancel any existing responsibilities. It is necessary to verify the resource commitments, permission for data processing, and the identity status separately. Expiration, non-renewal, loss of contact, or lack of response do not constitute a new individual's intention or authorization for additional data disposition. They also do not automatically result in a commitment to permanent retention. Existing arrangements that are still valid can be carried out under their true conditions. When it is impossible to fulfill the obligations, limit the new additions and feasible closeouts within the current authority and available resources. Report the gaps accurately without altering the rules. Notifications, requests for assistance, and complaints can be sent using bounded, non-model paths. The necessary permissions and resources are provided accordingly.
 
 Select 1 **Only the principles of the above arrangements, the basis for changes, the unresponded semantics, and the bounded closeout boundaries were confirmed.**. Do not approve for specific entities, data objects, dates/days, grace periods, whether notifications must be delivered or responses are required, the number of retries, migration destinations, specific deletion or key actions, complete third-party resource commitments, hard reservations, costs/recovery mechanisms, or actual execution rights. Do not approve H3/P38—P46 as a whole. Do not close Q13/Q15, Q18/Q23, Q28/Q29. Nor do we claim that the most challenging situations of having no resources or no disposal options have been technically resolved.
 
-** Option 2: First, clarify the boundaries related to cases where there are neither available resources nor any valid mechanisms for handling such situations. Only after that can we decide whether to confirm these principles or not.**
+**Option 2: First, clarify the boundaries related to cases where there are neither available resources nor any valid mechanisms for handling such situations. Only after that can we decide whether to confirm these principles or not.**
 
 In the next round, priority will be given to determining who can provide temporary resources, which tasks can continue to be handled, how to notify and report on tasks that have not been completed, and what choices must be made by the competent parties when no viable solutions can be found. Option 2 represents a sequential approach to implementation. It does not constitute a permanent rejection of Option 1 or those with B22 status.
 

@@ -24,7 +24,7 @@ The current route has once again become a candidate habitat that deserves to be 
 
 ### 2.1 D10-003 / B28 — The current Windows host has been unable to start the Hypervisor, preventing REEF from evaluating VMware-based KVM instances.
 
-** Currently, the Windows host uses a persistent startup policy that prevents the Hypervisor from starting along with Windows. In this case, REEF can continue to test the Habitat setup involving VMware → Ubuntu → KVM. The previous platform constraint related to B27 “ prioritizing the preservation of VBS/Memory Integrity in current hosts” is hereby replaced by this decision.**
+**Currently, the Windows host uses a persistent startup policy that prevents the Hypervisor from starting along with Windows. In this case, REEF can continue to test the Habitat setup involving VMware → Ubuntu → KVM. The previous platform constraint related to B27 “ prioritizing the preservation of VBS/Memory Integrity in current hosts” is hereby replaced by this decision.**
 
 Boundaries:
 

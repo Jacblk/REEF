@@ -28,7 +28,7 @@ Therefore, indicators such as “virtual machine has been started”, “backup 
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** No new confirmation decisions have been made for this time. B01–B24 and R01–R05 remain unchanged.**
+**No new confirmation decisions have been made for this time. B01–B24 and R01–R05 remain unchanged.**
 
 This round directly inherits the following boundaries:
 
@@ -56,7 +56,7 @@ The term “independence” must refer to specific situations: another directory
 
 The initial recommendation is based on the second tier of criteria. However, each individual can have different acceptable ranges for approval. Objects that do not have the necessary authorization cannot be copied in order to complete the "complete REEF backup". The unique results, private memories, and public environments that can be retrieved again also do not need to follow the same retention policies. The design objectives can only be considered as concrete acceptance commitments once they have been finalized regarding actual locations, permissions, materials required, costs involved, and the details of the recovery exercises.
 
-** Currentness is another dimension.** The second backup option allows for the preservation of data from last night. However, it does not include any information related to today’s final results, withdrawals, renewals, or changes in permissions. It is necessary to follow the procedures outlined in §3.4–3.6; even reducing the level of content protection cannot relax the restrictions on B17.
+**Currentness is another dimension.** The second backup option allows for the preservation of data from last night. However, it does not include any information related to today’s final results, withdrawals, renewals, or changes in permissions. It is necessary to follow the procedures outlined in §3.4–3.6; even reducing the level of content protection cannot relax the restrictions on B17.
 
 ### 3.2 Suggested placement relationships and materials lists for restoration purposes
 
@@ -124,7 +124,7 @@ It is necessary to establish a clear order of updates, as well as the relationsh
 
 When reading the data, it is also necessary to verify the credibility of the source, ensure proper authentication, ensure that all boundaries are covered, and confirm that the current version is compatible. Even old signatures that prove the existence of certain contents, external files with only dates, and local increment counts within old VMs cannot independently prove that there were no subsequent changes made. Offline media can be used to store content backups. However, if it does not reflect any subsequent changes or modifications, it cannot be used for the current qualification verification process.
 
-** When controlling the recording to become invalid:** It cannot be restored as the “latest version” in order to continue serving as a valid backup. The source must be reconstructed and verified from a valid, intact source; otherwise, its ability to be affected must be confirmed before proceeding. The retention/ deletion of facts related to control situations remains under Q16/Q18. Without any records, it cannot be assumed that the old identity is still valid, nor can it be automatically declared to be final.
+**When controlling the recording to become invalid:** It cannot be restored as the “latest version” in order to continue serving as a valid backup. The source must be reconstructed and verified from a valid, intact source; otherwise, its ability to be affected must be confirmed before proceeding. The retention/ deletion of facts related to control situations remains under Q16/Q18. Without any records, it cannot be assumed that the old identity is still valid, nor can it be automatically declared to be final.
 
 ### 3.5 Prior execution, clones of the same generation, and real action entrances
 
@@ -146,7 +146,7 @@ After recovery, calls will still involve querying and competing for resources. F
 
 ### 3.6 Controlled recovery process and item-based release
 
-** Restricted recovery involves waking up the Agent first, and then asking it for its consent.** The candidate process is initiated by the entity with current permissions. It is necessary to verify the materials that they have access to. Formal finalizers do not need to go through the process of re-identification using their original identity.
+**Restricted recovery involves waking up the Agent first, and then asking it for its consent.** The candidate process is initiated by the entity with current permissions. It is necessary to verify the materials that they have access to. Formal finalizers do not need to go through the process of re-identification using their original identity.
 
 1. **Define the incidents and their subjects.** List the scope of damage, target objects, and capabilities. Indicate whether the operation was successful, failed, or unknown. Ensure that there is evidence supporting each step involved in the recovery process, including data processing and temporary resources.
 2. **Establish a reliable recovery entry point.** Use the current verification path and effective restoration methods that were not lost along with the incident; first control the prior execution and initiate automatically. Only load the minimum permitted list/ciphertext/metadata; do not decrypt all private content by default.
@@ -224,11 +224,11 @@ B23/B24 allows bounded closeout under the actual source of authority. The recove
 
 ### 3.10 Three specific paper-based recovery trajectories.
 
-** Trajectory 1: The kernel experiment failed, but the private state is still recent.** Select the approved code/environment recovery points to retain current private content and existing qualifications. If the old environment cannot read the new format, please wait for permission to migrate or rebuild the system. Compatibility issues may arise in such cases. It is not recommended to attempt to revert the settings during startup. Verify the request identifier and results of the last external call. Unresolved issues will not be blindly reproduced.
+**Trajectory 1: The kernel experiment failed, but the private state is still recent.** Select the approved code/environment recovery points to retain current private content and existing qualifications. If the old environment cannot read the new format, please wait for permission to migrate or rebuild the system. Compatibility issues may arise in such cases. It is not recommended to attempt to revert the settings during startup. Verify the request identifier and results of the last external call. Unresolved issues will not be blindly reproduced.
 
-** Trajectory 2: The original host is no longer available, but external copies and control records remain intact.** Recover the current credentials from the independent entry point. If it is determined that a certain agent has officially terminated after the content recovery point, then refuse to activate the original identity. The remaining credentials will be handled according to their intended use. Another object has been successfully renewed. Therefore, any cleanup tasks scheduled for the old copy should not be executed. For recoverable objects, the key/dependencies, alternative capacity, and prior execution restrictions are verified before allowing access to individual items. Only those capabilities that meet all required conditions will be reported as recoverable.
+**Trajectory 2: The original host is no longer available, but external copies and control records remain intact.** Recover the current credentials from the independent entry point. If it is determined that a certain agent has officially terminated after the content recovery point, then refuse to activate the original identity. The remaining credentials will be handled according to their intended use. Another object has been successfully renewed. Therefore, any cleanup tasks scheduled for the old copy should not be executed. For recoverable objects, the key/dependencies, alternative capacity, and prior execution restrictions are verified before allowing access to individual items. Only those capabilities that meet all required conditions will be reported as recoverable.
 
-** Trajectory 3: The old VM is reconnected, carrying all previous credentials and tasks that need to be deleted.** It is known that during the handover process, the actual point of enforcement rejects the old level/session. The old tasks will be re-evaluated according to the current arrangements. If a supplier still accepts the direct connection keys for old VMs, then this export remains uncontrolled, and it cannot be declared as completely ineffective. It is necessary to revoke/replace the permissions and verify the status of the VMs in flight. If it involves hidden clones of the same generation as the current version, then the guarantee of only initiating verification procedures is no longer sufficient. It is necessary to proceed to further engineering designs outlined in §3.5. Simply assigning new IDs to the new VMs cannot be considered a complete solution.
+**Trajectory 3: The old VM is reconnected, carrying all previous credentials and tasks that need to be deleted.** It is known that during the handover process, the actual point of enforcement rejects the old level/session. The old tasks will be re-evaluated according to the current arrangements. If a supplier still accepts the direct connection keys for old VMs, then this export remains uncontrolled, and it cannot be declared as completely ineffective. It is necessary to revoke/replace the permissions and verify the status of the VMs in flight. If it involves hidden clones of the same generation as the current version, then the guarantee of only initiating verification procedures is no longer sufficient. It is necessary to proceed to further engineering designs outlined in §3.5. Simply assigning new IDs to the new VMs cannot be considered a complete solution.
 
 ## 4. External relationships and boundaries
 
@@ -262,7 +262,7 @@ When it comes to evaluating the feasibility of the solution, several factors nee
 
 ### 5.3 The next round can only focus on one protection objective.
 
-** Option 1 (Recommended): Confirm the initial progress towards "authorized copies on independent storage media, along with complete recovery materials + controlled recovery".**
+**Option 1 (Recommended): Confirm the initial progress towards "authorized copies on independent storage media, along with complete recovery materials + controlled recovery".**
 
 The principle of determining narrow boundaries is as follows:
 
@@ -270,7 +270,7 @@ The principle of determining narrow boundaries is as follows:
 
 This selection only confirms the target and guarantees the boundaries. It does not approve the full text of H9, any actual storage locations/services, the copying or reading of private data, specific control records/ agreements, hard reservations, RPO/RTO values, or actual recovery processes. B17/B19/B20/B22–B24: Their original ranges remain unchanged.
 
-** Option 2: For now, the focus should be on restoring the system from a local failure. It should be noted that there is no guarantee of recovering the content in case the original host or media is lost.** The current eligibility still needs to be verified. The old snapshots cannot be used to restore the officially finalized status. This does not permanently exclude independent backups, and the scope of this feature can be expanded in the future.
+**Option 2: For now, the focus should be on restoring the system from a local failure. It should be noted that there is no guarantee of recovering the content in case the original host or media is lost.** The current eligibility still needs to be verified. The old snapshots cannot be used to restore the officially finalized status. This does not permanently exclude independent backups, and the scope of this feature can be expanded in the future.
 
 If only “continue” is mentioned in the next round, then keep the aforementioned objectives as candidates. Proceed with the detailed planning for §5.2, including the mapping of objects/materials to their corresponding entries. No new baselines should be created automatically, and the choices made in B23/B24 should not be repeated.
 

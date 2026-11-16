@@ -26,7 +26,7 @@ The combinations that are recommended for further discussion are:** Five types o
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** There are no new confirmation decisions available for this time.** “Continue” does not select the route specified in section §3.6. It also does not approve any of the recorded fields, permissions, or recovery mechanisms.
+**There are no new confirmation decisions available for this time.** “Continue” does not select the route specified in section §3.6. It also does not approve any of the recorded fields, permissions, or recovery mechanisms.
 
 Key constraints regarding inheritance:
 
@@ -112,7 +112,7 @@ Ideas that have not been saved can still be considered. The choice made during t
 
 It is also necessary to separate the use of different states and effects. The fact that a update has not been submitted does not mean that any action taken during that same cognitive process was not approved. If a message is accepted and has been sent, or if there is a receipt, even if the final response or private memory is not saved, it is still considered as having occurred. The outcome remains unknown, and no denial of external facts can be made under the pretext of "not being recorded in the database."
 
-** Examples of delayed responses:** The old backend recommends using version 12, suggesting that “only the kernel should be studied in the future”. The new version, however, adopts version 13, which supports the concept of “preserving multiple interests”. Previous responses can still be used as source material. The technical findings mentioned in those responses can also be considered. However, they cannot be used to cover the version 13. If the Agent decides to adopt it now, it is necessary to make new changes regarding the current state. It cannot be assumed that its decisions have not changed at all.
+**Examples of delayed responses:** The old backend recommends using version 12, suggesting that “only the kernel should be studied in the future”. The new version, however, adopts version 13, which supports the concept of “preserving multiple interests”. Previous responses can still be used as source material. The technical findings mentioned in those responses can also be considered. However, they cannot be used to cover the version 13. If the Agent decides to adopt it now, it is necessary to make new changes regarding the current state. It cannot be assumed that its decisions have not changed at all.
 
 If the restored directory, current references, and actual content do not match, it should be reported for further verification. It cannot be assumed that all related states are aligned simply because the last log entry indicates “success”. Details regarding consistency across objects and any remaining write restrictions should be referred to in documents D06/D08/D09. The D01 solution remains the preferred option.
 
@@ -130,7 +130,7 @@ If the restored directory, current references, and actual content do not match, 
 
 These roles can be assumed by the same entity. There is no requirement for five individuals or five sets of services. Each role must still be able to describe its scope, sources, and current state independently. Without one of these roles, another cannot compensate for it.
 
-** The key issue that remains to be decided by Q20:** When a new individual has not yet completed its first cognition, who can grant it the minimum authority to access external backend resources? It is recommended to explicitly define limited startup rights in D01/D08. It cannot be assumed that an individual has this authority simply because they initiated the creation process.
+**The key issue that remains to be decided by Q20:** When a new individual has not yet completed its first cognition, who can grant it the minimum authority to access external backend resources? It is recommended to explicitly define limited startup rights in D01/D08. It cannot be assumed that an individual has this authority simply because they initiated the creation process.
 
 The conditions for the order of newborns in this round continue to follow the candidate proposed in D01, which states that "the submission of newborns should be separated from first cognition." If a different order is chosen in Q13 in the future, the qualifications and participants during the preparation phase need to be re-evaluated accordingly. It is not possible to secretly close Q13 using this table.
 

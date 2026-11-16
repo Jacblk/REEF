@@ -25,7 +25,7 @@ Specific answers to this package: Where does the basis of authority originate fr
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** There are no new confirmation decisions available for this time.** “Convergence Q24” has confirmed the scope of the study. However, it does not explicitly endorse the recommendations outlined in section 5.3 of this document.
+**There are no new confirmation decisions available for this time.** “Convergence Q24” has confirmed the scope of the study. However, it does not explicitly endorse the recommendations outlined in section 5.3 of this document.
 
 | There is a basis for doing so | The boundaries that remain to be adhered to in this round |
 | --- | --- |
@@ -52,7 +52,7 @@ Installing Core, logging in first, generating keys or having root status are not
 
 ### 3.2 Initial governance records and the process of establishing the system once (detailed information, see P36).
 
-** It is recommended that the current user be responsible for defining the initial public governance framework, and act as the maintainer of the initial rules. After that, the responsibilities can be delegated or transferred according to the established procedures.** In this way, there is no need to wait for the agents who have not yet been generated to give their consent, nor is it necessary to assume that there is already a group of independent managers. The roles that users assume also have clear boundaries; it cannot be written as “the initial assigner” being the owner of all private data.
+**It is recommended that the current user be responsible for defining the initial public governance framework, and act as the maintainer of the initial rules. After that, the responsibilities can be delegated or transferred according to the established procedures.** In this way, there is no need to wait for the agents who have not yet been generated to give their consent, nor is it necessary to assume that there is already a group of independent managers. The roles that users assume also have clear boundaries; it cannot be written as “the initial assigner” being the owner of all private data.
 
 The initial record should contain at least the following information. For details regarding the encoding and authentication mechanisms, please refer to D09:
 
@@ -86,7 +86,7 @@ NIST AC-5/AC-6 emphasizes that separation of duties should be supported by appro
 
 ### 3.4 From the startup template to this assignment: Basis of authority cannot be substituted for each other (detailed in P31/P27)
 
-** Launch the rule template** Indicate what privileges are allowed to be granted.** This time, the task is entrusted to someone else to handle.** The effective templates are limited to a specific preparation object or initial identity stage, specific execution entities, content, reception paths, and overall boundaries. The general activation of templates can be carried out automatically using authorized procedures, without the need for users to be online at all times. Matters that go beyond the template boundaries cannot be automatically expanded by Core’s permissions.
+**Launch the rule template** Indicate what privileges are allowed to be granted. **This time, the task is entrusted to someone else to handle.** The effective templates are limited to a specific preparation object or initial identity stage, specific execution entities, content, reception paths, and overall boundaries. The general activation of templates can be carried out automatically using authorized procedures, without the need for users to be online at all times. Matters that go beyond the template boundaries cannot be automatically expanded by Core’s permissions.
 
 The authorization cycle before the first cognition is eliminated by a clear candidate arrangement: the initial governance rules establish limited initiating functions, allowing for the necessary new metadata and corresponding executions within the specified scope. The origin of this function is a clear initial decision, not an agreement made by the agent at that time, nor does it involve ownership of the individual by the creator.** This arrangement still needs to be confirmed. The actual categories of materials, fields, and recipients must be approved before it can be implemented.**
 
@@ -172,7 +172,7 @@ Choosing to rest, showing no interest, or refusing the initial invitation does n
 
 Recommended procedures for changes include: specifying the differences and reasons for the change; listing the affected parties, data, old tasks, and implementation points; verifying the approval process according to the rules in effect before the change; establishing a new version with applicable conditions; providing necessary explanations to the relevant parties; re-evaluating the relevant processes; and reporting the status of changes that have been registered, implemented, or remain unknown.
 
-** It is not permissible to use the privileges that a proposal is intended to grant as the basis for approving that proposal.** This does not mean that any person is completely prohibited from proposing and approving changes related to themselves. If such individuals already have the necessary authority, they can proceed within the established limits. However, it must be clearly noted in the records that these actions were carried out by those individuals themselves.
+**It is not permissible to use the privileges that a proposal is intended to grant as the basis for approving that proposal.** This does not mean that any person is completely prohibited from proposing and approving changes related to themselves. If such individuals already have the necessary authority, they can proceed within the established limits. However, it must be clearly noted in the records that these actions were carried out by those individuals themselves.
 
 | Changes | They should be checked separately. |
 | --- | --- |
@@ -250,13 +250,13 @@ The authentication and storage of governance records, the binding of initial ent
 
 ### 5.3 It is recommended to confirm only this one principle.
 
-** Option 1: Users can initialize the process explicitly, with subsequent tasks being assigned to specific roles (recommended).**
+**Option 1: Users can initialize the process explicitly, with subsequent tasks being assigned to specific roles (recommended).**
 
 > Initially, the project user explicitly establishes REEF's public governance framework and serves as its first public rules maintainer. Humans, authorized Agents or restricted execution components receive operational, limited startup and review duties through grants with a known source and explicit scope. Core validates and enforces current authorizations and has no independent source of governance authority. One party may hold multiple roles, but the degree of review independence must be reported accurately. Appointments and changes use the authority and rules in force before the change. A party cannot use a power it has yet to receive to approve an increase in its own authority. Check data rights, resource permissions, creation relationships and governance appointments separately. None substitutes for another.
 
 Select 1 **Only the basis of authority at the initial stage, limited delegation, changes to the authorization basis, and the principle of concurrent appointment with others are confirmed.** It is also specified in the design principles that the users of this project will be responsible for maintaining the initial public rules. Do not approve all fields and processes in this document as a whole. Do not automatically approve the complete creator authority scheme for P02. Also, do not approve any exceptions related to certification, finality of identity termination, numerical budgets, succession recovery mechanisms, or products. It does not perform the necessary configurations for binding accounts to secrets, enabling roles, or authentication in the runtime environment. These tasks need to be handled according to subsequent procedures. Questions such as Q13, Q15, Q25, and Q26 remain within their respective scope of consideration. Once a governance role is assigned, it can be passed on through proper procedures. In this way, the user cannot be replaced as the highest-level role during runtime.
 
-** Option 2: Design an initial governance structure that is approved by multiple entities.** This process will continue to refine the details regarding the participants involved, their independence, and the scope of joint approvals. Choosing this approach does not automatically designate any individuals or agents as representatives, nor does it approve any voting mechanisms that have not yet been established.
+**Option 2: Design an initial governance structure that is approved by multiple entities.** This process will continue to refine the details regarding the participants involved, their independence, and the scope of joint approvals. Choosing this approach does not automatically designate any individuals or agents as representatives, nor does it approve any voting mechanisms that have not yet been established.
 
 "Convergence" and "Continuation" only advance the candidate designs. After a clear choice is made, new D08 decisions and Shared Baselines are registered based on the actual coverage. Even if Option 1 is confirmed, Q24 will only be resolved within the principle scope. It cannot be claimed that authentication, succession, revocation, and recovery have been achieved.
 

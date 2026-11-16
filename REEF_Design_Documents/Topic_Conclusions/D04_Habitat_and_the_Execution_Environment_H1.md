@@ -24,7 +24,7 @@ In this document, terms like “recommendations”, “should”, and “must”
 
 ## 2. Decisions Explicitly Confirmed by the User
 
-** There are no new confirmation decisions available for this time.**
+**There are no new confirmation decisions available for this time.**
 
 The user has explicitly granted permission to access existing files, initiate the D04 design process, and save the conclusions reached at that stage. This authorization does not imply consent to any specific virtualization solutions, operational topologies, or rollback policies.
 
@@ -83,7 +83,7 @@ The three dimensions are described as follows:
 | Lifecycle | Permanent, on-demand, one-time use only | A temporary environment can also have its own independent kernel; however, a permanent environment isn’t necessarily a complete virtual machine. |
 | abilities | Isolation in user mode, independent guest kernel, graphical desktop environment, specific devices, restricted network access | Applications should be based on capabilities. The name of the backend product cannot replace a capability description. |
 
-** Ordinary containers are candidates for being part of the user-mode environment. They cannot independently handle the independent kernel operation required by B07.** Docker's official documentation states that ordinary containers share the kernel on which they run, whereas a VM has its own kernel. [S1] Installing another distribution's user space in a standard container therefore does not replace the kernel that executes its system calls. Compiling a kernel file likewise does not mean the system has booted that kernel.
+**Ordinary containers are candidates for being part of the user-mode environment. They cannot independently handle the independent kernel operation required by B07.** Docker's official documentation states that ordinary containers share the kernel on which they run, whereas a VM has its own kernel. [S1] Installing another distribution's user space in a standard container therefore does not replace the kernel that executes its system calls. Compiling a kernel file likewise does not mean the system has booted that kernel.
 
 It is allowed to use the combination where the container is located within the agent’s own VM. In this combination, the independent kernel capabilities come from the external VM; the container merely serves as a method for organizing the workload of that individual entity. Different containers within the same VM do not obtain independent kernels from each other.
 
@@ -101,7 +101,7 @@ The existing documentation indicates that the Core is located within a VMware vi
 | T2: Independent execution nodes with nested structures | The Core is at the same level as the execution node VMs; the VMs/microVMs where the Agent is running reside within the execution nodes. | Allowing the creation of execution nodes; Hosts can expose virtualized extensions to these nodes; Conditions required by Linux KVM and other underlying systems are met. | The experimental components are separated from the Core operating system. However, there is an additional layer of virtualization, along with some additional system overhead. Nested support and performance will need to be verified later. |
 | T3: Hosted within the Core VM | The core services and underlying components are located in `reef-core-01`. Additionally, separate kernel guests are created within this environment. | Management permissions within the Core VM; if a KVM-based solution is used, it is still necessary for the upper layers to support nested virtualization. | It can be deployed centrally, but the Core and hosting processes share more resources and have a similar failure scope. It cannot be considered inherently safer or supported in all cases. |
 
-** Conditional recommendations for this stage:** If users allow the configuration of VMs of the same level and restricted host control interfaces on the same physical computer, then use T1 as a reference topology for further refinement. It clearly expresses the concept of “Core management, with agents operating within their own kernel environment”. This approach avoids the need for additional nested structures in order to run agents on guests. This suggestion has not yet been approved by users, and the automated interface and resource verification processes have not been completed.
+**Conditional recommendations for this stage:** If users allow the configuration of VMs of the same level and restricted host control interfaces on the same physical computer, then use T1 as a reference topology for further refinement. It clearly expresses the concept of “Core management, with agents operating within their own kernel environment”. This approach avoids the need for additional nested structures in order to run agents on guests. This suggestion has not yet been approved by users, and the automated interface and resource verification processes have not been completed.
 
 If users prefer that control be maintained primarily within Linux systems, then evaluating T2 is appropriate. If it’s only allowed to operate within existing Core VMs, then keeping T3 as a constrained experimental option would be sufficient. It should be noted that such capabilities cannot be fully implemented for now. A single REEF can contain multiple execution environments on the same physical computer. This does not imply the need for a multi-core cluster or purchasing multiple computers.
 
@@ -306,7 +306,7 @@ If the decisions made by users later on conflict with any existing baselines, pl
 
 ## 7. Rejected proposals and reasons
 
-** There are no additional proposals that require explicit rejection from users in this case.** Inheriting R01–R03.
+**There are no additional proposals that require explicit rejection from users in this case.** Inheriting R01–R03.
 
 The following are statements indicating that certain technologies cannot be utilized to meet current requirements. These do not mean that a product will be permanently banned for users.
 

@@ -91,7 +91,7 @@ In this slice, the trusted submission module reads the current object and condit
 | The change in the domain status appears together with the acknowledgment of the original operation | The same object is submitted, and the receipt details are fully retained in the declaration window. | Reply attachments, private information, costs, and actual execution have all been completed successfully. |
 | Qualifications that have been effectively tightened in this domain cannot be accepted again under the old conditions. | The prerequisites for eligibility/conflict are indeed valid in this domain. The trusted program has been fully rechecked. Ordinary clients cannot perform direct operations without proper authorization. | Those who have already revoked their permissions across sources, expired according to the wall clock, or hold old credentials with wide rights will be automatically identified by S3. |
 
-** Time can also be an external prerequisite.** If the rule requires that acceptance must be completed by a certain time, then the check on the timing before making the request should not exclude late acceptances due to network delays. Writing `expires_at` in JSON does not convey any meaningful information about the expiration date to object storage systems. When there is no mechanism available to enforce this rule in practice, then it cannot be claimed that this guarantee has been fulfilled.
+**Time can also be an external prerequisite.** If the rule requires that acceptance must be completed by a certain time, then the check on the timing before making the request should not exclude late acceptances due to network delays. Writing `expires_at` in JSON does not convey any meaningful information about the expiration date to object storage systems. When there is no mechanism available to enforce this rule in practice, then it cannot be claimed that this guarantee has been fulfilled.
 
 ### 3.4 Reference components, trust levels, and single-object records structure
 
@@ -161,7 +161,7 @@ It is possible to define the process of closing each object as a finite acceptan
 3. All write paths reject late arrivals of type W. They do not automatically switch windows, change IDs, or rewrite new conditions.
 4. It has been confirmed that the reserved resources are still available and can be used as intended.
 
-** This proof only covers the settlement of the acceptance from the control source.** If libvirt, storage systems, or external providers do not participate in the process of shutting down, querying, or eliminating duplicates, their effects may remain unknown. Shutting down the control window does not cancel any accepted remote tasks, nor does it remove any associated costs.
+**This proof only covers the settlement of the acceptance from the control source.** If libvirt, storage systems, or external providers do not participate in the process of shutting down, querying, or eliminating duplicates, their effects may remain unknown. Shutting down the control window does not cancel any accepted remote tasks, nor does it remove any associated costs.
 
 Re-submitting the request may still yield results for the first time. It is necessary to verify the current permissions. Being allowed to query O does not mean being allowed to retry. If there are changes in intentions, new operations must be performed. The unresolved effects and responsibilities associated with the old operations remain intact and cannot be dismissed simply by using a new number of operations.[A2 §3.7—3.10]
 
@@ -212,7 +212,7 @@ It is important to distinguish between the introduction of new capabilities with
 
 ### 3.9 Managing the creation, migration, and restoration of sources
 
-** It is necessary to distinguish between the initial establishment and the restoration after a loss.** Only when there is a verifiable domain/governing authority, along with proper data storage/disclosure mechanisms and resource responsibilities, can a valid source be established. Empty paths, 404 errors, outdated data that cannot be decrypted, or situations where the first user to access the resource is not the intended owner, all do not constitute evidence of a truly new domain. The use of `If-None-Match` does not replace this judgment.[S1; A2 §3.2]
+**It is necessary to distinguish between the initial establishment and the restoration after a loss.** Only when there is a verifiable domain/governing authority, along with proper data storage/disclosure mechanisms and resource responsibilities, can a valid source be established. Empty paths, 404 errors, outdated data that cannot be decrypted, or situations where the first user to access the resource is not the intended owner, all do not constitute evidence of a truly new domain. The use of `If-None-Match` does not replace this judgment.[S1; A2 §3.2]
 
 The recommended steps for a normal migration are as follows. It is not necessary to shut down all related systems or the entire REEF system during this process.
 

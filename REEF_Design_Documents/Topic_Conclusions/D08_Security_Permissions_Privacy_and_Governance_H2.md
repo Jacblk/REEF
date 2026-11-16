@@ -23,7 +23,7 @@ The specific basis of authority for the initial launch, the complete permission 
 
 ### D08-001 / B19 | Initial Access Isolation and Administrator Trust Scope
 
-** Initially, REEF isolates access by other Agents and ordinary management services according to least privilege. A management role does not itself grant routine, default access to private content. Components entrusted with content must have an explicit scope of permitted processing. Disclose the trust assumptions for the outer VM and the host's most privileged operators. The initial design promises no technical confidentiality against those parties.**
+**Initially, REEF isolates access by other Agents and ordinary management services according to least privilege. A management role does not itself grant routine, default access to private content. Components entrusted with content must have an explicit scope of permitted processing. Disclose the trust assumptions for the outer VM and the host's most privileged operators. The initial design promises no technical confidentiality against those parties.**
 
 Basis for confirmation: The user explicitly responded with "1" to the previous round of options 1. It was also stated in the previous round that this confirmation only pertains to privacy objectives and trust boundaries, and does not approve the entire permission matrix, launch fields, forensic exceptions, or product solutions. The same confirmation boundaries are recorded in H1 §5.3.
 
