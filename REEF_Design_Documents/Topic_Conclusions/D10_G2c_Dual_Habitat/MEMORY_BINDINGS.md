@@ -1,6 +1,21 @@
 # Dual Habitat memory hard-limit pre-run bindings
 
-**November 16, 2026 (America/New_York) — offline fixture verified.** Neither the reference pair nor the enforcement pair has run. A **planned** value is an input to freeze before its named gate. **Historical** values identify reusable inputs and sizing evidence. **Unknown** fields require a live readback or a previous gate's sealed result. Keep a separate, completed copy of this table in each run's private evidence. [Procedure and grading](MEMORY_ACCEPTANCE.md)
+**November 16, 2026 (America/New_York).** The no-child preflight, the 512 MiB reference and the 208 MiB enforcement run passed. Both live pairs used fresh grants and the same frozen runtime. The table below gives the bindings actually used. [Procedure and grading](MEMORY_ACCEPTANCE.md) · [Results and sealed evidence](MEMORY_RESULTS.md)
+
+## Completed live bindings
+
+Private archive members are relative to `memory-live-evidence.zip`. Each trial directory contains its Windows identity and capacity readings, capsule, receipt, independent replay and `native.zip`. The named Reef records are inside that native archive.
+
+The preflight capsule admits inert waiters. For live runs, the packaging entry point binds the preflight and any required sealed reference. The Reef controller arms the A-only receiver, drives both guests and records the first failure or completed closeout. Both capsules carry the exact program bytes used. [Preflight packaging](memory_preflight_admin.py) · [Live packaging](memory_live_admin.py) · [Reef controller](memory_live_runner.py) · [A serial driver](memory_live_guest.py)
+
+| Binding | 512 MiB reference | 208 MiB enforcement | Evidence |
+|---|---|---|---|
+| Trial directory | `reference-deb2b00707834ec39ec357aca82c0f15` | `enforcement-041268d622a74a27b5ae75b73ad90c87` | `dispatch.json`, `native-receipt.json` |
+| Platform and authority | Host, Reef VMX, BIOS UUID and SSH pin matched. A ran as UID 982 and B as UID 981. The pre-exec receiver accepted A and rejected B. | The same checks passed with a fresh pair, distinct leaves and a new A-only grant. The capsule was bound to the passing native reference and its Windows replay. | `identity-gates.json`, `host-capacity.json`, native `deployment.json`, `prelaunch-cpu-authority.json`, `actors.jsonl` |
+| Effective envelope | A and B each 536,870,912 bytes, one vCPU and 256 MiB guest RAM. Reef memory headroom after admission 5,155,028,992 bytes. | A 218,103,808 bytes, B 536,870,912. Same guest RAM, CPU, task and swap settings. Reef memory headroom after admission 5,146,464,256 bytes. | Native `capacity.json`, `effective-limits.json`, `identity.json` and `memory.jsonl` |
+| KVM and guest identity | Both held KVM descriptors. Paused QMP confirmed KVM, vCPU, memory size and instance identity. Each guest answered its boot challenge. | Both passed the same checks with fresh instance and guest boot identities. The images, Reef boot, policy and grader matched the reference. | Native `identity.json`, `configuration.json`, `a-serial.jsonl`, `actors.jsonl` |
+| Pressure, peer and closeout | A completed the 128 MiB demand. B passed 148 requests. Both guests acknowledged orderly shutdown. | A's cgroup reached its cap and the Reef kernel killed A. B passed 115 requests and shut down normally. Final charges after leaf removal are unknown for both pairs. | Native `kernel-events.jsonl`, `b-work.jsonl`, `actions.jsonl`, `closeout.json` and the trial's `independent-replay.json` |
+| Verified native archive SHA-256 | `6496aa1d143df2133d04abeadae8c5d82554b9eb20d74da874fa5d5f15789a96` | `d7a321ee6e6e5a7ae8649f2df5b581ca33d55053921e9ea54240b0cbfaf96433` | Each native archive contains 19 verified payloads and its manifest. |
 
 ## Why start with 208 MiB?
 
@@ -14,7 +29,7 @@ These are outer Reef cgroup charges from the completed CPU trial `ba47d9130c474f
 | Current at first post-exit read | 1,105,920 | 704,512 |
 | Final charge after leaf disappearance | unknown | unknown |
 
-**The proposed cap for A is 218,103,808 bytes (208 MiB).** It leaves 34,471,936 bytes above A's recorded lifetime peak. The new image must stay at or below 209,715,200 bytes through boot and low load and sustain at least 226,492,416 bytes under the reference challenge. Its actual boot footprint, guest memory available and incremental Reef charge are **unknown**. A failed sizing gate ends this proposal before the capped challenge.
+The selected cap for A was 218,103,808 bytes (208 MiB), 34,471,936 bytes above A's historical lifetime peak. The prospective reference required at most 209,715,200 bytes through boot and low load and at least 226,492,416 bytes in the full-hold interval. The reference measured 183,291,904 bytes peak through low load and 281,919,488 bytes throughout the graded high hold.
 
 | Existing private evidence (paths relative to the enclosing archive) | Recomputed SHA-256 |
 | --- | --- |
@@ -23,7 +38,9 @@ These are outer Reef cgroup charges from the completed CPU trial `ba47d9130c474f
 | Native member `identity.json` | `fc7aad797c3cc743bcbd5924d16cd2bca264d82b8e4e83067551d8fbf4b3f996` |
 | Native member `closeout.json` | `eb544e342586c9107277b619efb54799b3ba9a8819bbfe76e46b37c8abd2c5ca` |
 
-## Bindings to capture in each run
+## Reusable pre-run checklist
+
+Each **Unknown** below is the starting state for a new pair. Completed bindings for the two observed pairs appear above. The earlier no-child preflight has a separate native archive, SHA-256 `bebdaa354aab7b55315ea69191acc60f9c11003ff0746f8ecb8688154c0f679e`. Before dispatch, take fresh host readings. On Reef, measure both restricted waiters, install the selected limit and bind a new A-only grant. Use the original pidfds and QMP replies to identify the QEMUs after exec.
 
 | Gate and field | Fixed plan or historical input | Actual to bind and evidence |
 | --- | --- | --- |
@@ -38,7 +55,7 @@ These are outer Reef cgroup charges from the completed CPU trial `ba47d9130c474f
 
 ## Offline fixture and use
 
-| Component | Implemented and checked offline | Still requires Reef |
+| Component | Implemented and checked offline | Checks performed on Reef in the two live runs |
 | --- | --- | --- |
 | A guest | The bounded worker announces each attempted increment, writes a distinct nonzero marker to each base page, verifies it, holds all pages until a nonce-bound release, then verifies again before unmapping. PID 1 keeps guest OOM diagnostics on the private serial channel. The static x86-64 worker and initramfs were built twice. [Worker](memory_worker.c) · [PID 1](memory_guest_init.sh) · [Image builder](memory_guest_image.py) · [Native controls](memory_guest_controls.py) | Guest boot, static runtime compatibility, actual per-page charge, reserve and deadlines at full size. |
 | Reef observation | The collector opens the original A-local event file and a boot-scoped journal cursor before exec. It samples the two leaves, supervisor, ancestors and host, captures notification reads and measures phase/hold endpoints. [Collector](memory_measure.py) · [Offline controls](memory_measure_controls.py) | Actual poll delivery, journal permissions and timing, concurrent headroom, sufficient trace space and a complete capture through process exit. |
@@ -55,7 +72,7 @@ python -B "$fixture/memory_guest_controls.py" --cc $HostCCompiler
 python -B "$fixture/memory_guest_controls.py" --cc $HostCCompiler --base $VerifiedBaseImage --guest-cc $GuestClang --target x86_64-linux-android28
 ```
 
-The historical B image supplies the checked BusyBox and device layout. The Windows build used Android NDK 28.2.13676358, Clang 19.0.1, build 13624864, and a static Bionic executable. The local native harness ran the same protocol source with alternate clock, allocation-size and reserve providers. Building the actual Linux ELF did not exercise it in a guest.
+The historical B image supplies the checked BusyBox and device layout. The Windows build used Android NDK 28.2.13676358, Clang 19.0.1, build 13624864, and a static Bionic executable. The local native harness ran the same protocol source with alternate clock, allocation-size and reserve providers. The two live branches subsequently executed the archived Linux ELF in A.
 
 | Offline build from the pinned B image | SHA-256 |
 | --- | --- |

@@ -118,8 +118,9 @@ def journal_rows(boot, matches, *, cursor=None):
 class Journal:
     """Inclusive bookmarks detect lost cursors. Only named services and the kernel are read."""
 
-    def __init__(self, path, boot, trial, units, budget):
+    def __init__(self, path, boot, trial, units, budget, live_guard=None):
         self.path, self.boot, self.trial, self.budget = path, boot, trial, budget
+        self.live_guard = live_guard
         self.units = sorted(set(units) | {"systemd-oomd.service", "systemd-journald.service"})
         self.matches = ["_TRANSPORT=kernel"]
         for unit in self.units:
@@ -157,6 +158,8 @@ class Journal:
                 raise ValueError("Bound journal cursor disappeared or moved")
             for record in rows:
                 self.trace.write("entry", raw=record)
+                if self.live_guard is not None:
+                    self.live_guard.journal(record)
                 self.cursor = record["__CURSOR"]
                 self.count += 1
         finally:
@@ -207,7 +210,8 @@ class MemoryCollector:
     """Use a fresh evidence directory. start() returns only after observers are armed."""
 
     def __init__(self, evidence_dir, trial, leaves, pids, *, memory_budget, journal_budget,
-                 extra_units=()):
+                 extra_units=(), live_guard=None):
+        self.live_guard = live_guard
         self.trial = UUID(str(trial)).hex
         self.directory = Path(evidence_dir)
         if set(leaves) != {"a", "b"} or set(pids) != set(leaves):
@@ -228,7 +232,7 @@ class MemoryCollector:
         self.identities = {path: identity(path) for path in [*self.paths.values(), *self.parents]}
         self.boot = UUID(raw_read(PROC / "sys/kernel/random/boot_id").strip()).hex
         self.journal = Journal(self.directory / "kernel-events.jsonl", self.boot, self.trial,
-                               [p.name for p in self.paths.values()] + list(extra_units), journal_budget)
+                               [p.name for p in self.paths.values()] + list(extra_units), journal_budget, live_guard)
         self.budget = memory_budget
         self.lock = threading.Lock()
         self.stopping = threading.Event()
@@ -285,6 +289,8 @@ class MemoryCollector:
             sample = dict(reason=reason, label=label, start_ns=start, groups=groups,
                           ancestors=parents, host=host_read(), end_ns=NOW(), **extra)
             self.trace.write("sample", **sample)
+            if self.live_guard is not None:
+                self.live_guard.sample(sample)
             for group in [*groups.values(), *parents]:
                 expected = self.identities[Path(group["path"])]
                 for pair in [(group["device"], group["inode"]), (group["device_after"], group["inode_after"])]:
@@ -333,7 +339,7 @@ class MemoryCollector:
             raise ValueError("Invalid phase label")
         return self._sample("boundary", label)
 
-    def hold_endpoints(self, mode, ack_ns):
+    def hold_endpoints(self, mode, ack_ns, *, guard=None):
         """Call on the verified hold ACK. Release only after this returns."""
         self.check()
         if mode not in ("low", "high") or mode in self.modes or not 0 < ack_ns <= NOW():
@@ -343,9 +349,13 @@ class MemoryCollector:
         endpoints = []
         for suffix in ("first", "last"):
             while (remaining := due - NOW()) > 0:
+                if guard is not None:
+                    guard()
                 if self.stopping.wait(min(0.1, remaining / NS)):
                     raise RuntimeError("Observer stopped during hold")
                 self.check()
+            if guard is not None:
+                guard()
             row = self._sample("endpoint", f"{mode}-hold-{suffix}", target_ns=due, ack_ns=ack_ns)
             endpoints.append(row)
             due = row["end_ns"] + 3 * NS
