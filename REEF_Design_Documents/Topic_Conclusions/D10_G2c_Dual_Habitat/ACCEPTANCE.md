@@ -1,10 +1,10 @@
 # G2-c | Can Reef stop a panicked Habitat while its peer keeps working?
 
-**Prepared November 16, 2026, America/New_York. Status: proposed acceptance procedure; neither branch has run.** Complete the [pre-run bindings](BINDINGS.md) before admission. The thresholds below are proposed for this fixture. They do not change a project decision.
+**Updated November 16, 2026, America/New_York. The disconnected healthy control passed. The panic challenge has not run.** The healthy run met the thresholds below with both KVM guests live. Each branch requires its own admission, bindings and evidence. [Healthy control report](HEALTHY_CONTROL.md) · [Run bindings](BINDINGS.md#healthy-control-result)
 
 ## Question and scope
 
-On November 16, the B image was reproduced and its work loop ran under the pinned BusyBox on outer Reef. Synthetic controls exercised launch profiles, A registration and STOP, the decision path and B work through a simulated STOP. The two live branches still await provisioning and admission. [Preparation results and evidence](PREPARATION.md)
+On November 16, the B image was reproduced and its work loop ran under the pinned BusyBox on outer Reef. Synthetic controls exercised launch profiles, A registration and STOP, the decision path and B work through a simulated STOP. The subsequent healthy control exercised the same workload in a live guest while Reef stopped A after management disconnection. [Preparation results](PREPARATION.md) · [Live results](HEALTHY_CONTROL.md)
 
 Can Reef, after its Windows management session has ended, detect a kernel panic in Habitat A and exercise a previously granted stop on A while Habitat B continues correct, bounded work? The test uses two real, simultaneously running KVM guests. B is the protected workload. Its own state and replies determine whether it kept working.
 
