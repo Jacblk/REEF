@@ -1,0 +1,29 @@
+[Unit]
+Description=REEF private rest preference
+
+[Service]
+Type=exec
+User=reef-pref-svc
+Group=reef-pref-svc
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/reef-rest-preference/service.py --socket /run/reef-rest-preference/settings.sock --database /var/lib/reef-rest-preference/settings.sqlite3 --owner-uid @OWNER_UID@ --core-uid @CORE_UID@
+StateDirectory=reef-rest-preference
+StateDirectoryMode=0700
+RuntimeDirectory=reef-rest-preference
+RuntimeDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LimitCORE=0
+StandardInput=null
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target
