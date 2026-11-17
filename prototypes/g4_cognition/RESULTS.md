@@ -1,5 +1,9 @@
 # G4/T24 | B's model request
 
+## Completing the H32 private task
+
+On November 17, 2026 (America/New_York), B used one fresh opportunity to measure both fronds of the sealed synthetic sample. It saved 9 mm and 13 mm, recovered the withheld save receipt by the original operation and replayed the identical request. A separate read after exit found one completed task containing one result. The measured path issued zero model requests. [D10/H33 observations and archive hashes](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H33.md)
+
 ## B changes its plan and returns to review the suggestion
 
 **Passed on Reef, November 17, 2026 (America/New_York).** B preserved the earlier deferral, saved a new private plan with its reason and registered a single-use return. After the bootstrap driver exited and Windows management SSH disconnected, Reef claimed the window 23.262 ms after it became due and started B once. B retrieved the original candidate, verified its digest and adopted one pending private observation. Replaying the review preserved one new decision and one task. Replaying the window yielded no further claim. The measured path produced zero new model requests. The operator package SHA-256 is `960c0acd59186ddaf87453b7998b512bfcea2bb24f596354d9f55eecf19e4fc7`. [D10/H32 findings, raw evidence paths and hashes](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H32.md)

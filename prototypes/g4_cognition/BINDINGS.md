@@ -53,6 +53,19 @@ python3 -I -B prototypes/g4_cognition/revision_stage.py arm \
 
 Only the first guest receives an operator bootstrap. The due guest checks the claim on the original window before it can save a new decision. [Runner](revision_stage.py) · [Guest](revision_guest.sh) · [Private worker](revision_store.py) · [SSH witness](revision_witness.py)
 
+## One private observation from the H32 task
+
+| Binding | Single normal B Habitat |
+| --- | --- |
+| Authority | The operator authorized one fresh opportunity for B. Bind the run, outer boot, B UID, unit and instance before launch. The earlier H32 opportunity has already been consumed. |
+| Original task | Open B's H32 checkpoint read-only under B's identity. Require SHA-256 `e06a23dbf0dc3a6a4fc9151b63d391522b3103b57949386d3ea34ab528bedb31`, one adopted review and one pending task for its original operation. Require plan revision `51d4497ae1753936a04f1e9496e585a6ed5475f2067241b91f7f65b6718335ef`. Store subsequent progress in a fresh B-owned private checkpoint. |
+| Specimen | Seal [fern-pair-01](fern_sample.txt) before launch. Its SHA-256 is `2df9b76bc1227245bd2f9b1d0b744c005a9d4ddfc0b08a814df2da9f0d47d473`. The distance between ruler ticks is 5 mm. In each labeled frond row, measure from base to tip using the same column spacing. The two rows share one observation time. |
+| B's choice | B reads the task by original operation and checks its plan version. Execution saves the sample hash, both labeled readings, unit and completion together. Deferral leaves the task pending with zero results. |
+| Lost receipt | After the first successful save, suppress its response. Observe the guest's next request, query the original operation and retry the same save. Compare both replies with a separate read after Habitat release. |
+| Habitat and egress | Use B's restricted launch account, one vCPU, 256 MiB guest RAM, 512 MiB cgroup limit and no guest NIC. Record QMP, KVM descriptors, serial, both protocol directions, exit and unit cleanup. Calibrate the gateway's loopback and socket counters before and after the scored interval. No model call is authorized. |
+
+Completed on November 17, 2026 (America/New_York). B measured A at 9 mm and B at 13 mm, queried the saved result after 2.012 seconds of silence and retried the same save. A separate read after release found one complete row. The scoped model-request count was zero. [D10/H33 report and archive hashes](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H33.md) · [Single-boot runner](observation_stage.py)
+
 ## Running the waiting cases
 
 From the project root on the bound Reef host, use a root-owned frozen source tree, a fresh 32-character lowercase hexadecimal run ID and an existing empty root-owned evidence directory with mode `0700`. The runner checks headroom, binds the measured QEMU and kernel, builds the guest image and launches the cases sequentially under B's restricted account.
