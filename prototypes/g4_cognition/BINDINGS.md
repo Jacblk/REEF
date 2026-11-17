@@ -31,6 +31,28 @@ The authorized message is 87 UTF-8 bytes with one LF between its two lines and n
 
 Both run opportunities were consumed and both normal exits verified. B saved the choice `defer`. The second boot resumed and replayed the review with one decision and zero tasks. New model requests on the measured path totaled zero. [Stage report and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H31.md) · [Review guest](review_guest.sh) · [Private store](review_store.py) · [Two-boot runner](review_stage.py)
 
+## Private revision and guest-issued return
+
+Completed on November 17, 2026 (America/New_York). The first guest saved a revision and its reason. The due guest adopted the retained candidate as one pending private observation. [D10/H32 readings and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H32.md)
+
+| Binding | Terms and observed evidence |
+| --- | --- |
+| Source objects | The private worker runs under B's UID. It verifies the original H30 plan, final H31 deferred checkpoint and positive T24 candidate against their archived digests. The H31 checkpoint has SHA-256 `ab8dc1c6a9ea1e1a347c5d0c2e1c1c2be91f36bf153679b2ecc0bc70007b6e7c`. Each guest checks its source references. The due guest requests the candidate by the original model operation and hashes the returned bytes. |
+| Revision and storage | B sends the revised plan, reason, issuing boot, parent references and new window operation. The B-owned worker commits the revision and window intent in a fresh private database before calling the scheduler. Root owns the separate opportunity ledger. The guest reads back and confirms its receipt with the same identifier. Both released checkpoint copies and the original postflight database were checked. |
+| Start authority | One operator bootstrap bound to B, trial, instance, unit and Reef boot. The first guest issues one additional opportunity with a 120-second delay and a 60-second claim window. The local scheduler consumes it once. Replays across the claimed and completed states produce an empty claim. |
+| Habitat and disconnect | Two distinct normal KVM boots under B's restricted account. Each has one vCPU, 256 MiB guest RAM, a 512 MiB cgroup limit and no NIC. The detached Reef witness binds the original driver, SSH workers and management tuple. When using the operator relay, it also requires the exact loopback listener, accepted connection and authenticated ancestor socket. Both boot identities, releases and the disconnect interval are recorded. |
+| Decision and egress | The due guest may adopt, defer or reject under the revised plan. Repeating the decision for the same operation and revision must preserve one review and at most one task. The gateway has a loopback-only network namespace and no model credential. Calibrate the sender and kernel counters before and after the scored interval. The live outcome was one task and zero new model requests. |
+
+Run the following from the project root in the frozen source tree on Reef. Supply a fresh root-owned empty evidence directory with mode `0700` and a fresh 32-character lowercase hexadecimal run ID. The arm command needs the original authenticated SSH connection tuple. Supply `--relay-port "$RELAY_PORT"` only for the bound reverse-forward transport. Keep the source and evidence accessible to the detached service through sealing. Close the management session after the arm acknowledgment. The operator package retains the exact admission, source, passive seal notification and post-seal collection steps.
+
+```sh
+python3 -I -B prototypes/g4_cognition/revision_stage.py arm \
+  --run "$RUN_ID" --out "$EVIDENCE_DIR" --ssh-connection "$SSH_CONNECTION" \
+  --relay-port "$RELAY_PORT"
+```
+
+Only the first guest receives an operator bootstrap. The due guest checks the claim on the original window before it can save a new decision. [Runner](revision_stage.py) · [Guest](revision_guest.sh) · [Private worker](revision_store.py) · [SSH witness](revision_witness.py)
+
 ## Running the waiting cases
 
 From the project root on the bound Reef host, use a root-owned frozen source tree, a fresh 32-character lowercase hexadecimal run ID and an existing empty root-owned evidence directory with mode `0700`. The runner checks headroom, binds the measured QEMU and kernel, builds the guest image and launches the cases sequentially under B's restricted account.
