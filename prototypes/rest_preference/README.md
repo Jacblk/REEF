@@ -38,6 +38,8 @@ The root installer expects a trusted, root-owned source directory containing [th
 
 Root and the service custodian are inside the trust boundary. Reused test UIDs identify OS principals on Reef. This prototype does not establish an Agent's formal identity, authenticate a guest process across the Habitat boundary or protect data from the host administrator. Process restart persistence and independent host-loss recovery have separate criteria.
 
+The [G3 controlled recovery drill](G3.md) uses a snapshot of this object to exercise restricted startup, original-operation lookup and the release of a fresh writer on an isolated receiver.
+
 ### Live result on November 16, 2026 (America/New_York)
 
 **Passed on Reef.** After the operator's Reef reboot, the Windows host, VMX path, BIOS UUID, live SSH host key and guest login were checked. Reef reported a new boot ID. Installation completed at 19:55:55 EST. A privileged verifier launched separate actors with the actual UIDs and GIDs, no supplementary groups and zero effective and permitted capabilities. All 48 recorded checks passed. The installed service ran as `reef-pref-svc` with no effective capabilities and with `NoNewPrivileges` set.
