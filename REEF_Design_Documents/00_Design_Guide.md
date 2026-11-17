@@ -1,7 +1,7 @@
 # REEF | Design Guide
 
-> Current guide version H66 (2026-11-16). The project is in the concept and architecture design stage.
-> Supersedes H65. The [previous guide](Historical_Archive/00_Design_Guide_H65_Superseded_by_H66.md) is preserved. Read shared baseline H20, decision register H66 and integrated design H63 alongside the D05/H4 verification specification and its executed stage. [D10/H28](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H28.md)
+> Current guide version H67 (2026-11-17, New York). The project is in the concept and architecture design stage.
+> Supersedes H66. The [previous guide](Historical_Archive/00_Design_Guide_H66_Superseded_by_H67.md) is preserved. Read shared baseline H20, decision register H67 and integrated design H63 alongside the G4 Habitat activity cycle and the earlier D05/H4 rescue stage. [D10/H29](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H29.md) · [D10/H28](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H28.md)
 > Repository publication: this directory contains the design archive. See the [publication notes](../PUBLICATION_NOTES.md) for preserved originals, corrections and portability limits.  
 > Sources: the archived REEF discussions summarized in [M00/H1](Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md) and the [original cross-conversation handoff](Historical_Archive/REEF_Design_Guide_and_Cross_Conversation_Handoff_Original.md). The underlying chat transcripts are not included in this repository. For the current agreements, consult the shared baseline and decision register in this directory.
 
@@ -9,9 +9,9 @@
 
 | File | Purpose | Current status |
 | --- | --- | --- |
-| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H66 |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H67 |
 | `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H20. B34–B35 cover preauthorized kernel rescue and conversion of a working copy of private state. B33 covers an Agent's acceptance of a specified loss of its own private state. B30–B31 cover collaboration. B32 covers the ordinary inbox pool and the retention of disputed invitation evidence |
-| `02_Decision_Register.md` | Sources, status and remaining decisions | H66. See B33–B35 and Q04/Q07/Q12/Q22 for self-modification, B32 for shared capacity and custody, and Q30/Q32–Q34 for query access, evidence, delivery and allocation |
+| `02_Decision_Register.md` | Sources, status and remaining decisions | H67. See B33–B35 and Q04/Q07/Q12/Q22 for self-modification, B32 for shared capacity and custody, and Q30/Q32–Q34 for query access, evidence, delivery and allocation |
 | `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H63. §69 describes the D10 verification handoff from D05. §§66–68 cover self-modification, loss acceptance and rescue of a failed kernel with incompatible private state. §§47–50 cover collaboration, storage and invitation results. §§51–65 cover lost replies, snapshots, interrupted writes, witness restarts and external decision evidence |
 | `Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md` | Handoff from the original long conversation to design work organized by topic | Initial findings package |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H1.md` | Identity continuity, birth, creator relationships, forks, representation, dormancy, recovery and termination | The original proposals are preserved in full. H2 adds detail, and H3 updates the previously open decision on finality |
@@ -80,6 +80,7 @@
 | [D10/H26](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H26.md) | Witness termination after hot-journal playback, before database sync and after sync but before journal deletion | H26 experiment. Verifies noncommit, safe reservation release and resumed writing after a second restart. Uses a direct H24 basis; no H25 package was present. |
 | [D10/H27](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H27.md) | Guest self-recovery classification after seven VM hard stops and two snapshot restores | H27 hard-stop stage. Recovery was invoked over SSH by the host; automatic boot recovery and host-power-loss durability remain unverified. See the [archive verification](Topic_Conclusions/D10_H27_Archive_Verification.md). |
 | [D10/H28](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H28.md) | Executed D05/H4 fault cases for a K2 to K1 rescue and conditional private-state selection | All 12 histories passed on the bound Reef fixture. K2 exit, K1 launch, committed lineage and caller-visible results have separate evidence. |
+| [D10/H29](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H29.md) | One ordinary invitation across two B Habitat opportunities | B chose to accept, recovered its original C1 receipt and resumed a private note comparison on the next boot. |
 | `Historical_Archive/REEF_Design_Guide_and_Cross_Conversation_Handoff_Original.md` | Original guide retained as received for traceability | Historical reference. It does not supersede current documents |
 
 For a new topic, read `01_Shared_Baseline.md` and `02_Decision_Register.md` first. Then read the corresponding section of this guide and the findings packages identified in the register. A larger revision number or a later modification date does not establish that a proposal was approved.
