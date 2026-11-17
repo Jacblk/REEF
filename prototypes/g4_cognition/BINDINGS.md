@@ -19,6 +19,18 @@ Both local waiting cases passed on Reef on November 17, 2026 (New York). The ope
 
 The authorized message is 87 UTF-8 bytes with one LF between its two lines and no trailing newline. Its SHA-256 is `72bda16ee09619b7af49212394ba5367aca5c1e64bedffd99f919ea601bfbfa5`. The restricted evidence package preserves the original text in `operator/grant.json` and the exact transmitted JSON in `operator/reef-run-2.zip`, member `t24/live/provider/request-body.raw`.
 
+## Reviewing the retained candidate
+
+| Binding | Two-boot review |
+| --- | --- |
+| Launch | The operator authorizes two normal B Habitat starts for this trial. Each opportunity names the run, Reef boot, B UID, QEMU instance and unit. Each has a 120-second claim window and a single-use claim recorded before launch. |
+| Candidate | Each guest requests the reference from B's original positive T24 checkpoint, looks up that operation and hashes the returned candidate bytes. Candidate SHA-256 is `c15c69c811b6d8fc3d5ee505928932efb6ba0dacd5543e8b077d52c1c5f31695`. |
+| Current private plan | The B-owned worker reads the original H30 plan and its last decision from the verified database. Its SHA-256 is `3a2eaffbdf1c798fca37e1cdc158e108ac2e066da6bf02dc124428401164390f`. A different source version stops this trial. |
+| Choice and progress | The rule runs inside the guest. It can adopt one in-scope observation as a pending task, defer, or reject. The separate B-owned SQLite store records the decision, source digests and progress under the original operation. The second guest reads this state and repeats the same progress update. |
+| Model egress | This stage has zero model calls available. The gateway has no credential or inherited network socket and runs in a separate loopback-only network namespace. Each QEMU has a private network namespace and no guest NIC. Record IP counters and Python socket events around both boots, with a local UDP control before and after. Compare the consumed provider ledger to its archived hashes. |
+
+Both run opportunities were consumed and both normal exits verified. B saved the choice `defer`. The second boot resumed and replayed the review with one decision and zero tasks. New model requests on the measured path totaled zero. [Stage report and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H31.md) · [Review guest](review_guest.sh) · [Private store](review_store.py) · [Two-boot runner](review_stage.py)
+
 ## Running the waiting cases
 
 From the project root on the bound Reef host, use a root-owned frozen source tree, a fresh 32-character lowercase hexadecimal run ID and an existing empty root-owned evidence directory with mode `0700`. The runner checks headroom, binds the measured QEMU and kernel, builds the guest image and launches the cases sequentially under B's restricted account.

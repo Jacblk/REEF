@@ -1,5 +1,9 @@
 # G4/T24 | B's model request
 
+## B reviews the candidate on its next two starts
+
+On November 17, 2026 (New York), B reopened the original candidate in a normal Habitat and deferred it under its private plan to rest. A second normal Habitat read the saved decision, rechecked the plan and recorded that the deferral still applied. Replaying that update left one decision and zero tasks. Neither guest issued a model request. The two one-shot opportunities were supplied for this trial. The restricted archive and both post-release checkpoints are indexed in the [D10/H31 findings package](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H31.md).
+
 ## One authorized DeepSeek call
 
 **Pass.** On November 17, 2026 at 07:31:30 EST (America/New_York), a normal B Habitat asked once. Reef sent one HTTPS POST to the official DeepSeek chat completions endpoint, and DeepSeek returned one HTTP 200 completion for `deepseek-flash`. B checked the returned candidate bytes, saved the candidate under its original operation, read the checkpoint and released the Habitat. A separate process read the same candidate from the original private database after release. The operator bootstrapped this positive trial with a fresh operation and a private working copy of the previously verified synthetic note. The two earlier waiting operations retained their original state. [Single-call authorization](BINDINGS.md)
