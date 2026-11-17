@@ -1,5 +1,9 @@
 # G4/T24 | B's model request
 
+## B returns through its persistent private entry
+
+On November 17, 2026 (America/New_York), one fresh B Habitat opened its enrolled private state without a checkpoint selector or task number. Five read requests recovered one completion and the existing choice to rest. The isolated old working copy returned unknown and held related writes across four processes. The measured path issued zero model requests. [D10/H35 findings and restricted evidence digests](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H35.md)
+
 ## B resumes its completed observation and chooses rest
 
 On November 17, 2026 (America/New_York), one new normal B Habitat used a shared startup entry to find its H33 completion and read the original result twice. B chose rest. Replaying its decision and reopening the database after release found one completion and one disposition. The stale H32 selection returned unknown with writes paused in four fresh worker calls. The measured path added zero measurements, observation results or model requests. [D10/H34 evidence and scope](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H34.md)

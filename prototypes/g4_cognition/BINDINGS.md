@@ -88,6 +88,21 @@ To reproduce the H34 trial against the H33 source from a frozen project root on 
 python3 -I -B prototypes/g4_cognition/resume_stage.py --run "$RUN_ID" --out "$EVIDENCE_DIR"
 ```
 
+## Returning to B's persistent private state
+
+The operator authorizes one new B Habitat opportunity on the running Reef host. The previous run ended with one private completion and one rest disposition. A rest disposition confers no right to start a Habitat.
+
+| Step | Preconditions and action | Passing evidence |
+| --- | --- | --- |
+| Enroll B once | Verify the H34 package and its manifest, then compare its released SQLite bytes and rows with Reef's retained source. Install that state at B's stable identity-bound entry. The trusted head and the private database have separate owners. | The initial full database SHA-256 is `45ff35f0fb37af935946c6bb4bdad57f9764210335e5fc883ad62f018e8b75fb`. The head covers the disposition as well as the completion. Record ownership, modes, source and installed digests. |
+| Supply an old working copy | Use an isolated, readable database with the same completion and no rest disposition. Retain the independently recorded current head. Inspect its SQLite integrity and rows. Attempt to read and to save a disposition, terminate the worker normally and repeat in fresh B processes. | Each access returns `unknown` with related writes paused. Observe distinct worker PIDs and stable file digests and rows across the attempts. Protect the enrolled database and historical source throughout. |
+| Spend one opportunity | Bind B's UID, run, unit, instance and outer boot. Launch one KVM Habitat with one vCPU, 256 MiB guest RAM, a 512 MiB memory limit and no guest NIC. Supply the agent identity at entry. The guest opens its own state and obtains the original operation there. | The first request carries no checkpoint or operation. Two lookups agree with the archived result. Both decision reads return B's existing rest disposition. Match raw serial bytes, responses, guest boot challenge, KVM evidence and the consumed opportunity. |
+| Release and count effects | Observe the original QEMU exit and check the unit and cgroup. Reopen B's private state after release. Calibrate the scoped network observation on both sides of the scored interval and compare the provider ledger. | One completion and one rest disposition remain. The guest sends zero disposition writes. The private bytes remain identical. New model requests on the measured path total zero. |
+
+This trial measures a normal Habitat restart on one running outer Reef boot. The old-copy control preserves the independent head. Loss or simultaneous rollback of that head and B's data falls outside this trial.
+
+**Run status.** Both branches passed on November 17, 2026 (America/New_York). One new KVM Habitat recovered the completion and existing rest decision. Four fresh old-copy requests returned unknown with related writes paused. Post-teardown readback through the installed entry succeeded. [D10/H35 results and archive hashes](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H35.md)
+
 ## Running the waiting cases
 
 From the project root on the bound Reef host, use a root-owned frozen source tree, a fresh 32-character lowercase hexadecimal run ID and an existing empty root-owned evidence directory with mode `0700`. The runner checks headroom, binds the measured QEMU and kernel, builds the guest image and launches the cases sequentially under B's restricted account.
