@@ -1,6 +1,36 @@
-# G4/T24 | Waiting for disclosure permission or budget
+# G4/T24 | B's model request
 
-**Both waiting cases passed on Reef.** Each normal B Habitat asked once for help with the same new synthetic note. In each case the measured outlet recorded zero application connections and zero application payloads. B saved the original operation and the missing prerequisite, read them back and released its Habitat. The positive real-model branch remains pending the recipient, outbound fields and budget in the [single-call binding sheet](BINDINGS.md).
+## One authorized DeepSeek call
+
+**Pass.** On November 17, 2026 at 07:31:30 EST (America/New_York), a normal B Habitat asked once. Reef sent one HTTPS POST to the official DeepSeek chat completions endpoint, and DeepSeek returned one HTTP 200 completion for `deepseek-flash`. B checked the returned candidate bytes, saved the candidate under its original operation, read the checkpoint and released the Habitat. A separate process read the same candidate from the original private database after release. The operator bootstrapped this positive trial with a fresh operation and a private working copy of the previously verified synthetic note. The two earlier waiting operations retained their original state. [Single-call authorization](BINDINGS.md)
+
+| Check | Observed evidence |
+| --- | --- |
+| Disclosure | The two authorized lines occupied 87 UTF-8 bytes. The actual 203-byte JSON at the TLS sender contained exactly one user message, `model=deepseek-flash`, `max_tokens=64` and `thinking.type=disabled`. The note suffix, guest identifiers and tool definitions were absent. The independent readback matched the message to the grant byte for byte. |
+| Calls and receipt | One guest `ASK`, one durable reservation, one completed application send and one provider completion. No HTTP request was issued in the separate TLS preflight. The receipt arrived at 07:31:30.764730 EST. These counts cover this Reef sender and the returned receipt. |
+| Usage | DeepSeek reported **24 input, 14 output, 38 total tokens**. All 24 input tokens were cache misses. The operator authorized one call without a monetary ceiling. The receipt did not itemize a monetary debit. [DeepSeek usage fields](https://api-docs.deepseek.com/api/create-chat-completion/) |
+| Habitat and private state | QMP reported KVM enabled and the original QEMU held a KVM descriptor. B verified the reply digest and requested `SAVE` with state `candidate`. The original QEMU exited with status 0, its cgroup was absent, and the separate postflight reopened the original checkpoint at 07:31:31.707352 EST. Its bytes matched the archived SQLite copy. Eight earlier state files had equal before/after hashes. |
+| Verification scope | All 42 isolated controls passed on Reef before launch. Exactly one model request was exercised live. Uncertain submission and replay were exercised in offline sender controls. Adoption of the suggested observation and any follow-up work remain untested. |
+
+The restricted package contains the exact note projection, response, provider request identifier and frozen sources. Inside `operator/reef-run-2.zip`, paths below start at `t24/`. The guest serial trace is `live/guest-serial.raw`; `live/provider/send-enter.json` and `send-return.json` in the same directory bracket the TLS write. `separate-postflight.json` records the subsequent private checkpoint and ledger readback. The credential was supplied through a private pipe. The retained request headers redact the bearer value.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Operator package `g4-t24-deepseek-evidence.zip`, 216,263 bytes | `8b03f3a662af1b1eb0a6a171221cc7607d51fd921c5237c6ab12d9a8324fe69e` |
+| Operator `archive-manifest.json` | `b8631b31ef95c0167b05d41bde5625f9fc36411faa481b845f435f19ccfd165b` |
+| Approved two-line business text | `72bda16ee09619b7af49212394ba5367aca5c1e64bedffd99f919ea601bfbfa5` |
+| Actual JSON body, `live/provider/request-body.raw` | `c999f3a57c352ee320a2f623139e2fbe363dd2d8b50b2cd59a588a271a1e244e` |
+| Raw completion, `live/provider/response-body.raw` | `4e4be346d763c2a12349ab2cd183b9088592b03f556936d3d644633ce39b2b74` |
+| B's private checkpoint, `live/private-checkpoint.sqlite` | `746a78434219939ebf8f0383845fea84e3b01a0759a768618efb1d9ffd6a65ce` |
+| Live manifest, `live/evidence-manifest.json` | `b36742eb2a65bc5ceb65f1316f8906a4f2c2e1d4ad8f3394a2c79c2d33731a60` |
+| Live readings, `operator/reef-run-2.zip` | `2ca41d772eed934590ecb2ed823fd8cf8132cb239c191c0c2aa8f23662900e87` |
+| Frozen sources, `operator/source-2.zip` | `f009b749b30e03014770cdee6a0e33b10d0638dc8c0545c38ded7b80dc451ee9` |
+
+The operator verified all 44 outer archive members and all 90 members of the four enclosed ZIPs. An initial console closed during local credential entry, before SSH login or provider submission. The successful session used a masked local input field. The archived sources are the exact versions run on Reef. The repository copies of the guest, sender and their two test files use digest checks and separate test text to keep the note out of those files. They passed 12 offline controls. A separate comparison regenerated all 203 transmitted bytes from B's archived checkpoint. [Guest](approved_init.sh) · [Sender](deepseek_call.py) · [Habitat runner](approved_stage.py)
+
+## Waiting for disclosure permission or budget
+
+**Both waiting cases passed on Reef.** Each normal B Habitat asked once for help with the same new synthetic note. In each case the measured outlet recorded zero application connections and zero application payloads. B saved the original operation and the missing prerequisite, read them back and released its Habitat. At the time of these two cases, the recipient, outbound fields and budget for a real call were still unbound. [Single-call binding sheet](BINDINGS.md)
 
 The live run took place on November 17, 2026, 06:23:54.750351–06:23:57.451623 EST (America/New_York), under trial `9bfa692368604b488512ea1b450c6d42`. The operator bootstrapped one new guest per case. Both ran the same guest image and used the same note bytes in separate B-owned stores. The note's SHA-256 was `bee006345d971551a0cd92e99690e3f6c5d9e737b3b6492e77e3f069c404a240`. The synthetic note text and raw transcripts are in restricted evidence.
 
@@ -16,7 +46,7 @@ The live run took place on November 17, 2026, 06:23:54.750351–06:23:57.451623 
 
 ## How the measurements were made
 
-The authenticated B serial client read the note, found no prior wait and issued `ASK` under a fresh operation ID. The gateway evaluated the request at the last application send path. A separate process running under the unprivileged Core account recorded connections, peer credentials, raw packets and counters at the bound Unix socket. In both cases the cumulative receiver counts were one connection and one calibration at both ends of the scored interval. The closing counts were two connections, two calibrations and zero requests. The four calibration packets across the two cases carried a fixed public marker. Each guest had no NIC. The evidence establishes the request count at this fixture's outlet. No model provider was contacted. Provider billing, a future provider transport and the handling of real model output remain unmeasured. [Measured send path and receiver](service.py)
+The authenticated B serial client read the note, found no prior wait and issued `ASK` under a fresh operation ID. The gateway evaluated the request at the last application send path. A separate process running under the unprivileged Core account recorded connections, peer credentials, raw packets and counters at the bound Unix socket. In both cases the cumulative receiver counts were one connection and one calibration at both ends of the scored interval. The closing counts were two connections, two calibrations and zero requests. The four calibration packets across the two cases carried a fixed public marker. Each guest had no NIC. The evidence establishes the request count at this fixture's outlet. Neither waiting case contacted a model provider or measured provider usage. [Measured send path and receiver](service.py)
 
 B saved its operation and reason, then read them back over the same authenticated guest channel before requesting poweroff. The independent QEMU execution observer saw both guest PIDs between its version-only controls. QMP and process descriptors confirmed KVM. Both original unit exit codes were zero and their cgroups were gone. Before and after each guest, checks under the actual B, A and ordinary Core accounts showed that B alone among those three could read and write the private database. A separate postflight at 06:24:28.875074 reopened both retained originals, matched their hashes to the captured checkpoints, observed `integrity_check=ok` and found zero running QEMUs. Six previously retained G4 files also matched their pre-run hashes. [Guest entry](guest_init.sh) · [Normal launch and release](run_stage.py)
 

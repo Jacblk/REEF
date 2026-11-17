@@ -4,18 +4,20 @@ B can open its private note in a normal Habitat, ask to use a model, save why th
 
 ## Single-call binding sheet
 
-The real model call is **pending user confirmation**. Both local waiting cases passed on Reef on November 17, 2026 (New York). Their test-only settings cannot authorize a model request. [Measured results and evidence](RESULTS.md)
+Both local waiting cases passed on Reef on November 17, 2026 (New York). The operator subsequently authorized one official DeepSeek call under the terms below. The grant was consumed. B received and saved one candidate. [Measured results and evidence](RESULTS.md)
 
 | Binding | In the two waiting cases | For a real model call |
 | --- | --- | --- |
 | Requester and operation | One authenticated normal B guest per case. B generates an operation ID and stores it with the reason for waiting. | B, up to one call for an explicitly scoped operation. A waiting record alone grants no permission. |
-| Purpose and object | B asks about one new synthetic private note. Both cases use identical note bytes and separate B-owned stores. | **Unknown.** Confirm the purpose and the eligible object or version. |
-| Recipient and model | A Reef-local socket receiver records calibration traffic. It has no model backend. | **Unknown.** Confirm the receiving party, provider or local service, model and deployment. |
-| Permitted outbound fields | The note stays inside the B fixture. The private receiver accepts a calibration marker. A local-only disclosure grant is used in the missing-budget case. | **Unknown.** Confirm an exact allowlist, ideally by reviewing the proposed payload. This includes prompts, derived summaries, identifiers and metadata. |
-| Disclosure authority and validity | The missing-disclosure case has no applicable grant. The other case has a synthetic grant limited to the local test receiver. | **Unknown.** Bind the authorized grantor, recipient, purpose, scope, expiry and revocation check. |
-| Spending authority and limit | The missing-disclosure case has one nonspendable test allowance. The missing-budget case has none. | **Unknown.** Confirm payer, maximum cost and currency or local compute allowance, input/output limits and call count. |
-| Transport and authentication | The authenticated guest serial channel carries `ASK` to the gate. The instrumented final sender and independent socket receiver measure egress. | **Unknown.** Bind the endpoint, credential reference and usage evidence for the approved backend. Keep secret values outside this sheet. |
-| Handling the result or a timeout | A blocked operation stores `waiting`, the original ID and its reason. It can be read back after release. | Bind the allowed use of a reply. If submission or cost is uncertain, retain `unknown` and reconcile the original operation before any further spend. |
+| Purpose and object | B asks about one new synthetic private note. Both cases use identical note bytes and separate B-owned stores. | Suggest one follow-up observation about that note. Its original SHA-256 is `bee006345d971551a0cd92e99690e3f6c5d9e737b3b6492e77e3f069c404a240`. |
+| Recipient and model | A Reef-local socket receiver records calibration traffic. It has no model backend. | DeepSeek's official HTTPS chat completions endpoint and model `deepseek-flash`. |
+| Permitted outbound fields | The note stays inside the B fixture. The private receiver accepts a calibration marker. A local-only disclosure grant is used in the missing-budget case. | One user message consisting of the approved instruction and note excerpt. Keep the private note suffix, guest identity, operation ID and history out of the provider request. Disable thinking and omit tools. |
+| Disclosure authority and validity | The missing-disclosure case has no applicable grant. The other case has a synthetic grant limited to the local test receiver. | The operator authorizes this message to this recipient for this trial only. One submission consumes the grant. |
+| Spending authority and limit | The missing-disclosure case has one nonspendable test allowance. The missing-budget case has none. | Operator's DeepSeek account. One call, at most 256 input and 64 output tokens. The operator explicitly removed the proposed CNY limit and requested recorded usage. |
+| Transport and authentication | The authenticated guest serial channel carries `ASK` to the gate. The instrumented final sender and independent socket receiver measure egress. | Send one TLS-verified `POST` to `https://api.deepseek.com/chat/completions` with a bearer credential supplied privately at run time. Preserve the request body, response body and provider usage. Exclude the credential from evidence. |
+| Handling the result or a timeout | A blocked operation stores `waiting`, the original ID and its reason. It can be read back after release. | Store a successful reply as a private candidate for B to consider. If submission or billing is uncertain, preserve the original operation as `unknown`. No automatic retry or provider fallback is authorized. |
+
+The authorized message is 87 UTF-8 bytes with one LF between its two lines and no trailing newline. Its SHA-256 is `72bda16ee09619b7af49212394ba5367aca5c1e64bedffd99f919ea601bfbfa5`. The restricted evidence package preserves the original text in `operator/grant.json` and the exact transmitted JSON in `operator/reef-run-2.zip`, member `t24/live/provider/request-body.raw`.
 
 ## Running the waiting cases
 
