@@ -1,5 +1,9 @@
 # G4/T24 | B's model request
 
+## B resumes its completed observation and chooses rest
+
+On November 17, 2026 (America/New_York), one new normal B Habitat used a shared startup entry to find its H33 completion and read the original result twice. B chose rest. Replaying its decision and reopening the database after release found one completion and one disposition. The stale H32 selection returned unknown with writes paused in four fresh worker calls. The measured path added zero measurements, observation results or model requests. [D10/H34 evidence and scope](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H34.md)
+
 ## Completing the H32 private task
 
 On November 17, 2026 (America/New_York), B used one fresh opportunity to measure both fronds of the sealed synthetic sample. It saved 9 mm and 13 mm, recovered the withheld save receipt by the original operation and replayed the identical request. A separate read after exit found one completed task containing one result. The measured path issued zero model requests. [D10/H33 observations and archive hashes](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H33.md)

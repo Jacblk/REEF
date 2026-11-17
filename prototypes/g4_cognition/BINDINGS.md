@@ -66,6 +66,28 @@ Only the first guest receives an operator bootstrap. The due guest checks the cl
 
 Completed on November 17, 2026 (America/New_York). B measured A at 9 mm and B at 13 mm, queried the saved result after 2.012 seconds of silence and retried the same save. A separate read after release found one complete row. The scoped model-request count was zero. [D10/H33 report and archive hashes](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H33.md) · [Single-boot runner](observation_stage.py)
 
+## Resuming a completed private task in a normal Habitat
+
+This experiment covers the last step of the G4 activity cycle. At a new authorized start, B must find its current private state, recognize work it already completed and decide what to do next. [G4 cycle](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H1.md) · [H33 source and scope](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H33.md)
+
+| Step | Preconditions and action | Evidence required to pass |
+| --- | --- | --- |
+| Bind the current checkpoint | Verify the target, outer boot, accounts, stock kernel and QEMU. Compare the retained H33 checkpoint with the released copy and manifest. For this run the operator designates that verified checkpoint as the current input for B. Bind B's selection record to an independent trusted digest. | The authorized H33 checkpoint SHA-256 is `6d5484a5dc5a65885517739dd27d32b649a123136b876679ab0591c866314648`. Keep the H33 source read-only. The startup program must obtain the operation, plan and result through the private entry. Expected readings belong to the external verifier. |
+| Offer only stale evidence | Before booting B, substitute the older H32 selection in an isolated B-owned directory. Keep the H33 trust binding. Request a read and a related write, then reopen the entry. | Both access attempts and the reopened entry report unknown with related writes held. The offered files and historical checkpoints keep their digests. No disposition or result is created. |
+| Resume once | Issue one fresh operator opportunity bound to the run, B UID, outer boot, unit and instance. Start the normal KVM Habitat with one vCPU, 256 MiB of guest RAM, a 512 MiB cgroup limit and no NIC. B opens the selected state and queries the original operation twice. | The new guest boot differs from H33. Both responses contain the same completed task, plan revision, specimen digest, readings and unit. Verify the returned bytes on the guest channel independently against H33. There is one original result, zero new measurements and zero new results. |
+| Choose and release | B applies its bounded rule to the saved plan and completed result. Rest and closure are valid. If the plan calls for a follow-up, store a distinct private intent linked to the original operation. Test repeated disposition requests and a fresh read after release. | One disposition survives with the same original result. An intent grants no run opportunity. Observe the guest's normal exit, original pidfd, cgroup removal and the separate private readback. Record model requests across the calibrated Habitat and gateway interval. Expected count is zero. |
+| Check reuse | Use an isolated second completed task with a different operation, plan and result fields. Feed it through the same normal entry and exercise alternate dispositions. | The same guest and protocol accept the second task without embedding its identifiers or answers. Keep this control separate from the count of live Habitat starts. |
+
+The preflight, guest exchange and postflight belong to a single outer Reef boot. Currentness here is established by the operator's selection of a known checkpoint for this experiment. Fleet-wide head discovery, recovery after host loss and open-ended reasoning require other evidence.
+
+**Run status.** Passed on November 17, 2026 (America/New_York). The live Habitat chose rest. A separate process reopened one completion and one disposition. A page-indexing control exercised a second private result format through the same entry. [D10/H34 results and hashes](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H34.md)
+
+To reproduce the H34 trial against the H33 source from a frozen project root on the designated Reef host, supply a fresh authorized run ID and an empty root-owned evidence directory with mode `0700`. The archived operator wrapper runs the isolated controls before invoking the live stage below. The stage prepares the selection record, independent root-owned pin and a separate B-owned working store. The reusable guest sends `OPEN` to obtain the original operation from the receiver.
+
+```sh
+python3 -I -B prototypes/g4_cognition/resume_stage.py --run "$RUN_ID" --out "$EVIDENCE_DIR"
+```
+
 ## Running the waiting cases
 
 From the project root on the bound Reef host, use a root-owned frozen source tree, a fresh 32-character lowercase hexadecimal run ID and an existing empty root-owned evidence directory with mode `0700`. The runner checks headroom, binds the measured QEMU and kernel, builds the guest image and launches the cases sequentially under B's restricted account.
