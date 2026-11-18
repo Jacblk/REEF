@@ -1,5 +1,9 @@
 # G4/T24 | B's model request
 
+## B publishes and recalls a private page index
+
+On November 17, 2026 (America/New_York), B used the same persistent private entry for a second activity. It generated a three-entry index from a sealed text. With the first save receipt withheld, lookup by original operation and an identical retry returned one receipt. The four recorded generations were 1, 2, 2 and 2. The second normal Habitat read the index, the two fern measurements and the existing rest decision using identifiers discovered after startup. The measured path added zero model requests. The fern activity now serves as a regression. [D10/H36 observations and evidence digests](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H36.md)
+
 ## B returns through its persistent private entry
 
 On November 17, 2026 (America/New_York), one fresh B Habitat opened its enrolled private state without a checkpoint selector or task number. Five read requests recovered one completion and the existing choice to rest. The isolated old working copy returned unknown and held related writes across four processes. The measured path issued zero model requests. [D10/H35 findings and restricted evidence digests](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H35.md)

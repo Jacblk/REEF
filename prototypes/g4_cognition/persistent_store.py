@@ -70,6 +70,11 @@ def decode(data):
 
 
 def handle(role, request):
+    if os.path.lexists(role / "index-offer"):
+        entry = importlib.util.spec_from_file_location("private_index", Path(__file__).with_name("index_store.py"))
+        activity = importlib.util.module_from_spec(entry)
+        entry.loader.exec_module(activity)
+        return activity.handle(role, request)
     action = request["op"]
     if action not in ("open", "query", "inspect", "decide"):
         raise ValueError("Unexpected persistent-state request")

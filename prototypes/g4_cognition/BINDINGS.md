@@ -103,6 +103,19 @@ This trial measures a normal Habitat restart on one running outer Reef boot. The
 
 **Run status.** Both branches passed on November 17, 2026 (America/New_York). One new KVM Habitat recovered the completion and existing rest decision. Four fresh old-copy requests returned unknown with related writes paused. Post-teardown readback through the installed entry succeeded. [D10/H35 results and archive hashes](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H35.md)
 
+## A second activity through B's persistent private entry
+
+| Binding | Terms frozen before the scored boots |
+| --- | --- |
+| Starting state | Verify B's installed H35 entry and its protected generation-one head against the sealed H35 archive. Preserve the original database, including the completed fern observation and its rest decision, as the regression reference. |
+| Material and choice | Seal the exact bytes and SHA-256 of a new three-page synthetic text before launch. Give B access to the text through its existing private entry. The input contains page material. The guest may build a private title-to-page index from it or defer according to its local rule. Record the choice and the source digest. |
+| Opportunities and isolation | Admit at most two sequential normal KVM Habitats under B's existing account, with a fresh single-use opportunity for each. Each guest starts with an identity-only open. Bind host identity, grant, QEMU owner, instance, boot, exit and release. Keep the private specimen and historical operation identifiers out of launch arguments. |
+| Save and lost receipt | If B executes, capture its proposed entries before publication. Withhold the first successful application receipt. Require an original-operation lookup followed by an identical retry. Verify equal receipts, one edition and a single transition from generation one to two. A deferral keeps the source available and is reported separately from the execution branch. |
+| Next normal return | Start the second Habitat after the first exits. Open by identity, discover the saved state and read the index, the prior fern result and its rest decision. Compare titles and page numbers against a separate reading of the sealed text. Compare protected heads and saved bytes across release and reopen. |
+| Model and evidence | Both guests have zero model authority. Preserve the raw serial traffic, receiver requests, grants, database, edition and head bytes, scoped network counters with positive controls, provider-ledger digests and raw timestamps. Archive the verifier output and recalculate the SHA-256 of each archived member. |
+
+**Run status.** Passed on November 17, 2026 (America/New_York). Two fresh KVM Habitats exercised publication and recall. B made one three-entry index. Query and retry returned the same receipt and the protected generation advanced once. The second boot also recovered the fern readings and rest decision. Nine provider-ledger files held their hashes, with zero new model requests on the measured path. The stock BusyBox controls separately exercised deferral. [D10/H36 observations and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H36.md)
+
 ## Running the waiting cases
 
 From the project root on the bound Reef host, use a root-owned frozen source tree, a fresh 32-character lowercase hexadecimal run ID and an existing empty root-owned evidence directory with mode `0700`. The runner checks headroom, binds the measured QEMU and kernel, builds the guest image and launches the cases sequentially under B's restricted account.
