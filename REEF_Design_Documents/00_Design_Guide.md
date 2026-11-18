@@ -1,7 +1,7 @@
 # REEF | Design Guide
 
-> Current guide version H76 (2026-11-17, New York). The project is in the concept and architecture design stage.
-> Supersedes H75. The [previous guide](Historical_Archive/00_Design_Guide_H75_Superseded_by_H76.md) is preserved. Read shared baseline H20, decision register H76 and integrated design H63 alongside B's read-only return to completed work. [D10/H38](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H38.md) · [D10/H37](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H37.md)
+> Current guide version H78 (2026-11-18, New York). The project is in the concept and architecture design stage.
+> Supersedes H77. The [previous guide](Historical_Archive/00_Design_Guide_H77_Superseded_by_H78.md) is preserved. Read shared baseline H20, decision register H78 and integrated design H63 alongside B's deferral of an ordinary invitation under its saved rule. [D10/H40](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H40.md) · [D10/H39](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H39.md)
 > Repository publication: this directory contains the design archive. See the [publication notes](../PUBLICATION_NOTES.md) for preserved originals, corrections and portability limits.  
 > Sources: the archived REEF discussions summarized in [M00/H1](Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md) and the [original cross-conversation handoff](Historical_Archive/REEF_Design_Guide_and_Cross_Conversation_Handoff_Original.md). The underlying chat transcripts are not included in this repository. For the current agreements, consult the shared baseline and decision register in this directory.
 
@@ -9,9 +9,9 @@
 
 | File | Purpose | Current status |
 | --- | --- | --- |
-| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H76 |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H78 |
 | `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H20. B34–B35 cover preauthorized kernel rescue and conversion of a working copy of private state. B33 covers an Agent's acceptance of a specified loss of its own private state. B30–B31 cover collaboration. B32 covers the ordinary inbox pool and the retention of disputed invitation evidence |
-| `02_Decision_Register.md` | Sources, status and remaining decisions | H76. See B33–B35 and Q04/Q07/Q12/Q22 for self-modification, B32 for shared capacity and custody, and Q30/Q32–Q34 for query access, evidence, delivery and allocation |
+| `02_Decision_Register.md` | Sources, status and remaining decisions | H78. See B33–B35 and Q04/Q07/Q12/Q22 for self-modification, B32 for shared capacity and custody, and Q30/Q32–Q34 for query access, evidence, delivery and allocation |
 | `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H63. §69 describes the D10 verification handoff from D05. §§66–68 cover self-modification, loss acceptance and rescue of a failed kernel with incompatible private state. §§47–50 cover collaboration, storage and invitation results. §§51–65 cover lost replies, snapshots, interrupted writes, witness restarts and external decision evidence |
 | `Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md` | Handoff from the original long conversation to design work organized by topic | Initial findings package |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H1.md` | Identity continuity, birth, creator relationships, forks, representation, dormancy, recovery and termination | The original proposals are preserved in full. H2 adds detail, and H3 updates the previously open decision on finality |
@@ -86,6 +86,8 @@
 | [D10/H32](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H32.md) | B revises its private plan and arranges a return to review the deferred suggestion | Reef started B once at the chosen time after the driver exited and management SSH disconnected. B adopted the suggestion as one private observation task. |
 | [D10/H33](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H33.md) | B carries out its pending observation in one fresh Habitat | B measured two synthetic fern fronds, saved one private result and recovered it by the original operation after the first save reply was withheld. |
 | [D10/H38](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H38.md) | B reopens a completed private reading and rests | One normal Habitat recovered the original receipts and released at generation 4. Replaying the completed return window yielded no start. |
+| [D10/H39](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H39.md) | B adopts the deferral rule but Visit 1 fails before the invitation | B published generation 5 with the authored rule. An operator-side inbox permission defect stopped the visit before any opportunity, invitation, deferral or recall. |
+| [D10/H40](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H40.md) | B defers an ordinary invitation under its saved rule and recalls it | Three normal Habitats prepared two opportunities, deferred one unanswered invitation at generation 6 and recalled it read-only. Independent readback passed 19 of 19 checks. |
 | [D10/H37](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H37.md) | B chooses whether to return to an indexed page | On B's single-use return after management SSH disconnected, B saved a source-bound private note. |
 | [D10/H36](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H36.md) | A second activity through the same private entry | B publishes a private three-page index and reopens it alongside the fern result and rest decision. |
 | [D10/H35](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H35.md) | B reopens its persistent private state | One new Habitat recovered B's completed result and existing rest decision. An isolated old working copy held writes across fresh processes. |
@@ -807,6 +809,14 @@ G1 does not rely on KVM and can continue to be adapted within the current Ubuntu
 ## H36 change log (D10/H6)
 
 The user has permanently set the Hypervisor startup policy of the current Windows host to off. Screenshots from Ubuntu guest operating system confirm that `svm`, AMD-V, and `/dev/kvm` are indeed activated. New constraint D10-003/B28 has been added, replacing the current constraints for host VBS/HVCI associated with B27. P54/Q03/Q31 have also been updated. The current route has reached a state where the minimum prerequisites for entering G2-b are met, but the actual activation has not taken place. In contrast, G2-c/G3/G4 remain unpassed.
+
+## H78 evidence update (D10/H40)
+
+The repaired continuation `08c0869b0d12491125d2f2090f2de143` started from the preserved generation-5 rule and completed three normal B Habitats: Visit A registered two opportunities without a private write, Visit B deferred the unanswered invitation and saved generation 6, and Visit C recalled it read-only. Replay returned no claim and the 25-second quiet interval held. The stage summary is `incomplete` because a driver assertion read the observer verdict too early; the independent postflight passed 19 of 19 checks. Attempts 1–4 are preserved separately. [D10/H40](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H40.md)
+
+## H77 evidence update (D10/H39)
+
+Run `6e3b08e8d9940f8cb11ab04b23a5a894` opened the H38 generation-4 state and published the authored `bounded-rest-deferral-v1` rule at generation 5. The visit then failed before registering either future opportunity because the operator-side inbox namespace could not be traversed by its evaluator account. The bootstrap grant was consumed and preserved as a failed live attempt. No invitation, deferral or recall occurred; C1 remains zero and no model request was made. [D10/H39](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H39.md)
 
 ## H37 change log (D10/H7)
 

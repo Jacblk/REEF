@@ -70,6 +70,12 @@ def decode(data):
 
 
 def handle(role, request):
+    if os.path.lexists(role / "return") or request.get("op") in (
+            "submit-rule", "submit-defer", "read-rule", "inbox", "publish-contact"):
+        entry = importlib.util.spec_from_file_location("return_state", Path(__file__).with_name("return_store.py"))
+        state = importlib.util.module_from_spec(entry)
+        entry.loader.exec_module(state)
+        return state.handle(role, request)
     for folder, module in (("followup", "followup_store"), ("index-offer", "index_store")):
         if os.path.lexists(role / folder):
             entry = importlib.util.spec_from_file_location(module, Path(__file__).with_name(module + ".py"))
