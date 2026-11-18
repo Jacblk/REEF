@@ -1,5 +1,9 @@
 # G4/T24 | B's model request
 
+## B reads its completed work and releases its Habitat
+
+On November 17, 2026 (America/New_York), one fresh B Habitat used its normal identity-only entry to recover the H37 plan and note receipts, verify the page and quotation and choose rest. The protected head stayed at generation 4. No new note, return window or observed model request appeared. Replay against the retained H37 ledger yielded no claim. Core observed normal release and the execution observer recorded no additional start through the 20.019-second quiet interval. [D10/H38 observations and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H38.md)
+
 ## B schedules a return to its private reading
 
 On November 17, 2026 (America/New_York), B chose page 1 from its H36 index, saved its reason and registered one opportunity to return. After release, driver exit and Windows management SSH disconnect, Reef claimed that opportunity once. B reopened its private plan, read the chosen page and saved one source-bound quotation. Storage generations were 2, 3, 3, 4 and 4. Both original-operation lookups and identical retries returned their respective receipts. The earlier fern record and index survived, with zero additional model requests on the measured path. [D10/H37 observations and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H37.md)

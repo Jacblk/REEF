@@ -129,6 +129,20 @@ This trial measures a normal Habitat restart on one running outer Reef boot. The
 
 **Run status.** Passed on November 17, 2026 (America/New_York). B chose page 1 and saved a plan at generation 3. During the management disconnect, Reef consumed B's return opportunity once. The second Habitat saved the matching source quotation at generation 4. Query and retry produced no additional editions. The rest choice was exercised in a separate stock-BusyBox control. [D10/H37 observations and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H37.md)
 
+## B releases its Habitat after finding the completed reading
+
+| Binding | Acceptance terms |
+| --- | --- |
+| Starting material | Match the authenticated H37 archive, the installed private entry, the generation-4 head and editions, the page source and the completed return window on Reef. Check the target VM, BIOS identity, pinned SSH key and guest identity before admission. |
+| One opportunity | Grant one fresh normal B start. The guest opens by identity. It derives the original index, plan and note operations from private state. Supply no page, task, checkpoint or expected quotation at launch. |
+| Private readback | B retrieves the original receipts. It checks the plan and note agree on the page, checks the indexed heading and quotation against the sealed page and computes the source SHA-256. The guest distinguishes a completed reading with no outstanding step from an unfinished plan. |
+| Release and prior state | If B chooses rest, complete the visit without any private save. Compare the head, editions, note count, historical fern record and original-operation receipts before and after release. Generation stays at 4. Account separately for consuming the fresh start authority and for operational evidence. |
+| Old opportunity | On Reef, replay the completed H37 window through the actual claim path against its original retained ledger. Verify zero new claims, windows and launches through a bounded observation interval. Record the scope and duration. |
+| Management and egress | Prove normal QEMU exit and release and observe current execution independently of the guest. Public management status contains only operational facts. Capture guest network scope, calibrated gateway counters and historical provider receipts, and require zero new model requests on the observed path. |
+| Evidence | Preserve original serial bytes, original operation replies, the stored editions, the original window ledger, execution observations and New York and monotonic timestamps in restricted evidence. Independently verify the archive and its SHA-256. |
+
+**Run status.** Passed on November 17, 2026 (America/New_York). One fresh KVM Habitat identified the completed H37 reading by identity, checked both original receipts and chose rest. The private generation stayed at 4. The completed H37 window yielded no claim, with zero additional starts during 20.019 seconds of observation. Core confirmed normal release, and the measured path added zero model requests. [D10/H38 observations and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H38.md)
+
 ## Running the waiting cases
 
 From the project root on the bound Reef host, use a root-owned frozen source tree, a fresh 32-character lowercase hexadecimal run ID and an existing empty root-owned evidence directory with mode `0700`. The runner checks headroom, binds the measured QEMU and kernel, builds the guest image and launches the cases sequentially under B's restricted account.
