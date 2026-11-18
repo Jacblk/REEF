@@ -28,18 +28,27 @@ After the three visits ended, the persisted entry was exercised again without st
 
 The affected regression suites then ran on Reef in a writable copy of the frozen source: 44 tests in nine modules, all passing. They cover the persistent, follow-up and index stores, the idle, follow-up and return guest shells, the cognition service, the inbox and the preference service.
 
+### Uninterrupted 4 → 5 → 6 → 6 confirmation
+
+Because attempts 1 and 5 split the generation sequence, a separate isolated copy of the H38 generation-4 state was mounted over B's registry inside a private mount namespace and the whole trial was run once. Run `67cf83a71cc46e3ce9d8aefe5a4f5db5` took place on November 18, 2026 from 04:51:14.429128 to 04:55:03.060553 EST on the same Reef boot. Visit A published the rule (4 -> 5), Visit B deferred the new invitation (5 -> 6) and Visit C recalled it (6). Exactly three QEMU executions were measured, both opportunities replayed empty and the 25-second quiet interval held.
+
+The stage summary says `incomplete` because the privacy probe used a wrong variable name after the final capture. The corrected independent probe and sixteen other checks passed 17 of 17. The real enrolled B was not modified by this isolated run and remains at generation 6 with the deferred invitation.
+
 ### Scope and limits
 
 The rule is a bounded authored local fixture, not a general preference; it was created and adopted during this trial's attempt 1. Deferral leaves the invitation unanswered and creates no commitment. Zero model requests applies to the measured path. The SSH management connection stayed open for the runs and the collections. The continuation's scored interval is 3 minutes 48.262 seconds. The recorded generation sequence is 4 -> 5 for attempt 1 and 5 -> 5 -> 6 -> 6 for this continuation; a single uninterrupted run from generation 4 was not achieved because attempt 1's failure was preserved rather than rolled back.
 
 ### Archive and readback
 
-The restricted package contains both attempts, both frozen sources, the pre-run terms for each attempt, the identity gates, the failure summaries for attempts 2–4, the independent verification, the post-trial controls and the regression results. The package reopened with 12 outer members and 524 nested members (34 and 63 evidence members, 209 and 218 source members); every member and nested member was recomputed.
+The restricted package contains both attempts, both frozen sources, the pre-run terms for each attempt, the identity gates, the failure summaries for attempts 2–4, the independent verification, the post-trial controls, the regression results and the isolated uninterrupted 4 -> 5 -> 6 -> 6 run. The package reopened with 16 outer members and 832 nested members (34, 63 and 85 evidence members; 209, 218 and 223 source members); every member and nested member was recomputed.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| Restricted `g4-private-return-continuation-evidence.zip`, 1,627,185 bytes | `5b97942a6999ecaad49f560c2494727b360973cf4c1be3ba39619f2e8742462d` |
-| `archive-manifest.json` | `0af272127475c5cae4c8c745817f71b1f843be8d0611e78724940bd7e63f4341` |
+| Restricted `g4-private-return-continuation-evidence.zip`, 2,499,538 bytes | `1713b88484aa438ca621991367985599081636d03e3975a8044cd418c534cfd6` |
+| `archive-manifest.json` | `de381a209bd9749e68ac0b96588b843d1e78c7bdfe0bcf1f5bf3ab0c6006e7b6` |
+| Isolated 4->5->6->6 evidence `operator/isolated-4to6/reef-run.zip`, 83,929 bytes | `1f53c6deb208145fc7ff37a9adbccb3c0ba590a9a8e773e4e80a5a9e3b298cdf` |
+| Isolated verification `operator/isolated-4to6/verification.json` | `d528aafcb3e9bb8b7d239f7457e0ec32bd4dcb07e32cab5b9a10409cf7dc4323` |
+| Isolated source `operator/isolated-4to6/source.tar.gz`, 774,194 bytes | `666b4a3715d7534ce66a1614e1b06abd57e7f76c805caa0558771d606a15d6b9` |
 | Post-trial controls `operator/attempt-5/post-controls.json` | `f6aefeda99b8ba85f715ee79aff5c6dd331606a067ac2a1ad4cc89c3ffc2c950` |
 | Regression results `operator/attempt-5/regression.json` | `d488f513a23f67dd8e5a8e8efdec6ae93d5680af17ba7899612b50f26c50e960` |
 | Attempt-5 evidence `operator/attempt-5/reef-run-5.zip`, 60,014 bytes | `fe5b193be84f7c8daecb07e6019566cba43883fee7075f2f73e43c524920af86` |

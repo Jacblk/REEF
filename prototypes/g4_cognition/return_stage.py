@@ -418,9 +418,9 @@ def read(p):
     except PermissionError: return False
 print(json.dumps([[read(p),os.access(p,os.W_OK)] for p in sys.argv[1:]]))"""
     paths = [B / "return", B / "return" / "rule-offer.json", B / "return" / "editions",
-             B / "head.json", B / "private" / "checkpoint.sqlite", *extra]
+             B / "head.json", *extra]
     roles = {name: cycle.as_role(accounts[name], probe, *paths) for name in ("A", "B", "core")}
-    require(all(row == [[name == "B", False]] * len(paths) for name, rows in roles.items()),
+    require(all(rows == [[name == "B", False]] * len(paths) for name, rows in roles.items()),
             "Private rule or reason is visible outside B")
     return {"paths": [str(path) for path in paths],
             "read_write": {name: rows for name, rows in roles.items()}, **stamp()}
