@@ -1,7 +1,7 @@
 # REEF | Design Guide
 
-> Current guide version H74 (2026-11-17, New York). The project is in the concept and architecture design stage.
-> Supersedes H73. The [previous guide](Historical_Archive/00_Design_Guide_H73_Superseded_by_H74.md) is preserved. Read shared baseline H20, decision register H74 and integrated design H63 alongside B's second private activity. [D10/H36](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H36.md) · [D10/H35](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H35.md)
+> Current guide version H75 (2026-11-17, New York). The project is in the concept and architecture design stage.
+> Supersedes H74. The [previous guide](Historical_Archive/00_Design_Guide_H74_Superseded_by_H75.md) is preserved. Read shared baseline H20, decision register H75 and integrated design H63 alongside B's choice of a private follow-up. [D10/H37](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H37.md) · [D10/H36](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H36.md)
 > Repository publication: this directory contains the design archive. See the [publication notes](../PUBLICATION_NOTES.md) for preserved originals, corrections and portability limits.  
 > Sources: the archived REEF discussions summarized in [M00/H1](Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md) and the [original cross-conversation handoff](Historical_Archive/REEF_Design_Guide_and_Cross_Conversation_Handoff_Original.md). The underlying chat transcripts are not included in this repository. For the current agreements, consult the shared baseline and decision register in this directory.
 
@@ -9,9 +9,9 @@
 
 | File | Purpose | Current status |
 | --- | --- | --- |
-| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H74 |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H75 |
 | `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H20. B34–B35 cover preauthorized kernel rescue and conversion of a working copy of private state. B33 covers an Agent's acceptance of a specified loss of its own private state. B30–B31 cover collaboration. B32 covers the ordinary inbox pool and the retention of disputed invitation evidence |
-| `02_Decision_Register.md` | Sources, status and remaining decisions | H74. See B33–B35 and Q04/Q07/Q12/Q22 for self-modification, B32 for shared capacity and custody, and Q30/Q32–Q34 for query access, evidence, delivery and allocation |
+| `02_Decision_Register.md` | Sources, status and remaining decisions | H75. See B33–B35 and Q04/Q07/Q12/Q22 for self-modification, B32 for shared capacity and custody, and Q30/Q32–Q34 for query access, evidence, delivery and allocation |
 | `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H63. §69 describes the D10 verification handoff from D05. §§66–68 cover self-modification, loss acceptance and rescue of a failed kernel with incompatible private state. §§47–50 cover collaboration, storage and invitation results. §§51–65 cover lost replies, snapshots, interrupted writes, witness restarts and external decision evidence |
 | `Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md` | Handoff from the original long conversation to design work organized by topic | Initial findings package |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H1.md` | Identity continuity, birth, creator relationships, forks, representation, dormancy, recovery and termination | The original proposals are preserved in full. H2 adds detail, and H3 updates the previously open decision on finality |
@@ -85,6 +85,7 @@
 | [D10/H31](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H31.md) | B reviews a retained model candidate in two normal Habitats | Records the private decision, resumed progress, task count and measured model egress. |
 | [D10/H32](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H32.md) | B revises its private plan and arranges a return to review the deferred suggestion | Reef started B once at the chosen time after the driver exited and management SSH disconnected. B adopted the suggestion as one private observation task. |
 | [D10/H33](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H33.md) | B carries out its pending observation in one fresh Habitat | B measured two synthetic fern fronds, saved one private result and recovered it by the original operation after the first save reply was withheld. |
+| [D10/H37](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H37.md) | B chooses whether to return to an indexed page | On B's single-use return after management SSH disconnected, B saved a source-bound private note. |
 | [D10/H36](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H36.md) | A second activity through the same private entry | B publishes a private three-page index and reopens it alongside the fern result and rest decision. |
 | [D10/H35](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H35.md) | B reopens its persistent private state | One new Habitat recovered B's completed result and existing rest decision. An isolated old working copy held writes across fresh processes. |
 | [D10/H34](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H34.md) | B resumes a completed private task in a fresh Habitat | B read the H33 result twice and chose to rest. The stale H32 control returned unknown and held the write. |

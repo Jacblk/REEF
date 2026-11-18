@@ -1,5 +1,9 @@
 # G4/T24 | B's model request
 
+## B schedules a return to its private reading
+
+On November 17, 2026 (America/New_York), B chose page 1 from its H36 index, saved its reason and registered one opportunity to return. After release, driver exit and Windows management SSH disconnect, Reef claimed that opportunity once. B reopened its private plan, read the chosen page and saved one source-bound quotation. Storage generations were 2, 3, 3, 4 and 4. Both original-operation lookups and identical retries returned their respective receipts. The earlier fern record and index survived, with zero additional model requests on the measured path. [D10/H37 observations and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H37.md)
+
 ## B publishes and recalls a private page index
 
 On November 17, 2026 (America/New_York), B used the same persistent private entry for a second activity. It generated a three-entry index from a sealed text. With the first save receipt withheld, lookup by original operation and an identical retry returned one receipt. The four recorded generations were 1, 2, 2 and 2. The second normal Habitat read the index, the two fern measurements and the existing rest decision using identifiers discovered after startup. The measured path added zero model requests. The fern activity now serves as a regression. [D10/H36 observations and evidence digests](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H36.md)

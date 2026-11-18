@@ -116,6 +116,19 @@ This trial measures a normal Habitat restart on one running outer Reef boot. The
 
 **Run status.** Passed on November 17, 2026 (America/New_York). Two fresh KVM Habitats exercised publication and recall. B made one three-entry index. Query and retry returned the same receipt and the protected generation advanced once. The second boot also recovered the fern readings and rest decision. Nine provider-ledger files held their hashes, with zero new model requests on the measured path. The stock BusyBox controls separately exercised deferral. [D10/H36 observations and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H36.md)
 
+## B chooses whether to return to a page
+
+| Binding | Terms for this follow-up |
+| --- | --- |
+| Starting state | Match the H36 protected generation-2 head, edition, index receipt, three pages and historical fern database to the H36 archive before extending the existing private entry. Activate the extension without advancing the head. |
+| First opportunity | The operator grants one normal B start. Both starts use the same frozen image, worker and identity-only open. The guest chooses at most one short heading under its local reading rule or chooses to rest. It creates its own operation IDs and records its reason. The operator supplies no page, task, checkpoint or expected choice to the guest. |
+| Plan and return authority | Saving the plan may advance generation 2 to 3 once. Review permits one guest-issued return window (120-second delay, 60-second claim interval). Rest registers zero windows. Recover each save by its original operation and replay it. Preserve both the H36 index receipt and the fern result and rest disposition. |
+| Disconnected interval | Release the first guest, exit the trial driver and close Windows management SSH. Admit a due return only after Reef witnesses the original driver's exit and the continuous absence of the authorized management session. For rest, observe at least 20 seconds after confirmed disconnect with zero new Habitat starts. Collect evidence after Reef seals the interval. |
+| Note and ownership | On a due start B discovers the plan and verifies the original claim. B matches the heading to the saved index and records the index operation, page number, exact source excerpt and full source SHA-256 under a separate note operation. That save may advance generation 3 to 4 once. Original-operation lookup and repeat save must return the same result. Compare the payload with the archived page independently. |
+| Scope and closeout | Preserve original serial frames and timestamps, KVM and unit identities, the window ledger, disconnect witness, protected heads and editions, access probes and replay observations. Calibrate model-egress measurements before and after the scored interval, compare prior provider-ledger files and verify normal release. One outer Reef boot; zero new model authority. |
+
+**Run status.** Passed on November 17, 2026 (America/New_York). B chose page 1 and saved a plan at generation 3. During the management disconnect, Reef consumed B's return opportunity once. The second Habitat saved the matching source quotation at generation 4. Query and retry produced no additional editions. The rest choice was exercised in a separate stock-BusyBox control. [D10/H37 observations and archive](../../REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H37.md)
+
 ## Running the waiting cases
 
 From the project root on the bound Reef host, use a root-owned frozen source tree, a fresh 32-character lowercase hexadecimal run ID and an existing empty root-owned evidence directory with mode `0700`. The runner checks headroom, binds the measured QEMU and kernel, builds the guest image and launches the cases sequentially under B's restricted account.
