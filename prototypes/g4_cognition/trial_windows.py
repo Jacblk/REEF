@@ -109,6 +109,31 @@ class WindowStore:
             self._expire(db, time.monotonic_ns())
             return [dict(row) for row in db.execute("SELECT * FROM windows ORDER BY rowid")]
 
+    def lookup(self, operation):
+        """Read an original opportunity without changing its durable state.
+
+        The view may show a pending opportunity as expired. ``stored_state``
+        preserves the actual row state; reading never claims or expires a row.
+        The scope remains bound to the original run and outer-system boot.
+        """
+        operation_id(operation)
+        verify_live_boot(self.reef_boot)
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            scope = [tuple(row) for row in db.execute("SELECT run_id,reef_boot FROM scope")]
+            require(scope == [(self.run_id, self.reef_boot)], "Wrong trial or Reef boot for scheduler state")
+            row = db.execute("SELECT * FROM windows WHERE operation=?", (operation,)).fetchone()
+            if row is None:
+                return None
+            result = dict(row)
+            result["stored_state"] = row["state"]
+            if row["state"] == "pending" and row["expires_ns"] <= time.monotonic_ns():
+                result["state"] = "expired"
+            return result
+
     def grant(self, operation, delay, width, guest_boot, purpose):
         operation_id(operation)
         boot_id(guest_boot)

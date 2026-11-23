@@ -13,6 +13,12 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 [Publication corrections and preservation](PUBLICATION_NOTES.md) describe the wording corrections, repaired navigation and original-source archive. [External evidence availability](REEF_Design_Documents/Evidence_Access.md) identifies referenced artifacts that are outside this repository snapshot.
 
+The [capability interface prototype](prototypes/capabilities/README.md) provides a
+local interface for discovering, invoking and querying registered capabilities,
+initially adapting the existing rule and wake-up prototypes. Its
+[native validation results](prototypes/capabilities/NATIVE_RESULTS.md) record
+actual-account checks and unchanged enrolled state without broader authority.
+
 ## Evidence and history
 
 - Original experimental files, including SQLite databases, rollback journals, logs, JSON records, scripts and evidence ZIPs, are retained without byte changes.
