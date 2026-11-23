@@ -18,6 +18,13 @@ local interface for discovering, invoking and querying registered capabilities,
 initially adapting the existing rule and wake-up prototypes. Its
 [native validation results](prototypes/capabilities/NATIVE_RESULTS.md) record
 actual-account checks and unchanged enrolled state without broader authority.
+The [integrated task milestone](prototypes/capabilities/LIFECYCLE_SPEC.md) adds
+bounded task memory, cognition and request/result/acknowledgement routes. Its
+[current results](prototypes/capabilities/LIFECYCLE_RESULTS.md) distinguish local
+verification, native controls and one independently verified live run with
+three actual B visits, two original wake-up claims, one provider submission and
+an acknowledged result. This controlled experiment uses a supervisor-authored
+workflow and authenticated guest relay; it does not establish general autonomy.
 
 ## Evidence and history
 

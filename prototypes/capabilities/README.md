@@ -4,8 +4,39 @@ This local Python module gives an already authenticated caller one interface for
 discovering capabilities, executing typed commands, and looking up original
 operations. The first adapters connect the existing B rule entry and single-use
 wake-up ledger. The interface opens no network listener and requests no Habitat
-launch, model call, or new grant. Memory, cognition, and messaging are extension
-targets, not registered capabilities in this implementation.
+launch, model call, or new grant by itself. The bounded task milestone adds
+separately registered memory, cognition, and messaging adapters; it does not
+provide unrestricted memory, arbitrary cognition, or general collaboration.
+
+## Integrated task milestone
+
+The [acceptance specification](LIFECYCLE_SPEC.md) defines one restartable private
+task with three B visits and two original wake-up opportunities. Its separately
+versioned [task ledger](task_memory.py), [cognition backend](task_cognition.py),
+and [message routes](task_messaging.py) preserve intents and original receipts
+across fresh Sessions. The [workflow](task_workflow.py) accepts only comparison
+or addition of the synthetic measurements 17 and 29. A's request and result
+acknowledgement are deterministic identity-worker actions, not A Habitats or
+model-driven decisions. They form no collaboration commitment.
+
+The [guest relay](task_protocol.py) carries bounded JSON over the existing
+authenticated Habitat channel before each Session dispatch. The authored
+workflow runs in a dedicated supervisor module; the guest emits the exact RPC
+and verifies received response bytes. This arrangement is explicit and is not
+evidence of guest-local autonomous planning. The [identity bridge](task_endpoint.py)
+uses actual UID/GID workers for private memory and a scoped Unix socket with
+kernel peer credentials for messages. Neither bridge supplies provider or
+launch authority. Session has no task-specific router changes.
+
+The [provider grant proposal](TASK_PROVIDER_GRANT.md) records the exact synthetic
+payload and finite token/spending reservation. It is not authorization. The
+[milestone results](LIFECYCLE_RESULTS.md) record one frozen live run completing
+three actual B visits, two original wake-up claims, one provider submission,
+cross-boot recovery after an injected lost reply, and an acknowledged result.
+Its independent live verifier passed all five gates. The report keeps local
+substitutions, native controls and three earlier failed live attempts separate;
+this controlled experiment does not establish general autonomy or authorize
+another run. Earlier native results below do not accept the new milestone.
 
 ## Public interface
 
@@ -145,7 +176,7 @@ return bounded JSON observations, preserve their domain's commit and evidence
 semantics, and provide durable queries before exposing effects. Protocol upgrades
 must preserve or explicitly reject older references rather than reinterpret them.
 
-Future cognition adapters must keep disclosure and budget checks at the sender,
+All cognition adapters must keep disclosure and budget checks at the sender,
 and must not resubmit a provider request to resolve an uncertain outcome. Future
 messaging adapters must distinguish delivery from a collaborative commitment.
 Cancellation is an explicit future command only where the domain supports it;
@@ -169,7 +200,13 @@ the clock/boot observations. These Windows checks do not establish Linux ACLs,
 real account identity, power-loss durability, KVM execution, or live deployment.
 Historical experiment sources and evidence are retained.
 
-The implementation was checked on Windows with Python 3.14. The final targeted
+### Historical baseline verification
+
+The following counts describe the earlier rules/wakeup milestone. Current task
+lifecycle counts and the bounded live acceptance are in
+[LIFECYCLE_RESULTS.md](LIFECYCLE_RESULTS.md).
+
+The baseline was checked on Windows with Python 3.14. Its final targeted
 run discovered 92 tests: 88 passed, four explicitly skipped, and zero failed.
 
 | Suite | Passed | Skipped |
