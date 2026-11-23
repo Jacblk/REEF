@@ -71,7 +71,7 @@ def decode(data):
 
 def handle(role, request):
     if os.path.lexists(role / "return") or request.get("op") in (
-            "submit-rule", "submit-defer", "read-rule", "inbox", "publish-contact"):
+            "submit-rule", "submit-defer", "submit-revision", "read-rule", "inbox", "publish-contact"):
         entry = importlib.util.spec_from_file_location("return_state", Path(__file__).with_name("return_store.py"))
         state = importlib.util.module_from_spec(entry)
         entry.loader.exec_module(state)

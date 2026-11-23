@@ -1,4 +1,4 @@
-"""Extend B's enrolled private entry with one bounded rule and one deferral."""
+"""Keep B's original rule/deferral and one separately authorized private revision."""
 
 import hashlib
 import importlib.util
@@ -34,10 +34,22 @@ FORMAT = "reef-private-return-v1"
 RULE_FORMAT = "reef-private-rule-offer-v1"
 INBOX_FORMAT = "reef-private-inbox-binding-v1"
 RULE_VERSION = "bounded-rest-deferral-v1"
+REVISION_VERSION = "bounded-rest-deferral-v2"
+REVISION_TEXT = (
+    "REEF G4 local fixture rule R2: optional review and continued rest.\n"
+    "1. A reading that already has a completed note remains complete; do not reopen it.\n"
+    "2. Reading an invitation alone creates no commitment.\n"
+    "3. An ordinary invitation may remain deferred while B chooses rest.\n"
+    "4. A later review is optional and requires an authorized opportunity.")
 TERMS = "reef-invitation-terms-v1"
 GEN4 = 4
 MAX_REASON = 160
-WRITE = ("submit-rule", "submit-defer")
+WRITE = ("submit-rule", "submit-defer", "submit-revision")
+REVISION_FIELDS = {"operation", "expected_generation", "expected_head_sha256", "guest_boot",
+                   "parent_rule_version", "parent_rule_sha256", "rule_version", "rule_sha256",
+                   "rule_text", "reason"}
+PAUSE = {"format": "reef-private-return-pause-v1", "status": "unknown", "writes_paused": True}
+STATE_ERRORS = (OSError, ValueError, KeyError, TypeError, sqlite3.Error, UnicodeError)
 
 
 sync = legacy.sync_directory
@@ -91,7 +103,7 @@ def followup_view(role, uid, gid, anchor_sha):
     """Validate the H36 index and H37 plan/note chain and return its generation-4 view."""
     head = legacy.read_head(role, uid, gid)
     current = head["generation"]
-    check(current in (2, 3, 4, 5, 6))
+    check(type(current) is int and current in (2, 3, 4, 5, 6, 7))
     target = min(current, GEN4)
     target_sha = head["sha256"] if current == GEN4 else anchor_sha
     if current == GEN4:
@@ -184,6 +196,29 @@ def edition(parent, digest, receipt):
             "receipt": receipt}
 
 
+def revision_receipt(view, request):
+    """Bind a distinct revision to the existing head and original adopted rule."""
+    adoption = view["adoption"]
+    reserved = {view["activity"]["operation"], view["history"]["task"]["operation"],
+                view["plan"]["operation"], view["plan"]["window_operation"], view["note"]["operation"],
+                adoption["operation"], adoption["contact"], view["deferral"]["operation"],
+                view["deferral"]["invitation"]}
+    check(set(request) == REVISION_FIELDS and hash_id(request["operation"], 32)
+          and request["operation"] not in reserved
+          and type(request["expected_generation"]) is int and request["expected_generation"] == 6
+          and request["expected_head_sha256"] == view["editions"][6]
+          and request["parent_rule_version"] == adoption["rule_version"] == RULE_VERSION
+          and request["parent_rule_sha256"] == adoption["rule_sha256"]
+          and request["rule_version"] == REVISION_VERSION and request["rule_text"] == REVISION_TEXT
+          and request["rule_sha256"] == sha(REVISION_TEXT.encode("ascii"))
+          and isinstance(request["reason"], str)
+          and re.fullmatch(r"[ -~]{1,%d}" % MAX_REASON, request["reason"]) and request["reason"].strip()
+          and isinstance(request["guest_boot"], str)
+          and str(UUID(request["guest_boot"])) == request["guest_boot"])
+    return {**request, "generation": 7, "choice": "revise", "contact": adoption["contact"],
+            "adoption_operation": adoption["operation"], "provenance": adoption["provenance"]}
+
+
 def read_chain(role, uid, gid):
     anchor_row = anchor(role, uid, gid)
     view, head = followup_view(role, uid, gid, anchor_row["sha256"])
@@ -212,6 +247,8 @@ def read_chain(role, uid, gid):
     view["generation"] = current
     view["head_sha256"] = head["sha256"]
     view["rule"] = None
+    view["adoption"] = None
+    view["revision"] = None
     view["deferral"] = None
     view["rule_offer"] = offer(role, gid)
     view["editions"] = {GEN4: anchor_row["sha256"]}
@@ -225,6 +262,7 @@ def read_chain(role, uid, gid):
         receipt = rule_receipt(anchor_row["sha256"], request, admitted_offer)
         check(receipt == saved and rows[5][0] == canonical(edition(GEN4, anchor_row["sha256"], receipt)))
         view["rule"] = receipt
+        view["adoption"] = receipt
         view["editions"][5] = parents[5]
     if current >= 6:
         rule = view["rule"]
@@ -237,26 +275,91 @@ def read_chain(role, uid, gid):
         check(receipt == saved and rows[6][0] == canonical(edition(5, parents[5], receipt)))
         view["deferral"] = receipt
         view["editions"][6] = parents[6]
+    if current == 7:
+        saved = rows[7][1]
+        request = {key: saved[key] for key in REVISION_FIELDS}
+        receipt = revision_receipt(view, request)
+        check(receipt == saved and rows[7][0] == canonical(edition(6, parents[6], receipt)))
+        view["rule"] = receipt
+        view["revision"] = receipt
+        view["editions"][7] = parents[7]
     return view, head
 
 
+def pause_file(role, uid, gid, create=False):
+    """Latch uncertainty only inside the authenticated owner's existing private directory.
+
+    The descriptor and no-follow opens prevent a B-controlled directory entry
+    from redirecting the privileged publisher to another path. Repair/clearing
+    this marker is deliberately outside the trial interface.
+    """
+    legacy.root_directory(role.parent)
+    legacy.root_directory(role)
+    directory = os.open(role / "private", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        check((info.st_uid, info.st_gid, info.st_mode) == (uid, gid, stat.S_IFDIR | 0o700))
+        name = "return-paused.json"
+        if create:
+            try:
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=directory)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(fd, "wb") as stream:
+                    if os.geteuid() == 0:
+                        os.fchown(stream.fileno(), uid, gid)
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(canonical(PAUSE))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.fsync(directory)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+        except FileNotFoundError:
+            return False
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            check((info.st_uid, info.st_gid, info.st_mode) == (uid, gid, stat.S_IFREG | 0o600)
+                  and info.st_nlink == 1 and info.st_size == len(canonical(PAUSE)))
+            check(stream.read(256) == canonical(PAUSE))
+        return True
+    finally:
+        os.close(directory)
+
+
 def read_state(role, uid, gid):
-    view, head = read_chain(role, uid, gid)
-    check(head == legacy.read_head(role, uid, gid))
-    return view
+    try:
+        check(not pause_file(role, uid, gid))
+        view, head = read_chain(role, uid, gid)
+        check(head == legacy.read_head(role, uid, gid))
+        return view
+    except STATE_ERRORS:
+        try:
+            pause_file(role, uid, gid, create=True)
+        except STATE_ERRORS:
+            # An inaccessible/invalid private boundary must never be widened to
+            # persist a marker. The original evidence still keeps this read closed.
+            pass
+        raise
 
 
 def authorize(view, request):
     """Return (fresh, receipt) or (replay, stored receipt). Never writes."""
     action = request["op"]
     payload = {key: value for key, value in request.items() if key != "op"}
+    if action == "submit-revision":
+        receipt = revision_receipt(view, payload)
+        if view["revision"] is not None:
+            check(receipt == view["revision"])
+            return False, view["revision"]
+        check(view["generation"] == 6 and view["head_sha256"] == request["expected_head_sha256"])
+        return True, receipt
     if action == "submit-rule":
         if view["rule"] is not None:
-            saved = view["rule"]
-            keys = {"operation", "guest_boot", "contact", "rule_version", "rule_sha256", "choice"}
-            check(all(request.get(k) == saved[k] for k in keys)
-                  and request.get("expected_generation") == GEN4
-                  and request.get("expected_head_sha256") == view["editions"][GEN4])
+            saved = view.get("adoption", view["rule"])
+            check(rule_receipt(view["editions"][GEN4], payload, view["rule_offer"]) == saved)
             return False, saved
         receipt = rule_receipt(view["head_sha256"], payload, view["rule_offer"])
         check(view["generation"] == GEN4)
@@ -264,10 +367,8 @@ def authorize(view, request):
     if action == "submit-defer":
         if view["deferral"] is not None:
             saved = view["deferral"]
-            keys = {"operation", "guest_boot", "invitation", "terms_sha256", "rule_version", "reason"}
-            check(all(request.get(k) == saved[k] for k in keys)
-                  and request.get("expected_generation") == 5
-                  and request.get("expected_head_sha256") == view["editions"][5])
+            adoption = view.get("adoption", view["rule"])
+            check(defer_receipt(view["editions"][5], payload, adoption) == saved)
             return False, saved
         receipt = defer_receipt(view["head_sha256"], payload, view["rule"])
         check(view["generation"] == 5)
@@ -291,6 +392,8 @@ def publish(role, uid, gid, request):
             # before returning the authorization; the root publisher applies only
             # that authorized request.
             parent, generation = 5, 6
+        elif action == "submit-revision":
+            parent, generation = 6, 7
         else:
             raise ValueError("Unexpected private publication")
         raw = canonical(edition(parent, view["head_sha256"], receipt))
@@ -359,7 +462,12 @@ def handle(role, request):
         return legacy.resume.UNKNOWN.copy()
     if action in ("open", "inspect") and set(request) == {"op"}:
         return view
-    if action == "read-rule" and set(request) == {"op"}:
+    if action == "read-rule" and set(request) in ({"op"}, {"op", "version"}):
+        if "version" in request:
+            for saved in (view["adoption"], view["revision"]):
+                if saved is not None and saved["rule_version"] == request["version"]:
+                    return {"status": "ready", "rule": saved}
+            raise ValueError("Unknown historical rule version")
         if view["rule"] is None:
             return {"status": "ready", "offer": view["rule_offer"]}
         return {"status": "ready", "rule": view["rule"]}
@@ -369,7 +477,7 @@ def handle(role, request):
             return view
         if operation == view["history"]["task"]["operation"]:
             return view["history"]
-        for receipt in (view["plan"], view["note"], view["rule"], view["deferral"]):
+        for receipt in (view["plan"], view["note"], view["adoption"], view["deferral"], view["revision"]):
             if receipt is not None and operation == receipt["operation"]:
                 return {"status": "ready", "receipt": receipt}
         raise ValueError("Unknown original operation")
