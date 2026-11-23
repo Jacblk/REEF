@@ -242,8 +242,9 @@ def run(run_id, out):
         require(deferral["invitation"] == INVITATION and deferral["terms_sha256"] == terms
                 and deferral["rule_version"] == one.RULE_VERSION and deferral["rule_sha256"] == one.RULE_SHA,
                 "Saved deferral is unbound")
-        access = private_access(accounts, sorted((B / "return" / "editions").iterdir()))
+        access = private_access(accounts, sorted((B / "return" / "editions").iterdir()), defer_failure=True)
         write(out / "privacy.json", access)
+        require(access["verdict"] == "pass", "Private access differs from the bound permissions")
         final_units = {unit: management_read(core, unit) for unit in started_units}
         write(out / "management-final.json", {"units": final_units, **stamp()})
         require(all(view["properties"]["LoadState"] == "not-found" and not view["cgroup_present"]

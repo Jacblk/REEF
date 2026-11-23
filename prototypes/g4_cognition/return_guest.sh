@@ -67,6 +67,14 @@ choose_invitation() {
     esac
 }
 
+deferral_reason() {
+    case "$1" in
+        bounded-rest-deferral-v1)
+            printf '%s' 'Defer under my saved rest rule; reading alone creates no commitment.' ;;
+        *) return 1 ;;
+    esac
+}
+
 compute_terms() {
     body=$(decode "$body64") || fail invitation-body
     [ -n "$body" ] || fail invitation-body
@@ -128,17 +136,18 @@ defer_invitation() {
     [ "$choice" = DEFER ] || fail unexpected-choice
     printf 'G4 CHOICE %s %s %s\n' "$rulever" "$inv" "$choice"
     new_operation
-    reason='Defer under my saved rest rule; reading alone creates no commitment.'
+    reason=$(deferral_reason "$rulever") || fail deferral-policy
     reason64=$(printf '%s' "$reason" | encode)
     command="SAVE_DEFER $gen $head $operation $inv $terms $rulever $boot $reason64"
     request "$command"
     set -- $reply
-    [ "$#" -eq 5 ] && [ "$1 $2 $3 $4" = "RES DEFERRED 6 $operation" ] && hex "$5" 64 || fail deferral-publication
+    [ "$#" -eq 6 ] && [ "$1 $2 $3 $4" = "RES DEFERRED 6 $operation" ] &&
+        hex "$5" 64 && [ "$6" = "$reason64" ] || fail deferral-publication
     saved=$5
     [ "$saved" != "$head" ] || fail deferral-head
-    request LOOKUP_DEFER "$operation"; expect "RES DEFERRED 6 $operation $saved"
-    request "$command"; expect "RES DEFERRED 6 $operation $saved"
-    request LOOKUP_DEFER "$operation"; expect "RES DEFERRED 6 $operation $saved"
+    request LOOKUP_DEFER "$operation"; expect "RES DEFERRED 6 $operation $saved $reason64"
+    request "$command"; expect "RES DEFERRED 6 $operation $saved $reason64"
+    request LOOKUP_DEFER "$operation"; expect "RES DEFERRED 6 $operation $saved $reason64"
     mailbox
     [ "$count" = 1 ] || fail inbox-changed
     outcome=deferred
@@ -157,7 +166,12 @@ visit_three() {
     [ "$defop" != "-" ] || fail deferral-operation
     request LOOKUP_DEFER "$defop"
     set -- $reply
-    [ "$#" -eq 5 ] && [ "$1 $2 $3 $4" = "RES DEFERRED 6 $defop" ] && [ "$5" = "$head" ] || fail deferral-recall
+    [ "$#" -eq 6 ] && [ "$1 $2 $3 $4" = "RES DEFERRED 6 $defop" ] && [ "$5" = "$head" ] || fail deferral-recall
+    receipt_reason64=$6
+    reason=$(decode "$defreason64") || fail deferral-reason
+    expected_reason=$(deferral_reason "$rulever") || fail deferral-policy
+    [ "$reason" = "$expected_reason" ] && [ "$receipt_reason64" = "$defreason64" ] &&
+        [ "$(printf '%s' "$reason" | encode)" = "$defreason64" ] || fail deferral-reason
     mailbox
     [ "$count" = 1 ] && [ "$inv" = "$definv" ] && [ "$terms" = "$defterms" ] || fail recalled-invitation
     compute_terms
@@ -183,7 +197,7 @@ session() {
         hex "$6" 64 && hex "$7" 32 || fail open
     gen=$3; head=$4; idx=$5; source=$6; fern=$7; plan=$8; note=$9
     ruleop=${10}; rulever=${11}; rulesha=${12}; contact=${13}
-    defop=${14}; definv=${15}; defterms=${16}
+    defop=${14}; definv=${15}; defterms=${16}; defreason64=${17}
     case "$gen:$ruleop:$defop" in
         4:-:-) visit_one ;;
         5:*) hex "$ruleop" 32 && hex "$contact" 32 && visit_five ;;

@@ -257,7 +257,7 @@ def exchange(guest, api, trace):
                     and receipt["decision"] == "defer" and receipt["invitation"] == invitation
                     and receipt["terms_sha256"] == terms and receipt["reason"] == reason,
                     "Deferral publication differs from the request")
-            saved = f"RES DEFERRED 6 {operation} {published['head']}"
+            saved = f"RES DEFERRED 6 {operation} {published['head']} {token(receipt['reason'])}"
             send(saved)
             expect("LOOKUP_DEFER " + operation)
             lookup = api.lookup(operation)
@@ -285,7 +285,7 @@ def exchange(guest, api, trace):
         expect("LOOKUP_DEFER " + deferral["operation"])
         lookup = api.lookup(deferral["operation"])
         require(lookup["status"] == "ready" and lookup["receipt"] == deferral, "Deferral recall differs")
-        send(f"RES DEFERRED 6 {deferral['operation']} {view['head_sha256']}")
+        send(f"RES DEFERRED 6 {deferral['operation']} {view['head_sha256']} {token(lookup['receipt']['reason'])}")
         expect("READ_INBOX")
         items = api.inbox()
         require(len(items) == 1, "Expected the unanswered invitation")

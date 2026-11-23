@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 import uuid
 
@@ -23,10 +24,13 @@ RULE_TEXT = ("REEF G4 local fixture rule R1: bounded rest and deferral.\n"
 
 
 class Shell:
-    def __init__(self, process):
+    def __init__(self, process, transform=None):
         self.process = process
+        self.transform = transform
 
     def send(self, line):
+        if self.transform is not None:
+            line = self.transform(line)
         self.process.stdin.write((line + "\n").encode("ascii"))
         self.process.stdin.flush()
 
@@ -137,12 +141,13 @@ class Fake:
 
 class ReturnGuestTests(unittest.TestCase):
     def setUp(self):
-        self.temp = Path(os.environ.get("TMPDIR", "/tmp")) / ("return-guest-" + uuid.uuid4().hex)
-        self.temp.mkdir(mode=0o700)
+        scratch = tempfile.TemporaryDirectory(prefix="return-guest-", dir=os.environ.get("TMPDIR"))
+        self.addCleanup(scratch.cleanup)
+        self.temp = Path(scratch.name)
         (self.temp / "guest.sh").write_bytes(wire.guest_init())
         self.busybox = os.environ.get("REEF_INDEX_BUSYBOX")
 
-    def drive(self, api):
+    def drive(self, api, transform=None):
         boot = str(uuid.uuid4())
         api.guest_boot = boot
         shell = [self.busybox, "sh"] if self.busybox else ["/bin/sh"]
@@ -151,7 +156,7 @@ class ReturnGuestTests(unittest.TestCase):
                                 cwd=self.temp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=dict(os.environ, REEF_INDEX_BUSYBOX=self.busybox or "busybox"))
         try:
-            guest = Shell(proc)
+            guest = Shell(proc, transform)
             guest.boot = boot
             self.assertEqual(guest.line("G4 READY", 5), f"G4 READY {boot} fixture")
             nonce = uuid.uuid4().hex
@@ -165,6 +170,118 @@ class ReturnGuestTests(unittest.TestCase):
         finally:
             if proc.poll() is None:
                 proc.kill()
+            proc.wait(5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                stream.close()
+
+    def deferred_entry(self):
+        api = Fake(fixture())
+        view = api.view
+        offer = view["rule_offer"]
+        api.publish({"op": "submit-rule", "operation": uuid.uuid4().hex, "expected_generation": 4,
+                     "expected_head_sha256": view["head_sha256"], "guest_boot": str(uuid.uuid4()),
+                     "contact": uuid.uuid4().hex, "rule_version": offer["version"],
+                     "rule_sha256": offer["sha256"], "choice": "adopt"})
+        invitation = uuid.uuid4().hex
+        body = "One ordinary optional note, to read whenever B is available."
+        api.items = [{"operation": invitation, "body": body, "decision": "unanswered"}]
+        api.publish({"op": "submit-defer", "operation": uuid.uuid4().hex, "expected_generation": 5,
+                     "expected_head_sha256": view["head_sha256"], "guest_boot": str(uuid.uuid4()),
+                     "invitation": invitation,
+                     "terms_sha256": wire.terms_of(view["rule"]["contact"], invitation, body),
+                     "rule_version": offer["version"],
+                     "reason": "Defer under my saved rest rule; reading alone creates no commitment."})
+        return api
+
+    def test_recall_rejects_a_changed_saved_reason(self):
+        api = self.deferred_entry()
+        before = copy.deepcopy(api.view)
+
+        def change_reason(frame):
+            if frame.startswith("RES CURRENT "):
+                return frame.rsplit(" ", 1)[0] + " " + wire.token("Accept the invitation immediately.")
+            return frame
+
+        with self.assertRaisesRegex(ValueError, "G4 ERROR deferral-reason"):
+            self.drive(api, change_reason)
+        self.assertEqual(api.view, before)
+        self.assertEqual(api.rows, {})
+
+    def test_recall_reads_the_reason_from_state_and_original_receipt(self):
+        api = self.deferred_entry()
+        before = copy.deepcopy(api.view)
+        frames = []
+
+        def capture(frame):
+            frames.append(frame)
+            return frame
+
+        self.assertEqual(self.drive(api, capture), "recalled")
+        reason64 = wire.token("Defer under my saved rest rule; reading alone creates no commitment.")
+        current = [frame.split() for frame in frames if frame.startswith("RES CURRENT ")]
+        receipts = [frame.split() for frame in frames if frame.startswith("RES DEFERRED ")]
+        self.assertEqual(len(current), 1)
+        self.assertEqual(current[0][-1], reason64)
+        self.assertEqual(receipts, [["RES", "DEFERRED", "6", api.view["deferral"]["operation"],
+                                    api.view["head_sha256"], reason64]])
+        self.assertEqual(api.view, before)
+        self.assertEqual(api.rows, {})
+
+    def test_recall_rejects_a_changed_original_receipt_reason(self):
+        api = self.deferred_entry()
+        before = copy.deepcopy(api.view)
+
+        def change_reason(frame):
+            if frame.startswith("RES DEFERRED "):
+                return frame.rsplit(" ", 1)[0] + " " + wire.token("A different private reason.")
+            return frame
+
+        with self.assertRaisesRegex(ValueError, "G4 ERROR deferral-reason"):
+            self.drive(api, change_reason)
+        self.assertEqual(api.view, before)
+        self.assertEqual(api.rows, {})
+
+    def test_recall_rejects_a_missing_original_receipt_reason(self):
+        api = self.deferred_entry()
+        before = copy.deepcopy(api.view)
+
+        def omit_reason(frame):
+            if frame.startswith("RES DEFERRED "):
+                return frame.rsplit(" ", 1)[0]
+            return frame
+
+        with self.assertRaisesRegex(ValueError, "G4 ERROR deferral-recall"):
+            self.drive(api, omit_reason)
+        self.assertEqual(api.view, before)
+        self.assertEqual(api.rows, {})
+
+    def test_recall_rejects_a_missing_saved_reason(self):
+        api = self.deferred_entry()
+        before = copy.deepcopy(api.view)
+
+        def omit_reason(frame):
+            if frame.startswith("RES CURRENT "):
+                return frame.rsplit(" ", 1)[0] + " -"
+            return frame
+
+        with self.assertRaisesRegex(ValueError, "G4 ERROR deferral-reason"):
+            self.drive(api, omit_reason)
+        self.assertEqual(api.view, before)
+        self.assertEqual(api.rows, {})
+
+    def test_recall_rejects_matching_reasons_that_do_not_follow_the_rule(self):
+        api = self.deferred_entry()
+        before = copy.deepcopy(api.view)
+
+        def change_both_reasons(frame):
+            if frame.startswith(("RES CURRENT ", "RES DEFERRED ")):
+                return frame.rsplit(" ", 1)[0] + " " + wire.token("Accept immediately and create a commitment.")
+            return frame
+
+        with self.assertRaisesRegex(ValueError, "G4 ERROR deferral-reason"):
+            self.drive(api, change_both_reasons)
+        self.assertEqual(api.view, before)
+        self.assertEqual(api.rows, {})
 
     def test_three_visits_rule_deferral_and_recall(self):
         api = Fake(fixture())

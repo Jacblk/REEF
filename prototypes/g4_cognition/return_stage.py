@@ -217,6 +217,7 @@ def freeze(runtime):
 class Bootstrap:
     def __init__(self, run, guest, binding, folder):
         self.folder, self.unit, self.guest = folder, guest.unit, guest
+        self.run, self.reef_boot = run, binding["reef_boot"]
         self.record = {"id": secrets.token_hex(16), "run": run, "ordinal": 1, "unit": guest.unit,
                        "instance": guest.instance, "uid": guest.b.pw_uid, "reef_boot": binding["reef_boot"],
                        "issuer": "operator for Visit 1 only", "maximum_starts": 1, **stamp()}
@@ -224,8 +225,22 @@ class Bootstrap:
         write(folder / "opportunity.json", self.record)
 
     def consume(self, index):
-        require(index == 1, "Wrong bootstrap ordinal")
-        write(self.folder / "bootstrap.json", {"record": self.record, "unit": self.unit, **stamp()})
+        grant = json.loads((self.folder / "opportunity.json").read_bytes())
+        current = time.monotonic_ns()
+        require(grant == self.record and type(index) is int and index == grant["ordinal"] == 1
+                and grant["run"] == self.run and grant["maximum_starts"] == 1
+                and grant["unit"] == self.unit == self.guest.unit
+                and grant["instance"] == self.guest.instance and grant["uid"] == self.guest.b.pw_uid
+                and grant["reef_boot"] == self.reef_boot == base.BOOT.read_text().strip()
+                and grant["monotonic_ns"] <= current < grant["expires_monotonic_ns"],
+                "Bootstrap opportunity expired or its identity or record changed")
+        # An exclusive durable record closes this grant before the only launch.
+        write(self.folder / "bootstrap.json", {"record": grant, "unit": self.unit, **stamp()})
+        fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 class Due:
@@ -407,7 +422,7 @@ def capture(folder, b):
     return stats
 
 
-def private_access(accounts, extra):
+def private_access(accounts, extra, *, defer_failure=False):
     probe = """import json,os,sys
 def read(p):
     try:
@@ -417,13 +432,24 @@ def read(p):
         return True
     except PermissionError: return False
 print(json.dumps([[read(p),os.access(p,os.W_OK)] for p in sys.argv[1:]]))"""
-    paths = [B / "return", B / "return" / "rule-offer.json", B / "return" / "editions",
-             B / "head.json", *extra]
-    roles = {name: cycle.as_role(accounts[name], probe, *paths) for name in ("A", "B", "core")}
-    require(all(rows == [[name == "B", False]] * len(paths) for name, rows in roles.items()),
-            "Private rule or reason is visible outside B")
-    return {"paths": [str(path) for path in paths],
-            "read_write": {name: rows for name, rows in roles.items()}, **stamp()}
+    sealed = [B / "return", B / "return" / "rule-offer.json", B / "return" / "editions",
+              B / "head.json", *extra]
+    paths = [*sealed, B / "private" / "checkpoint.sqlite"]
+    expected = {name: [[name == "B", False] for _ in sealed] + [[name == "B", name == "B"]]
+                for name in ("A", "B", "core")}
+    roles, errors = {}, {}
+    for name in expected:
+        try:
+            roles[name] = cycle.as_role(accounts[name], probe, *paths)
+        except Exception as error:
+            errors[name] = type(error).__name__ + ": " + str(error)
+    result = {"paths": [str(path) for path in paths], "read_write": roles,
+              "expected_read_write": expected, "probe_errors": errors,
+              "verdict": "pass" if not errors and roles == expected else "fail", **stamp()}
+    # Old numbered drivers retain fail-closed behavior. Current drivers defer
+    # this assertion until the complete matrix has been saved in privacy.json.
+    require(defer_failure or result["verdict"] == "pass", "Private access differs from the bound permissions")
+    return result
 
 
 def run(run_id, out):
@@ -599,9 +625,9 @@ def run(run_id, out):
             watch.checkpoint("end of quiet interval")
             write(out / "quiet-observation.json", {"started": began, "finished": stamp(),
                                                    "seconds": QUIET_SECONDS})
-            measured = [event["pid"] for event in execution["events"] if not event["phase"].endswith("-control")]
-            require(execution["verdict"] == "pass" and measured == [post["qemu_pid"] for post in result["boots"]],
-                    "Missing or unbound QEMU execution")
+        measured = [event["pid"] for event in execution["events"] if not event["phase"].endswith("-control")]
+        require(execution["verdict"] == "pass" and measured == [post["qemu_pid"] for post in result["boots"]],
+                "Missing or unbound QEMU execution")
         require(outlet.cut("scored-end") == cut, "Scoped gateway counters changed")
         outlet.calibrate("closing-control")
         state = api.worker({"op": "open"})
@@ -617,8 +643,9 @@ def run(run_id, out):
                 and deferral["rule_version"] == RULE_VERSION and deferral["rule_sha256"] == RULE_SHA,
                 "Saved deferral is unbound")
         extra = sorted((B / "return" / "editions").iterdir())
-        access = private_access(accounts, extra)
+        access = private_access(accounts, extra, defer_failure=True)
         write(out / "privacy.json", access)
+        require(access["verdict"] == "pass", "Private access differs from the bound permissions")
         final_units = {unit: management_read(core, unit) for unit in started_units}
         write(out / "management-final.json", {"units": final_units, **stamp()})
         require(all(view["properties"]["LoadState"] == "not-found" and not view["cgroup_present"]

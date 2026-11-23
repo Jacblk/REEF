@@ -698,7 +698,7 @@ B reopened the H36 index through its normal private entry and saved its own next
 
 ## 82. H78 evidence update (D10/H40)
 
-The repaired continuation opened the preserved generation-5 rule by identity, registered two opportunities, kept the new invitation unanswered, saved generation 6 with B's own `DEFER` and recalled it read-only. Both consumed opportunities replayed empty and the 25-second quiet interval held. C1 is zero. The stage summary is `incomplete` because a driver assertion read the observer verdict too early; the independent postflight passed 19 of 19 checks. [D10/H40](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H40.md)
+The repaired continuation opened the preserved generation-5 rule by identity, registered two opportunities, kept the new invitation unanswered, saved generation 6 with B's own `DEFER` and recalled it read-only. Both consumed opportunities replayed empty and the 25-second quiet interval held. C1 is zero. Archive review gives partial acceptance: the guest did not verify its saved reason, bootstrap consumption lacked expiry and identity checks, and final captures are missing. The stage summary remains `incomplete`; later postflight JSON reports 19 of 19 checks passing, but its program was not archived. The full 4 -> 5 -> 6 -> 6 sequence belongs to a separate isolated H38 copy; the real enrolled B result spans the H39 failure and H40 continuation. [D10/H40](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H40.md)
 
 ## 81. H77 evidence update (D10/H39)
 
