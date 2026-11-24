@@ -6,12 +6,16 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+Start with the [current evidence and remaining scope](REEF_Design_Documents/02_Decision_Register.md#current-evidence-and-remaining-scope) for the latest recorded validation status, then use the design documents below for principles and historical context.
+
 1. [Design guide](REEF_Design_Documents/00_Design_Guide.md)
 2. [Shared baseline](REEF_Design_Documents/01_Shared_Baseline.md)
 3. [Decision register](REEF_Design_Documents/02_Decision_Register.md)
 4. [Integrated design](REEF_Design_Documents/03_Integrated_Design.md)
 
 [Publication corrections and preservation](PUBLICATION_NOTES.md) describe the wording corrections, repaired navigation and original-source archive. [External evidence availability](REEF_Design_Documents/Evidence_Access.md) identifies referenced artifacts that are outside this repository snapshot.
+
+The [private-rule revision results](prototypes/g4_cognition/REVISION_RESULTS.md) record the enrolled generation-6-to-7 revision, separately from H40's isolated-copy repair.
 
 The [capability interface prototype](prototypes/capabilities/README.md) provides a
 local interface for discovering, invoking and querying registered capabilities,

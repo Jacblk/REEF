@@ -1,7 +1,7 @@
 # REEF | Design Guide
 
-> Current guide version H78 (2026-11-18, New York). The project is in the concept and architecture design stage.
-> Supersedes H77. The [previous guide](Historical_Archive/00_Design_Guide_H77_Superseded_by_H78.md) is preserved. Read shared baseline H20, decision register H78 and integrated design H63 alongside B's deferral of an ordinary invitation under its saved rule. [D10/H40](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H40.md) · [D10/H39](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H39.md)
+> Current guide version H79 (2026-11-24). The project combines concept and architecture design with bounded experimental validation.
+> Supersedes H78. The [previous guide](Historical_Archive/00_Design_Guide_H78_Superseded_by_H79.md) is preserved. Read shared baseline H20, decision register H79 and integrated design H64. Start with the register's [current evidence and remaining scope](02_Decision_Register.md#current-evidence-and-remaining-scope), including the recorded private-rule revision and bounded three-visit lifecycle.
 > Repository publication: this directory contains the design archive. See the [publication notes](../PUBLICATION_NOTES.md) for preserved originals, corrections and portability limits.  
 > Sources: the archived REEF discussions summarized in [M00/H1](Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md) and the [original cross-conversation handoff](Historical_Archive/REEF_Design_Guide_and_Cross_Conversation_Handoff_Original.md). The underlying chat transcripts are not included in this repository. For the current agreements, consult the shared baseline and decision register in this directory.
 
@@ -9,10 +9,10 @@
 
 | File | Purpose | Current status |
 | --- | --- | --- |
-| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H78 |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H79 |
 | `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H20. B34–B35 cover preauthorized kernel rescue and conversion of a working copy of private state. B33 covers an Agent's acceptance of a specified loss of its own private state. B30–B31 cover collaboration. B32 covers the ordinary inbox pool and the retention of disputed invitation evidence |
-| `02_Decision_Register.md` | Sources, status and remaining decisions | H78. See B33–B35 and Q04/Q07/Q12/Q22 for self-modification, B32 for shared capacity and custody, and Q30/Q32–Q34 for query access, evidence, delivery and allocation |
-| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H63. §69 describes the D10 verification handoff from D05. §§66–68 cover self-modification, loss acceptance and rescue of a failed kernel with incompatible private state. §§47–50 cover collaboration, storage and invitation results. §§51–65 cover lost replies, snapshots, interrupted writes, witness restarts and external decision evidence |
+| `02_Decision_Register.md` | Sources, status and remaining decisions | H79. The current evidence section indexes the latest recorded results and remaining scope. See B33–B35 and Q04/Q07/Q12/Q22 for self-modification, B32 for shared capacity and custody, and Q30/Q32–Q34 for query access, evidence, delivery and allocation |
+| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H64. §70 connects the latest bounded prototypes; §69 links the D05 verification handoff to its D10/H28 results. §§66–68 cover self-modification, loss acceptance and rescue of a failed kernel with incompatible private state. §§47–50 cover collaboration, storage and invitation results. §§51–65 cover lost replies, snapshots, interrupted writes, witness restarts and external decision evidence |
 | `Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md` | Handoff from the original long conversation to design work organized by topic | Initial findings package |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H1.md` | Identity continuity, birth, creator relationships, forks, representation, dormancy, recovery and termination | The original proposals are preserved in full. H2 adds detail, and H3 updates the previously open decision on finality |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md` | Birth handoff, limits on verifying continuity, prerequisites for operations and six scenarios traced on paper | The additional proposals are preserved. H3 confirms the finality principle. Other proposals remain open |
@@ -131,6 +131,8 @@ The repository, external artifact libraries and live systems are separate locati
 These definitions may be revised. Coordinate changes through M00 so that the same term retains the same meaning across topics.
 
 ## 4. Topic map
+
+The topic map and dated handoffs retain their stage-specific context. For later implementation evidence and unresolved scope, use the register's [current evidence section](02_Decision_Register.md#current-evidence-and-remaining-scope); an earlier statement that a test was pending is not the latest execution status.
 
 ### D01 | Individual identity, birth and lifecycle
 
@@ -809,6 +811,10 @@ G1 does not rely on KVM and can continue to be adapted within the current Ubuntu
 ## H36 change log (D10/H6)
 
 The user has permanently set the Hypervisor startup policy of the current Windows host to off. Screenshots from Ubuntu guest operating system confirm that `svm`, AMD-V, and `/dev/kvm` are indeed activated. New constraint D10-003/B28 has been added, replacing the current constraints for host VBS/HVCI associated with B27. P54/Q03/Q31 have also been updated. The current route has reached a state where the minimum prerequisites for entering G2-b are met, but the actual activation has not taken place. In contrast, G2-c/G3/G4 remain unpassed.
+
+## H79 documentation reconciliation
+
+This revision links existing reports for D10/H28, H40's isolated-copy retry, the enrolled private-rule revision, native capability checks and the bounded task lifecycle. The register maintains the single current evidence index; integrated design H64 records the composition boundary. Shared baseline H20 and totals B35/P58/Q34/R5 are unchanged. No experiment was rerun and no new design principle or runtime authority is established by this documentation update. Earlier partial and failed results retain their original scope.
 
 ## H78 evidence update (D10/H40)
 
