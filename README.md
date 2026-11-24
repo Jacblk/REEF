@@ -29,6 +29,12 @@ verification, native controls and one independently verified live run with
 three actual B visits, two original wake-up claims, one provider submission and
 an acknowledged result. This controlled experiment uses a supervisor-authored
 workflow and authenticated guest relay; it does not establish general autonomy.
+The [Habitat-local controller milestone](prototypes/capabilities/CONTROLLER_RESULTS.md)
+moves the finite next-call selection into the guest for the new run path. Its
+local substituted controller and independent guest-origin evidence checks pass;
+one frozen run also passed actual-account, pinned-BusyBox, real Habitat, real
+provider, functional and sealed-source gates. This remains bounded evidence,
+not general autonomy or supervisor-process recovery.
 
 ## Evidence and history
 

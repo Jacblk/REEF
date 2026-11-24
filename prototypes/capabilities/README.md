@@ -19,14 +19,26 @@ or addition of the synthetic measurements 17 and 29. A's request and result
 acknowledgement are deterministic identity-worker actions, not A Habitats or
 model-driven decisions. They form no collaboration commitment.
 
-The [guest relay](task_protocol.py) carries bounded JSON over the existing
-authenticated Habitat channel before each Session dispatch. The authored
-workflow runs in a dedicated supervisor module; the guest emits the exact RPC
-and verifies received response bytes. This arrangement is explicit and is not
-evidence of guest-local autonomous planning. The [identity bridge](task_endpoint.py)
-uses actual UID/GID workers for private memory and a scoped Unix socket with
-kernel peer credentials for messages. Neither bridge supplies provider or
-launch authority. Session has no task-specific router changes.
+The original lifecycle capture used an authored supervisor workflow and an
+authenticated byte relay. That captured arrangement is historical evidence, not
+guest-local autonomous planning. The [identity bridge](task_endpoint.py) uses
+actual UID/GID workers for private memory and a scoped Unix socket with kernel
+peer credentials for messages. Neither bridge supplies provider or launch
+authority. Session has no task-specific router changes.
+
+## Habitat-local controller milestone
+
+The [controller acceptance specification](CONTROLLER_SPEC.md) defines this
+bounded milestone. The [current controller results](CONTROLLER_RESULTS.md)
+distinguish its local substituted pass, actual-account controls and one frozen
+live run that passed native, Habitat, provider, functional and sealed-source gates. In the new run path, the finite controller in
+[task_guest.sh](task_guest.sh) originates each business request after recovering
+its task and current rule; `GuestSession.run_controller` only validates and
+dispatches those requests. The supervisor no longer constructs `TaskWorkflow`
+or a `perform`/`defer`/`decline` choice for a new run. The legacy workflow and
+relay remain only for historical regression controls and are not accepted as
+controller-origin evidence. Independent synthetic rules exercise all three
+branches without modifying the enrolled generation-7 entry.
 
 The [provider grant proposal](TASK_PROVIDER_GRANT.md) records the exact synthetic
 payload and finite token/spending reservation. It is not authorization. The

@@ -17,7 +17,8 @@ from .task_evidence import ROOT, RUNTIME_SUPPORT, source_inventory
 
 def manifest(provider_name="DeepSeek"):
     scope = "12" * 16 + ":11111111-1111-4111-8111-111111111111"
-    sources = {"prototypes/capabilities/task_live.py": {"bytes": 1, "sha256": "ab" * 32}}
+    sources = {"prototypes/capabilities/task_live.py": {"bytes": 1, "sha256": "ab" * 32},
+               "prototypes/capabilities/task_guest.sh": {"bytes": 1, "sha256": "ab" * 32}}
     provider = draft_grant(scope, task_id="34" * 16, fixture_sha256=digest(PROJECTION),
         source_sha256=digest(sources), rule_sha256="cd" * 32, projection=PROJECTION,
         grant_id="56" * 16, not_before=100, expires_at=400, retain_until=86500, provider=provider_name)
@@ -33,8 +34,8 @@ def manifest(provider_name="DeepSeek"):
         "rule_ref": {"generation": 7, "head_sha256": "ab" * 32,
                      "rule_version": "bounded-rest-deferral-v2", "rule_sha256": "cd" * 32},
         "fixture": copy.deepcopy(PROJECTION), "fixture_sha256": digest(PROJECTION),
-        "images": {key: "a1" * 32 for key in (
-            "kernel_sha256", "stock_initramfs_sha256", "qemu_sha256", "image_sha256")},
+        "images": {key: ("ab" if key == "controller_sha256" else "a1") * 32 for key in (
+            "kernel_sha256", "stock_initramfs_sha256", "qemu_sha256", "image_sha256", "controller_sha256")},
         "bootstrap": {"grant_id": "78" * 16, "not_before_ns": 100_000_000_000,
                       "expires_ns": 400_000_000_000, "approval_ref": "pending"},
         "provider_grant": provider, "limits": dict(LIMITS),
@@ -103,11 +104,18 @@ class LiveAdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source locator"):
             validate_manifest(draft, require_live=False)
 
+    def test_controller_image_binding_is_required(self):
+        row = manifest()
+        del row["images"]["controller_sha256"]
+        with self.assertRaisesRegex(ValueError, "controller"):
+            validate_manifest(row, require_live=False)
+
     def test_excessive_resources_extra_fields_and_changed_payload_are_rejected(self):
         for mutation in (lambda row: row["limits"].update(starts=4),
                          lambda row: row.update(unknown=True),
                          lambda row: row["fixture"]["measurements"].append(41),
                          lambda row: row["rule_ref"].update(generation=6),
+                         lambda row: row["rule_ref"].update(generation=1),
                          lambda row: row["provider_grant"].update(source_sha256="00" * 32)):
             row = manifest()
             mutation(row)

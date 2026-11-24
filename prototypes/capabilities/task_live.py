@@ -31,11 +31,11 @@ from .task_cognition import (CognitionAdapter, CognitionBackend, PROJECTION,
                              INPUT_LIMIT, OUTPUT_LIMIT, provider_sender, validate_grant)
 from .task_endpoint import IdentityMemoryAdapter, IdentityMessagingAdapter, IdentityWorker, ScopedMessageEndpoint
 from .task_evidence import Evidence, ROOT, RUNTIME_SUPPORT, source_inventory
-from .task_memory import TaskLedger, RULE
+from .task_memory import CONTROLLER_LABELS, TaskLedger, RULE
 from .task_messaging import MessageStore
 from .task_protocol import GuestSession, guest_init
 from .task_stage import coordinate
-from .task_workflow import TaskWorkflow, canonical, digest, operation_id
+from .task_workflow import canonical, digest, operation_id
 
 
 LIMITS = {"starts": 3, "provider_calls": 1, "requests": 1, "results": 1, "acknowledgements": 1,
@@ -84,6 +84,9 @@ def validate_manifest(row, *, require_live=True, now_ns=None):
     require(len({identities[name]["uid"] for name in ("A", "B", "core")}) == 3
             and type(identities["kvm_gid"]) is int and identities["kvm_gid"] > 0, "Overlapping native identities")
     validate_fields(RULE, row["rule_ref"])
+    require(row["rule_ref"]["generation"] == 7
+            and row["rule_ref"]["rule_version"] == "bounded-rest-deferral-v2",
+            "Live controller still requires the enrolled generation-7 rule")
     require(row["fixture"] == PROJECTION and digest(row["fixture"]) == row["fixture_sha256"], "Fixture mismatch")
     for key in ("source_sha256", "fixture_sha256", "enrolled_inventory_sha256", "head_file_sha256"):
         HASH.validate(row[key])
@@ -98,8 +101,9 @@ def validate_manifest(row, *, require_live=True, now_ns=None):
     for name, value in row["entry_files"].items():
         require(Path(name).name == name and name.endswith(".py"), "Invalid entry locator")
         HASH.validate(value)
-    validate_fields({name: HASH for name in ("kernel_sha256", "stock_initramfs_sha256", "qemu_sha256", "image_sha256")},
-                    row["images"])
+    require("controller_sha256" in row["images"], "controller image binding is required")
+    validate_fields({name: HASH for name in ("kernel_sha256", "stock_initramfs_sha256", "qemu_sha256",
+                                            "image_sha256", "controller_sha256")}, row["images"])
     bootstrap = row["bootstrap"]
     validate_fields({"grant_id": ID, "not_before_ns": Field(int, minimum=1), "expires_ns": Field(int, minimum=1),
                      "approval_ref": Field(str, max_length=256)}, bootstrap)
@@ -115,6 +119,9 @@ def validate_manifest(row, *, require_live=True, now_ns=None):
     require(len({row["run_id"], row["task_id"], bootstrap["grant_id"], grant["grant_id"]}) == 4,
             "Run, task, and grant IDs must differ")
     if require_live:
+        controller = row["source_files"].get("prototypes/capabilities/task_guest.sh")
+        require(controller is not None and controller["sha256"] == row["images"]["controller_sha256"],
+                "controller image and frozen source differ")
         now_ns = time.time_ns() if now_ns is None else now_ns
         require(row["authorization"]["authorized"] and row["authorization"]["reference"] not in ("", "pending")
                 and row["not_before_ns"] <= now_ns < row["expires_ns"], "Fresh run authorization is absent or expired")
@@ -225,7 +232,8 @@ def inspect_native():
             "entry_inventory": entry,
             "images": {"kernel_sha256": sha(one.cycle.STOCK / "vmlinuz"),
                        "stock_initramfs_sha256": image_record["base_sha256"],
-                       "qemu_sha256": sha(one.base.QEMU), "image_sha256": hashlib.sha256(image).hexdigest()},
+                       "qemu_sha256": sha(one.base.QEMU), "image_sha256": hashlib.sha256(image).hexdigest(),
+                       "controller_sha256": image_record["init_sha256"]},
             "observed_ns": time.time_ns(), "starts": 0, "provider_submissions": 0}
 
 
@@ -320,11 +328,10 @@ class LiveAdapter:
             self.evidence.write(f"boot-{number}/proc-status.json", {"pid": guest.pid, "text": proc_status})
             context = Context("B", self.scope, guest.boot)
             self.endpoint.bind_context(context)
-            relay = GuestSession(guest, self.session(context), lambda row: self.evidence.append(
+            backend = self.evidence.session(self.session(context), number)
+            relay = GuestSession(guest, backend, lambda row: self.evidence.append(
                 "guest-frames.jsonl", {"visit": number, **row}), lose_cognition_reply=number == 1)
-            session = self.evidence.session(relay, number)
-            outcome = TaskWorkflow(session, source_sha256=self.manifest["source_sha256"]).run(number)
-            relay.finish(outcome)
+            outcome = relay.run_controller(self.manifest["source_sha256"])
             guest.release()
             management = self.one.management_read(self.accounts["core"], guest.unit)
             self.evidence.write(f"boot-{number}/management-release.json", management)
@@ -497,6 +504,8 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, *, key_load
         "fixture": manifest["fixture"], "rule_ref": manifest["rule_ref"],
         "request_ref": {"principal": "A", "scope": scope, "capability": "messaging", "version": 1,
                         "operation_id": operation_id(manifest["task_id"], "request")},
+        "controller": {"version": 1, "operations": {"op:" + label: operation_id(manifest["task_id"], label)
+                                                    for label in CONTROLLER_LABELS}},
         "owner_uid": b.pw_uid, "owner_gid": b.pw_gid, "retention_until_ns": manifest["retain_until_ns"], "max_events": 64}
     TaskLedger.create(database, memory_binding)
     evidence.write("memory/binding.json", memory_binding)
@@ -590,7 +599,8 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, *, key_load
         if not all(preserved.values()):
             result.update(verdict="incomplete", preservation=preserved)
         evidence.write("summary.json", result)
-        evidence.seal({"format": "reef-task-proof-v1", "mode": "habitat", "provider_mode": "live",
+        evidence.seal({"format": "reef-task-controller-proof-v1", "mode": "habitat", "provider_mode": "live",
+            "controller_sha256": manifest["images"]["controller_sha256"], "expected_state": "completed",
             "run_id": manifest["run_id"], "scope": scope, "task_id": manifest["task_id"],
             "fixture": manifest["fixture"], "fixture_sha256": manifest["fixture_sha256"],
             "source_sha256": manifest["source_sha256"], "rule_sha256": manifest["rule_ref"]["rule_sha256"],

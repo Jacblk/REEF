@@ -27,10 +27,23 @@ REFERENCE = {"principal": Field(str, choices=("A", "B")),
              "scope": Field(str, max_length=128),
              "capability": Field(str, choices=("memory", "cognition", "messaging", "wakeup")),
              "version": Field(int, choices=(1,)), "operation_id": ID}
-RULE = {"generation": Field(int, choices=(7,)), "head_sha256": HASH,
-        "rule_version": Field(str, choices=("bounded-rest-deferral-v2",)), "rule_sha256": HASH}
+RULE = {"generation": Field(int, choices=(1, 7)), "head_sha256": HASH,
+        "rule_version": Field(str, choices=("bounded-rest-deferral-v2", "task-controller-perform-v1",
+                                            "task-controller-defer-v1", "task-controller-decline-v1")),
+        "rule_sha256": HASH}
+CONTROLLER_LABELS = (
+    "cognition", "result", "visit-2", "visit-3", "memory:decision",
+    *(f"memory:{kind}:{slot}" for kind in ("intent", "observation", "reconciled")
+      for slot in ("cognition", "result", "visit-2", "visit-3")),
+    *(f"memory:{name}" for name in ("candidate", "result", "delivery", "acknowledgement", "completion")),
+    "memory:checkpoint:1", "memory:checkpoint:2",
+    "memory:waiting:1", "memory:waiting:2", "memory:waiting:3",
+)
+CONTROLLER = {"version": Field(int, choices=(1,)),
+              "operations": Field(dict, max_length=len(CONTROLLER_LABELS))}
 EVENTS = {
-    "decision": {"choice": Field(str, choices=("perform", "defer", "decline")), "reason": REASON},
+    "decision": {"choice": Field(str, choices=("perform", "defer", "decline")), "reason": REASON,
+                 "basis": Field(dict, required=False)},
     "intent": {"slot": SLOT, "operation": Field(dict), "request_sha256": HASH},
     "observation": {"slot": SLOT, "status": Field(str, choices=("known", "unknown", "rejected")),
                     "reason": REASON, "receipt_sha256": Field(str, pattern="[0-9a-f]{64}", required=False)},
@@ -93,11 +106,11 @@ def _reference(value, *, scope=None, principal=None, capability=None):
 
 
 def _binding(value):
-    value = json_copy(value, 4096)
+    value = json_copy(value, 8192)
     validate_fields({"task_id": ID, "scope": Field(str, max_length=128),
                      "principal": Field(str, choices=("B",)), "source_sha256": HASH,
                      "fixture_sha256": HASH, "fixture": Field(dict), "rule_ref": Field(dict),
-                     "request_ref": Field(dict),
+                     "request_ref": Field(dict), "controller": Field(dict, required=False),
                      "owner_uid": Field(int, minimum=0, required=False),
                      "owner_gid": Field(int, minimum=0, required=False),
                      "retention_until_ns": Field(int, minimum=1, required=False),
@@ -105,6 +118,17 @@ def _binding(value):
     if ("owner_uid" in value) != ("owner_gid" in value):
         raise ValueError("Both native owner IDs are required")
     validate_fields(RULE, value["rule_ref"])
+    if "controller" in value:
+        validate_fields(CONTROLLER, value["controller"])
+        operations = value["controller"]["operations"]
+        if set(operations) != {"op:" + label for label in CONTROLLER_LABELS}:
+            raise ValueError("Finite controller operation catalogue differs")
+        for operation in operations.values():
+            ID.validate(operation)
+        if len(set(operations.values())) != len(operations):
+            raise ValueError("Controller operation references are not distinct")
+    elif value["rule_ref"]["generation"] != 7:
+        raise ValueError("Synthetic controller rules require a finite operation catalogue")
     _reference(value["request_ref"], scope=value["scope"], principal="A", capability="messaging")
     fixture = value["fixture"]
     if (fixture != {"measurements": [17, 29], "allowed_operations": ["compare", "sum"]}
@@ -122,7 +146,7 @@ def _initial(binding):
 
 
 def _apply(task, event, data):
-    """Validate typed records; the guest workflow chooses when to request them."""
+    """Validate typed records; the guest controller chooses when to request them."""
     if event not in EVENTS:
         raise ValueError("Unsupported task event")
     validate_fields(EVENTS[event], data)
@@ -131,6 +155,12 @@ def _apply(task, event, data):
     if event == "decision":
         if task["decision"] is not None:
             raise ValueError("Task decision is immutable")
+        if "basis" in data:
+            expected = {"task_id": task["task_id"], "fixture_sha256": task["binding"]["fixture_sha256"],
+                        "request_operation": task["binding"]["request_ref"]["operation_id"],
+                        "rule_ref": task["binding"]["rule_ref"]}
+            if data["basis"] != expected:
+                raise ValueError("Decision basis differs from the task and current rule")
         task["decision"] = data
         task["state"] = {"perform": "intake", "defer": "deferred", "decline": "declined"}[data["choice"]]
         return
@@ -141,6 +171,10 @@ def _apply(task, event, data):
         capability = {"cognition": "cognition", "result": "messaging",
                       "visit-2": "wakeup", "visit-3": "wakeup"}[slot]
         _reference(data["operation"], scope=task["binding"]["scope"], principal="B", capability=capability)
+        controller = task["binding"].get("controller")
+        if (controller is not None and data["operation"]["operation_id"]
+                != controller["operations"]["op:" + slot]):
+            raise ValueError("Effect reference differs from the finite controller catalogue")
         if slot in task["intents"]:
             raise ValueError("An effect slot cannot be replaced")
         task["intents"][slot] = data
@@ -239,7 +273,7 @@ class TaskLedger:
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                 db.execute("PRAGMA trusted_schema=OFF")
                 rows = db.execute("SELECT binding FROM meta").fetchall()
-            if len(rows) != 1 or type(rows[0][0]) is not str or len(rows[0][0]) > 4096:
+            if len(rows) != 1 or type(rows[0][0]) is not str or len(rows[0][0]) > 8192:
                 raise LedgerUncertain("Missing anchored binding")
             binding = _binding(json.loads(rows[0][0]))
             if (digest(binding) != anchor["binding_sha256"]
