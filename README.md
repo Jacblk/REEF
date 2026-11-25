@@ -34,7 +34,16 @@ moves the finite next-call selection into the guest for the new run path. Its
 local substituted controller and independent guest-origin evidence checks pass;
 one frozen run also passed actual-account, pinned-BusyBox, real Habitat, real
 provider, functional and sealed-source gates. This remains bounded evidence,
-not general autonomy or supervisor-process recovery.
+not general autonomy.
+
+The [same-outer-boot supervisor recovery results](prototypes/capabilities/RECOVERY_RESULTS.md)
+record actual external termination and independent reconstruction of supervisor
+processes for the same run/task. Local real-process scenarios cover original
+operations, claims, guest identity, release, bounded unknown outcomes, and
+terminal replay. A separate integrated Reef run also passed native account,
+KVM/Habitat, one real-provider exchange, and independent raw-evidence gates for
+the same process-failure scope. Host-reboot and host-loss recovery remain
+outside this milestone.
 
 ## Evidence and history
 

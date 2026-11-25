@@ -212,7 +212,7 @@ class IdentityMessagingAdapter:
 class ScopedMessageEndpoint(AbstractContextManager):
     """A short-lived SEQPACKET bridge binding peers with Linux SO_PEERCRED."""
 
-    def __init__(self, path, store, contexts, *, authorize, record=None):
+    def __init__(self, path, store, contexts, *, authorize, record=None, recover_stale=False):
         self.path, self.store = Path(path).absolute(), store
         self.contexts = dict(contexts)
         if (set(self.contexts) != {"A", "B"}
@@ -220,6 +220,7 @@ class ScopedMessageEndpoint(AbstractContextManager):
                        for key, context in self.contexts.items())):
             raise ValueError("Exact trusted A and B session contexts required")
         self.authorize, self.record = authorize, record
+        self.recover_stale = recover_stale
         self.observations = []
         self._stop, self._lock = threading.Event(), threading.Lock()
 
@@ -233,10 +234,25 @@ class ScopedMessageEndpoint(AbstractContextManager):
         if not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED"):
             raise RuntimeError("Kernel-authenticated message endpoint requires Linux")
         parent = self.path.parent.lstat()
-        if (self.path.parent.resolve() != self.path.parent or os.path.lexists(self.path)
-                or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid()
-                or parent.st_mode & 0o022):
+        if self.path.parent.resolve() != self.path.parent or not stat.S_ISDIR(parent.st_mode):
             raise ValueError("Unsafe or occupied scoped endpoint path")
+        if parent.st_uid != os.geteuid() or parent.st_mode & 0o022:
+            raise ValueError("Unsafe or occupied scoped endpoint path")
+        if os.path.lexists(self.path):
+            if not self.recover_stale or not stat.S_ISSOCK(self.path.lstat().st_mode):
+                raise ValueError("Unsafe or occupied scoped endpoint path")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as probe:
+                probe.settimeout(0.2)
+                try:
+                    probe.connect(str(self.path))
+                except ConnectionRefusedError:
+                    self.path.unlink()
+                except FileNotFoundError:
+                    pass
+                except (socket.timeout, TimeoutError):
+                    raise ValueError("Scoped endpoint is active or unresponsive")
+                else:
+                    raise ValueError("Scoped endpoint is still active")
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.listener.bind(str(self.path))
         self.socket_inode = self.path.lstat().st_ino

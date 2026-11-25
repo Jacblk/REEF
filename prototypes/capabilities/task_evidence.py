@@ -30,9 +30,9 @@ def source_inventory(root=ROOT):
 
 
 class Evidence:
-    def __init__(self, directory):
+    def __init__(self, directory, *, existing=False):
         self.path = Path(directory)
-        self.path.mkdir(mode=0o700, exist_ok=False)
+        self.path.mkdir(mode=0o700, exist_ok=existing)
         self.sequence = 0
 
     def write(self, name, value):

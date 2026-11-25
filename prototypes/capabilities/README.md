@@ -40,6 +40,24 @@ relay remain only for historical regression controls and are not accepted as
 controller-origin evidence. Independent synthetic rules exercise all three
 branches without modifying the enrolled generation-7 entry.
 
+## Same-outer-boot supervisor process recovery
+
+The [recovery acceptance specification](RECOVERY_SPEC.md) adds the next bounded
+milestone: actual supervisor-process loss and independent process takeover of
+the same run/task within one observed outer boot. A surviving per-run connector
+owns the real shell transport and durable request/response journal; the new
+supervisor rechecks current authority and reconciles original operations,
+claims, active guest identity, release, and window completion before continuing.
+The [recovery results](RECOVERY_RESULTS.md) record real external process
+kills, bounded `unknown` outcomes, terminal replay, and independent raw-evidence
+audits. The [native run plan](LIVE_RECOVERY_PLAN.md) binds the same contract to
+actual accounts, Habitat and one bounded provider submission. Its independent
+[live evidence auditor](verify_live_recovery.py) does not promote local proof
+labels; consult the results for the current verification level. No historical
+live grant is reused.
+
+## Provider grant and retained evidence
+
 The [provider grant proposal](TASK_PROVIDER_GRANT.md) records the exact synthetic
 payload and finite token/spending reservation. It is not authorization. The
 [milestone results](LIFECYCLE_RESULTS.md) record one frozen live run completing
@@ -172,8 +190,11 @@ code executing in the supervisor. Only trusted code constructs sessions, supplie
 authorization callbacks, registers adapters, and binds authenticated backends.
 Real UID/GID isolation, private worker permissions, scoped launch authority,
 disclosure grants, and budgets remain enforced at their original endpoints.
-An ordinary Core role gains no additional private-content access. There is no
-central payload logger, credential store, or shared private-state database.
+An ordinary Core role gains no additional private-content access. The generic
+Session and original adapters add no central payload logger, credential store,
+or shared private-state database. The recovery milestone's per-run connector
+journal and local HMAC file are a bounded synthetic-transport exception, not a
+cross-run logging or provider-credential service.
 
 To add a capability, supply an adapter with `name`, positive integer `version`,
 the same `context`, a `commands` mapping of `CommandSpec` objects,
@@ -201,6 +222,8 @@ Run from the project root:
 
 ```sh
 python -B -m unittest discover -s prototypes/capabilities -t . -v
+python -B -m unittest prototypes.capabilities.test_task_recovery -v
+python -B -m unittest prototypes.capabilities.test_verify_recovery_proof -v
 python -I -B tools/verify_publication.py
 ```
 

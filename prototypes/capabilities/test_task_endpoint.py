@@ -130,6 +130,25 @@ class NativeEndpointTests(unittest.TestCase):
                              {self.uids["A"], self.uids["B"], self.uids["Core"]})
         self.assertFalse(socket_path.exists())
 
+    def test_stale_socket_recovery_requires_no_active_listener(self):
+        now = time.time_ns()
+        store = MessageStore.provision(self.root / "messages.sqlite", scope=SCOPE, task_id=TASK,
+            identities={key: self.uids[key] for key in ("A", "B")}, fixture_sha256=digest(FIXTURE),
+            expires_at_ns=now + 60_000_000_000, retention_until_ns=now + 120_000_000_000)
+        contexts = {principal: Context(principal, SCOPE, BOOT) for principal in ("A", "B")}
+        socket_path = self.root / "messages.sock"
+        original = ScopedMessageEndpoint(socket_path, store, contexts, authorize=lambda *args: True)
+        original.__enter__()
+        with self.assertRaisesRegex(ValueError, "still active"):
+            ScopedMessageEndpoint(socket_path, store, contexts, authorize=lambda *args: True,
+                                  recover_stale=True).__enter__()
+        original.listener.close()
+        recovered = ScopedMessageEndpoint(socket_path, store, contexts, authorize=lambda *args: True,
+                                          recover_stale=True)
+        recovered.__enter__()
+        recovered.__exit__()
+        self.assertFalse(socket_path.exists())
+
     def test_crashed_and_timed_out_native_workers_remain_unknown(self):
         for label, program, timeout in (("crash", "raise SystemExit(7)\n", 8),
                                         ("timeout", "import time\ntime.sleep(2)\n", 0.1)):
