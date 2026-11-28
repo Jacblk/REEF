@@ -45,6 +45,18 @@ KVM/Habitat, one real-provider exchange, and independent raw-evidence gates for
 the same process-failure scope. Host-reboot and host-loss recovery remain
 outside this milestone.
 
+The [review repairs](prototypes/capabilities/REVIEW_REPAIR_RESULTS.md) strengthen
+guest reconciliation before dispatch, authority checks before claim consumption,
+result acknowledgement, and independent proof verification. The
+[subsequent live validation](prototypes/capabilities/REVIEW_REPAIR_LIVE_RESULTS.md)
+records 254 passing Linux-native tests with one documented skip, one new
+three-Habitat recovery run with ten supervisor kills and one provider submission,
+and a passing read-only re-audit of the historical controller proof. The new live
+run covered `perform` and `compare`; it did not inject every recovery negative
+case into a real Habitat. The next milestone is real-Habitat recovery negative
+cases under fresh bindings, with bounded `unknown` outcomes where evidence is
+insufficient and no replacement effects or parallel execution.
+
 ## Evidence and history
 
 - Original experimental files, including SQLite databases, rollback journals, logs, JSON records, scripts and evidence ZIPs, are retained without byte changes.
