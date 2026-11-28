@@ -926,6 +926,11 @@ class Supervisor:
     def _dispatch(self, session, request, correlation, visit):
         label = self._label(request)
         self._hold("before-dispatch:" + label, correlation=correlation, visit=visit)
+        if visit > 0:
+            current = next((row for row in self._visit_rows() if row["visit"] == visit), None)
+            require(current is not None and current["guest_boot"] == session.context.guest_boot,
+                    "Pending request has no matching original visit")
+            self._check_guest(self.client.status(visit), current)
         with closing(connect(self.root / self.manifest["stores"]["supervisor"])) as database:
             row = database.execute("SELECT * FROM dispatches WHERE correlation=?", (correlation,)).fetchone()
         original = None
@@ -1034,6 +1039,16 @@ class Supervisor:
         if inbox["status"] != "known" or len(inbox["result"]["items"]) != 1:
             raise RecoveryUnknown("result_unavailable_for_acknowledgement")
         receipt = inbox["result"]["items"][0]
+        payload = receipt.get("payload") or {}
+        if (receipt.get("sender") != "B" or receipt.get("recipient") != "A"
+                or receipt.get("scope") != session.context.scope
+                or receipt.get("operation_id") != self.manifest["operations"]["result"]
+                or payload.get("task_id") != self.manifest["task_id"]
+                or payload.get("fixture_sha256") != self.manifest["fixture_sha256"]
+                or payload.get("result") not in ({"operation": "compare", "value": -1},
+                                                  {"operation": "sum", "value": 46})
+                or digest(payload["result"]) != payload.get("result_digest")):
+            raise RecoveryUnknown("result_invalid_for_acknowledgement")
         arguments = {"task_id": self.manifest["task_id"], "result_operation": receipt["operation_id"],
                      "result_digest": receipt["payload"]["result_digest"], "acknowledged": True}
         request = {"method": "execute", "capability": "messaging", "command": {
@@ -1065,7 +1080,10 @@ class Supervisor:
         if row["state"] == "pending":
             while row["state"] == "pending" and time.monotonic_ns() < row["due_ns"]:
                 self._authority()
+                require(not self.revoked, "Current claim authority is unavailable")
                 time.sleep(max(0, min(.1, (row["due_ns"] - time.monotonic_ns()) / 10**9)))
+            self._authority()
+            require(not self.revoked, "Current claim authority is unavailable")
             row = windows.claim(operation)
             if row is None:
                 raise RecoveryUnknown("original_claim_unavailable")
@@ -1149,8 +1167,10 @@ class Supervisor:
             raise RecoveryUnknown("original_visit_deadline_exceeded")
 
     def _serve_visit(self, row):
+        status = self.client.status(row["visit"])
+        self._check_guest(status, row)
         session = self._session("B", row["guest_boot"])
-        started = self.client.status(row["visit"])["started_ns"]
+        started = status["started_ns"]
         deadline = started + LIMITS["habitat_runtime_seconds"] * 10**9
         self._visit_deadlines[row["visit"]] = deadline
         while time.time_ns() < deadline:

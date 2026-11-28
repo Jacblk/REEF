@@ -783,12 +783,36 @@ def _preservation(root, manifest):
         require(entry_before, "Actual installed-entry inventory is missing")
 
 
-def _readback(root, history, state):
+def _readback(root, binding, history, state):
+    """Compare the complete read model with independently verified records."""
     recovery = load(_path(root, "completion-readback.json"))
-    require(recovery["state"] == state and recovery["history"] == history
-            and recovery["version"] == len(history)
-            and recovery["head_sha256"] == history[-1]["head_sha256"],
-            "Independent post-release recovery does not establish the terminal state")
+    expected = {
+        "binding": binding, "task_id": binding["task_id"], "version": len(history),
+        "head_sha256": history[-1]["head_sha256"], "history": history,
+        "state": "received", "decision": None, "intents": {}, "observations": [],
+        "candidate": None, "result": None, "delivery": None, "acknowledgement": None,
+        "checkpoint": None,
+    }
+    for receipt in history:
+        event, data = receipt["event"], receipt["data"]
+        if event == "intent":
+            expected["intents"][data["slot"]] = data
+        elif event == "observation":
+            expected["observations"].append(data)
+        elif event == "completion":
+            expected["state"] = "completed"
+        else:
+            require(event in ("decision", "candidate", "result", "delivery", "acknowledgement", "checkpoint"),
+                    "Unsupported event in terminal task history")
+            expected[event] = data
+            if event == "decision":
+                expected["state"] = {"perform": "intake", "defer": "deferred", "decline": "declined"}[data["choice"]]
+            elif event == "checkpoint":
+                expected["state"] = data["state"]
+            elif event in ("candidate", "result", "delivery"):
+                expected["state"] = {"candidate": "candidate", "result": "result_ready", "delivery": "waiting"}[event]
+    require(expected["state"] == state and canonical(recovery) == canonical(expected),
+            "Independent post-release recovery differs from the original task projection")
     return recovery
 
 
@@ -825,7 +849,7 @@ def audit(directory, *, require_live=False, expected_binding_sha256=None):
             provider = _cognition(root, manifest, binding, single)
             _session_events(root, manifest, boots, history, single, intents, provider, receipts, binding)
             windows = _controller_windows(root, manifest, boots)
-            _readback(root, history, state)
+            _readback(root, binding, history, state)
             _preservation(root, manifest)
             if manifest["mode"] == "substituted":
                 workers = [decoded(line) for line in _path(root, "workers.jsonl").read_bytes().splitlines()]
@@ -842,12 +866,7 @@ def audit(directory, *, require_live=False, expected_binding_sha256=None):
             boot, = _terminal_boots(root, manifest)
             binding, history = _terminal_memory(root, manifest, boot)
             receipts = _terminal_messages(root, manifest)
-            recovery = _readback(root, history, state)
-            require(recovery["binding"] == binding and recovery["decision"] == history[0]["data"]
-                    and recovery["intents"] == {} and recovery["observations"] == []
-                    and all(recovery[key] is None for key in (
-                        "candidate", "result", "delivery", "acknowledgement", "checkpoint")),
-                    "Terminal readback contains later effects")
+            recovery = _readback(root, binding, history, state)
             _terminal_events(root, manifest, boot, binding, history, receipts, recovery)
             scope, = _rows(root, "wakeup.sqlite", "SELECT run_id,reef_boot FROM scope")
             require(scope["run_id"] == manifest["run_id"]

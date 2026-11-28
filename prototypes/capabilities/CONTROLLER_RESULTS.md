@@ -1,5 +1,10 @@
 # Habitat-local bounded controller: verification status
 
+> Subsequent review repairs: see [the repair report](REVIEW_REPAIR_RESULTS.md)
+> for current implementation and local verification status. The observations
+> below retain the original frozen-run scope and are not a live acceptance of
+> the repaired source or auditors.
+
 **Status: the local substituted milestone and one frozen three-visit live run
 passed.** The live run also passed native identity, real Habitat, real provider,
 functional, and sealed-source gates. No second Habitat or provider attempt was

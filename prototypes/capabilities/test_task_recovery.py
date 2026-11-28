@@ -18,12 +18,12 @@ import time
 import unittest
 from uuid import uuid4
 
-from .session import Context
+from .session import Context, Session
 from .task_cognition import CognitionBackend, draft_grant
 from .task_evidence import Evidence, source_inventory
 from .task_live import LIMITS
 from .task_memory import TaskLedger
-from .task_messaging import MessageStore
+from .task_messaging import MessageStore, MessagingAdapter
 from .task_workflow import digest, operation_id
 from .test_task_controller import SyntheticRuleEntry, operation_catalogue
 from .test_task_workflow import ScopedRuleEntry
@@ -191,10 +191,27 @@ class RecoveryProcessTests(unittest.TestCase):
             env=environment)
         self.assertTrue(self.wait_file(self.root / "connector-ready.json"), "Connector did not become ready")
 
-    def start_supervisor(self, hold=None):
+    def start_supervisor(self, hold=None, *, observe_claim_wait=False):
         argv = [sys.executable, "-I", "-B", str(SCRIPT), "supervise", "--run-dir", str(self.root)]
         if hold is not None:
             argv += ["--hold-after", hold]
+        if observe_claim_wait:
+            # Observe the real process entering its OS wait without replacing
+            # the clock, authority checks, scheduler, or supervisor behavior.
+            observer = """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from prototypes.capabilities import task_recovery
+def observe(frame, event, function):
+    if frame.f_code.co_name == '_claim' and event == 'c_call' and function is time.sleep:
+        Path(sys.argv[2]).write_text('waiting', encoding='ascii')
+        sys.setprofile(None)
+sys.setprofile(observe)
+raise SystemExit(task_recovery.main(sys.argv[3:]))
+"""
+            argv = [sys.executable, "-I", "-B", "-c", observer, str(ROOT),
+                    str(self.root / "claim-waiting"), *argv[4:]]
         process = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.supervisors.append(process)
@@ -586,6 +603,59 @@ class RecoveryProcessTests(unittest.TestCase):
         self.assertEqual(audited["observations"]["guest_starts"], 2)
         self.assertEqual(audited["observations"]["original_claims"], 1)
 
+    def test_pending_cognition_with_unmatched_guest_stops_before_provider_dispatch(self):
+        self.start_connector()
+        original = self.start_supervisor("before-dispatch:cognition")
+        self.kill_at(original, "before-dispatch:cognition")
+        with closing(sqlite3.connect(self.root / "connector.sqlite")) as database:
+            database.execute("UPDATE guests SET process_start='identity-mismatch' WHERE visit=1")
+            database.commit()
+        replacement = self.start_supervisor()
+        result = self.finish_supervisor(replacement, expected=2)
+        self.assertNotEqual(original.pid, replacement.pid)
+        self.assertEqual(result["task_state"], "unknown")
+        self.assertEqual((result["guest_starts"], result["provider_submissions"], result["original_claims"]),
+                         (1, 0, 0))
+        self.assertFalse((self.root / "provider-calls.jsonl").exists())
+        grant = self.root / "grants" / self.manifest["provider_grant"]["grant_id"]
+        self.assertFalse((grant / "reservation.json").exists())
+        windows = WindowStore(self.root / "windows", self.manifest["run_id"], self.manifest["reef_boot"])
+        self.assertEqual(windows.snapshot(), [])
+
+    def test_recovery_refuses_acknowledgement_of_a_self_consistent_wrong_result(self):
+        self.start_connector()
+        original = self.start_supervisor("after-release-record:2")
+        self.kill_at(original, "after-release-record:2")
+        # Inject a syntactically valid but incorrect sender result into this
+        # disposable evidence fixture. Keep every message binding and digest
+        # consistent so that A's business validation is the remaining gate.
+        with closing(sqlite3.connect(self.root / "messages.sqlite")) as database:
+            payload_raw, receipt_raw = database.execute(
+                "SELECT payload,receipt FROM messages WHERE kind='result'").fetchone()
+            payload, receipt = json.loads(payload_raw), json.loads(receipt_raw)
+            payload["result"] = {"operation": "compare", "value": 0}
+            payload["result_digest"] = digest(payload["result"])
+            receipt["payload"] = payload
+            receipt["payload_sha256"] = digest(payload)
+            database.execute("DROP TRIGGER forbid_messages_update")
+            database.execute("UPDATE messages SET payload=?,receipt=? WHERE kind='result'",
+                             (encoded(payload).decode(), encoded(receipt).decode()))
+            database.execute("CREATE TRIGGER forbid_messages_update BEFORE UPDATE ON messages "
+                             "BEGIN SELECT RAISE(ABORT, 'Append-only message evidence'); END")
+            database.commit()
+        result = self.finish_supervisor(self.start_supervisor(), expected=2)
+        self.assertEqual(result["task_state"], "unknown")
+        store = MessageStore(self.root / "messages.sqlite", self.manifest["scope"])
+        context = Context("B", self.manifest["scope"], str(uuid4()))
+        endpoint = store.endpoint(authenticated_uid=lambda: self.manifest["identities"]["B"],
+                                  authorize=lambda *args: True)
+        session = Session(context, [MessagingAdapter(context, endpoint)], authorize=lambda *args: True)
+        acknowledgement = session.execute("messaging", {"version": 1, "action": "inbox",
+            "arguments": {"kind": "acknowledgement"}})
+        self.assertEqual(acknowledgement["status"], "known", acknowledgement)
+        self.assertEqual(acknowledgement["result"]["items"], [])
+        self.assertEqual(result["guest_starts"], 2)
+
     def test_active_outcome_with_changed_unit_cannot_be_adopted_or_released(self):
         from .verify_recovery_proof import audit
 
@@ -677,6 +747,26 @@ class RecoveryProcessTests(unittest.TestCase):
         self.assertEqual(audited["status"], "pass", audited)
         self.assertEqual(audited["observations"]["guest_starts"], 1)
         self.assertEqual(audited["observations"]["original_claims"], 1)
+
+    def test_revocation_during_due_wait_preserves_the_unclaimed_opportunity(self):
+        from .task_recovery import read_json, write_json
+
+        self.start_connector()
+        original = self.start_supervisor("after-release-record:1")
+        self.kill_at(original, "after-release-record:1")
+        replacement = self.start_supervisor(observe_claim_wait=True)
+        self.assertTrue(self.wait_file(self.root / "claim-waiting"), "Supervisor never waited for the original due time")
+        authority_path = self.root / "authority.json"
+        authority = read_json(authority_path)
+        authority["revoked"] = [self.manifest["bootstrap"]["grant_id"]]
+        write_json(authority_path, authority, exclusive=False)
+        result = self.finish_supervisor(replacement, expected=2)
+        self.assertEqual(result["task_state"], "unknown")
+        self.assertEqual((result["guest_starts"], result["original_claims"]), (1, 0))
+        windows = WindowStore(self.root / "windows", self.manifest["run_id"], self.manifest["reef_boot"])
+        original_window = windows.lookup(self.manifest["operations"]["visit-2"])
+        self.assertEqual(original_window["stored_state"], "pending")
+        self.assertIsNone(original_window["claim_ns"])
 
     def test_revoked_authority_after_kill_prevents_original_dispatch(self):
         from .verify_recovery_proof import audit

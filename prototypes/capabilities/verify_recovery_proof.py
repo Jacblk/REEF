@@ -308,6 +308,82 @@ def provider(root, run, expected_state):
     return len(calls)
 
 
+def candidate_adoption(root, run, single, requests, receipts):
+    """Bind provider, guest, private result, delivery and acknowledgement evidence."""
+    if "candidate" not in single:
+        require(not ({"result", "acknowledgement"} & set(receipts)),
+                "Delivered result lacks its private candidate")
+        return
+    outcome = load(root / "cognition/outcome.json")
+    reference = {"capability": "cognition", "version": 1, "principal": "B",
+                 "scope": run["scope"], "operation_id": run["operations"]["cognition"]}
+    require(outcome["status"] == "known" and outcome["operation_id"] == reference["operation_id"]
+            and outcome["result"]["state"] == "candidate", "Adopted provider candidate is unavailable")
+    result = outcome["result"]
+    candidate = decoded(result["candidate"])
+    require(result["operation_id"] == reference["operation_id"]
+            and candidate in ({"operation": "compare"}, {"operation": "sum"})
+            and single["candidate"] == {"operation": candidate["operation"],
+                "candidate_sha256": digest(candidate), "input_sha256": run["fixture_sha256"],
+                "provenance": reference}, "Provider candidate differs from private adoption")
+    observed = False
+    adopted = False
+    for row in requests:
+        request = decoded(row["request"])
+        command = request.get("command", {})
+        lookup = request.get("method") == "lookup" and request.get("reference", {}).get("capability") == "cognition"
+        submission = request.get("method") == "execute" and request.get("capability") == "cognition"
+        if lookup or submission:
+            response = decoded(row["response"])
+            if response["status"] == "known":
+                require((request["reference"] == reference if lookup else
+                         command["action"] == "submit" and command["operation_id"] == reference["operation_id"])
+                        and canonical(response["operation"]) == canonical(reference)
+                        and canonical(response["result"]) == canonical(result),
+                        "Guest candidate response differs from the original provider outcome")
+                observed = True
+        if (request.get("method") == "execute" and request.get("capability") == "memory"
+                and command.get("action") == "transition"
+                and command.get("arguments", {}).get("event") == "candidate"):
+            require(observed and command["arguments"]["data"] == single["candidate"],
+                    "Private candidate adoption lacks its original guest observation")
+            adopted = True
+    require(adopted, "Private candidate adoption dispatch is missing")
+    if "result" not in single:
+        require(not ({"result", "acknowledgement"} & set(receipts)),
+                "Delivered result lacks its private result")
+        return
+    projection = {"operation": candidate["operation"],
+                  "value": -1 if candidate["operation"] == "compare" else 46}
+    result_sha = digest(projection)
+    require(canonical(single["result"]) == canonical({**projection, "result_sha256": result_sha,
+            "candidate_sha256": digest(candidate)}), "Private result differs from its provider candidate")
+    result_reference = {"capability": "messaging", "version": 1, "principal": "B",
+                        "scope": run["scope"], "operation_id": run["operations"]["result"]}
+    if "result" in receipts:
+        require(canonical(receipts["result"]["payload"]) == canonical({
+            "task_id": run["task_id"], "fixture_sha256": run["fixture_sha256"],
+            "result": projection, "result_digest": result_sha}),
+            "Delivered result differs from the private result")
+    if "delivery" in single:
+        require("result" in receipts and canonical(single["delivery"]) == canonical({
+            "message": result_reference, "result_sha256": result_sha,
+            "receipt_sha256": digest(receipts["result"])}), "Private delivery differs from its result receipt")
+    if "acknowledgement" in receipts:
+        require(canonical(receipts["acknowledgement"]["payload"]) == canonical({
+            "task_id": run["task_id"], "result_operation": run["operations"]["result"],
+            "result_digest": result_sha, "acknowledged": True}),
+            "Delivered acknowledgement differs from the private result")
+    if "acknowledgement" in single:
+        acknowledgement_reference = {"capability": "messaging", "version": 1, "principal": "A",
+            "scope": run["scope"], "operation_id": run["operations"]["acknowledgement"]}
+        require("acknowledgement" in receipts and canonical(single["acknowledgement"]) == canonical({
+            "sender": "A", "task_id": run["task_id"], "result_operation": result_reference,
+            "result_sha256": result_sha, "message_operation": acknowledgement_reference,
+            "receipt_sha256": digest(receipts["acknowledgement"])}),
+            "Private acknowledgement differs from its exact delivered receipt")
+
+
 def processes(root, run, expected_state, scenario):
     supervisors = rows(root, "supervisor.sqlite", "SELECT * FROM supervisors ORDER BY sequence")
     harness = json_lines(root / "harness-processes.jsonl")
@@ -840,6 +916,7 @@ def audit(directory):
                     "Original request or acknowledgement dispatch is missing")
         if manifest["scenario"] != "LAUNCH_UNKNOWN":
             guest_frames(root, run, guests, requests, manifest["scenario"])
+        candidate_adoption(root, run, single, requests, receipts)
         claims = windows(root, run, guests, expected, manifest["scenario"])
         gates["guest_reconciliation"] = True
         if manifest["scenario"] in ("DEFER", "DECLINE"):

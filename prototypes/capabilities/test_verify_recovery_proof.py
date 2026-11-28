@@ -202,6 +202,64 @@ class RecoveryProofTests(unittest.TestCase):
         self.assertEqual(result["status"], "fail")
         self.assertIn("provider", result["errors"][0].lower())
 
+    def test_self_consistent_provider_candidate_cannot_differ_from_guest_history(self):
+        self.assertEqual(audit(self.root)["status"], "pass")
+        response_path = self.root / "cognition/provider-response.json"
+        response = json.loads(response_path.read_bytes())
+        self.assertEqual(json.loads(response["choices"][0]["message"]["content"]),
+                         {"operation": "compare"})
+        response["choices"][0]["message"]["content"] = '{"operation":"sum"}'
+        raw = encoded(response)
+        response_path.write_bytes(raw)
+        (self.root / "cognition/response-body.raw").write_bytes(raw)
+        outcome_path = self.root / "cognition/outcome.json"
+        outcome = json.loads(outcome_path.read_bytes())
+        outcome["result"]["candidate"] = '{"operation":"sum"}'
+        outcome["result"]["provenance"]["response_sha256"] = hashlib.sha256(raw).hexdigest()
+        outcome_path.write_bytes(encoded(outcome) + b"\n")
+        for name in ("cognition/provider-response.json", "cognition/response-body.raw",
+                     "cognition/outcome.json"):
+            self.reseal(name)
+
+        # The original guest frames, dispatches and private compare result are unchanged.
+        result = audit(self.root)
+        self.assertEqual(result["status"], "fail", result)
+        self.assertIn("candidate", result["errors"][0].lower())
+
+    def test_self_consistent_delivered_result_and_ack_cannot_differ_from_private_result(self):
+        self.assertEqual(audit(self.root)["status"], "pass")
+        with closing(sqlite3.connect(self.root / "messages.sqlite")) as database:
+            trigger, = database.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='forbid_messages_update'").fetchone()
+            database.execute("DROP TRIGGER forbid_messages_update")
+            payload_raw, receipt_raw = database.execute(
+                "SELECT payload,receipt FROM messages WHERE kind='result'").fetchone()
+            payload, receipt = json.loads(payload_raw), json.loads(receipt_raw)
+            self.assertEqual(payload["result"], {"operation": "compare", "value": -1})
+            payload["result"]["value"] = 0
+            result_digest = hashlib.sha256(encoded(payload["result"])).hexdigest()
+            payload["result_digest"] = result_digest
+            receipt["payload"] = payload
+            receipt["payload_sha256"] = hashlib.sha256(encoded(payload)).hexdigest()
+            database.execute("UPDATE messages SET payload=?,receipt=? WHERE kind='result'",
+                             (encoded(payload).decode(), encoded(receipt).decode()))
+            payload_raw, receipt_raw = database.execute(
+                "SELECT payload,receipt FROM messages WHERE kind='acknowledgement'").fetchone()
+            payload, receipt = json.loads(payload_raw), json.loads(receipt_raw)
+            payload["result_digest"] = result_digest
+            receipt["payload"] = payload
+            receipt["payload_sha256"] = hashlib.sha256(encoded(payload)).hexdigest()
+            database.execute("UPDATE messages SET payload=?,receipt=? WHERE kind='acknowledgement'",
+                             (encoded(payload).decode(), encoded(receipt).decode()))
+            database.execute(trigger)
+            database.commit()
+        self.reseal("messages.sqlite")
+
+        # The provider, guest exchange and private result still establish compare=-1.
+        result = audit(self.root)
+        self.assertEqual(result["status"], "fail", result)
+        self.assertIn("result", result["errors"][0].lower())
+
     def test_changed_authority_binding_is_rejected(self):
         path = self.root / "authority.json"
         value = json.loads(path.read_bytes())

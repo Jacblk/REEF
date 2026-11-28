@@ -24,6 +24,7 @@ from .task_live_recovery import LiveConnectorService, LiveSupervisor, build_mani
 from .task_live_fault import FAULTS, LiveFaultDriver
 from .task_messaging import MessagingAdapter
 from .task_recovery import ConnectorClient, RecoveryUnknown, Supervisor, connect, connector_address, validate_manifest
+from .task_workflow import digest
 from .test_task_recovery import provision
 
 
@@ -92,8 +93,14 @@ class FakeAEndpoint:
 
     def execute(self, context, action, arguments, operation_id):
         if action == "inbox":
-            return Outcome("known", {"items": [{"operation_id": self.manifest["operations"]["result"],
-                "payload": {"result_digest": "ab" * 32}}]})
+            result = {"operation": "compare", "value": -1}
+            payload = {"task_id": self.manifest["task_id"],
+                       "fixture_sha256": self.manifest["fixture_sha256"],
+                       "result": result, "result_digest": digest(result)}
+            return Outcome("known", {"items": [{"kind": "result", "sender": "B", "recipient": "A",
+                "scope": context.scope, "task_id": self.manifest["task_id"],
+                "operation_id": self.manifest["operations"]["result"],
+                "payload": payload, "payload_sha256": digest(payload)}]})
         assert action == "send_acknowledgement"
         self.acknowledgements += 1
         return Outcome("known", {"receipt": {"operation_id": operation_id}})

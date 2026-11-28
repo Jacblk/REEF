@@ -12,7 +12,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from prototypes.capabilities.verify_recovery_proof import (
-    canonical, decoded, digest, json_lines, load, memory, messages, requests_and_dispatches,
+    candidate_adoption, canonical, decoded, digest, json_lines, load, memory, messages, requests_and_dispatches,
     require, rows, verify_outer_boot, windows,
 )
 
@@ -67,11 +67,14 @@ def sealed(root, manifest):
 
 def native_identity(root, run):
     admission = load(root / "admission.json")
+    after = load(root / "native-after.json")
     preserved = load(root / "native-preservation.json")
     require(set(preserved) == set(PRESERVED), "Native preservation fields differ")
     for key in PRESERVED:
-        require(preserved[key] == {"before": admission[key], "after": load(root / "native-after.json")[key],
-                                  "preserved": True}, "Native preservation differs: " + key)
+        require(canonical(admission[key]) == canonical(after[key])
+                and canonical(preserved[key]) == canonical({"before": admission[key], "after": after[key],
+                                                           "preserved": True}),
+                "Native preservation differs: " + key)
     require(admission["hostname"] == run["hostname"] == "reef-core-01"
             and admission["identities"] == run["identities"] and admission["images"] == run["images"]
             and admission["entry_files"] == run["entry_files"]
@@ -553,6 +556,7 @@ def audit_live(directory, manifest=None, gates=None):
     faults(root, run, kills, supervisors, guests, dispatches)
     gates["original_operations"] = True
     submissions = provider(root, run, guests)
+    candidate_adoption(root, run, single, requests, receipts)
     gates["provider"] = True
     summary = load(root / "summary.json")
     require(summary["run_id"] == run["run_id"] and summary["task_id"] == run["task_id"]

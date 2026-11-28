@@ -95,6 +95,35 @@ class ControllerProofTests(unittest.TestCase):
         self.assertEqual(incomplete["status"], "incomplete")
         self.assertEqual(incomplete["pending"], ["native", "habitat", "provider"])
 
+    def test_resealed_completion_readback_must_match_the_original_task(self):
+        baseline = audit(self.root)
+        self.assertEqual(baseline["status"], "pass", baseline)
+        foreign_task = json.loads((self.root / "manifest.json").read_bytes())["run_id"]
+        mutations = (
+            ("task_identity", lambda task: task.update(task_id=foreign_task)),
+            ("binding", lambda task: task["binding"].update(task_id=foreign_task)),
+            ("decision", lambda task: task["decision"].update(choice="decline")),
+            ("original_intents", lambda task: task.update(intents={})),
+            ("observations", lambda task: task.update(observations=[])),
+            ("candidate", lambda task: task["candidate"].update(operation="sum")),
+            ("result", lambda task: task["result"].update(value=999)),
+            ("delivery", lambda task: task.update(delivery=None)),
+            ("acknowledgement", lambda task: task.update(acknowledgement=None)),
+            ("checkpoint", lambda task: task.update(checkpoint=None)),
+            ("version_type", lambda task: task.update(version=float(task["version"]))),
+            ("reference_version_type", lambda task: task["binding"]["request_ref"].update(version=True)),
+            ("result_number_type", lambda task: task["result"].update(value=-1.0)),
+            ("history_version_type", lambda task: task["history"][0].update(version=True)),
+            ("missing_field", lambda task: task.pop("result")),
+            ("unexpected_field", lambda task: task.update(unrecorded_state=True)),
+        )
+        for label, mutate in mutations:
+            with self.subTest(readback_field=label):
+                self.use_capture("perform")
+                self.update_json("completion-readback.json", mutate)
+                result = self.assert_rejected_after_reseal()
+                self.assertFalse(result["gates"]["functional"], result)
+
     def test_defer_and_decline_are_bounded_terminal_outcomes(self):
         for choice, state in (("defer", "deferred"), ("decline", "declined")):
             with self.subTest(choice=choice):

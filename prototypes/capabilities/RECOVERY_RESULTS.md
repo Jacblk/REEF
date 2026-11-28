@@ -1,5 +1,10 @@
 # Same-outer-boot supervisor recovery: local verification results
 
+> Subsequent review repairs: see [the repair report](REVIEW_REPAIR_RESULTS.md)
+> for current implementation and local verification status. The observations
+> below retain the original frozen-run scope and are not a live acceptance of
+> the repaired source or auditors.
+
 **Status: the local real-process milestone and independent raw-evidence audit
 passed.** The tests externally terminated actual supervisor PIDs and started
 new Python processes. They used real local Bash controller processes, fresh
