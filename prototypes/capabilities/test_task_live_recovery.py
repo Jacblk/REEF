@@ -2,10 +2,12 @@
 
 from contextlib import closing
 import gc
+import hashlib
 import json
 from multiprocessing.connection import Listener
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -121,6 +123,137 @@ class LiveRecoveryAdapterTests(unittest.TestCase):
             "after-dispatch:result", "after-outcome:2", "after-release-record:2", "after-dispatch:ack",
             "after-dispatch:completion", "after-summary-record"))
 
+    def test_negative_control_file_binds_one_start_to_the_current_run(self):
+        from .task_live_recovery import read_negative_control
+
+        manifest = json.loads((self.root / "run.json").read_bytes())
+        path = self.root / "negative-control.json"
+        self.assertIsNone(read_negative_control(self.root))
+        control = {"format": "reef-native-negative-control-v1", "run_id": manifest["run_id"],
+                   "manifest_sha256": hashlib.sha256((self.root / "run.json").read_bytes()).hexdigest(),
+                   "scenario": "F2U", "max_guest_starts": 1,
+                   "authorization_ref": "native-negative-validation-2026-11-28"}
+        path.write_text(json.dumps(control), encoding="ascii")
+        real_lstat = Path.lstat
+        native_info = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=0, st_nlink=1)
+
+        def metadata(item):
+            return native_info if item == path else real_lstat(item)
+
+        with patch.object(Path, "lstat", metadata):
+            self.assertEqual(read_negative_control(self.root), control)
+            for changed in ({"run_id": uuid4().hex}, {"manifest_sha256": "0" * 64},
+                            {"scenario": "unreviewed"}, {"max_guest_starts": 2},
+                            {"max_guest_starts": True}, {"authorization_ref": "historical"}, {"extra": 1}):
+                with self.subTest(changed=changed):
+                    path.write_text(json.dumps({**control, **changed}), encoding="ascii")
+                    with self.assertRaisesRegex(ValueError, "Negative control binding differs"):
+                        read_negative_control(self.root)
+            path.write_text(json.dumps(control), encoding="ascii")
+            for field, value in (("st_mode", stat.S_IFREG | 0o644), ("st_uid", 1000), ("st_nlink", 2)):
+                original = getattr(native_info, field)
+                setattr(native_info, field, value)
+                with self.subTest(field=field):
+                    with self.assertRaisesRegex(ValueError, "Negative control file must be private"):
+                        read_negative_control(self.root)
+                setattr(native_info, field, original)
+
+    def test_provider_send_fault_preserves_original_unknown_without_retry(self):
+        from .task_cognition import SUBMIT_FIELDS
+        from .task_live_recovery import RecoverySender
+        from .task_recovery import SubstitutedSender
+
+        manifest = json.loads((self.root / "run.json").read_text())
+        folder = self.root / "grants" / manifest["provider_grant"]["grant_id"]
+        operation = manifest["operations"]["cognition"]
+        context = Context("B", manifest["scope"], str(uuid4()))
+
+        class InterruptedSend(BaseException):
+            pass
+
+        def interrupt(point, **values):
+            self.assertEqual(point, "after-provider-send:cognition")
+            self.assertEqual(values, {"operation": operation, "visit": 1})
+            self.assertTrue((folder / "send-return.json").is_file())
+            self.assertFalse((folder / "outcome.json").exists())
+            raise InterruptedSend()
+
+        backend = CognitionBackend(folder, sender=RecoverySender(
+            SubstitutedSender(self.root, manifest), folder, interrupt), authorize=lambda *args: True)
+        arguments = {key: manifest["provider_grant"][key] for key in SUBMIT_FIELDS}
+        with self.assertRaises(InterruptedSend):
+            backend.submit(context, arguments, operation)
+        for outcome in (backend.lookup(context, operation), backend.submit(context, arguments, operation)):
+            self.assertEqual(outcome.status, "unknown")
+            self.assertEqual(outcome.reason, "reserved_without_verified_outcome")
+        self.assertEqual(len((self.root / "provider-calls.jsonl").read_bytes().splitlines()), 1)
+
+    def test_containment_observation_preserves_unreleased_guest_evidence(self):
+        from .task_recovery import canonical, process_start
+
+        process = subprocess.Popen([sys.executable, "-I", "-B", "-c", "import time; time.sleep(30)"])
+        self.addCleanup(lambda: process.poll() is None and (process.kill(), process.wait(timeout=5)))
+        original = {"visit": 1, "pid": process.pid, "process_start": process_start(process.pid),
+                    "guest_boot": str(uuid4()), "unit": "original.service", "invocation": uuid4().hex}
+        manifest = json.loads((self.root / "run.json").read_text())
+        service = LiveConnectorService.__new__(LiveConnectorService)
+        service.root, service.manifest = self.root, manifest
+        service.original_handles = {1: original}
+        service.execution, service.observation_closed = {}, False
+        service.watch = SimpleNamespace(__exit__=lambda *args: service.execution.update(verdict="pass"))
+        service.responses = {}
+        client = ConnectorClient(self.root)
+        service.key = client.key
+        address, family = connector_address(self.root, manifest)
+        service.listener = Listener(address, family=family)
+        self.addCleanup(service.listener.close)
+        with closing(connect(self.root / "connector.sqlite")) as database:
+            database.execute("INSERT INTO guests(visit,launch_operation,guest_boot,unit,invocation,pid,process_start,state,started_ns) "
+                             "VALUES(?,?,?,?,?,?,?,'running',?)", (1, manifest["operations"]["bootstrap"],
+                             original["guest_boot"], original["unit"], original["invocation"], process.pid,
+                             "identity-mismatch", time.time_ns()))
+            before = dict(database.execute("SELECT * FROM guests WHERE visit=1").fetchone())
+        accept = service.listener.accept
+
+        def request(method):
+            accepted = False
+
+            def accept_once():
+                nonlocal accepted
+                if accepted:
+                    raise OSError("request finished")
+                accepted = True
+                return accept()
+
+            def serve():
+                try:
+                    service.serve()
+                except OSError:
+                    pass
+
+            service.listener.accept = accept_once
+            worker = threading.Thread(target=serve)
+            worker.start()
+            try:
+                return client.call(method, {})
+            finally:
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
+
+        with self.assertRaisesRegex(RecoveryUnknown, "Original guest process is still present"):
+            request("execution-report-contained")
+        process.kill()
+        process.wait(timeout=5)
+        report = request("execution-report-contained")
+        self.assertEqual(report["containment"]["reason"], "negative-control-containment")
+        self.assertEqual(report["containment"]["guests"], [{**original, "process_absent": True}])
+        self.assertEqual(request("execution-report-contained"), report)
+        with self.assertRaisesRegex(RecoveryUnknown, "Guest execution is not fully released"):
+            request("execution-report")
+        with closing(connect(self.root / "connector.sqlite")) as database:
+            self.assertEqual(canonical(dict(database.execute("SELECT * FROM guests WHERE visit=1").fetchone())),
+                             canonical(before))
+
     def test_documented_direct_script_entry_reaches_run_loading(self):
         script = Path(__file__).resolve().with_name("task_recovery.py")
         live_run = Path(self.scratch.name) / "live-run"
@@ -144,6 +277,9 @@ class LiveRecoveryAdapterTests(unittest.TestCase):
         service.runtime = self.root
         service.manifest = manifest
         service.shells = {}
+        service.original_handles = {}
+        service.observation_closed = False
+        service.negative_control = None
         service.guest_threads = {}
         service.habitat = lambda *args: guest
         service.grant_root = self.root
@@ -177,6 +313,12 @@ class LiveRecoveryAdapterTests(unittest.TestCase):
             self.assertEqual(database.execute("SELECT COUNT(*) FROM guests").fetchone()[0], 1)
 
     def test_surviving_connector_releases_the_guest_it_started(self):
+        self.native_connector_lifecycle()
+
+    def test_negative_connector_refuses_a_second_launch_before_recording_or_starting_it(self):
+        self.native_connector_lifecycle({"max_guest_starts": 1})
+
+    def native_connector_lifecycle(self, negative_control=None):
         guest = FakeGuest()
         manifest = json.loads((self.root / "run.json").read_text())
         service = LiveConnectorService.__new__(LiveConnectorService)
@@ -190,6 +332,8 @@ class LiveRecoveryAdapterTests(unittest.TestCase):
         service.responses = {}
         service.guest_threads = {}
         service.shells = {}
+        service.original_handles = {}
+        service.negative_control = negative_control
         service.started_ns = time.time_ns()
         service.listener = Listener(service.address, family=service.family)
         service.habitat = lambda *args: guest
@@ -268,6 +412,20 @@ class LiveRecoveryAdapterTests(unittest.TestCase):
             while request("status", {"visit": 1})["state"] != "outcome" and time.monotonic() < deadline:
                 time.sleep(0.01)
             self.assertEqual(request("status", {"visit": 1})["state"], "outcome")
+            if negative_control is not None:
+                replay = request("start", launch)
+                self.assertEqual(replay["pid"], started["pid"])
+                replacement = {**launch, "visit": 2, "launch_operation": uuid4().hex,
+                               "guest_boot": str(uuid4()), "unit": "replacement-b.service", "invocation": uuid4().hex}
+                with self.assertRaisesRegex(RecoveryUnknown, "Negative control permits only one original guest start"):
+                    request("start", replacement)
+                with closing(connect(self.root / "connector.sqlite")) as database:
+                    self.assertEqual(database.execute("SELECT COUNT(*) FROM guests").fetchone()[0], 1)
+                    self.assertEqual(database.execute("SELECT COUNT(*) FROM events WHERE kind='guest-started'").fetchone()[0], 1)
+                    refused = json.loads(database.execute(
+                        "SELECT data FROM events WHERE kind='negative-launch-refused'").fetchone()[0])
+                    self.assertEqual(refused["request"], replacement)
+                    self.assertEqual(refused["existing_guests"], 1)
             released = request("release", {"visit": 1, "guest_boot": guest.boot})
             self.assertEqual(released["state"], "released")
             self.assertEqual(released["release"]["guest_boot"], guest.boot)

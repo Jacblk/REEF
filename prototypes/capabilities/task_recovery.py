@@ -1078,6 +1078,10 @@ class Supervisor:
                 and operation == self.manifest["operations"]["visit-" + str(visit)],
                 "Original wake-up operation differs")
         if row["state"] == "pending":
+            waiting_ns = time.monotonic_ns()
+            if waiting_ns < row["due_ns"]:
+                self._event("claim-waiting", {"visit": visit, "operation": operation,
+                    "due_ns": row["due_ns"], "monotonic_ns": waiting_ns}, visit=visit, operation=operation)
             while row["state"] == "pending" and time.monotonic_ns() < row["due_ns"]:
                 self._authority()
                 require(not self.revoked, "Current claim authority is unavailable")

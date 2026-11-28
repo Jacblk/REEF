@@ -53,9 +53,24 @@ records 254 passing Linux-native tests with one documented skip, one new
 three-Habitat recovery run with ten supervisor kills and one provider submission,
 and a passing read-only re-audit of the historical controller proof. The new live
 run covered `perform` and `compare`; it did not inject every recovery negative
-case into a real Habitat. The next milestone is real-Habitat recovery negative
-cases under fresh bindings, with bounded `unknown` outcomes where evidence is
-insufficient and no replacement effects or parallel execution.
+case into a real Habitat. The subsequent negative controls test bounded
+`unknown` outcomes, original operations and refusal to start replacements.
+
+The [native negative-control results](prototypes/capabilities/NATIVE_NEGATIVE_RESULTS.md)
+now record three independently audited passes: guest identity mismatch,
+unresolved provider recovery, and revocation during the original wait. The
+fourth case observed refusal to launch after claim consumption and revocation,
+but a provider transport error prevented its required submission. That case
+and the original matrix remain failed/partial.
+
+A [separately authorized fresh REVOKED_CLAIM run](prototypes/capabilities/REVOKED_CLAIM_RERUN_RESULTS.md)
+then passed all eleven independent native audit gates with one B start, one
+provider submission and one original consumed claim. Revocation prevented the
+second guest from starting, and terminal replay added no effects. The four
+negative-case classes now each have bounded native evidence across the original
+three passes and this new pass. The new result preserves the failed history;
+it neither establishes the external cause of the earlier TLS failure nor
+extends acceptance to host or connector loss.
 
 ## Evidence and history
 

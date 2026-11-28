@@ -35,6 +35,46 @@ from .wakeup import WakeupAdapter
 GRANT_ROOT = Path("/var/lib/reef-task-grants")
 
 
+class RecoverySender:
+    """Observe a durable send boundary without replacing the bound sender."""
+
+    def __init__(self, sender, folder, hold):
+        self.sender, self.folder, self.hold = sender, Path(folder), hold
+
+    def __call__(self, body, grant, record):
+        def observed(event, values):
+            record(event, values)
+            if event == "send-return":
+                reservation = read_json(self.folder / "reservation.json")
+                self.hold("after-provider-send:cognition", operation=reservation["operation_id"], visit=1)
+        return self.sender(body, grant, observed)
+
+
+def read_negative_control(root):
+    """Read an optional native experiment ceiling before opening transport."""
+    root = Path(root).absolute()
+    path = root / "negative-control.json"
+    if not os.path.lexists(path):
+        return None
+    info = path.lstat()
+    require(path.resolve() == path and stat.S_ISREG(info.st_mode) and info.st_uid == 0
+            and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1,
+            "Negative control file must be private, root-owned, and regular")
+    control = read_json(path)
+    manifest_bytes = (root / "run.json").read_bytes()
+    manifest = json_value(manifest_bytes)
+    require(type(control) is dict and set(control) == {"format", "run_id", "manifest_sha256",
+                "scenario", "max_guest_starts", "authorization_ref"}
+            and control["format"] == "reef-native-negative-control-v1"
+            and control["run_id"] == manifest["run_id"]
+            and control["manifest_sha256"] == hashlib.sha256(manifest_bytes).hexdigest()
+            and control["scenario"] in ("F2U", "GUEST_MISMATCH", "REVOKED_WAIT", "REVOKED_CLAIM")
+            and type(control["max_guest_starts"]) is int and control["max_guest_starts"] == 1
+            and control["authorization_ref"] == "native-negative-validation-2026-11-28",
+            "Negative control binding differs")
+    return control
+
+
 def _native_binding(manifest):
     observed = inspect_native()
     for key in ("reef_boot", "hostname", "bios_uuid", "identities", "source_files", "source_sha256",
@@ -156,6 +196,7 @@ def provision(run_id, task_id, bootstrap_id, provider_id, run_dir, proof, runtim
 
 class LiveConnectorService(ConnectorService):
     def __init__(self, root):
+        self.negative_control = read_negative_control(root)
         super().__init__(root)
         self.one, self.guard, self.accounts, self.observed = _native_binding(self.manifest)
         self.grant_root = secure_root(GRANT_ROOT)
@@ -168,8 +209,38 @@ class LiveConnectorService(ConnectorService):
         self.watch = self.one.base.HabitatWatch(self.accounts["B"].pw_uid, self.execution)
         self.watch.__enter__()
         self.observation_closed = False
+        self.original_handles = {}
 
     def _dispatch(self, method, params):
+        if method == "execution-report-contained":
+            require(params == {}, "Execution observation takes no parameters")
+            with closing(connect(self.root / self.manifest["stores"]["connector"])) as database:
+                guests = database.execute("SELECT visit,state FROM guests ORDER BY visit").fetchall()
+            require(guests and any(row["state"] != "released" for row in guests),
+                    "Contained observation requires unresolved guest evidence")
+            require({row["visit"] for row in guests} == set(self.original_handles),
+                    "Original guest control handles are incomplete")
+            observations = []
+            for row in guests:
+                original = self.original_handles[row["visit"]]
+                require(type(original["pid"]) is int and original["pid"] > 0
+                        and original["process_start"] is not None, "Original guest process identity is incomplete")
+                require(process_start(original["pid"]) is None
+                        and (not sys.platform.startswith("linux") or not (Path("/proc") / str(original["pid"])).exists()),
+                        "Original guest process is still present")
+                observations.append({**original, "process_absent": True})
+            if not self.observation_closed:
+                self.watch.__exit__(None, None, None)
+                require(self.execution.get("verdict") == "pass", "Native execution observation is incomplete")
+                observed_ns = time.time_ns()
+                self.execution.update(connector_pid=os.getpid(), connector_process_start=process_start(os.getpid()),
+                    closed_ns=observed_ns, containment={"reason": "negative-control-containment",
+                                                       "guests": observations, "observed_ns": observed_ns})
+                self.observation_closed = True
+                self._event("execution-containment-observation-closed", self.execution["containment"])
+            require(self.execution.get("containment", {}).get("guests") == observations,
+                    "Closed containment observation differs")
+            return json_value(canonical(self.execution))
         if method != "execution-report":
             return super()._dispatch(method, params)
         require(params == {}, "Execution observation takes no parameters")
@@ -194,6 +265,14 @@ class LiveConnectorService(ConnectorService):
             require(original["launch_operation"] == params["launch_operation"]
                     and original["unit"] == params["unit"], "Original launch identity conflicts")
             return self._status(visit)
+        if self.negative_control is not None:
+            with closing(connect(self.root / self.manifest["stores"]["connector"])) as database:
+                existing = database.execute("SELECT COUNT(*) FROM guests").fetchone()[0]
+            if visit != 1 or existing:
+                self._event("negative-launch-refused", {"request": params, "existing_guests": existing,
+                                                        "max_guest_starts": 1})
+                raise RecoveryUnknown("Negative control permits only one original guest start")
+        require(not self.observation_closed, "Native execution observation is already closed")
         require(1 <= visit <= 3 and source_inventory() == self.manifest["source_files"],
                 "Visit or controller source changed")
         with closing(connect(self.root / self.manifest["stores"]["connector"])) as database:
@@ -214,6 +293,9 @@ class LiveConnectorService(ConnectorService):
                 require(claim is not None and claim["state"] == "claimed", "Original claim is unavailable")
                 grant = self.one.Due(self.windows, claim, guest, folder, visit)
             guest.start(grant, visit)
+            self.original_handles[visit] = {"visit": visit, "pid": guest.pid,
+                "process_start": process_start(guest.pid), "guest_boot": guest.boot,
+                "unit": guest.unit, "invocation": guest.unit_id}
             guest.log("recovery_qmp_identity", unit=guest.unit,
                       query_uuid=guest.query("query-uuid"), query_name=guest.query("query-name"),
                       query_status=guest.query("query-status"), query_kvm=guest.query("query-kvm"),
@@ -296,8 +378,10 @@ class LiveSupervisor(Supervisor):
                     and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1 and info.st_size <= 512,
                     "Provider credential must be a private root-owned file")
             return path.read_text(encoding="ascii").strip()
-        self.provider = CognitionBackend(self.grant_root / grant["grant_id"],
-            sender=provider_sender(grant, key_loader), authorize=self._provider_authority)
+        grant_folder = self.grant_root / grant["grant_id"]
+        self.provider = CognitionBackend(grant_folder,
+            sender=RecoverySender(provider_sender(grant, key_loader), grant_folder, self._hold),
+            authorize=self._provider_authority)
         self.a_context = Context("A", self.manifest["scope"], str(uuid4()))
         contexts = {"A": self.a_context, "B": Context("B", self.manifest["scope"], str(uuid4()))}
         self.endpoint = ScopedMessageEndpoint(Path("/run/reef-task-" + self.manifest["run_id"]) / "messages.sock",

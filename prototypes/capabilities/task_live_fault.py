@@ -226,9 +226,13 @@ class LiveFaultDriver:
                 "Original supervisor identity changed before SIGKILL")
         pidfd = os.pidfd_open(pid)
         try:
+            current = properties(self.current["unit"])
+            require(process_start(pid) == hold["process_start"] and current["MainPID"] == str(pid)
+                    and current["InvocationID"] == before["InvocationID"],
+                    "Original supervisor identity changed after pidfd binding")
             self.checkpoint(point, hold)
             killed_ns = time.time_ns()
-            os.kill(pid, signal.SIGKILL)
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
             require(select.select([pidfd], [], [], 10)[0], "Original supervisor pidfd did not report exit")
         finally:
             os.close(pidfd)

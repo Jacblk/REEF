@@ -191,27 +191,10 @@ class RecoveryProcessTests(unittest.TestCase):
             env=environment)
         self.assertTrue(self.wait_file(self.root / "connector-ready.json"), "Connector did not become ready")
 
-    def start_supervisor(self, hold=None, *, observe_claim_wait=False):
+    def start_supervisor(self, hold=None):
         argv = [sys.executable, "-I", "-B", str(SCRIPT), "supervise", "--run-dir", str(self.root)]
         if hold is not None:
             argv += ["--hold-after", hold]
-        if observe_claim_wait:
-            # Observe the real process entering its OS wait without replacing
-            # the clock, authority checks, scheduler, or supervisor behavior.
-            observer = """
-import sys, time
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from prototypes.capabilities import task_recovery
-def observe(frame, event, function):
-    if frame.f_code.co_name == '_claim' and event == 'c_call' and function is time.sleep:
-        Path(sys.argv[2]).write_text('waiting', encoding='ascii')
-        sys.setprofile(None)
-sys.setprofile(observe)
-raise SystemExit(task_recovery.main(sys.argv[3:]))
-"""
-            argv = [sys.executable, "-I", "-B", "-c", observer, str(ROOT),
-                    str(self.root / "claim-waiting"), *argv[4:]]
         process = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.supervisors.append(process)
@@ -754,8 +737,22 @@ raise SystemExit(task_recovery.main(sys.argv[3:]))
         self.start_connector()
         original = self.start_supervisor("after-release-record:1")
         self.kill_at(original, "after-release-record:1")
-        replacement = self.start_supervisor(observe_claim_wait=True)
-        self.assertTrue(self.wait_file(self.root / "claim-waiting"), "Supervisor never waited for the original due time")
+        replacement = self.start_supervisor()
+        waiting = None
+        deadline = time.monotonic() + 5
+        while waiting is None and time.monotonic() < deadline:
+            with closing(sqlite3.connect(self.root / "supervisor.sqlite")) as database:
+                row = database.execute("SELECT data FROM events WHERE kind='claim-waiting'").fetchone()
+            if row is not None:
+                waiting = json.loads(row[0])
+            else:
+                if replacement.poll() is not None:
+                    self.fail("Supervisor exited before its due-time wait: " + str(replacement.communicate()))
+                time.sleep(.02)
+        self.assertIsNotNone(waiting, "Supervisor never observed the original due-time wait")
+        self.assertEqual(waiting["operation"], self.manifest["operations"]["visit-2"])
+        self.assertEqual(waiting["visit"], 2)
+        self.assertLess(waiting["monotonic_ns"], waiting["due_ns"])
         authority_path = self.root / "authority.json"
         authority = read_json(authority_path)
         authority["revoked"] = [self.manifest["bootstrap"]["grant_id"]]
