@@ -122,6 +122,12 @@ another run. Earlier native results below do not accept the new milestone.
 
 ## Public interface
 
+The separate [member lifecycle module](../members/README.md) adds a `members`
+adapter with `create`, `read` and `activate` commands for fresh identities. It
+uses the same Session interface and retains the existing bounded A/B adapters.
+Its local first-activity and interruption checks are separate evidence from
+the native Habitat milestones above.
+
 Use this module from the project root, inside a trusted embedding application:
 
 ```python

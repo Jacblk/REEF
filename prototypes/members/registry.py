@@ -1,0 +1,309 @@
+"""Durable member admission; effects stay behind the members capability.
+
+The registry holds metadata and input digests, never the private initial note.
+Only explicit create/activate execution advances an operation. Read and lookup
+observe existing state. All callers are authenticated by the embedding program.
+"""
+
+from contextlib import closing, contextmanager
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import time
+from uuid import uuid4
+
+from prototypes.capabilities.contracts import Outcome, json_copy
+
+
+FORMAT = "reef-members-v1"
+PROFILE = "local-bootstrap-v1"
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value).encode("ascii")).hexdigest()
+
+
+def safe_directory(path):
+    path = Path(path).absolute()
+    if path.resolve() != path or not path.is_dir():
+        raise ValueError("Member directory must be an existing canonical directory")
+    for part in (path, *path.parents):
+        if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
+            raise ValueError("Redirected member directories are not supported")
+    return path
+
+
+class MemberRegistry:
+    @classmethod
+    def provision(cls, root, *, max_members=8, capacity_bytes=8 * 1048576,
+                  max_active=1, max_retention_seconds=86400):
+        """Explicitly create an empty local registry; never overwrite an old one."""
+        limits = {"max_members": max_members, "capacity_bytes": capacity_bytes,
+                  "max_active": max_active, "max_retention_seconds": max_retention_seconds}
+        if (any(type(value) is not int or value <= 0 for value in limits.values())
+                or max_members > 1000 or max_active > max_members
+                or capacity_bytes < 1048576 or capacity_bytes > 2**50
+                or max_retention_seconds < 60 or max_retention_seconds > 2678400):
+            raise ValueError("Invalid local admission limits")
+        root = Path(root).absolute()
+        safe_directory(root.parent)
+        root.mkdir(mode=0o700)
+        (root / "private").mkdir(mode=0o700)
+        path = root / "registry.sqlite"
+        with path.open("xb"):
+            pass
+        path.chmod(0o600)
+        with closing(sqlite3.connect(path, isolation_level=None)) as database:
+            database.execute("PRAGMA synchronous=FULL")
+            database.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE configuration (singleton INTEGER PRIMARY KEY CHECK(singleton=1), value TEXT NOT NULL);
+                CREATE TABLE members (
+                    member_id TEXT PRIMARY KEY, creator TEXT NOT NULL, scope TEXT NOT NULL,
+                    definition TEXT NOT NULL, identity_state TEXT NOT NULL,
+                    activation_key TEXT UNIQUE);
+                CREATE TABLE operations (
+                    operation_key TEXT PRIMARY KEY, caller TEXT NOT NULL, scope TEXT NOT NULL,
+                    operation_id TEXT NOT NULL, action TEXT NOT NULL, arguments_hash TEXT NOT NULL,
+                    member_id TEXT NOT NULL REFERENCES members(member_id), phase TEXT NOT NULL,
+                    activation_id TEXT UNIQUE,
+                    UNIQUE(caller, scope, operation_id));
+                PRAGMA user_version=1;
+                COMMIT;
+            """)
+            database.execute("INSERT INTO configuration VALUES (1, ?)",
+                (canonical({"format": FORMAT, "registry_id": uuid4().hex, **limits}),))
+        return root
+
+    def __init__(self, root, *, authorize, runtime=None, clock=time.time_ns, checkpoint=None):
+        from .runtime import LocalRuntime
+
+        if not callable(authorize):
+            raise ValueError("An explicit current-authority check is required")
+        self.root = safe_directory(root)
+        self.path = self.root / "registry.sqlite"
+        self.authorize, self.clock = authorize, clock
+        self.checkpoint = checkpoint or (lambda event: None)
+        self.runtime = runtime or LocalRuntime(self.root / "private")
+        with self._connect() as database:
+            if database.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise ValueError("Unknown member registry version")
+            self.config = json.loads(database.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
+            if self.config["format"] != FORMAT:
+                raise ValueError("Unknown member registry format")
+
+    @contextmanager
+    def _connect(self, *, write=False):
+        safe_directory(self.root)
+        if self.path.is_symlink() or self.path.resolve() != self.path or not self.path.is_file():
+            raise ValueError("Member registry is missing or redirected")
+        database = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True,
+                                   timeout=5, isolation_level=None)
+        database.row_factory = sqlite3.Row
+        try:
+            database.execute("PRAGMA trusted_schema=OFF")
+            database.execute("PRAGMA foreign_keys=ON")
+            database.execute("PRAGMA synchronous=FULL")
+            if write:
+                database.execute("BEGIN IMMEDIATE")
+            yield database
+            if write:
+                database.commit()
+        except BaseException:
+            if write:
+                database.rollback()
+            raise
+        finally:
+            database.close()
+
+    def _allowed(self, context, action, arguments, operation_id):
+        try:
+            return self.authorize(context, "members", action, json_copy(arguments), operation_id) is True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _key(context, operation_id):
+        return digest([context.principal, context.scope, operation_id])
+
+    @staticmethod
+    def _visible(context, row):
+        return row is not None and row["scope"] == context.scope and context.principal in (
+            row["creator"], row["member_id"])
+
+    def _member(self, database, member_id):
+        return database.execute("SELECT * FROM members WHERE member_id=?", (member_id,)).fetchone()
+
+    def _operation(self, database, key):
+        return database.execute("SELECT * FROM operations WHERE operation_key=?", (key,)).fetchone()
+
+    def _view(self, database, row):
+        definition = json.loads(row["definition"])
+        view = {name: definition[name] for name in (
+            "member_id", "name", "created_at_ns", "retention_until_ns", "storage_bytes", "runtime_profile")}
+        view.update(identity_state=row["identity_state"], activity_state="not_started")
+        if row["activation_key"] is not None:
+            operation = self._operation(database, row["activation_key"])
+            observed = self.runtime.observe(row["member_id"], operation["activation_id"])
+            state = observed["state"]
+            if state == "not_started":
+                state = "pending" if operation["phase"] == "reserved" else "unknown"
+            view.update(activity_state=state, activation_id=operation["activation_id"])
+            if state == "unknown":
+                view["reason"] = "original_activity_unresolved"
+        return view
+
+    def _observation(self, database, row, operation=None):
+        result = {"member": self._view(database, row)}
+        if operation is not None:
+            state = operation["phase"]
+            if operation["action"] == "activate":
+                state = result["member"]["activity_state"]
+            result["operation_state"] = state
+        return Outcome("known", result)
+
+    def execute(self, context, action, arguments, operation_id):
+        if not self._allowed(context, action, arguments, operation_id):
+            return Outcome("rejected", reason="not_authorized")
+        if action == "create":
+            return self._create(context, arguments, operation_id)
+        if action == "read":
+            with self._connect() as database:
+                row = self._member(database, arguments["member_id"])
+                if not self._visible(context, row):
+                    return Outcome("rejected", reason="member_unavailable")
+                return self._observation(database, row)
+        if action == "activate":
+            return self._activate(context, arguments, operation_id)
+        return Outcome("rejected", reason="invalid_action")
+
+    def lookup(self, context, operation_id):
+        if not self._allowed(context, "lookup", {}, operation_id):
+            return Outcome("rejected", reason="not_authorized")
+        return self._original(context, operation_id)
+
+    def _original(self, context, operation_id):
+        with self._connect() as database:
+            operation = self._operation(database, self._key(context, operation_id))
+            if operation is None:
+                return Outcome("unknown", reason="operation_not_found")
+            row = self._member(database, operation["member_id"])
+            if not self._visible(context, row):
+                return Outcome("rejected", reason="member_unavailable")
+            return self._observation(database, row, operation)
+
+    def _create(self, context, arguments, operation_id):
+        if not arguments["name"].strip() or not arguments["name"].isprintable():
+            return Outcome("rejected", reason="invalid_name")
+        key, request_hash = self._key(context, operation_id), digest(arguments)
+        with self._connect(write=True) as database:
+            operation = self._operation(database, key)
+            if operation is not None:
+                if operation["action"] != "create" or operation["arguments_hash"] != request_hash:
+                    return Outcome("rejected", reason="operation_conflict")
+                row = self._member(database, operation["member_id"])
+                if row["identity_state"] == "registered":
+                    return self._observation(database, row, operation)
+            else:
+                definitions = [json.loads(item[0]) for item in database.execute("SELECT definition FROM members")]
+                if (len(definitions) >= self.config["max_members"] or
+                        sum(item["storage_bytes"] for item in definitions) + arguments["storage_bytes"]
+                        > self.config["capacity_bytes"]):
+                    return Outcome("rejected", reason="capacity_unavailable")
+                if arguments["retention_seconds"] > self.config["max_retention_seconds"]:
+                    return Outcome("rejected", reason="retention_not_admitted")
+                if not self._allowed(context, "create", arguments, operation_id):
+                    return Outcome("rejected", reason="not_authorized")
+                now = self.clock()
+                definition = {"member_id": uuid4().hex, "name": arguments["name"],
+                    "created_at_ns": now, "retention_until_ns": now + arguments["retention_seconds"] * 10**9,
+                    "storage_bytes": arguments["storage_bytes"], "runtime_profile": PROFILE,
+                    "registry_id": self.config["registry_id"], "creation_key": key,
+                    "initial_sha256": digest({"note": arguments["initial_note"]})}
+                database.execute("INSERT INTO members VALUES (?,?,?,?,?,NULL)",
+                    (definition["member_id"], context.principal, context.scope, canonical(definition), "preparing"))
+                database.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,NULL)",
+                    (key, context.principal, context.scope, operation_id, "create", request_hash,
+                     definition["member_id"], "preparing"))
+                row = self._member(database, definition["member_id"])
+        self.checkpoint("create_reserved")
+        definition = json.loads(row["definition"])
+        if self.clock() >= definition["retention_until_ns"]:
+            return Outcome("rejected", reason="retention_expired")
+        if not self._allowed(context, "create", arguments, operation_id):
+            return Outcome("rejected", reason="not_authorized")
+        receipt = self.runtime.prepare(row["member_id"], {"note": arguments["initial_note"]}, definition)
+        if (receipt["member_id"] != row["member_id"] or receipt["seed_sha256"] != definition["initial_sha256"]
+                or receipt["binding_sha256"] != digest(definition)):
+            return Outcome("unknown", reason="private_preparation_unconfirmed")
+        self.checkpoint("create_prepared")
+        with self._connect(write=True) as database:
+            if (not self._allowed(context, "create", arguments, operation_id)
+                    or self.clock() >= definition["retention_until_ns"]):
+                return Outcome("rejected", reason="creation_conditions_changed")
+            database.execute("UPDATE members SET identity_state='registered' WHERE member_id=?", (row["member_id"],))
+            database.execute("UPDATE operations SET phase='completed' WHERE operation_key=?", (key,))
+        self.checkpoint("create_committed")
+        return self._original(context, operation_id)
+
+    def _activate(self, context, arguments, operation_id):
+        key, request_hash = self._key(context, operation_id), digest(arguments)
+        with self._connect(write=True) as database:
+            row = self._member(database, arguments["member_id"])
+            if not self._visible(context, row):
+                return Outcome("rejected", reason="member_unavailable")
+            operation = self._operation(database, key)
+            if operation is not None:
+                if operation["action"] != "activate" or operation["arguments_hash"] != request_hash:
+                    return Outcome("rejected", reason="operation_conflict")
+                if operation["phase"] != "reserved":
+                    return self._observation(database, row, operation)
+            else:
+                if row["activation_key"] is not None:
+                    return Outcome("rejected", reason="first_activity_already_reserved")
+                if row["identity_state"] != "registered":
+                    return Outcome("rejected", reason="member_not_registered")
+                definition = json.loads(row["definition"])
+                if self.clock() >= definition["retention_until_ns"]:
+                    return Outcome("rejected", reason="retention_expired")
+                active = sum(self._view(database, item)["activity_state"] != "completed" for item in
+                    database.execute("SELECT * FROM members WHERE activation_key IS NOT NULL").fetchall())
+                if active >= self.config["max_active"]:
+                    return Outcome("rejected", reason="activity_capacity_unavailable")
+                activation_id = uuid4().hex
+                database.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",
+                    (key, context.principal, context.scope, operation_id, "activate", request_hash,
+                     row["member_id"], "reserved", activation_id))
+                database.execute("UPDATE members SET activation_key=? WHERE member_id=?", (key, row["member_id"]))
+                operation = self._operation(database, key)
+        self.checkpoint("activate_reserved")
+        definition = json.loads(row["definition"])
+        if self.clock() >= definition["retention_until_ns"]:
+            return Outcome("rejected", reason="retention_expired")
+        if not self.runtime.inspect_prepared(row["member_id"], definition):
+            return Outcome("unknown", reason="private_preparation_unconfirmed")
+        # This durable dispatch decision is one-way. A successor may observe it,
+        # but cannot infer that a missing process means Popen was never reached.
+        with self._connect(write=True) as database:
+            current = self._operation(database, key)
+            if current["phase"] != "reserved":
+                return self._observation(database, self._member(database, row["member_id"]), current)
+            if not self._allowed(context, "activate", arguments, operation_id):
+                return Outcome("rejected", reason="not_authorized")
+            database.execute("UPDATE operations SET phase='dispatched' WHERE operation_key=?", (key,))
+        self.checkpoint("activate_dispatch_intent")
+        if not self._allowed(context, "activate", arguments, operation_id):
+            return Outcome("rejected", reason="not_authorized")
+        try:
+            self.runtime.start(row["member_id"], operation["activation_id"],
+                expires_ns=definition["retention_until_ns"],
+                authorize=lambda: self._allowed(context, "activate", arguments, operation_id))
+        except PermissionError:
+            return Outcome("rejected", reason="not_authorized")
+        self.checkpoint("activate_dispatched")
+        return self._original(context, operation_id)

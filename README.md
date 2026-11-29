@@ -121,6 +121,13 @@ initial version. The three runs used four B starts and zero provider requests.
 
 ## Evidence and history
 
+The [minimal member lifecycle](prototypes/members/README.md) adds creation,
+metadata query and first activation for fresh member identities through the
+existing capability interface. Its local process profile uses durable admission,
+separate private stores and original-operation recovery after coordinator loss.
+It includes a local operator CLI and real-process interruption tests. This is
+local prototype implementation, not a new native Reef/KVM or provider run.
+
 - Original experimental files, including SQLite databases, rollback journals, logs, JSON records, scripts and evidence ZIPs, are retained without byte changes.
 - The [original Markdown archive](REEF_Design_Documents/Historical_Archive/Publication_Originals/README.md) preserves the pre-correction text and a hash baseline for all original files.
 - [Historical design snapshots](REEF_Design_Documents/Historical_Archive/README.md) retain earlier decisions and proposals. Use the current reading order above to determine the present design status.
