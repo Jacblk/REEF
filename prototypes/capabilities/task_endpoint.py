@@ -59,14 +59,14 @@ def _context_value(context):
     return {"principal": context.principal, "scope": context.scope, "guest_boot": context.guest_boot}
 
 
-def _dispatch(session, request):
+def _dispatch(session, request, capability="messaging"):
     if type(request) is not dict or "method" not in request:
         return response("rejected", "invalid_transport")
     method = request["method"]
     if method == "describe" and set(request) == {"method"}:
         return session.describe()
     if method == "execute" and set(request) == {"method", "command"}:
-        return session.execute("messaging", request["command"])
+        return session.execute(capability, request["command"])
     if method == "lookup" and set(request) == {"method", "operation"}:
         return session.lookup(request["operation"])
     return response("rejected", "invalid_transport")
@@ -205,12 +205,14 @@ class IdentityMessagingAdapter:
     def lookup(self, operation_id):
         observed = self.worker.messaging(self.socket_path, self.context, {"method": "lookup", "operation": {
             "principal": self.context.principal, "scope": self.context.scope,
-            "capability": "messaging", "version": 1, "operation_id": operation_id}})
+            "capability": self.name, "version": 1, "operation_id": operation_id}})
         return Outcome(observed["status"], observed["result"], observed["reason"])
 
 
 class ScopedMessageEndpoint(AbstractContextManager):
     """A short-lived SEQPACKET bridge binding peers with Linux SO_PEERCRED."""
+
+    capability = "messaging"
 
     def __init__(self, path, store, contexts, *, authorize, record=None, recover_stale=False):
         self.path, self.store = Path(path).absolute(), store
@@ -298,10 +300,7 @@ class ScopedMessageEndpoint(AbstractContextManager):
                         with self._lock:
                             context = self.contexts[principal]
                         bound_context = _context_value(context)
-                        endpoint = self.store.endpoint(authenticated_uid=lambda: uid, authorize=self.authorize)
-                        session = Session(context, [MessagingAdapter(context, endpoint)],
-                                          authorize=lambda *args: True)
-                        result = _dispatch(session, frame["request"])
+                        result = _dispatch(self.session(context, uid), frame["request"], self.capability)
                     outgoing = {"transport_id": correlation, "context": bound_context, "response": result}
                 except Exception as error:
                     observation["exception_type"] = type(error).__name__
@@ -316,6 +315,10 @@ class ScopedMessageEndpoint(AbstractContextManager):
                 self.observations.append(observation)
                 if self.record is not None:
                     self.record(json_copy(observation, 131072))
+
+    def session(self, context, uid):
+        endpoint = self.store.endpoint(authenticated_uid=lambda: uid, authorize=self.authorize)
+        return Session(context, [MessagingAdapter(context, endpoint)], authorize=lambda *args: True)
 
     def __exit__(self, *exc):
         self._stop.set()

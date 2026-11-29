@@ -289,9 +289,48 @@ stop() {
     finish unknown - "$stop_reason"
 }
 
+adopt_opportunity_policy() {
+    rpc '{"capability":"opportunities","command":{"action":"read_policy","arguments":{},"version":1},"method":"execute"}'
+    known
+    policy_sha=$(getstr policy_sha256 "$response") || stop opportunity_policy_missing
+    arm_operation=$(getstr arm_operation "$response") || stop opportunity_policy_missing
+    hex "$policy_sha" 64 && hex "$arm_operation" 32 || stop opportunity_policy_invalid
+    response_result
+    policy_json=${result_json#*,\"policy\":}
+    policy_json=${policy_json%,\"policy_sha256\":*}
+    [ "$(sha "$policy_json")" = "$policy_sha" ] || stop opportunity_policy_digest_changed
+    [ "$(getstr format "$policy_json")" = reef-stopped-opportunity-policy-v1 ] || stop opportunity_policy_invalid
+    [ "$(getstr scope "$policy_json")" = "$scope" ] || stop opportunity_policy_binding_changed
+    [ "$(getstr run_id "$policy_json"):$(getstr reef_boot "$policy_json")" = "$scope" ] || stop opportunity_policy_binding_changed
+    [ "$(getstr source_sha256 "$policy_json")" = "$source" ] || stop opportunity_policy_binding_changed
+    [ "$(getstr arm_operation "$policy_json")" = "$arm_operation" ] || stop opportunity_policy_binding_changed
+    [ "$(getstr sender "$policy_json")" = A ] && [ "$(getstr recipient "$policy_json")" = B ] || stop opportunity_policy_invalid
+    [ "$(getstr event_kind "$policy_json")" = opportunity ] && [ "$(getnum maximum_starts "$policy_json")" = 1 ] || stop opportunity_policy_invalid
+    case $policy_json in *'"wake_enabled":true,'*|*'"wake_enabled":false,'*) ;; *) stop opportunity_policy_invalid ;; esac
+    arm_reference="{\"capability\":\"opportunities\",\"operation_id\":\"$arm_operation\",\"principal\":\"B\",\"scope\":\"$scope\",\"version\":1}"
+    rpc "{\"capability\":\"opportunities\",\"command\":{\"action\":\"arm\",\"arguments\":{\"expected_policy_sha256\":\"$policy_sha\"},\"operation_id\":\"$arm_operation\",\"version\":1},\"method\":\"execute\"}"
+    case $response in *'"status":"unknown"}') rpc "{\"method\":\"lookup\",\"reference\":$arm_reference}" ;; esac
+    known
+    response_result
+    adoption_receipt=${result_json#*\"receipt\":}
+    adoption_receipt=${adoption_receipt%\}}
+    [ "$(getstr operation_id "$adoption_receipt")" = "$arm_operation" ] || stop opportunity_adoption_changed
+    [ "$(getstr policy_sha256 "$adoption_receipt")" = "$policy_sha" ] || stop opportunity_adoption_changed
+    [ "$(getstr guest_boot "$adoption_receipt")" = "$boot" ] || stop opportunity_adoption_changed
+    [ "$(getnum uid "$adoption_receipt")" = "$(getnum B "$policy_json")" ] || stop opportunity_adoption_changed
+    rpc '{"capability":"opportunities","command":{"action":"read_state","arguments":{},"version":1},"method":"execute"}'
+    known
+    response_result
+    case $result_json in *"\"adopted\":true,\"adoption\":$adoption_receipt,"*) ;; *) stop opportunity_adoption_changed ;; esac
+    [ "$(getstr state "$result_json")" = armed ] || stop opportunity_policy_unavailable
+    [ "$(getstr policy_sha256 "$result_json")" = "$policy_sha" ] || stop opportunity_adoption_changed
+    finish resting - -
+}
+
 controller() {
     rpc_count=0; stopping=0
     rpc '{"method":"describe"}'
+    case $response in *'"name":"opportunities"'*) adopt_opportunity_policy ;; esac
     for capability in memory rules cognition messaging wakeup; do
         case $response in *"\"name\":\"$capability\""*) ;; *) stop capability_discovery_incomplete ;; esac
     done

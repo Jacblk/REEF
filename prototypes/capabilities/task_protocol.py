@@ -18,6 +18,7 @@ from .contracts import json_copy
 MAX_BYTES = 32768
 CHUNK = 768
 STATES = ("completed", "recoverable", "waiting", "unknown", "deferred", "declined")
+CONTROLLER_STATES = (*STATES, "resting")
 
 
 def canonical(value):
@@ -160,7 +161,7 @@ class GuestSession:
                 parts = header.split()
                 if len(parts) == 6 and parts[:2] == ["G4", "DONE"]:
                     _, _, state, boot, opportunity, reason = parts
-                    if (boot != self.context.guest_boot or state not in STATES
+                    if (boot != self.context.guest_boot or state not in CONTROLLER_STATES
                             or (state in ("recoverable", "waiting")) != (opportunity != "-")
                             or opportunity != "-" and (len(opportunity) != 32
                             or any(char not in "0123456789abcdef" for char in opportunity))

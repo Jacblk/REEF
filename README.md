@@ -91,6 +91,18 @@ and DeepSeek senders. OpenAI receives its documented client request-ID header;
 DeepSeek retains local correlation only. Local controls add no real provider
 request and do not establish the external cause of the historical TLS failure.
 
+The [stopped-Habitat opportunity milestone](prototypes/capabilities/OPPORTUNITY_RESULTS.md)
+adds a separately adopted finite wake policy, original-message association and
+single-use launch admission. Its [contract](prototypes/capabilities/OPPORTUNITY_SPEC.md)
+keeps default delivery separate from wake-up and preserves terminal task
+decisions. One separately authorized native run passed all eleven independent
+audit gates: B adopted its policy, released, received one original request while
+stopped, and woke once to record an independent-rule `declined` decision. The
+run used two B starts and zero model requests; replay added no effects. Receipt
+and dispatch remained in the same bounded outer coordinator. Detached service
+operation, coordinator-process loss and broader task inputs remain separate
+scopes.
+
 ## Evidence and history
 
 - Original experimental files, including SQLite databases, rollback journals, logs, JSON records, scripts and evidence ZIPs, are retained without byte changes.

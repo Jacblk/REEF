@@ -8,6 +8,21 @@ launch, model call, or new grant by itself. The bounded task milestone adds
 separately registered memory, cognition, and messaging adapters; it does not
 provide unrestricted memory, arbitrary cognition, or general collaboration.
 
+## Stopped-Habitat opportunity milestone
+
+The new [stopped-Habitat opportunity contract](OPPORTUNITY_SPEC.md) connects a
+guest-adopted finite policy, delivery to the existing message store while B is
+stopped, and one later authorized guest reading that original request. The
+[implementation report](OPPORTUNITY_RESULTS.md) and [validation plan](OPPORTUNITY_PLAN.md)
+separate local controls from one independently audited native pass. That run
+used two actual B starts, one original wake claim and zero provider requests;
+the second guest read the stopped-period request and recorded `declined` from
+its independent terminal rule. All eleven audit gates passed, both guests
+released, and replay added no effects. Receipt and dispatch used the same
+bounded outer coordinator. This result does not establish a detached scheduler,
+coordinator-process recovery or broader task inputs, and never reopens a
+terminal deferred task.
+
 ## Integrated task milestone
 
 The [acceptance specification](LIFECYCLE_SPEC.md) defines one restartable private

@@ -74,7 +74,7 @@ def independent_rule(document, expected):
     return actual
 
 
-def zero_effects(root, manifest):
+def zero_effects(root, manifest, *, expected_starts=1):
     """Read final stores rather than trusting the driver's zero-effect totals."""
     scope, = _rows(root, "wakeup.sqlite", "SELECT run_id,reef_boot FROM scope")
     windows = _rows(root, "wakeup.sqlite", "SELECT * FROM windows")
@@ -90,10 +90,10 @@ def zero_effects(root, manifest):
             and type(meta["head"]) is str and HASH.fullmatch(meta["head"]),
             "Terminal branch did not retain exactly its original decision")
     return {"memory_version": meta["version"], "memory_head": meta["head"], "messages": 1,
-            "windows": 0, "provider_files": [], "starts": 1}
+            "windows": 0, "provider_files": [], "starts": expected_starts}
 
 
-def replay(root, manifest, boot, history, readback):
+def replay(root, manifest, boot, history, readback, *, expected_starts=1):
     record = load(_path(root, "terminal-replay.json"))
     require(set(record) == {"started_ns", "finished_ns", "started_monotonic_ns", "finished_monotonic_ns",
                             "context", "lookup", "replay", "read", "before", "after", "coordinator"}
@@ -122,7 +122,7 @@ def replay(root, manifest, boot, history, readback):
     }
     require(all(canonical(record[key]) == canonical(value) for key, value in expected.items()),
             "Terminal replay replaced its original operation, receipt, or readback")
-    snapshot = zero_effects(root, manifest)
+    snapshot = zero_effects(root, manifest, expected_starts=expected_starts)
     require(canonical(record["before"]) == canonical(record["after"]) == canonical(snapshot)
             and canonical(record["coordinator"]) == canonical({"state": manifest["expected_state"],
                 "starts": 0, "next_opportunity": None, "reason": None, "replayed": True}),
@@ -397,8 +397,8 @@ def rule_workers(root, manifest, approved, document, boot):
             require(result == {"status": "unknown", "writes_paused": True},
                     "Foreign independent-rule access was not explicitly refused")
         observed_roles.add(role)
-    authenticated = _boot_time(root, 1, "authenticated_guest")
-    released = _boot_time(root, 1, "released_original_b")
+    authenticated = _boot_time(root, boot["visit"], "authenticated_guest")
+    released = _boot_time(root, boot["visit"], "released_original_b")
     require(observed_roles == {"A", "B", "Core"} and len(paths) == 1
             and [by_uid[row["requested_uid"]] for row in rows] == ["B", "A", "Core", "B", "B"]
             and all(left["finished_ns"] <= right["started_ns"] for left, right in zip(rows, rows[1:]))
@@ -469,8 +469,8 @@ def native_workers(root, manifest, approved, boot, binding, history, receipts, e
             and len(a_requests) == 1 and len(message_workers) == 3 and len(paths) == 1
             and len(b_memory) == 9 and len(workers) == 14,
             "Native request or foreign-denial controls are missing or repeated")
-    authenticated = _boot_time(root, 1, "authenticated_guest")
-    released = _boot_time(root, 1, "released_original_b")
+    authenticated = _boot_time(root, boot["visit"], "authenticated_guest")
+    released = _boot_time(root, boot["visit"], "released_original_b")
     guest_memory = [row for row in b_memory if row["request"]["context"]["guest_boot"] == boot["guest_boot"]
                     and authenticated <= row["started_ns"] <= row["finished_ns"] <= released]
     memory_events = [row for row in events if row["request"].get("capability") == "memory"]
@@ -531,7 +531,7 @@ def native_workers(root, manifest, approved, boot, binding, history, receipts, e
                 and worker["started_ns"] <= row["started_ns"] <= row["finished_ns"] <= worker["finished_ns"]
                 and row["response"]["context"] == (None if role == "Core" else worker["request"]["context"]),
                 "Native request transport is not bound to its actual peer and Session")
-    require(a_requests[0]["finished_ns"] <= _boot_time(root, 1, "authenticated_guest"),
+    require(a_requests[0]["finished_ns"] <= _boot_time(root, boot["visit"], "authenticated_guest"),
             "A request was not delivered before the original guest")
 
 

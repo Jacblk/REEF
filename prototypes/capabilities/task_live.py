@@ -312,8 +312,7 @@ class LiveAdapter:
         guest = self.habitat(self.manifest["run_id"], number, self.runtime, self.runtime / "vmlinuz",
             self.runtime / "normal.cpio", self.accounts, folder, self.watch, self.one.base.Events(folder))
         guest.unit = ("reef-task-" + self.manifest["run_id"] + "-bootstrap-b.service") if claim is None else claim["unit"]
-        grant = (BootstrapGrant(self.grant_root, self.manifest, guest) if claim is None
-                 else self.one.Due(self.windows, claim, guest, folder, number))
+        grant = self.launch_grant(guest, number, claim, folder)
         normal, outcome, proc_status, management, hello = False, None, None, None, None
         try:
             guest.start(grant, number)
@@ -354,7 +353,7 @@ class LiveAdapter:
         credentials = dict(line.split(":", 1) for line in proc_status.splitlines() if ":" in line)
         self.posts.append({"visit": number, "guest_boot": guest.boot, "principal": "B",
             "start": {"authority": "bootstrap" if claim is None else "wakeup",
-                      "operation_id": self.manifest["bootstrap"]["grant_id"] if claim is None else claim["operation"],
+                      "operation_id": self.manifest["bootstrap"]["grant_id"] if claim is None else self.claim_reference(claim),
                       "unit": guest.unit, "invocation": guest.unit_id, "uid": int(credentials["Uid"].split()[0]),
                       "gid": int(credentials["Gid"].split()[0]), "groups": list(map(int, credentials["Groups"].split())),
                       "outer_boot": self.manifest["reef_boot"], "pid": guest.pid, **self.manifest["images"],
@@ -365,6 +364,13 @@ class LiveAdapter:
                         "unit_absent": True, "runtime_absent": False}, "outcome": outcome})
         self.watch.checkpoint("after integrated task visit " + str(number))
         return outcome
+
+    def launch_grant(self, guest, number, claim, folder):
+        return (BootstrapGrant(self.grant_root, self.manifest, guest) if claim is None
+                else self.one.Due(self.windows, claim, guest, folder, number))
+
+    def claim_reference(self, claim):
+        return claim["operation"]
 
     def claim(self, operation):
         row = self.windows.lookup(operation)

@@ -179,6 +179,75 @@ class MessagingTests(unittest.TestCase):
         self.assertEqual(self.inbox("B", "request", store=reopened)["result"]["items"],
                          [recovered["result"]["receipt"]])
 
+    def test_closed_new_admission_preserves_original_retry_and_receipt_query(self):
+        admission_open, admissions, deliveries = [True], [], []
+        def admit(principal, action, arguments, operation):
+            admissions.append((principal, action, arguments, operation))
+            return admission_open[0]
+        session = self.session("A", admit_new=admit, after_commit=deliveries.append)
+        original = self.request(session)
+        self.assertEqual(original["status"], "known")
+        self.assertEqual(len(admissions), 1)
+        admission_open[0] = False
+        before = self.path.read_bytes()
+        self.assertEqual(self.request(session), original)
+        self.assertEqual(session.lookup(original["operation"]), original)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(len(admissions), 1)
+        self.assertEqual(deliveries, [original["result"]["receipt"]])
+        different = self.request(session, operation="d" * 32)
+        self.assertEqual((different["status"], different["reason"]), ("rejected", "admission_denied"))
+        self.assertEqual(len(admissions), 2)
+        self.assertEqual(self.inbox("B", "request")["result"]["items"], [original["result"]["receipt"]])
+
+    def test_read_authority_revocation_hides_existing_and_absent_receipts_equally(self):
+        original = self.request()
+        admissions = []
+        revoked = self.session("A", authorize=lambda *args: False,
+                               admit_new=lambda *args: admissions.append(args))
+        absent = {**original["operation"], "operation_id": "d" * 32}
+        before = self.path.read_bytes()
+        for reference in (original["operation"], absent):
+            result = revoked.lookup(reference)
+            self.assertEqual((result["status"], result["reason"], result["result"]),
+                             ("rejected", "not_authorized", None))
+        self.assertEqual(self.request(revoked)["reason"], "not_authorized")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(admissions, [])
+
+    def test_zero_admission_capacity_can_refuse_the_first_entry_without_delivery(self):
+        deliveries = []
+        session = self.session("A", admit_new=lambda *args: False, after_commit=deliveries.append)
+        refused = self.request(session)
+        self.assertEqual((refused["status"], refused["reason"]), ("rejected", "admission_denied"))
+        self.assertEqual(self.inbox("B", "request")["result"]["items"], [])
+        self.assertEqual(session.lookup(refused["operation"])["reason"], "operation_not_found")
+        self.assertEqual(deliveries, [])
+
+    def test_uncertain_new_admission_never_queues_or_reports_a_definite_refusal(self):
+        def unavailable(*args):
+            raise TimeoutError("Substituted admission service is unavailable")
+        for callback in (unavailable, lambda *args: None, lambda *args: 1):
+            with self.subTest(callback=callback):
+                deliveries = []
+                session = self.session("A", admit_new=callback, after_commit=deliveries.append)
+                result = self.request(session)
+                self.assertEqual((result["status"], result["reason"]), ("unknown", "admission_unconfirmed"))
+                self.assertEqual(self.inbox("B", "request")["result"]["items"], [])
+                self.assertEqual(deliveries, [])
+
+    def test_original_conflict_is_checked_before_closed_admission(self):
+        original = self.result()
+        admissions = []
+        sender = self.session("B", admit_new=lambda *args: admissions.append(args))
+        changed = {"operation": "compare", "value": -1}
+        changed_digest = hashlib.sha256(json.dumps(changed, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        refused = self.result(sender, result=changed, result_digest=changed_digest)
+        self.assertEqual(refused["reason"], "operation_conflict")
+        self.assertEqual(admissions, [])
+        self.assertEqual(sender.lookup(original["operation"])["result"], original["result"])
+
     def test_expiry_does_not_delete_receipts_or_replenish_routes(self):
         original = self.request()
         self.now = 101_000_000_000

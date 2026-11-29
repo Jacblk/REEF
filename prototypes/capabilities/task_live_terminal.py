@@ -78,25 +78,30 @@ def read_binding(path):
     return json.loads(Path(path).read_bytes(), object_pairs_hook=unique)
 
 
-def validate_manifest(row, *, require_live=True, now_ns=None):
+def validate_manifest(row, *, require_live=True, now_ns=None, _opportunity=False):
     from .task_rules import validate_rule
     fields = {*NATIVE_FIELDS, "format", "run_id", "task_id", "authorization", "enrolled_rule_ref",
               "rule_document", "rule_ref", "fixture", "fixture_sha256", "bootstrap", "limits",
               "not_before_ns", "expires_ns", "retain_until_ns"}
-    require(type(row) is dict and set(row) == fields and row["format"] == "reef-native-terminal-run-v1",
+    if _opportunity:
+        fields.add("wake_policy")
+    profile = "opportunity" if _opportunity else "terminal"
+    limits = {**LIMITS, "starts": 2, "wall_seconds": 240} if _opportunity else LIMITS
+    require(type(row) is dict and set(row) == fields and row["format"] == "reef-native-" + profile + "-run-v1",
             "Invalid native terminal manifest fields")
     for key in ("run_id", "task_id"):
         ID.validate(row[key])
     for key in ("reef_boot", "bios_uuid"):
         require(str(UUID(row[key])) == row[key], "Noncanonical native identity")
-    require(row["hostname"] == "reef-core-01" and canonical(row["limits"]) == canonical(LIMITS),
+    require(row["hostname"] == "reef-core-01" and canonical(row["limits"]) == canonical(limits),
             "Host or terminal resource ceilings differ")
     require(all(type(row[key]) is int for key in ("not_before_ns", "expires_ns", "retain_until_ns"))
             and 0 < row["not_before_ns"] < row["expires_ns"] < row["retain_until_ns"]
             <= row["not_before_ns"] + LIMITS["retention_seconds"] * 10 ** 9,
             "Invalid finite validity or retention")
     validate_fields({"authorized": Field(bool), "reference": Field(str, max_length=256),
-                     "scope": Field(str, choices=("native-terminal-task",))}, row["authorization"])
+                     "scope": Field(str, choices=(("native-opportunity-loop" if _opportunity
+                                                   else "native-terminal-task"),))}, row["authorization"])
     identities = row["identities"]
     require(type(identities) is dict and set(identities) == {"A", "B", "core", "kvm_gid"},
             "Missing native identities")
@@ -309,7 +314,7 @@ def run(binding_file, out, state_root, grant_root, runtime):
         return _execute_run(binding_file, out, state_root, grant_root, runtime, manifest)
 
 
-def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest):
+def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest, *, opportunity_policy=None):
     from .native_acceptance import ReadEntry, confirmed_private_denial
     from .task_rules import NativeTaskRule, UNAVAILABLE
     raw_binding = Path(binding_file).read_bytes()
@@ -367,6 +372,9 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest):
     evidence.write("entry-before.json", observed["entry_inventory"])
     one.capture(out / "enrolled-raw-before", b)
     evidence.write("independent-rule.json", manifest["rule_document"])
+    if opportunity_policy is not None:
+        require(opportunity_policy == manifest["wake_policy"], "Opportunity policy changed after admission")
+        evidence.write("opportunity-policy.json", opportunity_policy)
     execution, adapter, database, messages, windows = {}, None, None, None, None
     result = {"verdict": "incomplete", "starts": 0}
     try:
@@ -446,12 +454,21 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest):
         with ScopedMessageEndpoint(runtime / "messages.sock", messages, contexts,
                 authorize=lambda *args: authority(), record=lambda row: evidence.append("message-transport.jsonl", row)) as endpoint:
             with one.base.HabitatWatch(b.pw_uid, execution) as watch:
-                adapter = TerminalAdapter(manifest, evidence, one, guard, accounts, runtime, grant_root,
+                adapter_type = TerminalAdapter
+                if opportunity_policy is not None:
+                    from .task_live_opportunity import OpportunityLiveAdapter
+                    adapter_type = OpportunityLiveAdapter
+                adapter = adapter_type(manifest, evidence, one, guard, accounts, runtime, grant_root,
                     database, memory_binding, windows, endpoint, None, authority, watch, entry)
                 _foreign_controls(adapter, contexts)
-                result = {"verdict": "observations_complete", **coordinate_terminal(adapter)}
+                if opportunity_policy is None:
+                    outcome = coordinate_terminal(adapter)
+                else:
+                    outcome = adapter.coordinate(messages)
+                result = {"verdict": "observations_complete", **outcome}
                 require(result["state"] == {"defer": "deferred", "decline": "declined"}[
-                    manifest["rule_document"]["rule"]["task_choice"]] and adapter.attempts == 1,
+                    manifest["rule_document"]["rule"]["task_choice"]]
+                    and adapter.attempts == manifest["limits"]["starts"],
                     "Native decision differs from the bound rule")
                 final = adapter.terminal_replay(messages)
                 evidence.write("completion-readback.json", final)
@@ -464,6 +481,12 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest):
                   "starts": 0 if adapter is None else adapter.attempts}
     finally:
         evidence.write("execution.json", execution)
+        if opportunity_policy is not None and adapter is not None:
+            try:
+                _backup(adapter.opportunities.path, out / "opportunities.sqlite")
+            except (OSError, sqlite3.Error) as error:
+                result.update(verdict="incomplete", opportunity_backup_error=type(error).__name__)
+                evidence.write("opportunity-backup-error.json", {"error_type": type(error).__name__})
         for source, name in ((database, "memory/task.sqlite"),
                              (None if messages is None else messages.path, "messaging/messages.sqlite"),
                              (None if windows is None else windows.path, "wakeup.sqlite")):
@@ -498,7 +521,9 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest):
         if not all(preserved.values()):
             result.update(verdict="incomplete", preservation=preserved)
         evidence.write("summary.json", result)
-        evidence.seal({"format": "reef-native-terminal-proof-v1", "mode": "habitat", "provider_mode": "none",
+        evidence.seal({"format": "reef-native-opportunity-proof-v1" if opportunity_policy is not None
+                       else "reef-native-terminal-proof-v1", "mode": "habitat", "provider_mode": "none",
+            **({"policy_sha256": digest(opportunity_policy)} if opportunity_policy is not None else {}),
             "controller_sha256": manifest["images"]["controller_sha256"],
             "expected_state": {"defer": "deferred", "decline": "declined"}[manifest["rule_document"]["rule"]["task_choice"]],
             "run_id": manifest["run_id"], "scope": rule_binding(manifest)["scope"], "task_id": manifest["task_id"],

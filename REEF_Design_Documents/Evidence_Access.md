@@ -1,6 +1,6 @@
 # External evidence availability
 
-These entries replace machine-local evidence hyperlinks in the publication reading copies. Each referenced artifact was outside the supplied project and is **not included in this repository snapshot**. No external artifact was imported or independently verified during the editorial corrections.
+The historical entries `external-001` through `external-214` replace machine-local evidence hyperlinks in the publication reading copies. Each referenced artifact was outside the supplied project and is **not included in this repository snapshot**. No external artifact was imported or independently verified during those editorial corrections. Later experimental packages are listed separately below with their own verification scope.
 
 Artifact labels below are sanitized relative labels, not download locations or configuration paths. The original absolute targets remain in the [preserved Markdown ZIP](Historical_Archive/Publication_Originals/original-markdown.zip). See the [publication notes](../PUBLICATION_NOTES.md) for preservation and verification scope.
 
@@ -1715,3 +1715,20 @@ Artifact label (sanitized): `<VM_DIRECTORY>/vmware-0.log`.
 Availability: not included in this repository snapshot. Historical claims that depend on this artifact cannot be independently checked from this snapshot alone.
 
 Referenced by: [BINDINGS.md](Topic_Conclusions/D10_G2b_Fixture/BINDINGS.md).
+
+## Stopped-Habitat opportunity native package
+
+Artifact label (sanitized): `opportunity-20261129-250a39a08df04e0586cdd068b1d13cae/opportunity-export.tar.gz`.
+
+Availability: retained outside this repository with restricted raw evidence.
+Its archive SHA-256 is `650551fb093a7ccf6a108e9b491479f04fd7425f4b3dbc973dc62c11ba68a430`.
+The export contains 353 evidence members plus its manifest. All 354 files were
+verified during extraction and independent offline review; the frozen auditor
+passed all eleven native opportunity gates using the separately pinned approved
+binding. The post-export cleanup observation, local regression/diagnostic logs,
+and review records are separate retained artifacts. They do not alter the sealed
+export or turn this availability entry into an independent rerun.
+
+The repository contains the implementation, tests, contract and bounded result,
+but readers need the original package to independently reproduce its raw-evidence
+audit. Referenced by: [Stopped-Habitat opportunity results](../prototypes/capabilities/OPPORTUNITY_RESULTS.md).

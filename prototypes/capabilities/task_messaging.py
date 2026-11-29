@@ -128,22 +128,28 @@ class MessageStore:
         return db
 
     def endpoint(self, *, authenticated_uid=None, authorize, available=lambda: True,
-                 after_commit=None):
-        """Bind trusted transport observations, never fields from a guest frame."""
+                 after_commit=None, admit_new=None):
+        """Bind identity/access separately from optional new-delivery admission.
+
+        Closing contact or exhausting admission capacity need not revoke access
+        to an already admitted receipt. Neither callback grants wake authority.
+        """
         if authenticated_uid is None:
             authenticated_uid = os.geteuid
-        if not callable(authenticated_uid) or not callable(authorize):
+        if (not callable(authenticated_uid) or not callable(authorize)
+                or admit_new is not None and not callable(admit_new)):
             raise ValueError("Authenticated identity and current authority are required")
-        return MessageEndpoint(self, authenticated_uid, authorize, available, after_commit)
+        return MessageEndpoint(self, authenticated_uid, authorize, available, after_commit, admit_new)
 
 
 class MessageEndpoint:
-    def __init__(self, store, authenticated_uid, authorize, available, after_commit):
+    def __init__(self, store, authenticated_uid, authorize, available, after_commit, admit_new=None):
         self.store = store
         self.authenticated_uid = authenticated_uid
         self.authorize = authorize
         self.available = available
         self.after_commit = after_commit
+        self.admit_new = admit_new
 
     def _receipt(self, row):
         kind, sender, operation_id, raw_payload, raw_receipt = row
@@ -219,6 +225,15 @@ class MessageEndpoint:
                 if row[0] != kind or row[3] != payload:
                     return Outcome("rejected", reason="operation_conflict")
                 return Outcome("known", {"receipt": original})
+            if self.admit_new is not None:
+                try:
+                    admission = self.admit_new(context.principal, action, json_copy(arguments), operation_id)
+                except Exception:
+                    return Outcome("unknown", reason="admission_unconfirmed")
+                if admission is False:
+                    return Outcome("rejected", reason="admission_denied")
+                if admission is not True:
+                    return Outcome("unknown", reason="admission_unconfirmed")
             if db.execute("SELECT 1 FROM messages WHERE kind=?", (kind,)).fetchone():
                 return Outcome("rejected", reason="inbox_full")
             if self.store.clock_ns() >= self.store.binding["expires_at_ns"]:
