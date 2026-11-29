@@ -5,7 +5,7 @@ An exclusive reservation survives uncertainty and never replenishes itself.
 Construction is trusted embedding code; Context is not authentication.
 """
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import base64
 from hashlib import sha256
 from http.client import HTTPResponse
@@ -350,7 +350,8 @@ class CognitionBackend:
             if not self._send_allowed(context, grant):
                 raise PermissionError("Send authority is no longer current")
             def record(event, values):
-                if event not in ("tls", "send-enter", "send-return", "response-headers", "response-body"):
+                if event not in ("tls", "send-enter", "send-return", "response-headers", "response-body",
+                                 "network-diagnostics"):
                     raise ValueError("Unsupported sender evidence event")
                 if event == "send-enter" and not self._send_allowed(context, grant):
                     raise PermissionError("Send authority is no longer current")
@@ -454,6 +455,82 @@ class CognitionAdapter:
         return self.backend.lookup(self.context, operation_id)
 
 
+class _SenderDeadlineExpired(TimeoutError):
+    """Keep the total sender deadline distinct from an address-level timeout."""
+
+
+class _NetworkDiagnostics:
+    """One bounded observation per network phase; never retain exception text."""
+
+    def __init__(self, grant, key):
+        self.key = key
+        self.value = {"format": "reef-provider-network-diagnostics-v1", "provider": grant["provider"],
+            "grant_id": grant["grant_id"], "grant_sha256": digest(grant), "request_sha256": grant["request_sha256"],
+            "local_request_id": "reef-" + digest({"grant_id": grant["grant_id"],
+                                                  "request_sha256": grant["request_sha256"]}),
+            "client_request_header": "X-Client-Request-Id" if grant["provider"] == "OpenAI" else None,
+            "phases": []}
+
+    @contextmanager
+    def phase(self, name):
+        row = {"phase": name, "started_monotonic_ns": time.monotonic_ns(), "status": "ok", "error": None}
+        try:
+            yield
+        except BaseException as error:
+            row.update(status="error", error=self.error_fields(error))
+            raise
+        finally:
+            row["finished_monotonic_ns"] = time.monotonic_ns()
+            row["duration_ns"] = row["finished_monotonic_ns"] - row["started_monotonic_ns"]
+            self.value["phases"].append(row)
+
+    def error_fields(self, error):
+        names = {"OSError", "TimeoutError", "ConnectionError", "ConnectionRefusedError", "ConnectionResetError",
+                 "ConnectionAbortedError", "BrokenPipeError", "PermissionError", "gaierror", "herror",
+                 "SSLError", "SSLEOFError", "SSLCertVerificationError", "SSLZeroReturnError",
+                 "SSLWantReadError", "SSLWantWriteError", "SSLSyscallError", "HTTPException",
+                 "RemoteDisconnected", "IncompleteRead", "BadStatusLine", "LineTooLong", "ValueError"}
+        kind = "TimeoutError" if isinstance(error, _SenderDeadlineExpired) else type(error).__name__
+        result = {"type": kind if kind in names else "Exception"}
+        for name in ("errno", "winerror", "verify_code"):
+            value = getattr(error, name, None)
+            if type(value) is int and -(2 ** 31) <= value < 2 ** 31:
+                result[name] = value
+        for name in ("library", "reason"):
+            value = getattr(error, name, None)
+            if (type(value) is str and re.fullmatch("[A-Z][A-Z0-9_]{0,95}", value)
+                    and self.key not in value):
+                result[name] = value
+        return result
+
+
+def _connect_addresses(addresses, timeout):
+    """Use create_connection's original address order, with DNS already observed.
+
+    As in socket.create_connection, alternate resolved addresses are tried only
+    before any TLS handshake or request. No connection is retried after success.
+    """
+    last_error = None
+    for family, kind, protocol, _, address in addresses:
+        tcp = None
+        try:
+            tcp = socket.socket(family, kind, protocol)
+            tcp.settimeout(timeout)
+            tcp.connect(address)
+            return tcp
+        except _SenderDeadlineExpired:
+            if tcp is not None:
+                tcp.close()
+            raise
+        except OSError as error:
+            last_error = error
+            if tcp is not None:
+                tcp.close()
+    if last_error is not None:
+        raise last_error
+    raise OSError("getaddrinfo returned no addresses")
+
+
 class _ProviderSender:
     """Trusted native sender; no redirects, SDK retries, proxy, or guest keys.
 
@@ -471,11 +548,13 @@ class _ProviderSender:
         if os.name != "posix" or signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
             raise RuntimeError("A dedicated POSIX sender deadline is required")
         def expired(signum, frame):
-            raise TimeoutError("Provider deadline expired")
+            raise _SenderDeadlineExpired("Provider deadline expired")
         previous = signal.signal(signal.SIGALRM, expired)
         try:
             signal.setitimer(signal.ITIMER_REAL, seconds)
             yield
+        except _SenderDeadlineExpired:
+            raise TimeoutError("Provider deadline expired") from None
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
@@ -491,37 +570,53 @@ class _ProviderSender:
         if type(key) is not str or re.fullmatch(r"[A-Za-z0-9._~-]{8,512}", key) is None:
             raise ValueError("Missing provider credential")
         key_bytes = key.encode("ascii")
+        diagnostic = _NetworkDiagnostics(grant, key)
+        correlation = ("X-Client-Request-Id: " + diagnostic.value["local_request_id"] + "\r\n"
+                       if diagnostic.value["client_request_header"] else "")
         headers = (f"POST {route} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
-                   f"Content-Length: {len(body)}\r\nConnection: close\r\nAuthorization: Bearer ").encode("ascii")
+                   f"Content-Length: {len(body)}\r\nConnection: close\r\n{correlation}Authorization: Bearer ").encode("ascii")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_default_certs()
-        with self._deadline(grant["timeout_seconds"]):
-            with socket.create_connection((host, 443), timeout=grant["timeout_seconds"]) as tcp:
-                with context.wrap_socket(tcp, server_hostname=host) as tls:
-                    record("tls", {"server_name": host, "tls_version": tls.version(),
-                                   "certificate_sha256": sha256(tls.getpeercert(binary_form=True)).hexdigest()})
-                    record("send-enter", {"method": "POST", "host": host, "route": route,
-                                          "body_sha256": sha256(body).hexdigest(), "body_bytes": len(body)})
-                    tls.sendall(headers + key_bytes + b"\r\n\r\n" + body)
-                    record("send-return", {"completed_tls_writes": 1})
-                    with HTTPResponse(tls, method="POST") as response:
-                        response.begin()
-                        selected = {name.lower(): value for name, value in response.getheaders()
-                                    if name.lower() in ("date", "content-type", "content-length", "x-request-id")}
-                        if key_bytes in canonical(selected):
-                            raise ValueError("Credential reflected in response")
-                        record("response-headers", {"status": response.status, "headers": selected})
-                        declared = response.length
-                        raw = response.read(MAX_RESPONSE_BYTES + 1)
-                        if key_bytes in raw or len(raw) > MAX_RESPONSE_BYTES:
-                            raise ValueError("Provider response cannot be retained safely")
-                        parsed = json.loads(raw)
-                        if key_bytes in canonical(parsed):
-                            raise ValueError("Credential reflected through JSON escaping")
-                        record("response-body", {"body_base64": base64.b64encode(raw).decode("ascii")})
-                        if (declared is not None and declared != len(raw)) or response.status != 200:
-                            raise ValueError("Provider response is not a bounded success")
-                        return parsed
+        try:
+            with self._deadline(grant["timeout_seconds"]):
+                with diagnostic.phase("dns"):
+                    addresses = socket.getaddrinfo(host, 443, 0, socket.SOCK_STREAM)
+                with diagnostic.phase("tcp"):
+                    tcp = _connect_addresses(addresses, grant["timeout_seconds"])
+                with tcp:
+                    with diagnostic.phase("tls"):
+                        secured = context.wrap_socket(tcp, server_hostname=host)
+                    with secured as tls:
+                        record("tls", {"server_name": host, "tls_version": tls.version(),
+                                       "certificate_sha256": sha256(tls.getpeercert(binary_form=True)).hexdigest()})
+                        record("send-enter", {"method": "POST", "host": host, "route": route,
+                                              "body_sha256": sha256(body).hexdigest(), "body_bytes": len(body)})
+                        with diagnostic.phase("send"):
+                            tls.sendall(headers + key_bytes + b"\r\n\r\n" + body)
+                        record("send-return", {"completed_tls_writes": 1})
+                        with ExitStack() as response_scope:
+                            with diagnostic.phase("response_headers"):
+                                response = response_scope.enter_context(HTTPResponse(tls, method="POST"))
+                                response.begin()
+                                selected = {name.lower(): value for name, value in response.getheaders()
+                                            if name.lower() in ("date", "content-type", "content-length", "x-request-id")}
+                            if key_bytes in canonical(selected):
+                                raise ValueError("Credential reflected in response")
+                            record("response-headers", {"status": response.status, "headers": selected})
+                            declared = response.length
+                            with diagnostic.phase("response_body"):
+                                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                                if key_bytes in raw or len(raw) > MAX_RESPONSE_BYTES:
+                                    raise ValueError("Provider response cannot be retained safely")
+                                parsed = json.loads(raw)
+                                if key_bytes in canonical(parsed):
+                                    raise ValueError("Credential reflected through JSON escaping")
+                                record("response-body", {"body_base64": base64.b64encode(raw).decode("ascii")})
+                                if (declared is not None and declared != len(raw)) or response.status != 200:
+                                    raise ValueError("Provider response is not a bounded success")
+                            return parsed
+        finally:
+            record("network-diagnostics", diagnostic.value)
 
 
 class DeepSeekSender(_ProviderSender):

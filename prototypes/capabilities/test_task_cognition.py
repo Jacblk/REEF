@@ -290,7 +290,7 @@ class OpenAICognitionTests(unittest.TestCase):
         key_reads = []
         sender = cognition.provider_sender(self.grant, lambda: key_reads.append(True) or "not-a-live-key")
         body = cognition.request_body(self.args["projection"], provider="OpenAI")
-        with patch.object(cognition.socket, "create_connection", side_effect=AssertionError("No network allowed")) as connection:
+        with patch.object(cognition.socket, "getaddrinfo", side_effect=AssertionError("No network allowed")) as connection:
             for request, grant in ((body, self.legacy_grant),
                                    (body, {**self.grant, "approval_ref": "changed"}),
                                    (cognition.request_body(self.args["projection"]), self.grant)):
@@ -306,17 +306,23 @@ class OpenAICognitionTests(unittest.TestCase):
         tls_context.wrap_socket.side_effect = cognition.ssl.SSLEOFError("Substituted handshake failure")
         with patch.object(type(sender), "_deadline", return_value=nullcontext()), \
                 patch.object(cognition.ssl, "SSLContext", return_value=tls_context), \
-                patch.object(cognition.socket, "create_connection") as connect:
+                patch.object(cognition.socket, "getaddrinfo", return_value=[
+                    (cognition.socket.AF_INET, cognition.socket.SOCK_STREAM, cognition.socket.IPPROTO_TCP,
+                     "", ("192.0.2.1", 443))]) as resolve, \
+                patch.object(cognition.socket, "socket") as connect:
             first = self.submit(self.session(sender=sender))
             self.assertEqual(first["status"], "unknown")
             self.assertEqual(first["reason"], "provider_SSLEOFError")
             self.assertEqual(self.submit(self.session(sender=sender)), first)
             self.assertEqual(self.session(sender=sender).lookup(first["operation"]), first)
-            connect.assert_called_once_with(("api.openai.com", 443), timeout=35)
+            resolve.assert_called_once_with("api.openai.com", 443, 0, cognition.socket.SOCK_STREAM)
+            connect.assert_called_once_with(cognition.socket.AF_INET, cognition.socket.SOCK_STREAM, cognition.socket.IPPROTO_TCP)
+            connect.return_value.settimeout.assert_called_once_with(35)
+            connect.return_value.connect.assert_called_once_with(("192.0.2.1", 443))
             self.assertEqual(tls_context.wrap_socket.call_args.kwargs, {"server_hostname": "api.openai.com"})
         self.assertEqual(key_reads, [True])
         self.assertEqual({p.name for p in self.folder.iterdir()},
-                         {"grant.json", "reservation.json", "request-body.raw", "outcome.json"})
+                         {"grant.json", "reservation.json", "request-body.raw", "outcome.json", "network-diagnostics.json"})
         self.assertFalse((self.legacy_folder / "reservation.json").exists())
 
     def test_an_openai_profile_cannot_replenish_a_consumed_deepseek_grant(self):

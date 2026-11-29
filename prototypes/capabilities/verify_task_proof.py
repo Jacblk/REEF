@@ -291,6 +291,11 @@ def _cognition(root, manifest, binding, single):
     expected_members = {"grant.json", "reservation.json", "outcome.json", "request-body.raw", "provider-response.json"}
     if manifest["provider_mode"] == "live":
         expected_members |= {"response-body.raw", "send-enter.json", "send-return.json", "response-headers.json", "tls.json"}
+        try:
+            from .verify_provider_diagnostics import optional_diagnostics
+        except ImportError:
+            from verify_provider_diagnostics import optional_diagnostics
+        expected_members |= optional_diagnostics(folder, grant, completed=True, require=require)
     require({path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()} == expected_members,
             "Cognition evidence contains missing or extra exchanges")
     require(grant["authorized"] is True and grant["principal"] == "B" and grant["scope"] == manifest["scope"]

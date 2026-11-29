@@ -392,6 +392,8 @@ def raw_guest_frames(root, run, guest, folder, events):
 
 def provider(root, run, guests):
     grant = load(root / "cognition/grant.json")
+    from prototypes.capabilities.verify_provider_diagnostics import optional_diagnostics
+    optional_diagnostics(root / "cognition", grant, completed=True, require=require)
     require(grant == run["provider_grant"] and grant["authorized"] is True and all(grant["rights"].values())
             and grant["provider"] == "OpenAI" and grant["host"] == "api.openai.com"
             and grant["route"] == "/v1/chat/completions" and grant["model"] == "gpt-6-luna"

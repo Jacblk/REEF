@@ -18,6 +18,7 @@ from prototypes.capabilities.verify_recovery_proof import (
 from prototypes.capabilities.verify_live_recovery import (
     HASH, ID, PRESERVED, provider as completed_provider,
 )
+from prototypes.capabilities.verify_provider_diagnostics import optional_diagnostics
 
 
 SCENARIOS = {
@@ -105,8 +106,10 @@ def provider_observation(root, run, guests, scenario):
     if scenario in ("REVOKED_WAIT", "REVOKED_CLAIM"):
         return completed_provider(root, run, guests)
     require(scenario == "F2U", "Unsupported negative provider scenario")
+    diagnostic_members = optional_diagnostics(root / "cognition", grant, unresolved=True, require=require)
     require(names == {"grant.json", "reservation.json", "request-body.raw", "send-enter.json",
-                      "send-return.json", "tls.json"}, "Unknown provider outcome was replaced or lacks evidence")
+                      "send-return.json", "tls.json"} | diagnostic_members,
+            "Unknown provider outcome was replaced or lacks evidence")
     reservation = load(root / "cognition/reservation.json")
     body_raw = (root / "cognition/request-body.raw").read_bytes()
     require(reservation["operation_id"] == run["operations"]["cognition"] and reservation["calls"] == 1

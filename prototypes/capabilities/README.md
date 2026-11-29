@@ -40,6 +40,37 @@ relay remain only for historical regression controls and are not accepted as
 controller-origin evidence. Independent synthetic rules exercise all three
 branches without modifying the enrolled generation-7 entry.
 
+## Independent native terminal rules
+
+The [terminal-rule specification](NATIVE_TERMINAL_SPEC.md) defines independent
+`defer` and `decline` bindings whose canonical hashes cover executable choice,
+text, version, and run/task/scope. The same guest controller reads the bound
+rule and records a terminal decision. The new profile allows one original
+bootstrap guest per case and no provider grant, credential, reservation,
+submission, wake-up, result, or acknowledgement.
+
+The [implementation and verification report](NATIVE_TERMINAL_RESULTS.md)
+separates local controls from native acceptance. A fresh pair passed all eight
+independent native gates for defer and decline, with one B guest each and zero
+provider requests. The frozen Linux suite passed 320 of 321 tests, with one
+documented skip; normal release and scoped cleanup completed. The original
+failed/partial matrix and its corrected read-only defer audit remain distinct
+in the [native execution plan](NATIVE_TERMINAL_PLAN.md) and report. The user
+authorized the fresh pair's two extra starts, giving three starts across both
+matrices and no provider requests. Coordinator re-entry through
+fresh identity-worker Sessions reconstructs terminal state before seeding any
+new A request or starting B; the execution CLI refuses reused run paths and
+bootstrap identities. Neither `deferred` nor `declined` creates a future wake-up promise
+or collaboration commitment. The enrolled generation-7 entry and the
+historical substituted-only terminal auditor retain their existing scope.
+
+The parallel [provider network diagnostics](PROVIDER_DIAGNOSTICS.md) instrument
+the existing OpenAI and DeepSeek sender paths with bounded phase timings and
+allowlisted error fields. Only OpenAI receives `X-Client-Request-Id`; both retain
+local correlation and their original response identifiers. Optional diagnostic
+auditing preserves older proofs without adding retries, fallback, provider
+authority, or live requests. See the terminal results report for local counts.
+
 ## Same-outer-boot supervisor process recovery
 
 The [recovery acceptance specification](RECOVERY_SPEC.md) adds the next bounded

@@ -72,6 +72,25 @@ three passes and this new pass. The new result preserves the failed history;
 it neither establishes the external cause of the earlier TLS failure nor
 extends acceptance to host or connector loss.
 
+The [independent terminal-rule milestone](prototypes/capabilities/NATIVE_TERMINAL_RESULTS.md)
+adds a separate canonical rule/task binding and native execution profile for
+`defer` and `decline`, with one original guest and zero model requests, wake-up
+windows, results or acknowledgements per case. A separately authorized fresh
+native pair passed all eight independent gates for both choices; its Linux
+preflight ran 321 tests, with 320 passing and one skip. Both guests released,
+replay added no effects, and scoped cleanup completed. The first failed/partial
+matrix and its corrected read-only defer audit remain separately recorded in
+the [plan](prototypes/capabilities/NATIVE_TERMINAL_PLAN.md) and results. Across
+both matrices, three B starts and zero provider requests occurred. `deferred` is a terminal
+decision, not a promise to wake later. The earlier controller run already
+completed `sum(17,29) = 46` with its exact acknowledgement.
+
+The parallel [provider diagnostics](prototypes/capabilities/PROVIDER_DIAGNOSTICS.md)
+record bounded DNS, TCP, TLS, send and response timings for the existing OpenAI
+and DeepSeek senders. OpenAI receives its documented client request-ID header;
+DeepSeek retains local correlation only. Local controls add no real provider
+request and do not establish the external cause of the historical TLS failure.
+
 ## Evidence and history
 
 - Original experimental files, including SQLite databases, rollback journals, logs, JSON records, scripts and evidence ZIPs, are retained without byte changes.
