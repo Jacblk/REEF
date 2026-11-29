@@ -328,10 +328,7 @@ class LiveAdapter:
             context = Context("B", self.scope, guest.boot)
             self.endpoint.bind_context(context)
             backend = self.evidence.session(self.session(context), number)
-            relay = GuestSession(guest, backend, lambda row: self.evidence.append(
-                "guest-frames.jsonl", {"visit": number, **row}), lose_cognition_reply=number == 1)
-            outcome = relay.run_controller(self.manifest["source_sha256"])
-            guest.release()
+            outcome = self.run_guest(guest, backend, number)
             management = self.one.management_read(self.accounts["core"], guest.unit)
             self.evidence.write(f"boot-{number}/management-release.json", management)
             props = management["properties"]
@@ -363,6 +360,13 @@ class LiveAdapter:
                         "process_absent": not (Path("/proc") / str(guest.pid)).exists(),
                         "unit_absent": True, "runtime_absent": False}, "outcome": outcome})
         self.watch.checkpoint("after integrated task visit " + str(number))
+        return outcome
+
+    def run_guest(self, guest, backend, number):
+        relay = GuestSession(guest, backend, lambda row: self.evidence.append(
+            "guest-frames.jsonl", {"visit": number, **row}), lose_cognition_reply=number == 1)
+        outcome = relay.run_controller(self.manifest["source_sha256"])
+        guest.release()
         return outcome
 
     def launch_grant(self, guest, number, claim, folder):

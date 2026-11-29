@@ -1,7 +1,7 @@
 # REEF | Design Guide
 
-> Current guide version H87 (2026-11-29). The project combines concept and architecture design with bounded experimental validation.
-> Supersedes H86. The [previous guide](Historical_Archive/00_Design_Guide_H86_Superseded_by_H87.md) is preserved. Read shared baseline H20, decision register H87 and integrated design H72. Start with the register's [current evidence and remaining scope](02_Decision_Register.md#current-evidence-and-remaining-scope). H87 adds the stopped-Habitat opportunity contract, local controls and one independently audited native decline loop: two B starts, one wake claim and zero provider requests within the same outer coordinator. The H86 fresh independent-rule terminal pair retains its original acceptance, and all earlier failed/partial matrices and corrected read-only audits remain separate.
+> Current guide version H88 (2026-11-29). The project combines concept and architecture design with bounded experimental validation.
+> Supersedes H87. The [previous guide](Historical_Archive/00_Design_Guide_H87_Superseded_by_H88.md) is preserved. Read shared baseline H20, decision register H88 and integrated design H73. The [current evidence index](02_Decision_Register.md#current-evidence-and-remaining-scope) distinguishes supervisor recovery, stopped-Habitat opportunity delivery, and the separate active-guest connector handoff.
 > Repository publication: this directory contains the design archive. See the [publication notes](../PUBLICATION_NOTES.md) for preserved originals, corrections and portability limits.  
 > Sources: the archived REEF discussions summarized in [M00/H1](Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md) and the [original cross-conversation handoff](Historical_Archive/REEF_Design_Guide_and_Cross_Conversation_Handoff_Original.md). The underlying chat transcripts are not included in this repository. For the current agreements, consult the shared baseline and decision register in this directory.
 
@@ -9,10 +9,10 @@
 
 | File | Purpose | Current status |
 | --- | --- | --- |
-| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H87 |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H88 |
 | `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H20. B34–B35 cover preauthorized kernel rescue and conversion of a working copy of private state. B33 covers an Agent's acceptance of a specified loss of its own private state. B30–B31 cover collaboration. B32 covers the ordinary inbox pool and the retention of disputed invitation evidence |
-| `02_Decision_Register.md` | Sources, status and remaining decisions | H87. The current evidence section adds one native stopped-Habitat opportunity pass with independent decline and zero provider requests. Historical terminal, provider and recovery evidence retain their scope. Detached operation, broader task inputs, host/connector loss, retention erasure and fair admission remain separate. |
-| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H72. Section 70 records the finite stopped-period opportunity receipt, policy adoption and single-use wake contract, local verification and one native pass in the same outer coordinator. Sections 1-69 and historical confirmation boundaries are unchanged. |
+| `02_Decision_Register.md` | Sources, status and remaining decisions | H88 adds the same-boot active-guest connector handoff. The earlier opportunity, terminal and supervisor experiments retain their original fault conditions. |
+| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H73. Section 70 records the one-visit connector-loss contract alongside the separate stopped-Habitat opportunity experiment. |
 | `Topic_Conclusions/M00_Initial_Overall_Design_Handoff_H1.md` | Handoff from the original long conversation to design work organized by topic | Initial findings package |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H1.md` | Identity continuity, birth, creator relationships, forks, representation, dormancy, recovery and termination | The original proposals are preserved in full. H2 adds detail, and H3 updates the previously open decision on finality |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md` | Birth handoff, limits on verifying continuity, prerequisites for operations and six scenarios traced on paper | The additional proposals are preserved. H3 confirms the finality principle. Other proposals remain open |

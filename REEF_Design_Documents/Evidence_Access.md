@@ -1729,6 +1729,10 @@ binding. The post-export cleanup observation, local regression/diagnostic logs,
 and review records are separate retained artifacts. They do not alter the sealed
 export or turn this availability entry into an independent rerun.
 
+## Active-guest connector loss native package
+
+The restricted export is retained under the sanitized label `connector-loss-bf6e3e8c559c4680a0d1d992086336c6/native-proof.zip`. Its SHA-256 is `3ddbfc210410c50295121a5288759d1d34e4cc9a01f2bf90628038a3a1b44425`. The archive contains 310 sealed members and one manifest. Each member was checked against the manifest, and the frozen auditor reproduced all eight native gates from the export with the external binding pin. The local-process proof, original binding pin, suite logs, audit results and cleanup observation are retained alongside the export. [Experiment results](Connector_Loss_Results.md)
+
 The repository contains the implementation, tests, contract and bounded result,
 but readers need the original package to independently reproduce its raw-evidence
 audit. Referenced by: [Stopped-Habitat opportunity results](../prototypes/capabilities/OPPORTUNITY_RESULTS.md).

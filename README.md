@@ -105,6 +105,8 @@ scopes.
 
 ## Evidence and history
 
+The [active-guest connector-loss results](REEF_Design_Documents/Connector_Loss_Results.md) record one same-boot KVM run. The connector died after B committed its decision and before the reply reached B. A new connector attached to the same running guest, delivered the original receipt and observed B read it back and exit normally. All eight native audit gates and an independent offline re-audit passed. The run used one B start and zero provider requests.
+
 - Original experimental files, including SQLite databases, rollback journals, logs, JSON records, scripts and evidence ZIPs, are retained without byte changes.
 - The [original Markdown archive](REEF_Design_Documents/Historical_Archive/Publication_Originals/README.md) preserves the pre-correction text and a hash baseline for all original files.
 - [Historical design snapshots](REEF_Design_Documents/Historical_Archive/README.md) retain earlier decisions and proposals. Use the current reading order above to determine the present design status.

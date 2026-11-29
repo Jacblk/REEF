@@ -314,7 +314,8 @@ def run(binding_file, out, state_root, grant_root, runtime):
         return _execute_run(binding_file, out, state_root, grant_root, runtime, manifest)
 
 
-def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest, *, opportunity_policy=None):
+def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest, *, opportunity_policy=None,
+                 adapter_type=TerminalAdapter, proof_format="reef-native-terminal-proof-v1"):
     from .native_acceptance import ReadEntry, confirmed_private_denial
     from .task_rules import NativeTaskRule, UNAVAILABLE
     raw_binding = Path(binding_file).read_bytes()
@@ -454,7 +455,6 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest, *
         with ScopedMessageEndpoint(runtime / "messages.sock", messages, contexts,
                 authorize=lambda *args: authority(), record=lambda row: evidence.append("message-transport.jsonl", row)) as endpoint:
             with one.base.HabitatWatch(b.pw_uid, execution) as watch:
-                adapter_type = TerminalAdapter
                 if opportunity_policy is not None:
                     from .task_live_opportunity import OpportunityLiveAdapter
                     adapter_type = OpportunityLiveAdapter
@@ -522,7 +522,7 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest, *
             result.update(verdict="incomplete", preservation=preserved)
         evidence.write("summary.json", result)
         evidence.seal({"format": "reef-native-opportunity-proof-v1" if opportunity_policy is not None
-                       else "reef-native-terminal-proof-v1", "mode": "habitat", "provider_mode": "none",
+                       else proof_format, "mode": "habitat", "provider_mode": "none",
             **({"policy_sha256": digest(opportunity_policy)} if opportunity_policy is not None else {}),
             "controller_sha256": manifest["images"]["controller_sha256"],
             "expected_state": {"defer": "deferred", "decline": "declined"}[manifest["rule_document"]["rule"]["task_choice"]],

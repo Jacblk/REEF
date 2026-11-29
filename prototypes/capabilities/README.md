@@ -8,6 +8,10 @@ launch, model call, or new grant by itself. The bounded task milestone adds
 separately registered memory, cognition, and messaging adapters; it does not
 provide unrestricted memory, arbitrary cognition, or general collaboration.
 
+## Active guest connector loss
+
+The [active-guest connector-loss contract](CONNECTOR_LOSS_SPEC.md) covers a separate process failure. A replacement connector reattaches to the original running guest at a saved response boundary. Its driver and independent auditor use the one-visit terminal task and require the guest's own readback after the handoff.
+
 ## Stopped-Habitat opportunity milestone
 
 The new [stopped-Habitat opportunity contract](OPPORTUNITY_SPEC.md) connects a

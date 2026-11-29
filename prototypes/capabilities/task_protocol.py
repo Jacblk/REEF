@@ -30,6 +30,62 @@ def guest_init():
     return Path(__file__).with_name("task_guest.sh").read_bytes().replace(b"\r\n", b"\n")
 
 
+def controller_item(line, guest_boot, correlations):
+    """Read exactly one bounded guest-originated request or terminal outcome."""
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("Duplicate guest request field")
+            value[key] = item
+        return value
+
+    header = line()
+    parts = header.split()
+    if len(parts) == 6 and parts[:2] == ["G4", "DONE"]:
+        _, _, state, boot, opportunity, reason = parts
+        if (boot != guest_boot or state not in CONTROLLER_STATES
+                or (state in ("recoverable", "waiting")) != (opportunity != "-")
+                or opportunity != "-" and (len(opportunity) != 32
+                or any(char not in "0123456789abcdef" for char in opportunity))
+                or reason != "-" and (not 1 <= len(reason) <= 160
+                or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+                for char in reason))):
+            raise ValueError("Invalid guest controller outcome")
+        outcome = {"state": state, "next_opportunity": None if opportunity == "-" else opportunity,
+                   "reason": None if reason == "-" else reason}
+        return None, outcome
+    if len(parts) != 6 or parts[:2] != ["G4", "REQ"]:
+        raise ValueError("Guest did not originate a bounded request or outcome")
+    _, _, correlation, size, request_sha, count = parts
+    size, count = int(size), int(count)
+    if (len(correlation) != 32 or any(char not in "0123456789abcdef" for char in correlation)
+            or correlation in correlations or not 0 < size <= MAX_BYTES or not 0 < count <= 57):
+        raise ValueError("Invalid guest request correlation or budget")
+    correlations.add(correlation)
+    chunks = []
+    for index in range(count):
+        row = line()
+        prefix = f"G4 DATA {correlation} {index} "
+        if not row.startswith(prefix):
+            raise ValueError("Guest request chunk order differs")
+        chunks.append(row[len(prefix):])
+    if line() != "G4 END " + correlation:
+        raise ValueError("Guest request end differs")
+    raw = base64.b64decode("".join(chunks), validate=True)
+    if len(raw) != size or hashlib.sha256(raw).hexdigest() != request_sha:
+        raise ValueError("Guest request bytes differ")
+    request = json_copy(json.loads(raw, object_pairs_hook=unique), MAX_BYTES)
+    if raw != canonical(request):
+        raise ValueError("Guest request is not canonical JSON")
+    method = request.get("method") if type(request) is dict else None
+    if not ((method == "describe" and set(request) == {"method"})
+            or (method == "execute" and set(request) == {"method", "capability", "command"})
+            or (method == "lookup" and set(request) == {"method", "reference"})):
+        raise ValueError("Invalid guest Session request")
+    return correlation, request
+
+
 class GuestSession:
     """Legacy proxy or controller server bound to one challenged guest boot."""
 
@@ -140,13 +196,6 @@ class GuestSession:
         self._send(f"BIND B {self.context.guest_boot} {self.context.scope} {source_sha256}")
         correlations = set()
 
-        def unique(pairs):
-            value = {}
-            for key, item in pairs:
-                if key in value:
-                    raise ValueError("Duplicate guest request field")
-                value[key] = item
-            return value
 
         def line():
             row = self.guest.line("G4 ", 20)
@@ -157,51 +206,13 @@ class GuestSession:
 
         try:
             while self.count < 128:
-                header = line()
-                parts = header.split()
-                if len(parts) == 6 and parts[:2] == ["G4", "DONE"]:
-                    _, _, state, boot, opportunity, reason = parts
-                    if (boot != self.context.guest_boot or state not in CONTROLLER_STATES
-                            or (state in ("recoverable", "waiting")) != (opportunity != "-")
-                            or opportunity != "-" and (len(opportunity) != 32
-                            or any(char not in "0123456789abcdef" for char in opportunity))
-                            or reason != "-" and (not 1 <= len(reason) <= 160
-                            or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
-                            for char in reason))):
-                        raise ValueError("Invalid guest controller outcome")
+                correlation, request = controller_item(line, self.context.guest_boot, correlations)
+                if correlation is None:
                     self.closed = True
-                    outcome = {"state": state, "next_opportunity": None if opportunity == "-" else opportunity,
-                               "reason": None if reason == "-" else reason}
-                    self.trace({"event": "guest-finished", "guest_boot": boot, **outcome})
-                    return outcome
-                if len(parts) != 6 or parts[:2] != ["G4", "REQ"]:
-                    raise ValueError("Guest did not originate a bounded request or outcome")
-                _, _, correlation, size, request_sha, count = parts
-                size, count = int(size), int(count)
-                if (len(correlation) != 32 or any(char not in "0123456789abcdef" for char in correlation)
-                        or correlation in correlations or not 0 < size <= MAX_BYTES or not 0 < count <= 57):
-                    raise ValueError("Invalid guest request correlation or budget")
-                correlations.add(correlation)
-                chunks = []
-                for index in range(count):
-                    row = line()
-                    prefix = f"G4 DATA {correlation} {index} "
-                    if not row.startswith(prefix):
-                        raise ValueError("Guest request chunk order differs")
-                    chunks.append(row[len(prefix):])
-                if line() != "G4 END " + correlation:
-                    raise ValueError("Guest request end differs")
-                raw = base64.b64decode("".join(chunks), validate=True)
-                if len(raw) != size or hashlib.sha256(raw).hexdigest() != request_sha:
-                    raise ValueError("Guest request bytes differ")
-                request = json_copy(json.loads(raw, object_pairs_hook=unique), MAX_BYTES)
-                if raw != canonical(request):
-                    raise ValueError("Guest request is not canonical JSON")
-                method = request.get("method") if type(request) is dict else None
-                if not ((method == "describe" and set(request) == {"method"})
-                        or (method == "execute" and set(request) == {"method", "capability", "command"})
-                        or (method == "lookup" and set(request) == {"method", "reference"})):
-                    raise ValueError("Invalid guest Session request")
+                    self.trace({"event": "guest-finished", "guest_boot": self.context.guest_boot, **request})
+                    return request
+                raw = canonical(request)
+                request_sha = hashlib.sha256(raw).hexdigest()
                 self.count += 1
                 self.trace({"event": "guest-request", "guest_boot": self.context.guest_boot,
                             "correlation_id": correlation, "request_sha256": request_sha, "request": request})

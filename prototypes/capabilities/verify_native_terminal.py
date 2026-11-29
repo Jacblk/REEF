@@ -134,7 +134,7 @@ def _lines(root, name):
     return [decoded(line) for line in _path(root, name).read_bytes().splitlines()]
 
 
-def functional(root, manifest, boot, document):
+def functional(root, manifest, boot, document, *, frame_verifier=_guest_frames):
     """Tie raw guest-origin frames to the sole durable decision and read model."""
     binding, history = _terminal_memory(root, manifest, boot)
     receipts = _terminal_messages(root, manifest)
@@ -200,11 +200,11 @@ def functional(root, manifest, boot, document):
                     "operation": reference(manifest["scope"], "memory", decision["operation_id"]) if index == 5 else None}
         require(canonical(row["response"]) == canonical(expected),
                 "Terminal guest observation differs from raw rule, receipt, or private state")
-    _guest_frames(root, manifest, [boot], events, None)
+    frame_verifier(root, manifest, [boot], events, None)
     return binding, history, receipts, recovered, events
 
 
-def approved_binding(root, manifest, expected_hash):
+def approved_binding(root, manifest, expected_hash, *, connector_loss=False):
     raw = _path(root, "approved-binding.json").read_bytes()
     require(type(expected_hash) is str and HASH.fullmatch(expected_hash)
             and expected_hash == manifest["approved_binding_sha256"] == sha256(raw).hexdigest(),
@@ -212,15 +212,18 @@ def approved_binding(root, manifest, expected_hash):
     approved = decoded(raw)
     native_fields = {"reef_boot", "hostname", "bios_uuid", "identities", "source_files",
                      "source_sha256", "entry_files", "enrolled_inventory_sha256", "head_file_sha256", "images"}
-    require(set(approved) == native_fields | {
+    profile = "connector-loss" if connector_loss else "terminal"
+    extra_fields = {"connector_loss"} if connector_loss else set()
+    require(set(approved) == native_fields | extra_fields | {
         "format", "run_id", "task_id", "authorization", "enrolled_rule_ref", "rule_document", "rule_ref",
         "fixture", "fixture_sha256", "bootstrap", "limits", "not_before_ns", "expires_ns", "retain_until_ns"}
-            and approved["format"] == "reef-native-terminal-run-v1"
+            and approved["format"] == "reef-native-" + profile + "-run-v1"
             and canonical(approved["limits"]) == canonical(LIMITS),
             "Native terminal authorization fields or ceilings differ")
     authorization = approved["authorization"]
     require(set(authorization) == {"authorized", "reference", "scope"}
-            and authorization["authorized"] is True and authorization["scope"] == "native-terminal-task"
+            and authorization["authorized"] is True
+            and authorization["scope"] == ("native-connector-loss" if connector_loss else "native-terminal-task")
             and type(authorization["reference"]) is str and 1 <= len(authorization["reference"]) <= 256
             and authorization["reference"] != "pending", "Fresh terminal authorization is missing")
     require(all(approved[key] == manifest[key] for key in (
@@ -261,6 +264,11 @@ def approved_binding(root, manifest, expected_hash):
                 "prototypes/capabilities/task_guest.sh", "prototypes/capabilities/task_rules.py",
                 "prototypes/capabilities/task_live_terminal.py", "prototypes/capabilities/task_endpoint.py")),
             "Native terminal runtime source is not captured")
+    if connector_loss:
+        require(canonical(approved["connector_loss"]) == canonical({
+            "cut": "decision-response-durable", "connector_processes": 2, "external_kills": 1, "visit": 1})
+            and approved["rule_document"]["rule"]["task_choice"] == "decline",
+            "Approved connector fault budget or terminal choice differs")
     return approved
 
 
@@ -535,7 +543,7 @@ def native_workers(root, manifest, approved, boot, binding, history, receipts, e
             "A request was not delivered before the original guest")
 
 
-def habitat(root, manifest, approved, boot, replay_record):
+def habitat(root, manifest, approved, boot, replay_record, *, relay_stream=None):
     """Check one original bootstrap, real KVM, normal release, and no later exec."""
     start, release = boot["start"], boot["release"]
     raw = _lines(root, "boot-1/events.jsonl")
@@ -589,8 +597,9 @@ def habitat(root, manifest, approved, boot, replay_record):
     native_stream = [(row["event"], row["line"]) for row in raw if row["event"] in ("from_guest", "to_guest")]
     serial_lines = [line.rstrip(b"\r").decode("ascii")
                     for line in _path(root, "boot-1/guest-serial.raw").read_bytes().split(b"\n") if line.startswith(b"G4 ")]
-    relay_stream = [("from_guest" if row["from"] == "guest" else "to_guest", row["line"])
-                    for row in _lines(root, "guest-frames.jsonl") if row["event"] == "frame"]
+    if relay_stream is None:
+        relay_stream = [("from_guest" if row["from"] == "guest" else "to_guest", row["line"])
+                        for row in _lines(root, "guest-frames.jsonl") if row["event"] == "frame"]
     expected_stream = [("from_guest", hello), ("to_guest", "CHALLENGE " + nonce),
                        ("from_guest", f"G4 CHALLENGE {nonce} {boot['guest_boot']}"),
                        *relay_stream, ("to_guest", "CLOSE " + boot["guest_boot"]),

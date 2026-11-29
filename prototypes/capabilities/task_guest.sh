@@ -70,6 +70,14 @@ rpc() {
     done
     printf 'G4 END %s\n' "$rpc_corr"
     receive; set -- $reply
+    if [ "${reconnect_profile:-0}" -eq 1 ]; then
+        while [ "${1:-}" = RESUME ]; do
+            [ "$#" -eq 2 ] && hex "$2" 32 || fail resume-challenge
+            printf 'G4 RESUME %s %s %s %s %s %s awaiting-response\n' \
+                "$2" "$boot" "$scope" "$source" "$rpc_corr" "$payload_sha"
+            receive; set -- $reply
+        done
+    fi
     [ "$#" -eq 5 ] && [ "$1 $2" = "RES $rpc_corr" ] || stop response_header
     read_payload "$@"
     printf 'G4 RECEIVED %s %s %s\n' "$payload_corr" "$payload_length" "$payload_sha"
@@ -387,6 +395,11 @@ session() {
     [ "$#" -eq 2 ] && [ "$1" = CHALLENGE ] && hex "$2" 32 || fail challenge
     printf 'G4 CHALLENGE %s %s\n' "$2" "$boot"
     receive; set -- $reply
+    reconnect_profile=0
+    if [ "$#" -eq 6 ] && [ "$1 $2" = "BIND B" ] && [ "$6" = RECONNECT1 ]; then
+        reconnect_profile=1
+        set -- "$1" "$2" "$3" "$4" "$5"
+    fi
     if [ "$#" -eq 5 ] && [ "$1 $2" = "BIND B" ]; then
         [ "$3" = "$boot" ] && hex "$5" 64 || fail controller-binding
         scope=$4; source=$5
