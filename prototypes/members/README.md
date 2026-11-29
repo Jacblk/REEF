@@ -11,6 +11,19 @@ formal registration commits after immutable private initialization is verified.
 The first activity has a separate operation and result. This scoped convention
 does not settle every open D01 lifecycle or governance question.
 
+The separate [brain connection module](../brains/README.md) adds model tasks and
+full Agent runtime connections for registered members through the same Session
+interface. It provides `brains.bind`, `open`, `submit`, `read`, `events`,
+`interrupt`, `respond` and `resume`. API credentials and vendor OAuth are equal
+authentication choices, independent of protocol and execution kind.
+
+`members` version 1 keeps its original contract: `activate` performs one fixed
+local bootstrap and retains its original operation and result. Brain sessions
+and turns have their own operations; binding or running one does not replace or
+repeat that bootstrap. A registered member can exist without a brain binding.
+The local member CLI below still exposes only member lifecycle commands; brain
+commands require explicit registration in the trusted embedding application.
+
 ## Implemented contract
 
 | Command | Arguments | Behavior |
@@ -156,6 +169,9 @@ at durable barriers, reconstructs the Session and checks the original identity,
 activation and process. Negative tests cover conflicts, privacy, current
 authority, capacity, missing evidence and refusal to launch replacements.
 These checks do not establish Linux native account isolation or a live Reef run.
+The [brain validation record](../brains/VALIDATION.md) covers the separate model
+and Agent protocol tests and their regression checks. Its local results do not
+extend the native or live-provider evidence of earlier milestones.
 
 The creation design follows the existing [D01 birth proposal](../../REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md)
 within this milestone. Its durable request identity is consistent with

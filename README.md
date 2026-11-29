@@ -121,6 +121,15 @@ initial version. The three runs used four B starts and zero provider requests.
 
 ## Evidence and history
 
+The [unified brain connection prototype](prototypes/brains/README.md) adds
+independent authentication, protocol and execution configuration through the
+`brains` capability. API credentials and vendor OAuth share the same connection
+contract. Local protocol tests cover model HTTP and ACP subprocess adapters,
+durable tasks, approval and interruption handling, and conservative recovery.
+Its [validation record](prototypes/brains/VALIDATION.md) records 71 passing new
+tests and 453 existing regression tests (444 passed and nine skipped). This does
+not establish live provider, subscription or native Habitat support.
+
 The [minimal member lifecycle](prototypes/members/README.md) adds creation,
 metadata query and first activation for fresh member identities through the
 existing capability interface. Its local process profile uses durable admission,

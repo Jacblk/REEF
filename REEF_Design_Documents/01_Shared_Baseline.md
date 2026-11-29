@@ -6,6 +6,8 @@
 > Stage: concept and architecture design. Scope: directions the user confirmed and conditions they explicitly stated in the conversations available for this review.\
 > See `02_Decision_Register.md` for the basis of each decision. A technology, directory, module or charter provision the assistant proposed becomes a decision only when confirmed.
 
+> Current implementation supplement: bounded member creation, first activity and pluggable brain connections now have local implementations. Their scope and evidence are recorded in the [integrated design](03_Integrated_Design.md#current-local-member-and-brain-implementation-supplement) and the [current evidence index](02_Decision_Register.md#current-evidence-and-remaining-scope). This is an implementation-status pointer, not a new baseline confirmation or proof of the full autonomy, governance and isolation requirements. H20 and the original B/P/Q/R boundaries remain unchanged.
+
 ## 1. Individuals and autonomy
 
 | ID | Confirmed design | Boundaries and open details |

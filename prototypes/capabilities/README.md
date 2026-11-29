@@ -7,6 +7,9 @@ wake-up ledger. The interface opens no network listener and requests no Habitat
 launch, model call, or new grant by itself. The bounded task milestone adds
 separately registered memory, cognition, and messaging adapters; it does not
 provide unrestricted memory, arbitrary cognition, or general collaboration.
+The separately registered [member lifecycle](../members/README.md) and
+[brain connections](../brains/README.md) extend the same interface with fresh
+member identities and protocol-backed model or Agent tasks.
 
 ## Active guest connector loss
 
@@ -127,6 +130,15 @@ adapter with `create`, `read` and `activate` commands for fresh identities. It
 uses the same Session interface and retains the existing bounded A/B adapters.
 Its local first-activity and interruption checks are separate evidence from
 the native Habitat milestones above.
+
+The [brain connection module](../brains/README.md) adds the `brains` version 1
+adapter: `bind`, `open`, `submit`, `read`, `events`, `interrupt`, `respond` and
+`resume`. API credentials and vendor OAuth are equal authentication strategies;
+protocol and execution kind are configured independently. The current adapters
+implement bounded Chat Completions text turns and a trusted local ACP runtime.
+They do not change `members.activate` or the historical cognition adapters.
+The [brain validation record](../brains/VALIDATION.md) separates local protocol
+and recovery checks from live-provider or native Habitat evidence.
 
 Use this module from the project root, inside a trusted embedding application:
 
@@ -270,9 +282,11 @@ must preserve or explicitly reject older references rather than reinterpret them
 All cognition adapters must keep disclosure and budget checks at the sender,
 and must not resubmit a provider request to resolve an uncertain outcome. Future
 messaging adapters must distinguish delivery from a collaborative commitment.
-Cancellation is an explicit future command only where the domain supports it;
-the interface makes no universal rollback promise. MCP or HTTP can later be
-transport adapters; neither is implemented or required here.
+Cancellation remains capability-specific: `brains.interrupt` requests it only
+when the bound protocol declares support and does not imply that the original
+turn has stopped. The interface makes no universal rollback promise. Network
+transports for Session itself, such as MCP or HTTP, remain outside this module;
+the brain module's outbound model HTTP adapter is a separate backend.
 
 ## Local verification
 
