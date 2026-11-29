@@ -28,8 +28,9 @@ The native driver accepts `--inspect`, `--prepare` and `--binding`. Inspect from
 
 ```sh
 python -B -m prototypes.capabilities.task_live_opportunity_handoff --help
-python -I -B prototypes/capabilities/verify_opportunity_handoff.py "$REEF_NATIVE_PROOF_DIR" \
+python -I -B "$REEF_NATIVE_PROOF_DIR/source/prototypes/capabilities/verify_opportunity_handoff.py" \
+  "$REEF_NATIVE_PROOF_DIR" \
   --expected-binding-sha256 "$REEF_APPROVED_BINDING_SHA256"
 ```
 
-For the offline check, set `REEF_NATIVE_PROOF_DIR` to one exported case and `REEF_APPROVED_BINDING_SHA256` to its independently retained binding digest. The verifier checks original SQLite records, process identities and exit order, guest observations and replay. Native captures also require KVM execution and preservation evidence.
+For the offline check, verify the case's restricted ZIP against the digest in the [native results](../../REEF_Design_Documents/Opportunity_Handoff_Results.md) and extract it. Set `REEF_NATIVE_PROOF_DIR` to the extracted directory containing `manifest.json` and `REEF_APPROVED_BINDING_SHA256` to its independently retained binding digest. The command runs the frozen verifier from that export. It checks original SQLite records, process identities and exit order, guest observations and replay. Native captures also require KVM execution and preservation evidence.

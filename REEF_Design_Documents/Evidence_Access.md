@@ -1735,7 +1735,7 @@ The restricted export is retained under the sanitized label `connector-loss-bf6e
 
 The repository contains the implementation, tests, contract and bounded result,
 but readers need the original package to independently reproduce its raw-evidence
-audit. Referenced by: [Stopped-Habitat opportunity results](../prototypes/capabilities/OPPORTUNITY_RESULTS.md).
+audit. Referenced by: [Same-boot connector loss results](Connector_Loss_Results.md).
 
 ## Stopped-period coordinator loss native packages
 
