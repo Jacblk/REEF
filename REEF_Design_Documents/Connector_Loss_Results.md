@@ -4,9 +4,9 @@ One native KVM guest completed its original task after the connector process die
 
 ## What happened
 
-The run began on November 29, 2026, at approximately 00:46 New York time. A sent one synthetic, non-binding request. B read its own bound decline rule. B's sixth Session request committed its decision to private memory. The supervisor saved the exact response and withheld delivery before the first serial response byte.
+The run began on November 29, 2026, at approximately 00:46 New York time. A sent one synthetic, non-binding request. B read its own bound decline rule. B's sixth Session request committed its decision to private memory. The supervisor recorded the response digest and asked the original connector to hold delivery. The connector saved the exact response bytes in its journal before sending any of them to B.
 
-The driver killed the original connector and observed Linux exit status `-9`. The replacement reopened both QEMU sockets, verified their kernel peers and the existing unit identity, and challenged B on the serial connection. B identified its pending request. The replacement delivered the saved response after the supervisor rechecked current authority. B acknowledged the response bytes, issued its seventh request, read back the same decision and returned `declined`. Systemd reported a successful normal guest exit. The replacement connector exited with status zero.
+The driver sent `SIGKILL` to the original connector and recorded the subprocess return code `-9`. The replacement reopened both QEMU sockets, verified their kernel peers and the existing unit identity, and challenged B on the serial connection. B identified its pending request. The replacement delivered the saved response after the supervisor rechecked current authority. B acknowledged the response bytes, issued its seventh request, read back the same decision and returned `declined`. Systemd reported a successful normal guest exit. The replacement connector exited with status zero.
 
 | Observation | Count |
 | --- | ---: |

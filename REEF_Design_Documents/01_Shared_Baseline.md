@@ -2,7 +2,7 @@
 
 > Current version H20 (2026-11-16). B34 and B35 record the conditions for starting an isolated recovery guest and converting private memory under advance authority. [D05/H3 §2](Topic_Conclusions/D05_Self_Modification_Experimentation_and_Evolution_H3.md)
 >
-> Supersedes H19. See the [previous baseline](Historical_Archive/01_Shared_Baseline_H19_Superseded_by_H20.md) and [decision register H64](02_Decision_Register.md).
+> Supersedes H19. See the [previous baseline](Historical_Archive/01_Shared_Baseline_H19_Superseded_by_H20.md) and [decision register H64](Historical_Archive/02_Decision_Register_H64_Superseded_by_H65.md).
 > Stage: concept and architecture design. Scope: directions the user confirmed and conditions they explicitly stated in the conversations available for this review.\
 > See `02_Decision_Register.md` for the basis of each decision. A technology, directory, module or charter provision the assistant proposed becomes a decision only when confirmed.
 

@@ -10,7 +10,7 @@ provide unrestricted memory, arbitrary cognition, or general collaboration.
 
 ## Active guest connector loss
 
-The [active-guest connector-loss contract](CONNECTOR_LOSS_SPEC.md) covers a separate process failure. A replacement connector reattaches to the original running guest at a saved response boundary. Its driver and independent auditor use the one-visit terminal task and require the guest's own readback after the handoff.
+The [active-guest connector-loss contract](CONNECTOR_LOSS_SPEC.md) covers a connector failure after the decision response was saved and before its first byte was sent. In the [native KVM run](../../REEF_Design_Documents/Connector_Loss_Results.md), a replacement connector delivered the original receipt to the same running guest. The guest read back its committed decision and exited normally. All eight native audit gates passed.
 
 ## Stopped-Habitat opportunity milestone
 
