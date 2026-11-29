@@ -111,6 +111,14 @@ back its committed decision and exited normally. All eight native audit gates
 passed, and an offline audit of the export reproduced the result. The run used
 one B start and zero provider requests.
 
+The [coordinator handoff results](REEF_Design_Documents/Opportunity_Handoff_Results.md)
+cover three native KVM runs. In each, the receiving coordinator was killed
+after the request was durably queued while B was stopped and before a wake
+claim existed. A successor recovered the original receipt on the same outer
+boot. A valid policy woke B once, and B read the request and declined it.
+Revocation or expiry during the outage left B stopped and the task at its
+initial version. The three runs used four B starts and zero provider requests.
+
 ## Evidence and history
 
 - Original experimental files, including SQLite databases, rollback journals, logs, JSON records, scripts and evidence ZIPs, are retained without byte changes.

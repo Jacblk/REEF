@@ -113,6 +113,39 @@ class OpportunityLaunchGrant:
                 "Original event launch is denied or already consumed")
 
 
+def observe_native_stopped(*, manifest, one, accounts, runtime, posts, attempts, record, label):
+    watcher = sys.modules["g4_watch"]
+    raw = watcher.stopped_processes(accounts["B"].pw_uid,
+                                    watcher.inode(one.base.QEMU.stat()))
+    units = {post["start"]["unit"]: one.management_read(accounts["core"], post["start"]["unit"])
+             for post in posts}
+    stopped = (not raw["qemu_matches"] and not raw["b_processes"] and not raw["b_kvm_descriptors"]
+        and len(posts) == attempts
+        and all(row["properties"]["LoadState"] == "not-found" and not row["cgroup_present"]
+                for row in units.values()))
+    # During Habitat.start's pre-exec boundary, the prospective attempt is
+    # counted but its process does not yet exist. Only the original released
+    # guest may be absent from that counter comparison.
+    if label == "launch-boundary":
+        stopped = (not raw["qemu_matches"] and not raw["b_processes"] and not raw["b_kvm_descriptors"]
+            and attempts == 2 and len(posts) == 1
+            and all(row["properties"]["LoadState"] == "not-found" and not row["cgroup_present"]
+                    for row in units.values()))
+    current_source = source_inventory()
+    require(current_source == manifest["source_files"]
+            and one.check_entry() == manifest["entry_files"]
+            and sha(one.B / "head.json") == manifest["head_file_sha256"],
+            "Current frozen or enrolled binding changed")
+    available = int(re.search(r"^MemAvailable:\s+(\d+) kB$", Path("/proc/meminfo").read_text(), re.M)[1]) * 1024
+    disk = shutil.disk_usage(runtime).free
+    observation = {"reef_boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        "source_sha256": digest(current_source), "stopped": stopped,
+        "resources_available": available >= 1536 << 20 and disk >= 100 << 20}
+    record("observation", label=label, observation=observation, processes=raw,
+                units=units, available_memory_bytes=available, available_disk_bytes=disk)
+    return observation
+
+
 class OpportunityLiveAdapter(TerminalAdapter):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -126,36 +159,8 @@ class OpportunityLiveAdapter(TerminalAdapter):
             "monotonic_ns": time.monotonic_ns(), "starts": self.attempts, **values})
 
     def observe(self, label):
-        watcher = sys.modules["g4_watch"]
-        raw = watcher.stopped_processes(self.accounts["B"].pw_uid,
-                                        watcher.inode(self.one.base.QEMU.stat()))
-        units = {post["start"]["unit"]: self.one.management_read(self.accounts["core"], post["start"]["unit"])
-                 for post in self.posts}
-        stopped = (not raw["qemu_matches"] and not raw["b_processes"] and not raw["b_kvm_descriptors"]
-            and len(self.posts) == self.attempts
-            and all(row["properties"]["LoadState"] == "not-found" and not row["cgroup_present"]
-                    for row in units.values()))
-        # During Habitat.start's pre-exec boundary, the prospective attempt is
-        # counted but its process does not yet exist. Only the original released
-        # guest may be absent from that counter comparison.
-        if label == "launch-boundary":
-            stopped = (not raw["qemu_matches"] and not raw["b_processes"] and not raw["b_kvm_descriptors"]
-                and self.attempts == 2 and len(self.posts) == 1
-                and all(row["properties"]["LoadState"] == "not-found" and not row["cgroup_present"]
-                        for row in units.values()))
-        current_source = source_inventory()
-        require(current_source == self.manifest["source_files"]
-                and self.one.check_entry() == self.manifest["entry_files"]
-                and sha(self.one.B / "head.json") == self.manifest["head_file_sha256"],
-                "Current frozen or enrolled binding changed")
-        available = int(re.search(r"^MemAvailable:\s+(\d+) kB$", Path("/proc/meminfo").read_text(), re.M)[1]) * 1024
-        disk = shutil.disk_usage(self.runtime).free
-        observation = {"reef_boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-            "source_sha256": digest(current_source), "stopped": stopped,
-            "resources_available": available >= 1536 << 20 and disk >= 100 << 20}
-        self.record("observation", label=label, observation=observation, processes=raw,
-                    units=units, available_memory_bytes=available, available_disk_bytes=disk)
-        return observation
+        return observe_native_stopped(manifest=self.manifest, one=self.one, accounts=self.accounts,
+            runtime=self.runtime, posts=self.posts, attempts=self.attempts, record=self.record, label=label)
 
     def session(self, context):
         if not self.policy_phase:

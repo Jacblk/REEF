@@ -17,7 +17,7 @@ from .test_verify_native_terminal import encoded, digest, independent_fixture, r
 from .verify_opportunity_proof import audit
 
 
-def base_proof(root, choice="defer", *, explicit_enrolled_unpaused=False):
+def base_proof(root, choice="defer", *, explicit_enrolled_unpaused=False, extra_sources=()):
     """Construct protocol-shaped test data; no native process or Habitat runs."""
     root.mkdir()
     def write(name, value):
@@ -38,7 +38,8 @@ def base_proof(root, choice="defer", *, explicit_enrolled_unpaused=False):
     from .test_task_controller import OPERATION_LABELS
     fixture = {"allowed_operations": ["compare", "sum"], "measurements": [17, 29]}
     sources = {}
-    for name in ("task_guest.sh", "task_rules.py", "task_live_terminal.py", "task_endpoint.py", "task_opportunity.py", "task_live_opportunity.py"):
+    for name in ("task_guest.sh", "task_rules.py", "task_live_terminal.py", "task_endpoint.py",
+                 "task_opportunity.py", "task_live_opportunity.py", *extra_sources):
         relative = "prototypes/capabilities/" + name
         raw = (Path(__file__).parent / name).read_bytes()
         target = root / "source" / relative
@@ -340,9 +341,9 @@ def base_proof(root, choice="defer", *, explicit_enrolled_unpaused=False):
     return manifest["approved_binding_sha256"]
 
 
-def generated_proof(root, choice="defer"):
+def generated_proof(root, choice="defer", *, extra_sources=()):
     """Extend generated fixture records with a distinct policy guest and claim."""
-    base_proof(root, choice)
+    base_proof(root, choice, extra_sources=extra_sources)
     def read(name):
         return json.loads((root / name).read_bytes())
     def write(name, value):

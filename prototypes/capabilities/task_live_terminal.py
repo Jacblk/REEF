@@ -315,11 +315,15 @@ def run(binding_file, out, state_root, grant_root, runtime):
 
 
 def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest, *, opportunity_policy=None,
-                 adapter_type=TerminalAdapter, proof_format="reef-native-terminal-proof-v1"):
+                 adapter_type=TerminalAdapter, proof_format=None, expected_state=None):
     from .native_acceptance import ReadEntry, confirmed_private_denial
     from .task_rules import NativeTaskRule, UNAVAILABLE
     raw_binding = Path(binding_file).read_bytes()
     require(read_binding(binding_file) == manifest, "Approved binding changed during admission")
+    if expected_state is None:
+        expected_state = {"defer": "deferred", "decline": "declined"}[manifest["rule_document"]["rule"]["task_choice"]]
+    if proof_format is None:
+        proof_format = "reef-native-opportunity-proof-v1" if opportunity_policy is not None else "reef-native-terminal-proof-v1"
     state_root, grant_root = secure_root(state_root, 0o711), secure_root(grant_root)
     out, runtime = Path(out).absolute(), Path(runtime).absolute()
     state = state_root / manifest["run_id"]
@@ -455,7 +459,7 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest, *
         with ScopedMessageEndpoint(runtime / "messages.sock", messages, contexts,
                 authorize=lambda *args: authority(), record=lambda row: evidence.append("message-transport.jsonl", row)) as endpoint:
             with one.base.HabitatWatch(b.pw_uid, execution) as watch:
-                if opportunity_policy is not None:
+                if opportunity_policy is not None and adapter_type is TerminalAdapter:
                     from .task_live_opportunity import OpportunityLiveAdapter
                     adapter_type = OpportunityLiveAdapter
                 adapter = adapter_type(manifest, evidence, one, guard, accounts, runtime, grant_root,
@@ -466,8 +470,7 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest, *
                 else:
                     outcome = adapter.coordinate(messages)
                 result = {"verdict": "observations_complete", **outcome}
-                require(result["state"] == {"defer": "deferred", "decline": "declined"}[
-                    manifest["rule_document"]["rule"]["task_choice"]]
+                require(result["state"] == expected_state
                     and adapter.attempts == manifest["limits"]["starts"],
                     "Native decision differs from the bound rule")
                 final = adapter.terminal_replay(messages)
@@ -521,11 +524,11 @@ def _execute_run(binding_file, out, state_root, grant_root, runtime, manifest, *
         if not all(preserved.values()):
             result.update(verdict="incomplete", preservation=preserved)
         evidence.write("summary.json", result)
-        evidence.seal({"format": "reef-native-opportunity-proof-v1" if opportunity_policy is not None
-                       else proof_format, "mode": "habitat", "provider_mode": "none",
+        evidence.seal({"format": proof_format, "mode": "habitat", "provider_mode": "none",
+            **({"handoff_case": manifest["handoff_case"]} if "handoff_case" in manifest else {}),
             **({"policy_sha256": digest(opportunity_policy)} if opportunity_policy is not None else {}),
             "controller_sha256": manifest["images"]["controller_sha256"],
-            "expected_state": {"defer": "deferred", "decline": "declined"}[manifest["rule_document"]["rule"]["task_choice"]],
+            "expected_state": expected_state,
             "run_id": manifest["run_id"], "scope": rule_binding(manifest)["scope"], "task_id": manifest["task_id"],
             "fixture": manifest["fixture"], "fixture_sha256": manifest["fixture_sha256"],
             "source_sha256": manifest["source_sha256"], "rule_sha256": manifest["rule_ref"]["rule_sha256"],

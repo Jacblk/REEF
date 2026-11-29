@@ -39,7 +39,7 @@ def lines(root, name):
     return [decoded(line) for line in _path(root, name).read_bytes().splitlines()]
 
 
-def approved_binding(root, manifest, expected_hash):
+def approved_binding(root, manifest, expected_hash, *, handoff_case=None):
     raw = _path(root, "approved-binding.json").read_bytes()
     require(type(expected_hash) is str and HASH.fullmatch(expected_hash)
             and expected_hash == manifest["approved_binding_sha256"] == sha256(raw).hexdigest(),
@@ -47,15 +47,21 @@ def approved_binding(root, manifest, expected_hash):
     value = decoded(raw)
     native = {"reef_boot", "hostname", "bios_uuid", "identities", "source_files",
               "source_sha256", "entry_files", "enrolled_inventory_sha256", "head_file_sha256", "images"}
+    scope, expected_format, limits = "native-opportunity-loop", "reef-native-opportunity-run-v1", LIMITS
+    if handoff_case is not None:
+        require(handoff_case in ("valid", "revoked", "expired") and value.get("handoff_case") == handoff_case,
+                "Approved handoff case differs")
+        native.add("handoff_case")
+        scope, expected_format = "native-opportunity-handoff", "reef-native-opportunity-handoff-run-v1"
+        limits = {**LIMITS, "starts": 2 if handoff_case == "valid" else 1}
     require(set(value) == native | {"format", "run_id", "task_id", "authorization", "enrolled_rule_ref",
                 "rule_document", "rule_ref", "fixture", "fixture_sha256", "bootstrap", "limits",
                 "not_before_ns", "expires_ns", "retain_until_ns", "wake_policy"}
-            and value["format"] == "reef-native-opportunity-run-v1"
-            and canonical(value["limits"]) == canonical(LIMITS),
+            and value["format"] == expected_format and canonical(value["limits"]) == canonical(limits),
             "Opportunity authorization fields or finite ceilings differ")
     auth = value["authorization"]
     require(set(auth) == {"authorized", "reference", "scope"} and auth["authorized"] is True
-            and auth["scope"] == "native-opportunity-loop" and type(auth["reference"]) is str
+            and auth["scope"] == scope and type(auth["reference"]) is str
             and 1 <= len(auth["reference"]) <= 256 and auth["reference"] != "pending",
             "Fresh opportunity authorization is missing")
     require(all(value[key] == manifest[key] for key in (
@@ -101,7 +107,7 @@ def approved_binding(root, manifest, expected_hash):
     return value
 
 
-def independent_policy(root, manifest, approved):
+def independent_policy(root, manifest, approved, *, policy_expiry_ns=None):
     policy = load(_path(root, "opportunity-policy.json"))
     fields = {"format", "run_id", "reef_boot", "scope", "task_id", "fixture_sha256", "source_sha256",
               "identities", *POLICY_OPERATIONS, "not_before_ns", "expires_ns", "retention_until_ns",
@@ -123,9 +129,11 @@ def independent_policy(root, manifest, approved):
             and policy["maximum_starts"] == 1
             and type(policy["delay_seconds"]) is int and 5 <= policy["delay_seconds"] <= 600
             and type(policy["width_seconds"]) is int and 5 <= policy["width_seconds"] <= 180
+            and type(policy["expires_ns"]) is int
+            and policy["expires_ns"] == (approved["expires_ns"] if policy_expiry_ns is None else policy_expiry_ns)
+            and policy["not_before_ns"] < policy["expires_ns"] <= approved["expires_ns"]
             and all(type(policy[key]) is int and policy[key] == approved[other] for key, other in (
-                ("not_before_ns", "not_before_ns"), ("expires_ns", "expires_ns"),
-                ("retention_until_ns", "retain_until_ns"))),
+                ("not_before_ns", "not_before_ns"), ("retention_until_ns", "retain_until_ns"))),
             "Positive policy is disabled, unbounded, or has overlapping operations")
     return policy
 
@@ -278,8 +286,8 @@ def policy_calls(root, manifest, events, policy, ledger):
 
 def independent_rule_workers(root, manifest, approved, document, boots):
     rows = lines(root, "independent-rule-workers.jsonl")
-    expected_roles = ["B", "A", "Core", "B", "B", "B"]
-    require(len(rows) == len(expected_roles), "Independent rule read count differs for two visits")
+    expected_roles = ["B", "A", "Core", "B"] + (["B", "B"] if len(boots) == 2 else [])
+    require(len(rows) == len(expected_roles), "Independent rule read count differs from actual visits")
     expected_binding = {"run_id": manifest["run_id"], "task_id": manifest["task_id"],
                         "scope": manifest["scope"], "rule_ref": approved["rule_ref"]}
     paths = set()
@@ -301,10 +309,12 @@ def independent_rule_workers(root, manifest, approved, document, boots):
                 "Independent rule native owner read or foreign denial differs")
         paths.add(request["path"])
     require(len(paths) == 1 and all(left["finished_ns"] <= right["started_ns"] for left, right in zip(rows, rows[1:]))
-            and rows[3]["finished_ns"] <= _boot_time(root, 1, "authenticated_guest")
-            and _boot_time(root, 1, "released_original_b") <= rows[4]["started_ns"] <= rows[4]["finished_ns"]
-            <= _boot_time(root, 2, "authenticated_guest") <= rows[5]["started_ns"] <= rows[5]["finished_ns"]
-            <= _boot_time(root, 2, "released_original_b"), "Independent current-rule reads are not bound to each visit")
+            and rows[3]["finished_ns"] <= _boot_time(root, 1, "authenticated_guest"),
+            "Independent current-rule reads are not bound to the first visit")
+    if len(boots) == 2:
+        require(_boot_time(root, 1, "released_original_b") <= rows[4]["started_ns"] <= rows[4]["finished_ns"]
+                <= _boot_time(root, 2, "authenticated_guest") <= rows[5]["started_ns"] <= rows[5]["finished_ns"]
+                <= _boot_time(root, 2, "released_original_b"), "Independent rule read is not bound to the woken guest")
 
 
 def native_identity(root, manifest, approved, boots, binding, history, receipts, events, replay_record):
@@ -544,21 +554,26 @@ def execution_watch(root, manifest, approved, boots, replay_record, ledger):
     controls = watcher["controls"]
     measured = [row for row in watcher["events"] if row["phase"] not in ("before-control", "after-control")]
     calibration = [row for row in watcher["events"] if row["phase"] in ("before-control", "after-control")]
+    require(len(starts) in (1, 2) and len(measured) == len(starts) and len(calibration) == 2,
+            "Execution watch lacks the required start or calibration events")
+    order = [watcher["armed"]["monotonic_ns"], calibration[0]["read"]["monotonic_ns"],
+             *(row["read"]["monotonic_ns"] for row in measured),
+             calibration[1]["read"]["monotonic_ns"], watcher["closed"]["monotonic_ns"]]
     require(watcher["verdict"] == "pass" and watcher["boot_id"] == approved["reef_boot"]
             and watcher["b_uid"] == expected["uid"] and watcher["kvm_device"]["gid"] == manifest["kvm_gid"]
             and watcher["qemu_sha256"] == approved["images"]["qemu_sha256"]
             and [row["pid"] for row in measured] == [start["pid"] for start in starts]
             and [row["phase"] for row in controls] == ["before", "after"] and len(calibration) == 2
             and [row["pid"] for row in calibration] == [row["pid"] for row in controls]
-            and len({row["pid"] for row in watcher["events"]}) == 4
+            and len({row["pid"] for row in watcher["events"]}) == 2 + len(starts)
             and all(row["exit_code"] == 0 and row["argv"][-1] == "--version"
                     and row["supplementary_groups"] == [] and row["uid"] not in (0, expected["uid"])
                     and row["version"].startswith("QEMU emulator version ") for row in controls)
             and all(row["mask"] == 0x1000 and row["version"] == 3 and row["device"] == watcher["launcher_device"]
                     and row["inode"] == watcher["launcher_inode"] for row in watcher["events"])
-            and watcher["armed"]["monotonic_ns"] < calibration[0]["read"]["monotonic_ns"]
-            < measured[0]["read"]["monotonic_ns"] < measured[1]["read"]["monotonic_ns"] < calibration[1]["read"]["monotonic_ns"]
-            < watcher["closed"]["monotonic_ns"], "Calibrated raw execution events do not prove exactly two guest starts")
+            and all(type(value) is int for value in order)
+            and all(left < right for left, right in zip(order, order[1:])),
+            "Calibrated raw execution events do not prove the original guest start count")
     authenticated = []
     released = []
     for boot in boots:
@@ -576,12 +591,15 @@ def execution_watch(root, manifest, approved, boots, replay_record, ledger):
         observed_wall.append(int(stamp.timestamp() * SECOND))
     consumed = load(_path(root, "bootstrap-consumed.json"))
     require(consumed["consumed_ns"] <= observed_wall[0] <= _boot_time(root, 1, "authenticated_guest")
-            and ledger["launch"]["reserved_ns"] <= observed_wall[1] <= _boot_time(root, 2, "authenticated_guest")
             and measured[0]["read"]["monotonic_ns"] <= authenticated[0] <= released[0]
-            <= ledger["queue"]["observed_monotonic_ns"] <= ledger["claim"]["claimed_monotonic_ns"]
-            <= ledger["launch"]["reserved_monotonic_ns"] <= measured[1]["read"]["monotonic_ns"]
-            <= authenticated[1] <= released[1] <= ledger["completion"]["completed_monotonic_ns"],
-            "Observed execution preceded its original reservation or conflicts with guest release order")
+            <= ledger["queue"]["observed_monotonic_ns"],
+            "Original release did not precede receipt association")
+    if len(starts) == 2:
+        require(ledger["launch"]["reserved_ns"] <= observed_wall[1] <= _boot_time(root, 2, "authenticated_guest")
+                and ledger["queue"]["observed_monotonic_ns"] <= ledger["claim"]["claimed_monotonic_ns"]
+                <= ledger["launch"]["reserved_monotonic_ns"] <= measured[1]["read"]["monotonic_ns"]
+                <= authenticated[1] <= released[1] <= ledger["completion"]["completed_monotonic_ns"],
+                "Observed wake preceded its original reservation or conflicts with guest release order")
     require(watcher["checkpoints"], "Native execution watch has no stopped-process checkpoints")
     for checkpoint in watcher["checkpoints"]:
         require(not checkpoint["qemu_matches"] and not checkpoint["b_kvm_descriptors"]
@@ -592,7 +610,7 @@ def execution_watch(root, manifest, approved, boots, replay_record, ledger):
     quiet = load(_path(root, "quiet-observation.json"))
     require(quiet["started_monotonic_ns"] >= replay_record["finished_monotonic_ns"]
             and quiet["finished_monotonic_ns"] - quiet["started_monotonic_ns"] >= 5_000_000_000
-            and quiet["starts_before"] == quiet["starts_after"] == 2
+            and quiet["starts_before"] == quiet["starts_after"] == len(starts)
             and calibration[1]["read"]["monotonic_ns"] >= quiet["finished_monotonic_ns"]
             and not any(quiet["started_monotonic_ns"] <= row["read"]["monotonic_ns"] <= quiet["finished_monotonic_ns"]
                         for row in watcher["events"]), "Quiet observation does not cover the terminal replay")

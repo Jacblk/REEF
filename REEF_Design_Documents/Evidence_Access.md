@@ -1736,3 +1736,7 @@ The restricted export is retained under the sanitized label `connector-loss-bf6e
 The repository contains the implementation, tests, contract and bounded result,
 but readers need the original package to independently reproduce its raw-evidence
 audit. Referenced by: [Stopped-Habitat opportunity results](../prototypes/capabilities/OPPORTUNITY_RESULTS.md).
+
+## Stopped-period coordinator loss native packages
+
+Three restricted exports are retained under the sanitized label `opportunity-handoff-1039629ab587414b8934697ab0080644`. The files are `valid-proof.zip`, `revoked-proof.zip` and `expired-proof.zip`. Each contains its SQLite cut snapshots, final ledgers, native observations and frozen verifier. The binding pins, local shell proofs, suite logs and independent offline verification are retained alongside them. The [experiment report](Opportunity_Handoff_Results.md) lists each archive digest, binding digest and member count.

@@ -14,6 +14,8 @@ The [active-guest connector-loss contract](CONNECTOR_LOSS_SPEC.md) covers a conn
 
 ## Stopped-Habitat opportunity milestone
 
+The [coordinator-loss experiment](OPPORTUNITY_HANDOFF.md) covers delivery followed by an external coordinator kill before the first wake claim. Its valid, revoked and expired policy cases have distinct launch limits.
+
 The new [stopped-Habitat opportunity contract](OPPORTUNITY_SPEC.md) connects a
 guest-adopted finite policy, delivery to the existing message store while B is
 stopped, and one later authorized guest reading that original request. The
