@@ -55,6 +55,7 @@ class CoreRuntimeTests(unittest.TestCase):
         self.root = self.folder / "core"
         kernel = self.folder / "vmlinuz"
         kernel.write_bytes(b"trusted-test-kernel")
+        kernel.chmod(0o600)
         self.principal, self.host_boot = "core-operator", str(uuid4())
         Core.provision(self.root, kernel=kernel, model="fixture-model", max_members=2, principal=self.principal)
         self.driver = QemuIO()

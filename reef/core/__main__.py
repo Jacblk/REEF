@@ -32,6 +32,23 @@ def parser():
     provider = commands.add_parser("register-deepseek", help="Register the official DeepSeek API route without a key")
     provider.add_argument("--connection", default="deepseek-flash")
     provider.add_argument("--reasoning-effort", choices=("none", "low", "high", "max"), default="max")
+    provider = commands.add_parser("register-openai", help="Register an immutable model profile using the core OAuth account")
+    provider.add_argument("--connection", required=True)
+    provider.add_argument("--model", required=True)
+    provider.add_argument("--reasoning-effort", required=True,
+        choices=("none", "minimal", "low", "medium", "high", "xhigh", "max"))
+    rotate = commands.add_parser("rotate-model", help="Fence an unresolved model turn and bind a fresh generation")
+    rotate.add_argument("--member", required=True)
+    rotate.add_argument("--connection", required=True)
+    rotate.add_argument("--expected-generation", type=int, required=True)
+    rotate.add_argument("--operation-id", required=True)
+    rename = commands.add_parser("rename", help="Update display name without replacing the member")
+    rename.add_argument("--member", required=True)
+    rename.add_argument("--name", required=True)
+    rename.add_argument("--operation-id", required=True)
+    remove = commands.add_parser("remove", help="Permanently remove a stopped member; retain audit records and storage")
+    remove.add_argument("--member", required=True)
+    remove.add_argument("--operation-id", required=True)
     expand = commands.add_parser("expand-capacity")
     expand.add_argument("--max-members", type=int, required=True)
     expand.add_argument("--operation-id", required=True)
@@ -49,7 +66,7 @@ def parser():
     create.add_argument("--note", default="Work within the assigned QEMU and delegated tools.")
     create.add_argument("--operation-id", required=True)
     create.add_argument("--connection", default="reef-core")
-    for action in ("allocate", "start", "stop", "run", "resume", "interrupt", "read", "events", "habitat"):
+    for action in ("allocate", "start", "stop", "run", "resume", "interrupt", "read", "events", "habitat", "lookup-brain"):
         child = commands.add_parser(action)
         child.add_argument("--member", required=True)
         if action not in {"read", "events", "habitat"}:
@@ -60,6 +77,7 @@ def parser():
             child.add_argument("--objective", required=True)
         if action == "events":
             child.add_argument("--cursor", type=int, default=0)
+            child.add_argument("--generation", type=int, help="Read a retained historical generation")
     lookup = commands.add_parser("lookup")
     lookup.add_argument("--capability", choices=("members", "habitats"), required=True)
     lookup.add_argument("--operation-id", required=True)
@@ -78,6 +96,15 @@ def run(options):
     if options.action == "register-deepseek":
         return {"status": "known", "result": core.register_deepseek(options.connection,
             reasoning_effort=options.reasoning_effort)}
+    if options.action == "register-openai":
+        return {"status": "known", "result": core.register_openai(options.connection,
+            model=options.model, reasoning_effort=options.reasoning_effort)}
+    if options.action == "rotate-model":
+        return core.rotate_model(options.member, options.connection, options.expected_generation, options.operation_id)
+    if options.action == "rename":
+        return core.rename_member(options.member, options.name, options.operation_id)
+    if options.action == "remove":
+        return core.remove_member(options.member, options.operation_id)
     if options.action in {"set-api-key", "key-status"}:
         configured = core.connection(options.connection)
         if configured["auth_method"] != "api_credentials":
@@ -102,7 +129,8 @@ def run(options):
     if options.action == "connections":
         return {"status": "known", "result": {
             "connections": [core.connection(name) for name in ("reef-core", *core.profile.get("connections", {}))],
-            "member_connections": core.profile.get("member_connections", {})}}
+            "initial_member_connections": core.profile.get("member_connections", {}),
+            "current_binding_command": "read --member MEMBER_ID"}}
     if options.action == "login":
         if not .1 <= options.wait_seconds <= 900:
             raise ValueError("Invalid login wait budget")
@@ -123,7 +151,8 @@ def run(options):
     if options.action == "lookup":
         return core.lookup({"principal": core.context.principal, "scope": core.context.scope,
             "capability": options.capability, "version": 1, "operation_id": options.operation_id})
-    return core.brain(options.member, options.action, operation_id=getattr(options, "operation_id", None),
+    return core.brain(options.member, "lookup" if options.action == "lookup-brain" else options.action,
+        operation_id=getattr(options, "operation_id", None), generation=getattr(options, "generation", None),
         objective=getattr(options, "objective", None), cursor=getattr(options, "cursor", 0),
         wait_seconds=getattr(options, "wait_seconds", 660))
 

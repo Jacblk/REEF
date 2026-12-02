@@ -127,9 +127,14 @@ class ReefAgentBackend:
         settings = {"max_model_steps": 12, "max_tool_calls": 32, "max_context_bytes": 262144,
                     "max_response_bytes": 1048576, "max_total_tokens": 32768,
                     "timeout_seconds": 30, "max_elapsed_seconds": 180}
-        if type(connection.options) is not dict or set(connection.options) - set(settings):
+        if type(connection.options) is not dict or set(connection.options) - (set(settings) | {"reasoning_effort"}):
             raise ValueError("Unsupported harness settings")
-        settings.update(connection.options)
+        if "reasoning_effort" in connection.options and (
+                type(connection.options["reasoning_effort"]) is not str
+                or connection.options["reasoning_effort"] not in {
+                    "none", "minimal", "low", "medium", "high", "xhigh", "max"}):
+            raise ValueError("Invalid trusted model reasoning effort")
+        settings.update({key: value for key, value in connection.options.items() if key in settings})
         for name, limit in (("max_model_steps", 1000), ("max_tool_calls", 10000),
                             ("max_context_bytes", 8388608), ("max_response_bytes", 8388608),
                             ("max_total_tokens", 10000000)):
@@ -550,6 +555,31 @@ class ReefAgentBackend:
             if document["state"] not in {"completed", "failed", "cancelled"}:
                 self._stop(key, document, "cancelled", "interrupted")
             return self._result(call, document, confirms=True)
+
+    def fence(self, call, *, guard):
+        """Stop local dispatch without asserting the uncertain model completed.
+
+        An acquired original-turn lock proves no local worker is executing it.
+        Only uncertain model replies with no unfinished tool calls can be fenced.
+        No Session is constructed and no provider or guest is contacted here.
+        """
+        if not self._allowed(guard, "rotate", {}):
+            return False
+        key = digest(self._identity(call))
+        with self._lock(key) as acquired:
+            if not acquired:
+                return False
+            document = self._read(key)
+            if (document is None or document.get("connection_hash") != digest(asdict(call.connection))
+                    or document.get("phase") not in {"model_pending", "model_unknown"}
+                    or any(item.get("phase") != "complete" for item in document["calls"])
+                    or not self._allowed(guard, "rotate", {})):
+                return False
+            with self._db(write=True) as db:
+                db.execute("INSERT OR IGNORE INTO interruptions(turn_key) VALUES (?)", (key,))
+                db.execute("UPDATE turns SET interrupted=1 WHERE turn_key=?", (key,))
+            self.checkpoint("turn_fenced")
+            return True
 
     def respond(self, call, request_id, response, emit, guard):
         return BackendResult("failed", reason="permissions_not_supported")

@@ -50,8 +50,20 @@ class _StreamTerminal:
 
 
 class OpenAIResponsesModel:
-    def __init__(self, broker, *, transport=_exchange):
+    """One step with optional reasoning policy selected by the trusted owner.
+
+    None preserves the provider default. Explicit values must be supported by
+    both the Responses API and the selected model. The Codex client option ultra
+    includes delegation policy and is not a valid literal Responses effort.
+    Accepted values pass through exactly, without fallback or normalization.
+    """
+
+    def __init__(self, broker, *, reasoning_effort=None, transport=_exchange):
+        if reasoning_effort is not None and (type(reasoning_effort) is not str or reasoning_effort not in {
+                "none", "minimal", "low", "medium", "high", "xhigh", "max"}):
+            raise ValueError("Invalid OpenAI reasoning effort")
         self.broker, self.transport = broker, transport
+        self.reasoning_effort = reasoning_effort
 
     def _headers(self, reference):
         lease = self.broker.acquire(reference, "oauth")
@@ -129,6 +141,8 @@ class OpenAIResponsesModel:
                     raise ValueError()
             payload = {"model": model, "input": items, "store": False, "stream": True,
                        "include": ["reasoning.encrypted_content"]}
+            if self.reasoning_effort is not None:
+                payload["reasoning"] = {"effort": self.reasoning_effort}
             if catalog:
                 payload["tools"] = [{"type": "namespace", "name": "reef",
                     "description": "Tools authorized and executed by this Reef member.", "tools": catalog}]

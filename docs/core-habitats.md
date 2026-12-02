@@ -154,8 +154,9 @@ The defaults are 512 MiB RAM, one vCPU and a 128 MiB persistent disk per member.
 The turn budgets are 16 model steps, 32 tool calls, 90 seconds per model request,
 600 seconds total elapsed time and 32,768 locally observed tokens. These are local
 limits; the route does not promise server-enforced completion-token limits. The
-OpenAI OAuth operator selects the model but does not set `reasoning.effort`; actual provider
-default reasoning strength is not reported as a verified value.
+default OpenAI OAuth connection does not set `reasoning.effort`; its provider
+default reasoning strength is not reported as a verified value. Named OAuth
+profiles can explicitly select model and reasoning effort as described below.
 
 `lookup --capability habitats --operation-id "$START_OP"` observes the original
 launch. Brain `resume` and `interrupt` accept a member and a new control operation
@@ -202,8 +203,9 @@ account access or sufficient balance.
 The new member can be created and its QEMU started before filling the key. Missing
 credentials stop model inference with `auth_required`; they do not block reads or
 guest tool access. `bind-model` can assign a registered connection to an unbound
-member, but existing brain bindings and explicit member assignments cannot be
-replaced. Repeating the original create operation retains the same member.
+member, but it cannot replace an existing brain binding or initial assignment.
+The separate `rotate-model` command below fences an unresolved model turn before
+creating a new generation. Repeating the original create operation retains the same member.
 The requested connection and argument digest are saved before member creation,
 so an interruption before binding cannot change providers on retry. Initial brain
 binding and model assignment share the configuration lock; model and guest I/O
@@ -216,3 +218,67 @@ is 8,192 tokens per request, including thinking; `max` controls thinking effort,
 not an unlimited token budget. Reef still enforces its per-turn budgets and
 requires a completed response before executing model-selected tools. Unknown
 responses and tool effects are not automatically repeated.
+
+## Change model profiles and display names
+
+An operator can register an immutable OpenAI model profile that shares the core's
+existing OAuth account. Model and explicit reasoning effort belong to the new
+connection fingerprint and are passed to the provider without substitution.
+Existing default and DeepSeek connection fingerprints remain unchanged. Profile
+registration does not prove provider admission: an account catalog can advertise
+an effort that the Responses endpoint rejects. A rejected effort is never silently
+changed to another value.
+Literal `ultra` is not an accepted Responses reasoning effort. Codex implements
+that client policy with effort normalization and proactive task delegation;
+Reef's single-step transport rejects it instead of treating it as `max`. See the
+[Codex effort conversion](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models/reasoning_effort.rs)
+and [delegation policy](https://github.com/openai/codex/blob/main/codex-rs/core/src/session/multi_agents.rs).
+
+```sh
+python -m reef.core --root "$CORE_ROOT" register-openai --connection astra-xhigh --model gpt-6-astra --reasoning-effort xhigh
+python -m reef.core --root "$CORE_ROOT" rename --member "$MEMBER_ID" --name GPT-6-Astra --operation-id "$RENAME_OP"
+python -m reef.core --root "$CORE_ROOT" rotate-model --member "$MEMBER_ID" --connection astra-xhigh --expected-generation "$GENERATION" --operation-id "$ROTATE_OP"
+python -m reef.core --root "$CORE_ROOT" read --member "$MEMBER_ID"
+python -m reef.core --root "$CORE_ROOT" lookup-brain --member "$MEMBER_ID" --operation-id "$OLD_TURN_OP"
+python -m reef.core --root "$CORE_ROOT" events --member "$MEMBER_ID" --generation "$OLD_GENERATION"
+```
+
+Read the current generation before rotation and retain each original operation
+ID. The command accepts a locally settled unknown model turn only when the
+Reef-owned backend can lock and fence its original execution and confirm there
+are no unfinished guest tool calls. It refuses active workers, pending controls
+and uncertain guest effects. Rotation is not provider cancellation: the original
+unknown outcome, events and lookup result remain unchanged. A retry observes the
+same rotation receipt and cannot restore an older current generation.
+
+The committed brain binding is the current model route. `connections` reports
+registered profiles and explicitly labeled `initial_member_connections`; use
+`read --member` for the member's current binding and explicit reasoning effort.
+New work opens a new session in the new generation. It retains the same QEMU,
+disk and workspace but does not import uncertain model context from the old turn.
+Historical event reads and original-operation lookup remain member-scoped.
+
+Display names are a separate metadata overlay. `rename` preserves member IDs,
+initial notes, initialization digests, private state and habitat bindings. It does
+not consume another member slot, boot another VM or change model configuration.
+
+## Remove a member
+
+Stop the member's original QEMU before permanently removing its identity:
+
+```sh
+python -m reef.core --root "$CORE_ROOT" stop --member "$MEMBER_ID" --operation-id "$STOP_OP"
+python -m reef.core --root "$CORE_ROOT" remove --member "$MEMBER_ID" --operation-id "$REMOVE_OP"
+```
+
+Core serializes habitat mutations and removal through the same configuration
+lock. A running or uncertain habitat, or an unresolved native bootstrap activity,
+blocks removal. The removed identity cannot run models, start a habitat, access
+guest tools, activate, rotate or accept a new name. Original creation and removal
+replays cannot restore it. Authorized brain reads, historical events and original
+operation lookup remain available without creating model or guest bindings.
+
+This command is logical removal, not storage erasure. It retains the private disk,
+initial materials, original journals and resource reservations for audit. It does
+not change shared core credentials or other members. Storage reclamation requires
+a separate lifecycle operation and is not implied by a successful removal.

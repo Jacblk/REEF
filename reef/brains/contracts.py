@@ -66,11 +66,14 @@ class BrainConnection:
         object.__setattr__(self, "options", json_copy(self.options, 8192))
 
     def public(self):
-        return {"connection_id": self.connection_id, "revision": self.revision,
+        result = {"connection_id": self.connection_id, "revision": self.revision,
                 "provider": self.provider, "auth_method": self.auth_method,
                 "protocol": self.protocol, "protocol_version": self.protocol_version,
                 "execution_kind": self.execution_kind, "location": self.location,
                 "model": self.model, "capabilities": list(self.capabilities)}
+        if "reasoning_effort" in self.options:
+            result["reasoning_effort"] = self.options["reasoning_effort"]
+        return result
 
 
 @dataclass(frozen=True)

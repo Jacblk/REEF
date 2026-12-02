@@ -1,15 +1,17 @@
 """Real core routing keeps OAuth members separate from a new API-key member."""
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from reef.brains import OpenAIResponsesModel, DeepSeekResponsesModel
+from reef.brains import BrainManager, ModelStepError, OpenAIResponsesModel, DeepSeekResponsesModel
 from reef.capabilities import Context, Session, WorkspaceAdapter
 from reef.core import Core, CoreApiKeyAccess, CoreModelAccess
 from reef.habitats import QemuManager
@@ -93,7 +95,8 @@ class ProviderRoutingTests(unittest.TestCase):
 
         def oauth_access(root, **configuration):
             return CoreModelAccess(root, **configuration, oauth_factory=OAuthIO,
-                model_factory=lambda broker: OpenAIResponsesModel(broker, transport=transport("OpenAI")))
+                model_factory=lambda broker, **options: OpenAIResponsesModel(
+                    broker, **options, transport=transport("OpenAI")))
 
         def api_access(root, **configuration):
             return CoreApiKeyAccess(root, **configuration,
@@ -180,7 +183,9 @@ class ProviderRoutingTests(unittest.TestCase):
     @staticmethod
     def choose(action, arguments, call_id):
         def response(payload):
-            tool = next(tool for tool in payload["tools"] if tool["description"].startswith(action + ":"))
+            catalog = [function for tool in payload["tools"]
+                       for function in (tool["tools"] if tool["type"] == "namespace" else [tool])]
+            tool = next(tool for tool in catalog if tool["description"].startswith(action + ":"))
             return completed([{"type": "reasoning", "content": [
                 {"type": "reasoning_text", "text": "Fixture reasoning for delegated work."}]},
                 {"type": "function_call", "call_id": call_id, "name": tool["name"],
@@ -385,6 +390,314 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(replayed["result"]["operation_state"], "unknown")
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(len(self.oauth_bindings), 1)
+
+    def test_oauth_model_rotations_preserve_old_unknown_events_names_and_qemu_identity(self):
+        members = [self.create("First original", legacy=True), self.create("Second original", legacy=True)]
+        originals, events, habitats, sessions = {}, {}, {}, {}
+        for member in members:
+            self.start(member)
+            self.steps["OpenAI"].append(self.final("Original generation evidence for " + member))
+            self.assertEqual(self.run_member(member, "Retain this original output")["result"]["operation_state"],
+                             "completed")
+            original_id = uuid4().hex
+            objective = "Uncertain original request " + member
+            self.steps["OpenAI"].append(b'data: {"type":"response.in_progress"}\n\n')
+            original = self.run_member(member, objective, original_id)
+            self.assertEqual(original["result"]["operation_state"], "unknown")
+            originals[member] = (original_id, objective, original)
+            sessions[member] = self.read(member)["session_id"]
+            events[member] = self.core.brain(member, "events", generation=1)
+            self.assertTrue(events[member]["result"]["events"])
+            habitats[member] = self.core.habitats.allocation(self.core.context, member)
+        initial_routes = dict(self.core.profile.get("member_connections", {}))
+        targets = (("astra-xhigh", "gpt-6-astra", "xhigh"), ("sol-max", "gpt-6.1-sol", "max"))
+        for member, (connection, model, effort) in zip(members, targets):
+            self.core.register_openai(connection, model=model, reasoning_effort=effort)
+            renamed = self.core.rename_member(member, model, uuid4().hex)
+            self.assertEqual(renamed["status"], "known")
+            self.assertEqual(renamed["result"]["member"]["member_id"], member)
+            self.assertEqual(renamed["result"]["member"]["name"], model)
+            rotated = self.core.rotate_model(member, connection, expected_generation=1, operation_id=uuid4().hex)
+            self.assertEqual(rotated["status"], "known", rotated)
+            self.assertEqual(rotated["result"]["brain"]["generation"], 2)
+        self.assertEqual(len(self.requests), 4)
+        self.assertEqual(self.core.profile.get("member_connections", {}), initial_routes)
+        self.core = self.reopen()
+        for member, (connection, model, effort) in zip(members, targets):
+            original_id, objective, original = originals[member]
+            recovered = self.core.brain(member, "lookup", operation_id=original_id)
+            self.assertEqual(recovered["result"], original["result"])
+            self.assertEqual(self.core.brain(member, "events", generation=1), events[member])
+            self.assertEqual(self.run_member(member, objective, original_id)["result"], original["result"])
+            conflicting = self.run_member(member, "Different original parameters", original_id)
+            self.assertEqual((conflicting["status"], conflicting["reason"]), ("rejected", "operation_conflict"))
+            with self.assertRaises(PermissionError):
+                self.core.bind_model(member, "reef-core")
+            self.steps["OpenAI"].append(self.final("New generation completed"))
+            result = self.run_member(member, "New task under the selected model")
+            self.assertEqual(result["result"]["operation_state"], "completed", result)
+            self.assertEqual(result["result"]["brain"]["generation"], 2)
+            self.assertNotEqual(self.read(member)["session_id"], sessions[member])
+            request = self.requests[-1]["payload"]
+            self.assertEqual(request["model"], model)
+            self.assertEqual(request["reasoning"], {"effort": effort})
+            self.assertNotIn("Original generation evidence", json.dumps(request["input"]))
+            self.assertEqual(self.core.habitats.allocation(self.core.context, member), habitats[member])
+        self.assertEqual(len(self.driver.launches), 2)
+        self.assertEqual(len(self.requests), 6)
+        self.assertTrue(all("reasoning" not in request["payload"] for request in self.requests[:4]))
+
+    def test_unsupported_openai_effort_is_rejected_without_a_saved_connection(self):
+        connections = dict(self.core.profile.get("connections", {}))
+        with self.assertRaises(ValueError):
+            self.core.register_openai("sol-ultra", model="gpt-6.1-sol", reasoning_effort="ultra")
+        self.core = self.reopen()
+        self.assertEqual(self.core.profile.get("connections", {}), connections)
+        self.assertEqual(self.requests, [])
+
+    def test_original_rotation_replay_cannot_rewind_a_later_generation(self):
+        member = self.create("Original rotation", legacy=True)
+        self.start(member)
+        self.core.register_openai("first-target", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.register_openai("second-target", model="gpt-6.1-sol", reasoning_effort="max")
+        self.steps["OpenAI"].append(b'data: {"type":"response.in_progress"}\n\n')
+        self.assertEqual(self.run_member(member, "Unknown generation one")["result"]["operation_state"], "unknown")
+        operation = uuid4().hex
+        original = self.core.rotate_model(member, "first-target", expected_generation=1, operation_id=operation)
+        self.assertEqual(original["status"], "known", original)
+        self.steps["OpenAI"].append(b'data: {"type":"response.in_progress"}\n\n')
+        self.assertEqual(self.run_member(member, "Unknown generation two")["result"]["operation_state"], "unknown")
+        latest = self.core.rotate_model(member, "second-target", expected_generation=2, operation_id=uuid4().hex)
+        self.assertEqual(latest["status"], "known", latest)
+        self.assertEqual(latest["result"]["brain"]["generation"], 3)
+        self.core = self.reopen()
+        replayed = self.core.rotate_model(member, "first-target", expected_generation=1, operation_id=operation)
+        self.assertEqual(replayed["result"], original["result"])
+        self.assertEqual(self.read(member)["generation"], 3)
+        self.assertEqual(self.read(member)["connection"]["connection_id"], "second-target")
+        conflict = self.core.rotate_model(member, "second-target", expected_generation=1, operation_id=operation)
+        self.assertEqual((conflict["status"], conflict["reason"]), ("rejected", "operation_conflict"))
+        stale = self.core.rotate_model(member, "first-target", expected_generation=1, operation_id=uuid4().hex)
+        self.assertEqual((stale["status"], stale["reason"]), ("rejected", "stale_generation"))
+        self.assertEqual(self.read(member)["generation"], 3)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(self.driver.launches), 1)
+
+    def test_rotation_commit_survives_lost_ack_without_a_second_core_route_write(self):
+        member = self.create("Interrupted rotation")
+        self.start(member)
+        self.core.register_openai("new-target", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.steps["OpenAI"].append(b'data: {"type":"response.in_progress"}\n\n')
+        unknown = self.run_member(member, "Retain this uncertain turn")
+        self.assertEqual(unknown["result"]["operation_state"], "unknown")
+        operation = uuid4().hex
+        execute = BrainManager.execute
+
+        class Interrupted(BaseException):
+            pass
+
+        def lose_ack(manager, context, action, arguments, operation_id):
+            result = execute(manager, context, action, arguments, operation_id)
+            if action == "rotate" and result.status == "known":
+                raise Interrupted()
+            return result
+
+        with patch.object(BrainManager, "execute", lose_ack):
+            with self.assertRaises(Interrupted):
+                self.core.rotate_model(member, "new-target", expected_generation=1, operation_id=operation)
+        self.core = self.reopen()
+        self.assertEqual(self.core.profile["member_connections"][member], "reef-core")
+        self.assertEqual(self.read(member)["generation"], 2)
+        self.assertEqual(self.read(member)["connection"]["connection_id"], "new-target")
+        replayed = self.core.rotate_model(member, "new-target", expected_generation=1, operation_id=operation)
+        self.assertEqual(replayed["status"], "known", replayed)
+        self.assertEqual(replayed["result"]["brain"]["generation"], 2)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.core.brain(member, "lookup", operation_id=unknown["operation"]["operation_id"])["result"],
+                         unknown["result"])
+
+    def test_member_scoped_lookup_cannot_return_another_members_operation(self):
+        first, second = self.create("First lookup owner", legacy=True), self.create("Second lookup owner", legacy=True)
+        self.start(first)
+        operation = uuid4().hex
+        self.steps["OpenAI"].append(self.final("First member private result"))
+        completed = self.run_member(first, "First member private objective", operation)
+        self.assertEqual(completed["result"]["operation_state"], "completed")
+        wrong_member = self.core.brain(second, "lookup", operation_id=operation)
+        self.assertEqual(wrong_member["status"], "rejected", wrong_member)
+        self.assertIsNone(wrong_member.get("result"))
+        self.assertEqual(self.core.brain(first, "lookup", operation_id=operation)["result"], completed["result"])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_rotation_cannot_hide_an_unconfirmed_guest_tool_effect(self):
+        member = self.create("Unconfirmed guest effect", legacy=True)
+        self.start(member)
+        self.core.register_openai("replacement", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.steps["OpenAI"].extend((self.choose("tools.discover", {}, "discover"),
+            self.choose("tools.connect", {"capability": "workspace"}, "connect"),
+            self.choose("workspace.write", {"path": "once.txt", "content": "Original effect"}, "write")))
+        guest = self.guest_sessions[member]
+        execute = guest.execute
+
+        def lose_ack(capability, command):
+            result = execute(capability, command)
+            if command["action"] == "write":
+                raise TimeoutError("Fixture response loss after a guest effect")
+            return result
+
+        with patch.object(guest, "execute", side_effect=lose_ack):
+            unknown = self.run_member(member, "Write once inside the assigned guest")
+        self.assertEqual(unknown["result"]["operation_state"], "unknown", unknown)
+        self.assertEqual(self.guest_workspaces[member].joinpath("once.txt").read_text(), "Original effect")
+        rotated = self.core.rotate_model(member, "replacement", expected_generation=1, operation_id=uuid4().hex)
+        self.assertEqual((rotated["status"], rotated["reason"]), ("rejected", "runtime_not_quiescent"))
+        self.assertEqual(self.read(member)["generation"], 1)
+        self.assertEqual(self.core.brain(member, "lookup", operation_id=unknown["operation"]["operation_id"])["result"],
+                         unknown["result"])
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.driver.launches), 1)
+
+    def test_stopped_member_removal_keeps_unknown_audit_and_other_member_resources(self):
+        creation_id, rename_id, remove_id = uuid4().hex, uuid4().hex, uuid4().hex
+        member = self.create("Remove this member", operation_id=creation_id)
+        other = self.create("Keep this member")
+        self.start(member)
+        self.start(other)
+        self.assertEqual(self.core.rename_member(member, "Retired display name", rename_id)["status"], "known")
+        self.steps["OpenAI"].append(self.final("Original evidence before removal"))
+        self.assertEqual(self.run_member(member, "Record original output")["result"]["operation_state"], "completed")
+        self.steps["OpenAI"].append(b'data: {"type":"response.in_progress"}\n\n')
+        unknown = self.run_member(member, "Preserve this unknown outcome")
+        self.assertEqual(unknown["result"]["operation_state"], "unknown")
+        old_brain, old_events = self.read(member), self.core.brain(member, "events", generation=1)
+        other_brain = self.read(other)
+        other_habitat = self.core.habitats.allocation(self.core.context, other)
+        own_habitat = self.core.habitats.allocation(self.core.context, member)
+        own_disk = own_habitat.disk_path.read_bytes()
+        old_session = self.core.workspace(member, discover=False)
+        old_model = self.core.models.for_member(member, lambda *args: True)
+        oauth = self.root / "oauth"
+        oauth.mkdir(mode=0o700)
+        credential = oauth / "operator-fixture"
+        credential.write_bytes(b"synthetic-shared-credential-material")
+        self.guest_workspaces[other].joinpath("keep.txt").write_text("Other member data")
+        stopped = self.core.execute("habitats", "stop", {"member_id": member}, uuid4().hex)
+        self.assertEqual(stopped["result"]["operation_state"], "completed")
+        removed = self.core.remove_member(member, remove_id)
+        self.assertEqual(removed["status"], "known", removed)
+        self.assertEqual(removed["result"]["member"]["identity_state"], "removed")
+        self.assertEqual(removed["result"]["member"]["member_id"], member)
+        channel_count, model_count = len(self.channels), len(self.requests)
+        self.core = self.reopen()
+        self.assertEqual(self.core.remove_member(member, remove_id), removed)
+        self.assertEqual(self.core.brain(member, "read")["result"]["brain"], old_brain)
+        self.assertEqual(self.core.brain(member, "events", generation=1), old_events)
+        self.assertEqual(self.core.brain(member, "lookup", operation_id=unknown["operation"]["operation_id"])["result"],
+                         unknown["result"])
+        self.assertEqual(len(self.channels), channel_count)
+        self.assertEqual(len(self.requests), model_count)
+        self.assertEqual(self.core.create_member("Remove this member", "Private note", creation_id)["result"]
+                         ["member"]["identity_state"], "removed")
+        self.assertEqual(self.core.rename_member(member, "Retired display name", rename_id)["result"]
+                         ["member"]["identity_state"], "removed")
+        self.assertEqual(self.core.rename_member(member, "Attempt revival", uuid4().hex)["status"], "rejected")
+        for action in ("allocate", "start"):
+            self.assertEqual(self.core.execute("habitats", action, {"member_id": member}, uuid4().hex)["status"],
+                             "rejected")
+        for action in ("run", "resume", "interrupt"):
+            with self.subTest(action=action), self.assertRaises(PermissionError):
+                self.core.brain(member, action, operation_id=uuid4().hex, objective="Never dispatch")
+        with self.assertRaises(PermissionError):
+            self.core.workspace(member)
+        with self.assertRaises(ModelStepError):
+            old_model.step(model="oauth-fixture-model", input_items=[{"role": "user", "content": "No authority"}],
+                           tools=[], guard=lambda *args: True)
+        denied = old_session.execute("workspace", {"version": 1, "action": "write",
+            "arguments": {"path": "forbidden.txt", "content": "No authority"}, "operation_id": uuid4().hex})
+        self.assertEqual(denied["reason"], "not_authorized")
+        self.assertFalse(self.guest_workspaces[member].joinpath("forbidden.txt").exists())
+        self.assertEqual(own_habitat.disk_path.read_bytes(), own_disk)
+        self.assertEqual(credential.read_bytes(), b"synthetic-shared-credential-material")
+        self.assertEqual(self.read(other), other_brain)
+        self.assertEqual(self.core.habitats.allocation(self.core.context, other), other_habitat)
+        self.assertEqual(self.guest_workspaces[other].joinpath("keep.txt").read_text(), "Other member data")
+        self.assertEqual(self.core.create_member("Cannot reclaim audit reservation", "Private note", uuid4().hex)
+                         ["reason"], "capacity_unavailable")
+        self.assertEqual(len(self.requests), model_count)
+        self.assertEqual(len(self.driver.launches), 2)
+
+    def test_removal_rejects_running_or_unknown_habitat_even_through_generic_execute(self):
+        member = self.create("Must stop first")
+        self.start(member)
+        allocation = self.core.habitats.allocation(self.core.context, member)
+        for state in ("running", "unknown"):
+            if state == "unknown":
+                self.driver.instances[allocation.start_id] = {"state": "unknown"}
+            with self.subTest(state=state):
+                removed = self.core.remove_member(member, uuid4().hex)
+                self.assertEqual((removed["status"], removed["reason"]),
+                                 ("rejected", "member_habitat_not_stopped"))
+                bypass = self.core.execute("members", "remove", {"member_id": member}, uuid4().hex)
+                self.assertEqual((bypass["status"], bypass["reason"]),
+                                 ("rejected", "member_habitat_not_stopped"))
+                metadata = self.core.execute("members", "read", {"member_id": member})
+                self.assertEqual(metadata["result"]["member"]["identity_state"], "registered")
+        self.assertEqual(len(self.driver.launches), 1)
+        self.assertEqual(self.requests, [])
+
+    def test_stopped_check_and_removal_exclude_concurrent_vm_restart(self):
+        member = self.create("Serialize removal")
+        self.start(member)
+        self.core.execute("habitats", "stop", {"member_id": member}, uuid4().hex)
+        other = self.reopen()
+        inspected, release = threading.Event(), threading.Event()
+        observe = self.driver.observe
+
+        def pause_after_observation(allocation):
+            result = observe(allocation)
+            if allocation.member_id == member and result["state"] == "stopped":
+                inspected.set()
+                if not release.wait(5):
+                    raise AssertionError("Removal observation barrier expired")
+            return result
+
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(self.driver, "observe", pause_after_observation):
+            pending = pool.submit(self.core.remove_member, member, uuid4().hex)
+            try:
+                self.assertTrue(inspected.wait(2))
+                with self.assertRaises(OSError):
+                    other.execute("habitats", "start", {"member_id": member}, uuid4().hex)
+                self.assertEqual(len(self.driver.launches), 1)
+            finally:
+                release.set()
+            self.assertEqual(pending.result(timeout=5)["status"], "known")
+        self.assertEqual(self.core.execute("members", "read", {"member_id": member})["result"]
+                         ["member"]["identity_state"], "removed")
+        self.assertEqual(other.execute("habitats", "start", {"member_id": member}, uuid4().hex)["status"], "rejected")
+
+    def test_removal_commit_with_lost_reply_replays_only_the_original_tombstone(self):
+        member = self.create("Lost removal reply")
+        self.start(member)
+        self.core.execute("habitats", "stop", {"member_id": member}, uuid4().hex)
+        operation = uuid4().hex
+
+        class Interrupted(BaseException):
+            pass
+
+        def lose_reply(event):
+            if event == "remove_committed":
+                raise Interrupted()
+
+        with patch.object(self.core.members, "checkpoint", lose_reply), self.assertRaises(Interrupted):
+            self.core.remove_member(member, operation)
+        self.core = self.reopen()
+        recovered = self.core.remove_member(member, operation)
+        self.assertEqual(recovered["status"], "known", recovered)
+        self.assertEqual(recovered["result"]["member"]["identity_state"], "removed")
+        self.assertEqual(self.core.remove_member(member, operation), recovered)
+        self.assertEqual(self.core.remove_member(member, uuid4().hex)["reason"], "member_removed")
+        self.assertEqual(len(self.driver.launches), 1)
+        self.assertEqual(self.requests, [])
 
 
 if __name__ == "__main__":

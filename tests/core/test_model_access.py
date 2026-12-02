@@ -1,12 +1,13 @@
 """Core model mediation reuses registered identities and never exports credentials."""
 
+import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
 from uuid import uuid4
 
-from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
+from reef.brains import AuthRequired, ModelStepError, OpenAIResponsesModel, RefreshUnknown
 from reef.capabilities import Context
 from reef.core._impl.model_access import CoreModelAccess
 from reef.members import MemberRegistry
@@ -207,6 +208,48 @@ class CoreModelAccessTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.proxy()
         self.assertEqual(len(calls), 1)
+
+    def test_configured_reasoning_reaches_oauth_request_without_member_override(self):
+        requests, configurations = [], []
+
+        def transport(endpoint, body, headers, settings, guard, arguments, **options):
+            self.assertTrue(guard("model_request", arguments))
+            requests.append(json.loads(body))
+            response = {"id": "resp_effort", "status": "completed", **self.model_result}
+            return 200, ("data: " + json.dumps({"type": "response.completed", "response": response}) + "\n\n").encode()
+
+        def model_factory(broker, **configuration):
+            configurations.append(configuration)
+            return OpenAIResponsesModel(broker, transport=transport, **configuration)
+
+        for model, effort in (("gpt-6-astra", "xhigh"), ("gpt-6.1-sol", "max")):
+            with self.subTest(model=model, effort=effort):
+                self.access = self.make_access(models=(model,), reasoning_effort=effort, model_factory=model_factory)
+                self.access.begin_login()
+                self.step(model=model)
+                self.assertEqual(configurations[-1], {"reasoning_effort": effort})
+                self.assertEqual(requests[-1]["reasoning"], {"effort": effort})
+                self.assertEqual(requests[-1]["model"], model)
+                with self.assertRaises(TypeError):
+                    self.step(model=model, reasoning_effort="low")
+        self.assertEqual(len(requests), 2)
+
+    def test_default_reasoning_preserves_existing_factory_contract_and_rejects_invalid_config(self):
+        configurations = []
+
+        def model_factory(broker, **configuration):
+            configurations.append(configuration)
+            return self.model_factory(broker)
+
+        self.access = self.make_access(reasoning_effort=None, model_factory=model_factory)
+        self.access.begin_login()
+        self.step()
+        self.assertEqual(configurations, [{}])
+        calls = list(self.oauth.calls)
+        for invalid in (True, 1, [], "", "ultra", "ULTRA", "unknown"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.make_access(reasoning_effort=invalid)
+        self.assertEqual(self.oauth.calls, calls)
 
 
 if __name__ == "__main__":

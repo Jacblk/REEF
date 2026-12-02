@@ -65,6 +65,30 @@ class ResponsesModelTests(unittest.TestCase):
         result = self.step()
         self.assertEqual(result["output"], self.response["output"])
 
+    def test_trusted_reasoning_effort_preserves_exact_supported_wire_value(self):
+        for model, effort in (("gpt-6-astra", "xhigh"), ("gpt-6.1-sol", "max")):
+            with self.subTest(model=model, effort=effort):
+                self.model = OpenAIResponsesModel(self.broker, reasoning_effort=effort, transport=self.transport)
+                self.step(model=model)
+                payload = self.requests[-1]["body"]
+                self.assertEqual(payload["model"], model)
+                self.assertEqual(payload["reasoning"], {"effort": effort})
+                self.assertEqual(set(payload), {"model", "input", "store", "stream", "tools", "include", "reasoning"})
+
+    def test_explicit_default_reasoning_keeps_original_request_unchanged(self):
+        self.step()
+        baseline = self.requests[-1]["body"]
+        self.model = OpenAIResponsesModel(self.broker, reasoning_effort=None, transport=self.transport)
+        self.step()
+        self.assertEqual(self.requests[-1]["body"], baseline)
+        self.assertNotIn("reasoning", self.requests[-1]["body"])
+
+    def test_invalid_reasoning_configuration_is_rejected_without_network_or_coercion(self):
+        for effort in (True, 1, [], "", "ultra", "ULTRA", "unknown", {"effort": "ultra"}):
+            with self.subTest(effort=effort), self.assertRaises(ValueError):
+                OpenAIResponsesModel(self.broker, reasoning_effort=effort, transport=self.transport)
+        self.assertEqual(self.requests, [])
+
     def test_partial_failed_malformed_and_duplicate_completions_never_release_tools(self):
         variants = [b'data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
                     b'data: {"type":"response.failed","response":{"error":{"message":"oauth-secret"}}}\n\n',

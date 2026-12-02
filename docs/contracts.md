@@ -36,10 +36,12 @@ harness requires affirmative evidence before continuing past a mutating tool.
 ## Members
 
 Import `MemberRegistry`, `MembersAdapter` and `LocalRuntime` from `reef.members`.
-The version 1 capability supports `create`, `read` and `activate`:
+The version 1 capability supports `create`, `read`, `rename`, `remove` and `activate`:
 
 - `create` reserves finite capacity, initializes immutable private material and commits one identity under the original operation.
 - `read` observes permitted metadata without launching work or returning private notes.
+- `rename` changes operator-managed display metadata under an original operation. The member ID, immutable initialization, its digests and runtime bindings stay unchanged. Replaying an older rename does not restore an obsolete name.
+- `remove` permanently tombstones an identity. New activity is refused, including replays that could otherwise finish preparing the member. Definitions, original operations, private material and reservations remain for audit; removal does not itself stop an already running external process. Core requires a confirmed stopped habitat before removal.
 - `activate` records and runs one fixed local first activity. Exact replay retains the original activation; an uncertain dispatch cannot become a replacement worker.
 
 Private initialization precedes registration. Current authority is rechecked at
@@ -64,11 +66,19 @@ authentication, protocol/version, execution kind, location and capabilities.
 Provider labels do not select business logic. The operator explicitly registers
 protocol adapters and protected credential callbacks.
 
-The `brains` capability supports `bind`, `open`, `submit`, `read`, `events`,
+The `brains` capability supports `bind`, `rotate`, `open`, `submit`, `read`, `events`,
 `interrupt`, `respond` and `resume`, subject to the selected protocol and current
 permission. Binding advances a generation; stale callbacks and approvals cannot
 mutate a new generation. At most one original turn is active per member. Member
 creation and fixed bootstrap remain independent of brain binding and turns.
+
+Ordinary `bind` cannot replace an unresolved turn. The separate operator `rotate`
+command can establish a fresh generation only after the registered backend
+fences the settled unknown turn and proves no local worker or unfinished guest
+tool effect remains. Rotation does not cancel or complete the original provider
+request: its unknown snapshot, operation identity and events remain available.
+The new generation starts a new session, while member identity and habitat stay
+unchanged. Unsupported fencing and pending control operations block rotation.
 
 Reads and lookup never dispatch a runtime or refresh credentials. Interrupting
 or resuming a task requires explicit commands; cancellation request acceptance

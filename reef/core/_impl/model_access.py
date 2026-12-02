@@ -69,6 +69,9 @@ class CoreModelAccess(_MemberModelPolicy):
     ``root`` is the core's private OAuth profile, outside every guest image and
     shared directory. Only operator auth actions or a model request open it.
     The durable harness owns per-turn budgets; this seam caps each model step.
+    Explicit reasoning effort is trusted configuration using a supported wire
+    value; client delegation policies such as ultra are rejected. None retains
+    the original provider default.
     """
 
     _credential_ref = _CREDENTIAL
@@ -76,14 +79,18 @@ class CoreModelAccess(_MemberModelPolicy):
     def __init__(self, root, *, members, context, models,
                  max_context_bytes=262144, max_response_bytes=1048576,
                  timeout_seconds=60, oauth_factory=OpenAIPlanOAuth,
-                 model_factory=OpenAIResponsesModel, clock=time.time_ns):
+                 model_factory=OpenAIResponsesModel, reasoning_effort=None, clock=time.time_ns):
         if not callable(oauth_factory):
             raise ValueError("A trusted OAuth factory is required")
+        if reasoning_effort is not None and (type(reasoning_effort) is not str or reasoning_effort not in {
+                "none", "minimal", "low", "medium", "high", "xhigh", "max"}):
+            raise ValueError("Invalid core OpenAI reasoning effort")
         super().__init__(members=members, context=context, models=models,
             max_context_bytes=max_context_bytes, max_response_bytes=max_response_bytes,
             timeout_seconds=timeout_seconds, model_factory=model_factory, clock=clock)
         self._oauth_factory, self._oauth_root = oauth_factory, Path(root).absolute()
         self._oauth_instance, self._oauth_lock = None, threading.Lock()
+        self._reasoning_effort = reasoning_effort
 
     @property
     def _oauth(self):
@@ -116,6 +123,8 @@ class CoreModelAccess(_MemberModelPolicy):
         # auth_required result. Neither bind nor acquire exchanges credentials.
         broker = CredentialBroker(clock=self._clock)
         self._oauth.bind(broker, _CREDENTIAL)
+        if self._reasoning_effort is not None:
+            return self._model_factory(broker, reasoning_effort=self._reasoning_effort)
         return self._model_factory(broker)
 
     def __repr__(self):

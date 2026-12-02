@@ -118,7 +118,7 @@ class BrainManager:
         if result.status != "known":
             return None
         member = result.result["member"]
-        if member["identity_state"] != "registered":
+        if member["identity_state"] not in ({"registered"} if effect else {"registered", "removed"}):
             return None
         if effect and self.clock() >= member["retention_until_ns"]:
             return None
@@ -239,6 +239,8 @@ class BrainManager:
             binding = self._binding(db, member_id)
             if action == "bind":
                 return self._bind(db, context, arguments, operation_id, key, binding)
+            if action == "rotate":
+                return self._rotate(db, context, arguments, operation_id, key, binding)
             if binding is None:
                 return Outcome("rejected", reason="brain_unbound")
             if binding["generation"] != arguments["generation"]:
@@ -315,6 +317,70 @@ class BrainManager:
         db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
             key, context.principal, context.scope, operation_id, "bind", digest(arguments), member_id,
             generation + 1, "settled", "completed", self.instance, None, None, None, canonical(result)))
+        return Outcome("known", result)
+
+    def _rotate(self, db, context, arguments, operation_id, key, binding):
+        """Retain an unknown receipt while a trusted local adapter fences dispatch.
+
+        This is separate from ordinary binding: unknown never becomes terminal.
+        The optional adapter hook must perform only bounded local synchronization,
+        never model, guest, credential, or network work while this transaction holds.
+        """
+        member_id = arguments["member_id"]
+        if context.principal == member_id:
+            return Outcome("rejected", reason="management_required")
+        if binding is None or arguments["expected_generation"] != binding["generation"]:
+            return Outcome("rejected", reason="stale_generation")
+        active = self._operation(db, binding["active_key"]) if binding["active_key"] else None
+        if (active is None or active["action"] != "submit" or active["state"] != "unknown"
+                or active["phase"] != "settled" or not active["result"]):
+            return Outcome("rejected", reason="rotation_requires_settled_unknown")
+        if db.execute("SELECT 1 FROM operations WHERE member_id=? AND generation=? AND phase!='settled'",
+                      (member_id, binding["generation"])).fetchone():
+            return Outcome("rejected", reason="control_operation_pending")
+        connection = self.connections.get((arguments["connection_id"], arguments["revision"]))
+        try:
+            original_connection = self._profile(binding)
+            backend = self.protocols.resolve(original_connection)
+            if connection is None:
+                raise ValueError("Missing target connection")
+            self.protocols.resolve(connection)
+        except ValueError:
+            return Outcome("rejected", reason="connection_unavailable")
+        fence = getattr(backend, "fence", None)
+        if not callable(fence):
+            return Outcome("rejected", reason="runtime_fencing_unsupported")
+
+        def guard(action, details):
+            return (action == "rotate" and details == {}
+                    and self._allowed(context, "rotate", arguments, operation_id))
+
+        if not guard("rotate", {}):
+            return Outcome("rejected", reason="not_authorized")
+        call = BackendCall(original_connection, member_id, binding["generation"], binding["session_id"],
+            binding["turn_id"], operation_id, context=context, original_operation_id=active["operation_id"])
+        try:
+            fenced = fence(call, guard=guard)
+        except Exception:
+            return Outcome("rejected", reason="runtime_fence_unavailable")
+        if fenced is not True:
+            return Outcome("rejected", reason="runtime_not_quiescent")
+        if not guard("rotate", {}):
+            return Outcome("rejected", reason="not_authorized")
+        previous = json.loads(active["result"])
+        # Only the current binding changes. The original operation, its events,
+        # context and unknown result remain exactly as observed before rotation.
+        db.execute("INSERT OR REPLACE INTO bindings VALUES (?,?,?,?,?,?,NULL,NULL,'bound',NULL,NULL,NULL)",
+            (member_id, binding["generation"] + 1, connection.connection_id, connection.revision,
+             digest(asdict(connection)), canonical(connection.public())))
+        result = {"brain": self._view(db, self._binding(db, member_id)), "operation_state": "completed",
+            "previous_brain": previous["brain"], "previous_operation": {
+                "principal": active["caller"], "scope": active["scope"], "capability": "brains",
+                "version": 1, "operation_id": active["operation_id"]}}
+        db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            key, context.principal, context.scope, operation_id, "rotate", digest(arguments), member_id,
+            binding["generation"] + 1, "settled", "completed", self.instance, active["operation_key"],
+            None, None, canonical(result)))
         return Outcome("known", result)
 
     def _schedule(self, context, action, arguments, operation_id, key):
@@ -452,7 +518,7 @@ class BrainManager:
                         return
             total = db.execute("SELECT COALESCE(SUM(length(payload)),0) FROM events WHERE member_id=?",
                                (operation["member_id"],)).fetchone()[0]
-            member = self._member(context, operation["member_id"])
+            member = self._member(context, operation["member_id"], effect=True)
             if member is None or total + len(canonical(event)) > min(member["storage_bytes"], 1048576):
                 raise ValueError("Event capacity unavailable")
             if kind == "permission":
