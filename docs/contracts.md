@@ -47,8 +47,10 @@ admission, registration and process dispatch. Expiry blocks new activity; it doe
 not terminate identity or delete data. Pending creation and unknown activation
 retain their reservations. Read and lookup do not advance business state.
 
-The local profile relies on the trusted OS account. Separate private stores do
-not establish per-member OS isolation. The bootstrap performs no model request
+The local member profile relies on the trusted OS account. Separate private stores
+alone do not establish per-member OS isolation. The core-managed mode adds an
+independent QEMU guest through the habitats module; it preserves this same member
+identity instead of creating another registry. The bootstrap performs no model request
 and does not create continuing autonomous activity. The
 [historical member reference](../reef/members/README.md) records the original
 state and recovery cases; the [D01 proposal](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md)
@@ -98,6 +100,13 @@ namespaced tools and validated streaming completion. Login and refresh remain
 explicit. The [agent guide](reef-agent.md) records configuration, account-route
 restrictions, dynamic capabilities, runner isolation responsibilities and checks.
 
+In the core-managed mode, `CoreModelAccess` owns these authentication instances
+and protected credentials. Its member-bound proxy validates the existing registry
+identity and retention, configured models, per-request budgets, current member
+authorization and the harness's operation guard. Only model observations return
+to the caller. Login, account status, catalog access and refresh remain trusted
+core operator actions; guest tools cannot select or acquire a credential.
+
 The `CodexAppServerBackend` adapter registers `codex_app_server/2/external_runtime`
 for an explicitly configured local Codex process. Codex manages OAuth in its
 dedicated home; this path does not acquire or refresh tokens through REEF's
@@ -107,6 +116,27 @@ and preserves REEF operation identity independently of native turn IDs. Only
 matching terminal turn evidence establishes completion; uncertain dispatch is
 never replayed. Explicit session resume does not resolve an unknown turn after
 process loss. See the [Codex operator guide](codex-app-server.md).
+
+## Core and habitats
+
+Core composes the public member, brain, capability and habitat interfaces. It
+keeps the agent loop, model HTTP requests and durable harness journal on the core
+host, while each member receives an independent QEMU VM and private writable disk.
+Guest tool requests retain the member's Context, capability version and original
+operation reference. The guest validates them through the existing Session
+contract; transport correlation is not a replacement business operation.
+
+Habitat start and stop use their original durable operations. Process observation
+checks the QEMU runtime identity; an uncertain start or lost tool reply does not
+authorize another launch or a repeated side effect. Guest-tool outcomes and
+terminal-operation evidence are distinct, as for other capabilities.
+
+The current QEMU profile has no guest network adapter or host filesystem share.
+The core-only OAuth profile must stay outside guest artifacts. Guest processes
+run under the member's guest UID, while the guest dispatcher protects its own
+operation journal. These controls do not establish immunity to a guest-kernel or
+hypervisor vulnerability, host-account compromise, or arbitrary host-loss recovery.
+See [core ownership and habitat limits](core-habitats.md).
 
 ## Experimental lifecycle
 

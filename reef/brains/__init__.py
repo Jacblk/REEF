@@ -10,6 +10,7 @@ from ._impl.auth import AuthRequired, CredentialBroker, CredentialLease, Refresh
 from ._impl.capability import BrainsAdapter
 from ._impl.codex import AppServerError, AppServerUnavailable, CodexAppServer
 from ._impl.codex_backend import CodexAppServerBackend
+from ._impl.deepseek_responses import DeepSeekResponsesModel
 from ._impl.manager import BrainManager
 from ._impl.model import ChatCompletionsBackend
 from ._impl.harness import ReefAgentBackend
@@ -21,5 +22,5 @@ __all__ = [
     "BrainManager", "BrainsAdapter", "ChatCompletionsBackend", "CredentialBroker",
     "AppServerError", "AppServerUnavailable", "CodexAppServer", "CodexAppServerBackend",
     "CredentialLease", "ProtocolRegistry", "RefreshUnknown",
-    "ModelStepError", "OpenAIPlanOAuth", "OpenAIResponsesModel", "ReefAgentBackend",
+    "DeepSeekResponsesModel", "ModelStepError", "OpenAIPlanOAuth", "OpenAIResponsesModel", "ReefAgentBackend",
 ]

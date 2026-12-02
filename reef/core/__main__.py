@@ -1,0 +1,152 @@
+"""Linux operator for core-owned OAuth and member-assigned QEMU habitats."""
+
+import argparse
+import getpass
+import json
+from pathlib import Path
+import re
+import sys
+import warnings
+
+from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
+from reef.core._impl.runtime import Core
+
+
+def parser():
+    result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument("--root", type=Path, required=True, help="Private core profile; keep the path short for UNIX sockets")
+    commands = result.add_subparsers(dest="action", required=True)
+    init = commands.add_parser("init")
+    init.add_argument("--kernel", type=Path, required=True)
+    init.add_argument("--model", required=True)
+    init.add_argument("--oauth-profile", type=Path, help="Reuse a private Reef OAuth profile on the same core host")
+    init.add_argument("--max-members", type=int, default=8)
+    init.add_argument("--memory-mb", type=int, default=512)
+    init.add_argument("--vcpus", type=int, default=1)
+    init.add_argument("--disk-mb", type=int, default=128)
+    login = commands.add_parser("login")
+    login.add_argument("--port", type=int, default=0, help="Core loopback callback port; forward the same port over SSH")
+    login.add_argument("--wait-seconds", type=float, default=900)
+    for action in ("status", "refresh", "models"):
+        commands.add_parser(action)
+    provider = commands.add_parser("register-deepseek", help="Register the official DeepSeek API route without a key")
+    provider.add_argument("--connection", default="deepseek-flash")
+    provider.add_argument("--reasoning-effort", choices=("none", "low", "high", "max"), default="max")
+    expand = commands.add_parser("expand-capacity")
+    expand.add_argument("--max-members", type=int, required=True)
+    expand.add_argument("--operation-id", required=True)
+    for action in ("set-api-key", "key-status"):
+        child = commands.add_parser(action)
+        child.add_argument("--connection", default="deepseek-flash")
+        if action == "set-api-key":
+            child.add_argument("--stdin", action="store_true", help="Read the key from a trusted pipe, never a command argument")
+    bind = commands.add_parser("bind-model")
+    bind.add_argument("--member", required=True)
+    bind.add_argument("--connection", required=True)
+    commands.add_parser("connections")
+    create = commands.add_parser("create")
+    create.add_argument("--name", required=True)
+    create.add_argument("--note", default="Work within the assigned QEMU and delegated tools.")
+    create.add_argument("--operation-id", required=True)
+    create.add_argument("--connection", default="reef-core")
+    for action in ("allocate", "start", "stop", "run", "resume", "interrupt", "read", "events", "habitat"):
+        child = commands.add_parser(action)
+        child.add_argument("--member", required=True)
+        if action not in {"read", "events", "habitat"}:
+            child.add_argument("--operation-id", required=True)
+        if action in {"run", "resume", "interrupt"}:
+            child.add_argument("--wait-seconds", type=float, default=660)
+        if action == "run":
+            child.add_argument("--objective", required=True)
+        if action == "events":
+            child.add_argument("--cursor", type=int, default=0)
+    lookup = commands.add_parser("lookup")
+    lookup.add_argument("--capability", choices=("members", "habitats"), required=True)
+    lookup.add_argument("--operation-id", required=True)
+    return result
+
+
+def run(options):
+    if options.action == "init":
+        Core.provision(options.root, kernel=options.kernel, model=options.model,
+            max_members=options.max_members, memory_mb=options.memory_mb, vcpus=options.vcpus,
+            disk_mb=options.disk_mb, oauth_profile=options.oauth_profile)
+        return {"status": "known", "result": {"initialized": True}}
+    core = Core(options.root)
+    if options.action == "expand-capacity":
+        return core.expand_capacity(options.max_members, options.operation_id)
+    if options.action == "register-deepseek":
+        return {"status": "known", "result": core.register_deepseek(options.connection,
+            reasoning_effort=options.reasoning_effort)}
+    if options.action in {"set-api-key", "key-status"}:
+        configured = core.connection(options.connection)
+        if configured["auth_method"] != "api_credentials":
+            raise ValueError("An API-key connection is required")
+        access = core.model_access(options.connection)
+        if options.action == "set-api-key":
+            if options.stdin:
+                value = sys.stdin.read(16386)
+                if len(value) > 16385:
+                    raise ValueError("Credential input exceeds its limit")
+                value = value.rstrip("\r\n")
+            else:
+                if not sys.stdin.isatty():
+                    raise ValueError("An interactive terminal is required for hidden credential input")
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    value = getpass.getpass("DeepSeek API key (hidden): ")
+            access.set_key(value)
+        return {"status": "known", "result": {**configured, **access.status()}}
+    if options.action == "bind-model":
+        return {"status": "known", "result": core.bind_model(options.member, options.connection)}
+    if options.action == "connections":
+        return {"status": "known", "result": {
+            "connections": [core.connection(name) for name in ("reef-core", *core.profile.get("connections", {}))],
+            "member_connections": core.profile.get("member_connections", {})}}
+    if options.action == "login":
+        if not .1 <= options.wait_seconds <= 900:
+            raise ValueError("Invalid login wait budget")
+        attempt = core.models.begin_login(port=options.port)
+        try:
+            print("Continue with ChatGPT: " + attempt.public_url, flush=True)
+            return {"status": "known", "result": attempt.finish(timeout_seconds=options.wait_seconds)}
+        finally:
+            attempt.close()
+    if options.action in {"status", "refresh", "models"}:
+        method = "catalog" if options.action == "models" else options.action
+        return {"status": "known", "result": getattr(core.models, method)()}
+    if options.action == "create":
+        return core.create_member(options.name, options.note, options.operation_id, connection_id=options.connection)
+    if options.action in {"allocate", "start", "stop", "habitat"}:
+        return core.execute("habitats", "read" if options.action == "habitat" else options.action,
+            {"member_id": options.member}, getattr(options, "operation_id", None))
+    if options.action == "lookup":
+        return core.lookup({"principal": core.context.principal, "scope": core.context.scope,
+            "capability": options.capability, "version": 1, "operation_id": options.operation_id})
+    return core.brain(options.member, options.action, operation_id=getattr(options, "operation_id", None),
+        objective=getattr(options, "objective", None), cursor=getattr(options, "cursor", 0),
+        wait_seconds=getattr(options, "wait_seconds", 660))
+
+
+def main():
+    options = parser().parse_args()
+    try:
+        result = run(options)
+    except KeyboardInterrupt:
+        result = {"status": "unknown", "reason": "operator_interrupted"}
+    except (AuthRequired, RefreshUnknown, ModelStepError) as error:
+        reason = error.reason if isinstance(error, ModelStepError) else str(error)
+        if re.fullmatch(r"[a-z0-9_]{1,100}", reason) is None:
+            reason = "core_model_access_unavailable"
+        result = {"status": "unknown" if isinstance(error, RefreshUnknown) or getattr(error, "uncertain", False)
+                  else "rejected", "reason": reason}
+    except Exception:
+        result = {"status": "rejected", "reason": "core_configuration_or_access_unavailable"}
+    print(json.dumps(result, ensure_ascii=True, sort_keys=True), flush=True)
+    details = result.get("result")
+    state = details.get("operation_state", details.get("state")) if isinstance(details, dict) else None
+    return 0 if result["status"] == "known" and state not in {"failed", "unknown", "queued", "running", "auth_required"} else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

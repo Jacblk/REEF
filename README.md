@@ -1,8 +1,8 @@
 # REEF
 
 REEF explores autonomous members, controlled execution habitats, capability access,
-resource limits and recovery. The active Python implementation is organized around
-three modules: **capabilities**, **members** and **brains**. It remains a bounded
+resource limits and recovery. The active Python implementation separates
+**core** orchestration from **capabilities**, **members**, **brains** and **habitats**. It remains a bounded
 prototype; historical experiments do not establish general autonomy or production readiness.
 
 ## Start here
@@ -13,6 +13,7 @@ prototype; historical experiments do not establish general autonomy or productio
 - [Development and branch workflow](docs/development.md)
 - [Codex app-server and OAuth setup](docs/codex-app-server.md)
 - [Reef-owned agent loop and direct OAuth inference](docs/reef-agent.md)
+- [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 
 ## Repository layout
@@ -22,6 +23,8 @@ prototype; historical experiments do not establish general autonomy or productio
 | `reef/capabilities/` | Authorized discovery, execution and original-operation lookup |
 | `reef/members/` | Durable registration and one fixed local first activity |
 | `reef/brains/` | Member-bound connections, protocol adapters and durable turns |
+| `reef/habitats/` | Independent member QEMU allocations and original-runtime observation |
+| `reef/core/` | OAuth ownership, member orchestration and guest-tool mediation |
 | `experiments/task_lifecycle/` | Integrated task, Habitat, messaging and recovery experiments |
 | `experiments/legacy/` | Earlier experiments still needed for reproduction or explicit adapters |
 | `experiments/support/` | Active copies of required image and Habitat helpers |
@@ -29,7 +32,7 @@ prototype; historical experiments do not establish general autonomy or productio
 | `tests/` | Local module, experiment, auditor and repository checks |
 | `docs/provenance/` | Migration mapping and immutable historical source references |
 
-Public imports use `reef.capabilities`, `reef.members`, `reef.brains` and their
+Public imports use `reef.capabilities`, `reef.members`, `reef.brains`, `reef.habitats`, `reef.core` and their
 `contracts` modules. `_impl` and `_foundation` are private. The former `prototypes`
 import paths are retired; there is no compatibility package.
 

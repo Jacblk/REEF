@@ -1,0 +1,218 @@
+# Core ownership and member habitats
+
+Core owns authentication and orchestrates member execution. It composes existing
+Reef identities, capability authorization and durable brain operations. Each
+member receives an independent QEMU VM; allocating that VM does not create a
+second principal or grant authority beyond the member's existing policy.
+
+## Responsibility and placement
+
+| Location | Responsibility | Data retained there |
+| --- | --- | --- |
+| Core host | OAuth login and refresh, model requests, agent loop, authorization, habitat allocation and recovery | Protected OAuth profile, member/brain/habitat journals and full harness context |
+| Member QEMU guest | Capability validation and delegated file/process execution | Member workspace and original guest-tool operation journal |
+| OpenAI | Application authentication and one requested inference step | The request context allowed by the documented stateless OAuth route |
+
+Provider implementation remains reusable in `reef.brains`. `CoreModelAccess`
+owns its OAuth, CredentialBroker and model instances in the core-managed profile;
+source-code location does not grant credential ownership to a member. Its
+`for_member(member_id, authorize)` proxy validates the existing MemberRegistry
+identity, retention, model policy and request limits. It rechecks member
+authorization and the harness guard when dispatching inference.
+
+The proxy always selects the core-owned credential reference. A member cannot
+choose another account, ask for a token lease, refresh a session or perform login.
+Operator account status, login and refresh remain separate core actions. The
+current direct OAuth route, namespaced tools and streaming restrictions are
+unchanged from the [agent guide](reef-agent.md#authentication-and-model-access).
+
+Credentials stay on the core host. They are excluded from guest images, guest
+disks, shared directories, tool frames and guest process environments. The guest
+image contains its member binding and execution runtime, not the OAuth profile,
+brain store or harness journal. No host filesystem share is enabled by the QEMU
+profile.
+
+## Guest execution
+
+Core allocates a private disk and QEMU runtime for the selected member. Memory,
+vCPU and disk limits belong to the trusted allocation. The Linux execution
+profile requires a non-root core account with KVM access and trusted boot assets;
+there is no silent fallback to host shell execution or another runtime.
+
+The agent loop and model connection remain in core. Model-selected tool calls
+cross the member's bound serial control channel and are validated again by a
+guest Session. File and process actions execute inside that VM. The dispatcher
+keeps its private operation journal separate from the writable member workspace,
+and member processes run under an unprivileged guest UID.
+
+The profile has no external guest network adapter. Filesystem and process
+authority inside the guest does not imply network or installation permission.
+Adding such capabilities requires an explicit delegated profile; neither model
+text nor a newly written script can change the core's grant.
+
+The existing local member bootstrap, filesystem-only agent operator and Codex
+app-server integration remain supported alternatives. They do not acquire QEMU
+isolation merely because these modules exist.
+
+## Original operations and recovery
+
+Member creation, habitat allocation/start/stop, brain turns and tool calls retain
+their existing operation contracts. Core records intent before external effects.
+QEMU observations bind the original allocation and runtime identity; process IDs
+alone are insufficient evidence. An uncertain launch remains unresolved until
+the original runtime can be established.
+
+The guest channel uses bounded frames and request correlation. A lost response
+does not authorize a replacement tool operation: core looks up the original
+member/scope/capability/operation reference and requires terminal evidence before
+continuing the harness. Failure to establish completion remains `unknown`.
+
+Before acknowledging a process result, the guest confirms that member processes
+have exited and synchronizes the state filesystem. Unconfirmed containment stops
+the dispatcher instead of allowing root file operations to race surviving member
+code. Workspace journals use SQLite `synchronous=EXTRA`, which also synchronizes
+the directory after deleting a rollback journal; `FULL` alone does not provide
+that power-loss guarantee in DELETE mode. See the
+[SQLite synchronization documentation](https://www.sqlite.org/pragma.html#pragma_synchronous).
+
+OAuth refresh remains explicit and serialized around the rotating-token exchange.
+Lost model responses retain the same limitations as the stateless Responses
+route: absence of local completion evidence is not permission to replay inference.
+
+## Limits and verification
+
+The implemented isolation profile excludes host filesystem sharing and guest
+networking. It still trusts the core OS account, installed QEMU/KVM and the guest
+kernel. It does not establish protection from host compromise, hypervisor escape,
+or every concurrent/combined failure. Host reboot recovery and continuous service
+operation need their own evidence.
+
+The offline `core` test group includes the core and habitats suites in addition
+to existing capability, member and brain tests. Repository checks reject imports
+of core from lower-level modules and private imports between module owners.
+See [development checks](development.md#current-commands).
+
+Local fixtures establish only the behavior they exercise. Real KVM boot, member
+tool execution, model inference and artifact correctness require separate bounded
+live verification. Keep those records and machine-specific configuration under
+ignored local paths; do not infer live success from fixture or catalog results.
+
+## Operator workflow
+
+Run these commands from the project root on the Linux core host. Set `CORE_ROOT`
+to a new private directory with a short absolute path, `GUEST_KERNEL` to a trusted
+readable Linux kernel with built-in virtio block, ext4 and serial support, and
+`MODEL` to an account-visible model slug. QEMU, KVM, BusyBox, Python and `mkfs.ext4`
+must already be available; the operator does not install packages.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" init --kernel "$GUEST_KERNEL" --model "$MODEL" --max-members 2
+python -m reef.core --root "$CORE_ROOT" login --port "$CALLBACK_PORT"
+python -m reef.core --root "$CORE_ROOT" status
+python -m reef.core --root "$CORE_ROOT" models
+```
+
+The login listener runs on the core host's loopback interface. For a remote core,
+forward `CALLBACK_PORT` from the operator computer to the same loopback port on
+the core over SSH before opening the printed link. `CORE_SSH_HOST` identifies the
+configured SSH host and `CORE_CALLBACK_HOST` is its loopback address:
+
+```sh
+ssh -N -L "${CALLBACK_PORT}:${CORE_CALLBACK_HOST}:${CALLBACK_PORT}" "$CORE_SSH_HOST"
+```
+
+Login and refresh belong to the core profile. Do not copy another application's
+credentials or a platform-protected profile from another machine. Use `refresh`
+explicitly when renewal is needed. A model catalog is not an inference test.
+When rebuilding a core configuration on the same host, `init --oauth-profile`
+can reference an existing private Reef-owned OAuth directory without copying its
+credentials. That directory must remain outside guest images and shared paths.
+
+Choose and retain a distinct 32-character lowercase hexadecimal operation ID for
+each mutation below. Read `MEMBER_ID` from the original create result. Commands
+never allocate a replacement operation ID to resolve an uncertain result.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" create --name "Analysis member" --operation-id "$CREATE_OP"
+python -m reef.core --root "$CORE_ROOT" allocate --member "$MEMBER_ID" --operation-id "$ALLOCATE_OP"
+python -m reef.core --root "$CORE_ROOT" start --member "$MEMBER_ID" --operation-id "$START_OP"
+python -m reef.core --root "$CORE_ROOT" habitat --member "$MEMBER_ID"
+python -m reef.core --root "$CORE_ROOT" run --member "$MEMBER_ID" --operation-id "$TURN_OP" --objective "$OBJECTIVE"
+python -m reef.core --root "$CORE_ROOT" read --member "$MEMBER_ID"
+python -m reef.core --root "$CORE_ROOT" events --member "$MEMBER_ID"
+python -m reef.core --root "$CORE_ROOT" stop --member "$MEMBER_ID" --operation-id "$STOP_OP"
+```
+
+Repeat create/allocate/start for a second member to obtain another disk, QEMU
+process and guest boot. A member sees `tools.discover`/`tools.connect` and its own
+workspace capability. It cannot discover the operator's habitat or OAuth actions.
+Guest `workspace.run` accepts an argument vector, including scripts the member
+writes; Python is available in the image. The guest has no package repository
+or external network access in this profile.
+
+The defaults are 512 MiB RAM, one vCPU and a 128 MiB persistent disk per member.
+The turn budgets are 16 model steps, 32 tool calls, 90 seconds per model request,
+600 seconds total elapsed time and 32,768 locally observed tokens. These are local
+limits; the route does not promise server-enforced completion-token limits. The
+OpenAI OAuth operator selects the model but does not set `reasoning.effort`; actual provider
+default reasoning strength is not reported as a verified value.
+
+`lookup --capability habitats --operation-id "$START_OP"` observes the original
+launch. Brain `resume` and `interrupt` accept a member and a new control operation
+ID while retaining the original turn's identity. They do not replay an uncertain
+model response or guest mutation. A bounded operator wait interrupts active
+work before returning its settled durable observation. Stopping QEMU preserves
+the member disk and journals; starting it again requires an explicit new start
+operation and produces a new guest boot identity.
+
+## Add an API-key member
+
+Core can assign a new member to the official DeepSeek Responses route while
+existing members keep their OpenAI OAuth connection. The supported model ID is
+`deepseek-flash`; the new connection explicitly requests `reasoning.effort=max`.
+The API key remains in the core profile, outside every guest image and workspace.
+See the [DeepSeek Responses reference](https://api-docs.deepseek.com/api/create-response/).
+
+Run from the project root on the core host, using a fresh original operation ID
+for each mutation. `MEMBER_LIMIT` is the desired total capacity, including existing
+members. Expansion preserves the registry identity, allocation pins and existing
+brain operations. Configuration changes revoke stale core facades, so perform
+operator configuration changes between active turns.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" expand-capacity --max-members "$MEMBER_LIMIT" --operation-id "$CAPACITY_OP"
+python -m reef.core --root "$CORE_ROOT" register-deepseek --connection deepseek-flash --reasoning-effort max
+python -m reef.core --root "$CORE_ROOT" create --name "DeepSeek Flash" --connection deepseek-flash --operation-id "$CREATE_OP"
+python -m reef.core --root "$CORE_ROOT" allocate --member "$MEMBER_ID" --operation-id "$ALLOCATE_OP"
+python -m reef.core --root "$CORE_ROOT" start --member "$MEMBER_ID" --operation-id "$START_OP"
+python -m reef.core --root "$CORE_ROOT" set-api-key --connection deepseek-flash
+python -m reef.core --root "$CORE_ROOT" key-status --connection deepseek-flash
+python -m reef.core --root "$CORE_ROOT" connections
+```
+
+`set-api-key` requires an interactive terminal and hides input. If disabling
+terminal echo fails, it refuses input rather than falling back to visible entry. It never accepts
+the key as a command-line argument. A trusted pipe may use `--stdin`; do not place
+a literal key in shell history, chat, source files or logs. On Linux the private
+store uses owner-only directories and files; Windows storage also uses user-scoped
+DPAPI. Empty input is rejected and cannot erase a working key. `key-status` proves
+only that a protected, syntactically usable key exists; it does not establish
+account access or sufficient balance.
+
+The new member can be created and its QEMU started before filling the key. Missing
+credentials stop model inference with `auth_required`; they do not block reads or
+guest tool access. `bind-model` can assign a registered connection to an unbound
+member, but existing brain bindings and explicit member assignments cannot be
+replaced. Repeating the original create operation retains the same member.
+The requested connection and argument digest are saved before member creation,
+so an interruption before binding cannot change providers on retry. Initial brain
+binding and model assignment share the configuration lock; model and guest I/O
+run outside that lock.
+
+DeepSeek uses flat function tools and full stateless context with plain reasoning
+items. The provider adapter does not reuse OpenAI's OAuth-specific request fields
+or forward credentials to another endpoint. Its default server-side output limit
+is 8,192 tokens per request, including thinking; `max` controls thinking effort,
+not an unlimited token budget. Reef still enforces its per-turn budgets and
+requires a completed response before executing model-selected tools. Unknown
+responses and tool effects are not automatically repeated.

@@ -1,0 +1,213 @@
+"""Core model mediation reuses registered identities and never exports credentials."""
+
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from uuid import uuid4
+
+from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
+from reef.capabilities import Context
+from reef.core._impl.model_access import CoreModelAccess
+from reef.members import MemberRegistry
+
+
+class OAuthFixture:
+    def __init__(self, root):
+        self.root = root
+        self.calls = []
+        self.record = None
+        self.now = time.time_ns()
+
+    def status(self):
+        self.calls.append("status")
+        return {"state": "ready" if self.record else "auth_required", "application": "Reef"}
+
+    def begin_login(self, *, port=0):
+        self.calls.append(("login", port))
+        self.record = {"access_token": "core-private-access", "refresh_token": "core-private-refresh",
+                       "subject": "operator-account", "expires_ns": self.now + 3_600_000_000_000}
+        return {"callback_ready": True}
+
+    def bind(self, broker, reference):
+        self.calls.append("bind")
+        if self.record is None:
+            raise AuthRequired("credential_missing")
+        broker.register_oauth(reference, load=lambda: self.record, save=lambda value: None,
+                              refresh=lambda value: self.fail_refresh(), expected_subject="operator-account")
+
+    def fail_refresh(self):
+        raise AssertionError("A member must never refresh implicitly")
+
+    def refresh(self):
+        self.calls.append("refresh")
+        self.record["access_token"] = "core-private-renewed"
+        self.record["expires_ns"] = self.now + 7_200_000_000_000
+        return {"state": "ready"}
+
+
+class CoreModelAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="reef-core-model-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        MemberRegistry.provision(self.root / "members")
+        self.registry = MemberRegistry(self.root / "members", authorize=lambda *args: True)
+        self.context = Context("operator", "members:" + self.registry.config["registry_id"], str(uuid4()))
+        created = self.registry.execute(self.context, "create", {"name": "Model member",
+            "initial_note": "Use delegated model access.", "storage_bytes": 1048576,
+            "retention_seconds": 3600}, uuid4().hex)
+        self.assertEqual(created.status, "known")
+        self.member_id = created.result["member"]["member_id"]
+        self.oauth = OAuthFixture(self.root / "oauth")
+        self.requests, self.authorizations = [], []
+        self.before_dispatch = lambda: None
+        self.model_result = {"output": [{"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": "Answer from the core."}]}],
+            "usage": {"input_tokens": 4, "output_tokens": 3}, "response_id": "response-core"}
+        self.allowed = True
+        owner = self
+
+        class ModelFixture:
+            def __init__(self, broker):
+                self.broker = broker
+
+            def step(self, **request):
+                owner.before_dispatch()
+                if not request["guard"]("model_request", {"model": request["model"]}):
+                    raise ModelStepError("model_permission_revoked")
+                lease = self.broker.acquire(request["credential_ref"], "oauth")
+                owner.requests.append({"request": request, "secret_used_by_core": lease.access_token})
+                return owner.model_result
+
+            def catalog(self, reference):
+                self.broker.acquire(reference, "oauth")
+                return [{"slug": "allowed-model", "display_name": "Allowed"},
+                        {"slug": "other-model", "display_name": "Other"}]
+
+        self.model_factory = ModelFixture
+        self.access = self.make_access()
+
+    def make_access(self, **changes):
+        return CoreModelAccess(self.root / "oauth", **{"members": self.registry, "context": self.context,
+            "models": ("allowed-model",), "oauth_factory": lambda root: self.oauth,
+            "model_factory": self.model_factory, **changes})
+
+    def authorize(self, *arguments):
+        self.authorizations.append(arguments)
+        return self.allowed
+
+    def proxy(self):
+        return self.access.for_member(self.member_id, self.authorize)
+
+    def step(self, proxy=None, **changes):
+        return (proxy or self.proxy()).step(**{"model": "allowed-model",
+            "input_items": [{"role": "user", "content": "Work within the delegated capability."}],
+            "tools": [], "credential_ref": "member-cannot-select-another-account", "guard": lambda *args: True,
+            **changes})
+
+    def test_member_step_uses_core_credential_and_registered_member_policy(self):
+        self.access.begin_login()
+        result = self.step()
+        self.assertEqual(result["response_id"], "response-core")
+        self.assertEqual(self.requests[0]["secret_used_by_core"], "core-private-access")
+        self.assertEqual(self.requests[0]["request"]["credential_ref"], "reef-core-openai-plan")
+        self.assertTrue(self.authorizations)
+        for context, capability, action, arguments, operation in self.authorizations:
+            self.assertEqual(context.principal, self.member_id)
+            self.assertEqual(context.scope, self.context.scope)
+            self.assertEqual((capability, action), ("brains", "model_request"))
+            self.assertEqual(arguments["member_id"], self.member_id)
+            self.assertIsNone(operation)
+        self.assertNotIn("core-private-", repr(result) + repr(self.access) + repr(self.proxy()))
+
+    def test_unregistered_or_foreign_member_cannot_obtain_proxy(self):
+        for member_id in ("invented-member", self.context.principal):
+            with self.assertRaises(PermissionError):
+                self.access.for_member(member_id, self.authorize)
+        foreign = self.make_access(context=Context("another-operator", self.context.scope, self.context.guest_boot))
+        with self.assertRaises(PermissionError):
+            foreign.for_member(self.member_id, self.authorize)
+        self.assertEqual(self.oauth.calls, [])
+
+    def test_revocation_is_checked_again_at_provider_dispatch(self):
+        self.access.begin_login()
+        proxy = self.proxy()
+        self.before_dispatch = lambda: setattr(self, "allowed", False)
+        with self.assertRaisesRegex(ModelStepError, "model_permission_revoked"):
+            self.step(proxy)
+        self.assertEqual(self.requests, [])
+
+    def test_outer_harness_guard_and_registry_retention_both_remain_required(self):
+        self.access.begin_login()
+        with self.assertRaisesRegex(ModelStepError, "core_model_not_authorized"):
+            self.step(guard=lambda *args: False)
+        self.access = self.make_access(clock=lambda: time.time_ns() + 4_000_000_000_000)
+        with self.assertRaises(PermissionError):
+            self.proxy()
+        self.assertEqual(self.requests, [])
+
+    def test_core_request_budgets_cannot_be_enlarged_by_member(self):
+        self.access = self.make_access(timeout_seconds=5, max_response_bytes=4096, max_context_bytes=512)
+        self.access.begin_login()
+        self.step(timeout_seconds=90, max_response_bytes=8388608)
+        request = self.requests[-1]["request"]
+        self.assertEqual(request["timeout_seconds"], 5)
+        self.assertEqual(request["max_response_bytes"], 4096)
+        with self.assertRaisesRegex(ModelStepError, "core_model_request_rejected"):
+            self.step(model="other-model")
+        with self.assertRaisesRegex(ModelStepError, "core_model_context_budget_exceeded"):
+            self.step(input_items=[{"role": "user", "content": "x" * 1024}])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_operator_login_and_refresh_are_explicit_and_proxy_survives_login(self):
+        proxy = self.proxy()
+        self.assertEqual(self.access.status()["state"], "auth_required")
+        with self.assertRaises(AuthRequired):
+            self.step(proxy)
+        self.assertNotIn("refresh", self.oauth.calls)
+        self.assertNotIn(("login", 0), self.oauth.calls)
+        self.assertEqual(self.access.begin_login(port=1455), {"callback_ready": True})
+        self.step(proxy)
+        self.assertEqual(self.access.refresh(), {"state": "ready"})
+        self.step(proxy)
+        self.assertEqual(self.requests[-1]["secret_used_by_core"], "core-private-renewed")
+        self.assertEqual(self.access.catalog(), [{"slug": "allowed-model", "display_name": "Allowed"}])
+
+    def test_unexpected_provider_observation_cannot_export_extra_credential_fields(self):
+        self.access.begin_login()
+        self.model_result = {"output": [], "access_token": "core-private-access"}
+        with self.assertRaisesRegex(ModelStepError, "core_model_outcome_unknown") as caught:
+            self.step()
+        self.assertTrue(caught.exception.uncertain)
+        self.assertNotIn("core-private-access", str(caught.exception))
+
+    def test_input_is_copied_and_proxy_has_no_operator_authentication_methods(self):
+        self.access.begin_login()
+        proxy = self.proxy()
+        for name in ("begin_login", "refresh", "status", "catalog"):
+            self.assertFalse(hasattr(proxy, name))
+        items = [{"role": "user", "content": "Original"}]
+        self.step(proxy, input_items=items)
+        self.requests[-1]["request"]["input_items"][0]["content"] = "Changed by provider"
+        self.assertEqual(items[0]["content"], "Original")
+
+    def test_construction_and_member_binding_do_not_acquire_oauth_profile_lock(self):
+        calls = []
+
+        def busy_profile(root):
+            calls.append(root)
+            raise RefreshUnknown("oauth_profile_busy")
+
+        self.access = self.make_access(oauth_factory=busy_profile)
+        self.proxy()
+        self.assertEqual(calls, [])
+        with self.assertRaisesRegex(RefreshUnknown, "oauth_profile_busy"):
+            self.access.status()
+        self.assertEqual(len(calls), 1)
+        self.proxy()
+        self.assertEqual(len(calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

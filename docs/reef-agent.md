@@ -19,6 +19,11 @@ into the loop.
 The [existing Codex setup](codex-app-server.md) remains supported. The new mode
 does not instantiate Codex or read its native authentication files.
 
+The [core-managed QEMU mode](core-habitats.md) uses the same harness and provider
+adapters. Core owns OAuth credentials, the agent loop and model requests; each
+member's tools execute in its independently allocated guest. The local operator
+described below remains a separate filesystem-only profile.
+
 ## Authentication and model access
 
 `OpenAIPlanOAuth` implements the documented direct Sign in with ChatGPT flow for

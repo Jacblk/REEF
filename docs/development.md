@@ -22,12 +22,18 @@ python -B tools/run_tests.py --suite core
 python -B tools/run_tests.py --suite repository
 ```
 
+The `core` test group includes capabilities, members, brains, habitats and core
+orchestration. It is an offline runtime test group, not permission to boot a real
+VM, contact a model provider or use a remote host.
+
 Focused discovery commands use the same root:
 
 ```sh
 python -B -m unittest discover -s tests/capabilities -t .
 python -B -m unittest discover -s tests/members -t .
 python -B -m unittest discover -s tests/brains -t .
+python -B -m unittest discover -s tests/habitats -t .
+python -B -m unittest discover -s tests/core -t .
 python -B -m unittest discover -s tests/experiments/task_lifecycle -t .
 python -B -m unittest discover -s tests/verification/task_lifecycle -t .
 python -B -m unittest discover -s tests/tools -t .
@@ -48,6 +54,11 @@ The Reef-owned loop has a separate operator CLI,
 `python -B -m reef.brains.agent --help`. It uses Reef's direct OAuth registration,
 member capability sessions and a durable local harness. See the
 [agent guide](reef-agent.md) for configuration, delegated tools and recovery.
+
+The [core/habitat architecture](core-habitats.md) assigns authentication ownership
+and model execution to core and tool execution to independent member QEMU guests.
+The earlier local operators remain supported profiles; they do not silently gain
+VM isolation when the core modules are installed.
 
 ## Source objects and preservation checks
 
@@ -119,6 +130,8 @@ protected original evidence.
 ## Local hygiene
 
 Keep credentials, private stores, machine configuration and caches ignored.
+`.reef-core-local/` is reserved for ignored core profiles and task-owned live
+evidence; protected authentication material must not enter guest build inputs.
 Generated evidence belongs in an explicitly selected run directory, not in the
 source tree by accident. Before integrating a change, review the diff, remove
 only task-created temporary files and report actual checks plus platform skips.

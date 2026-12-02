@@ -103,7 +103,9 @@ class WorkspaceAdapter:
                 raise ValueError("Operation journal permissions differ")
         db = sqlite3.connect(self.database.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=5)
         db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("PRAGMA synchronous=FULL")
+        # DELETE journals need their unlink synced as well: FULL alone can
+        # roll back the last acknowledged transaction after abrupt VM stop.
+        db.execute("PRAGMA synchronous=EXTRA")
         return db
 
     def _path(self, value, *, directory=False):

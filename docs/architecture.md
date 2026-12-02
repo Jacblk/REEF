@@ -1,6 +1,7 @@
 # Architecture
 
-The active system has three flat peer modules under `reef/`. Each module exposes
+The active system has five modules under `reef/`. Core composes the lower-level
+capability, member, brain and habitat modules. Each module exposes
 its supported imports through `__init__.py` and, where present, `contracts.py`.
 Implementation files live under `_impl/`. A caller must not import another
 module's private files. This layout separates ongoing implementation from the
@@ -11,13 +12,18 @@ full design history maintained on `design`.
 | Capabilities | `Context`, `Session`, `response`; command, field and outcome contracts | Validate registered commands, apply current authorization and return bounded observations |
 | Members | `MemberRegistry`, `MembersAdapter`, `LocalRuntime`; local operator CLI | Reserve finite resources, initialize private state, register identities and recover the original first activity |
 | Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
+| Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Reserve and operate an independent QEMU runtime and private disk for a registered member |
+| Core | Core orchestration and `CoreModelAccess` | Own OAuth profiles, authorize member model access, allocate habitats and connect the harness to guest tools |
 
-The brains module also exposes `ReefAgentBackend`, `OpenAIPlanOAuth` and
-`OpenAIResponsesModel`. The harness owns orchestration behind an injected single
-model-step interface and a member-bound `Session` factory; it does not import
-member internals or launch Codex. Capability discovery and original-operation
-completion evidence remain owned by the capabilities contracts and adapters.
-See [Reef-owned execution](reef-agent.md).
+The brains module exposes reusable `ReefAgentBackend`, `OpenAIPlanOAuth` and
+`OpenAIResponsesModel` implementations. In the core-managed mode, core owns their
+instances and the OAuth credential profile. The harness and model transport run
+in core; tools execute inside the selected member's QEMU guest. Credentials never
+enter the guest image, disk or tool channel. This ownership does not require
+moving provider protocol code or introducing another member identity system.
+Capability discovery and original-operation completion evidence remain owned by
+the capabilities contracts and adapters. See [core and habitats](core-habitats.md)
+and [Reef-owned execution](reef-agent.md).
 
 `reef._foundation` is an internal shared module for canonical encoding, hashing
 and safe-directory handling. It contains no member lifecycle or brain state
@@ -28,6 +34,9 @@ machine. Only `reef` implementation and its focused tests may import it.
 - Capabilities use only the standard library and their own implementation and contracts.
 - Members and brains may use the public capabilities contracts and internal foundation.
 - Brains receive the member registry through their constructor; they do not reach into members' `_impl` files.
+- Core composes public interfaces from the lower-level modules. Those modules and `reef._foundation` must not import core, including through relative imports.
+- Habitats owns QEMU allocation and process observation. Core supplies existing member identities and current authorization; it does not bypass habitat operation lookup.
+- Every module's `_impl` remains private to that module and its focused tests. Core orchestration does not grant access to another module's implementation files.
 - `reef` never imports `experiments`, `verification` or `tests`.
 - Experiments compose public `reef` interfaces with their own legacy adapters and image helpers.
 - Independent task proof auditors depend only on the standard library and other auditors. They do not import the runtime's business-state implementations to decide whether its evidence passes.

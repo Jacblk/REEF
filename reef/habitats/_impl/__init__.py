@@ -1,0 +1,1 @@
+"""Private habitat implementation."""

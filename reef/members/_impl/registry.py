@@ -8,6 +8,7 @@ observe existing state. All callers are authenticated by the embedding program.
 from contextlib import closing, contextmanager
 import json
 from pathlib import Path
+import re
 import sqlite3
 import time
 from uuid import uuid4
@@ -90,7 +91,7 @@ class MemberRegistry:
         try:
             database.execute("PRAGMA trusted_schema=OFF")
             database.execute("PRAGMA foreign_keys=ON")
-            database.execute("PRAGMA synchronous=FULL")
+            database.execute("PRAGMA synchronous=EXTRA")
             if write:
                 database.execute("BEGIN IMMEDIATE")
             yield database
@@ -108,6 +109,84 @@ class MemberRegistry:
             return self.authorize(context, "members", action, json_copy(arguments), operation_id) is True
         except Exception:
             return False
+
+    @staticmethod
+    def _configuration(database):
+        return json.loads(database.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
+
+    @staticmethod
+    def _limits(configuration):
+        return {key: configuration[key] for key in (
+            "max_members", "capacity_bytes", "max_active", "max_retention_seconds")}
+
+    @staticmethod
+    def _capacity_operation(database, key):
+        if database.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='capacity_operations'").fetchone():
+            return database.execute("SELECT * FROM capacity_operations WHERE operation_key=?", (key,)).fetchone()
+        return None
+
+    def _capacity_operator(self, database, context, configuration):
+        return (context.scope == "members:" + configuration["registry_id"]
+                and self._member(database, context.principal) is None)
+
+    def inspect_capacity(self, context):
+        """Observe current limits without changing configuration or audit schema."""
+        if not self._allowed(context, "capacity", {}, None):
+            return Outcome("rejected", reason="not_authorized")
+        with self._connect() as database:
+            configuration = self._configuration(database)
+            if (not self._capacity_operator(database, context, configuration)
+                    or not self._allowed(context, "capacity", {}, None)):
+                return Outcome("rejected", reason="not_authorized")
+            return Outcome("known", {"capacity": self._limits(configuration)})
+
+    def expand_capacity(self, context, *, max_members, capacity_bytes, max_active, operation_id):
+        """Atomically grow admission limits and retain an operator audit receipt.
+
+        This trusted operator interface is deliberately absent from the member
+        capability catalog. Repeating an original request observes current
+        limits; it never shrinks later growth or changes member operation rows.
+        """
+        limits = {"max_members": max_members, "capacity_bytes": capacity_bytes, "max_active": max_active}
+        if (any(type(value) is not int or value <= 0 for value in limits.values())
+                or max_members > 1000 or max_active > max_members
+                or not 1048576 <= capacity_bytes <= 2**50):
+            return Outcome("rejected", reason="invalid_capacity_limits")
+        if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
+            return Outcome("rejected", reason="invalid_operation_id")
+        if not self._allowed(context, "expand_capacity", limits, operation_id):
+            return Outcome("rejected", reason="not_authorized")
+        key, request_hash = self._key(context, operation_id), digest(limits)
+        with self._connect(write=True) as database:
+            configuration = self._configuration(database)
+            if (not self._capacity_operator(database, context, configuration)
+                    or not self._allowed(context, "expand_capacity", limits, operation_id)):
+                return Outcome("rejected", reason="not_authorized")
+            if self._operation(database, key) is not None:
+                return Outcome("rejected", reason="operation_conflict")
+            original = self._capacity_operation(database, key)
+            if original is not None:
+                if original["arguments_hash"] != request_hash:
+                    return Outcome("rejected", reason="operation_conflict")
+                return Outcome("known", {"capacity": self._limits(configuration), "operation_state": "completed"})
+            if any(value < configuration[name] for name, value in limits.items()):
+                return Outcome("rejected", reason="capacity_decrease_not_allowed")
+            updated = {**configuration, **limits}
+            self.checkpoint("capacity_prepared")
+            if not self._allowed(context, "expand_capacity", limits, operation_id):
+                return Outcome("rejected", reason="not_authorized")
+            database.execute("""CREATE TABLE IF NOT EXISTS capacity_operations (
+                operation_key TEXT PRIMARY KEY, caller TEXT NOT NULL, scope TEXT NOT NULL,
+                operation_id TEXT NOT NULL, arguments_hash TEXT NOT NULL,
+                previous_limits TEXT NOT NULL, resulting_limits TEXT NOT NULL, created_at_ns INTEGER NOT NULL,
+                UNIQUE(caller, scope, operation_id))""")
+            database.execute("INSERT INTO capacity_operations VALUES (?,?,?,?,?,?,?,?)",
+                (key, context.principal, context.scope, operation_id, request_hash,
+                 canonical(self._limits(configuration)), canonical(self._limits(updated)), self.clock()))
+            database.execute("UPDATE configuration SET value=? WHERE singleton=1", (canonical(updated),))
+        self.config = updated
+        self.checkpoint("capacity_committed")
+        return Outcome("known", {"capacity": self._limits(updated), "operation_state": "completed"})
 
     @staticmethod
     def _key(context, operation_id):
@@ -184,6 +263,9 @@ class MemberRegistry:
             return Outcome("rejected", reason="invalid_name")
         key, request_hash = self._key(context, operation_id), digest(arguments)
         with self._connect(write=True) as database:
+            configuration = self._configuration(database)
+            if self._capacity_operation(database, key) is not None:
+                return Outcome("rejected", reason="operation_conflict")
             operation = self._operation(database, key)
             if operation is not None:
                 if operation["action"] != "create" or operation["arguments_hash"] != request_hash:
@@ -193,11 +275,11 @@ class MemberRegistry:
                     return self._observation(database, row, operation)
             else:
                 definitions = [json.loads(item[0]) for item in database.execute("SELECT definition FROM members")]
-                if (len(definitions) >= self.config["max_members"] or
+                if (len(definitions) >= configuration["max_members"] or
                         sum(item["storage_bytes"] for item in definitions) + arguments["storage_bytes"]
-                        > self.config["capacity_bytes"]):
+                        > configuration["capacity_bytes"]):
                     return Outcome("rejected", reason="capacity_unavailable")
-                if arguments["retention_seconds"] > self.config["max_retention_seconds"]:
+                if arguments["retention_seconds"] > configuration["max_retention_seconds"]:
                     return Outcome("rejected", reason="retention_not_admitted")
                 if not self._allowed(context, "create", arguments, operation_id):
                     return Outcome("rejected", reason="not_authorized")
@@ -205,7 +287,7 @@ class MemberRegistry:
                 definition = {"member_id": uuid4().hex, "name": arguments["name"],
                     "created_at_ns": now, "retention_until_ns": now + arguments["retention_seconds"] * 10**9,
                     "storage_bytes": arguments["storage_bytes"], "runtime_profile": PROFILE,
-                    "registry_id": self.config["registry_id"], "creation_key": key,
+                    "registry_id": configuration["registry_id"], "creation_key": key,
                     "initial_sha256": digest({"note": arguments["initial_note"]})}
                 database.execute("INSERT INTO members VALUES (?,?,?,?,?,NULL)",
                     (definition["member_id"], context.principal, context.scope, canonical(definition), "preparing"))
@@ -236,6 +318,9 @@ class MemberRegistry:
     def _activate(self, context, arguments, operation_id):
         key, request_hash = self._key(context, operation_id), digest(arguments)
         with self._connect(write=True) as database:
+            configuration = self._configuration(database)
+            if self._capacity_operation(database, key) is not None:
+                return Outcome("rejected", reason="operation_conflict")
             row = self._member(database, arguments["member_id"])
             if not self._visible(context, row):
                 return Outcome("rejected", reason="member_unavailable")
@@ -255,7 +340,7 @@ class MemberRegistry:
                     return Outcome("rejected", reason="retention_expired")
                 active = sum(self._view(database, item)["activity_state"] != "completed" for item in
                     database.execute("SELECT * FROM members WHERE activation_key IS NOT NULL").fetchall())
-                if active >= self.config["max_active"]:
+                if active >= configuration["max_active"]:
                     return Outcome("rejected", reason="activity_capacity_unavailable")
                 activation_id = uuid4().hex
                 database.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",

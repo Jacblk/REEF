@@ -153,6 +153,38 @@ class RepositoryChecks(unittest.TestCase):
         self.write("reef/members/_impl/registry.py", "from reef.brains import BrainManager\n")
         self.assertTrue(self.check("architecture").failures)
 
+    def test_core_composes_public_modules_and_owns_its_implementation(self):
+        self.write("reef/core/_impl/coordinator.py", "from reef.brains import BrainManager\n"
+                   "from reef.members import MemberRegistry\nfrom reef.habitats import QemuManager\n"
+                   "from reef.core._impl.model_access import CoreModelAccess\n")
+        self.write("tests/core/test_coordinator.py", "from reef.core._impl.coordinator import Coordinator\n")
+        self.write("tests/habitats/test_qemu.py", "from reef.habitats._impl.qemu import LinuxQemuDriver\n")
+        self.assertEqual(self.check("architecture").failures, [])
+
+    def test_lower_modules_and_foundation_cannot_import_core(self):
+        for path in ("reef/capabilities/_impl/session.py", "reef/members/_impl/registry.py",
+                     "reef/brains/_impl/manager.py", "reef/habitats/_impl/manager.py", "reef/_foundation.py"):
+            with self.subTest(path=path):
+                self.write(path, "from reef.core import CoreModelAccess\n")
+                self.assertTrue(any(row["path"] == path and row["check"] == "dependency"
+                                    for row in self.check("architecture").failures))
+                self.write(path, "VALUE = 1\n")
+
+    def test_new_module_internals_cannot_be_imported_by_peers(self):
+        for source, target in (("core", "habitats"), ("habitats", "core"),
+                               ("brains", "habitats"), ("members", "habitats")):
+            path = "reef/" + source + "/_impl/peer.py"
+            with self.subTest(source=source, target=target):
+                self.write(path, "from reef." + target + "._impl.manager import Manager\n")
+                self.assertTrue(any(row["path"] == path and row["check"] == "dependency"
+                                    for row in self.check("architecture").failures))
+                self.write(path, "VALUE = 1\n")
+
+    def test_relative_import_cannot_hide_reverse_core_dependency(self):
+        self.write("reef/habitats/_impl/manager.py", "from ...core import CoreModelAccess\n")
+        self.assertTrue(any("core orchestration" in row["message"]
+                            for row in self.check("architecture").failures))
+
     def test_old_runtime_path_fails_but_negative_fixture_literal_is_allowed(self):
         self.write("tests/experiments/test_paths.py", "BAD_PATH = 'prototypes/removed.py'\n")
         self.assertEqual(self.check("architecture").failures, [])

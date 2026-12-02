@@ -1,0 +1,182 @@
+"""Core-owned OAuth and model access bound to existing Reef member identities.
+
+Instances and their member proxies stay in the core process. A guest receives
+model observations through its existing core channel, never this object, a token,
+a credential record, or a credential-loader callback. This module composes the
+public brains adapters; it does not create another identity or permission store.
+"""
+
+import math
+from pathlib import Path
+import re
+import threading
+import time
+
+from reef.brains import (AuthRequired, CredentialBroker, ModelStepError,
+                         OpenAIPlanOAuth, OpenAIResponsesModel, RefreshUnknown)
+from reef.capabilities import Context
+from reef.capabilities.contracts import json_copy
+
+
+_CREDENTIAL = "reef-core-openai-plan"
+
+
+class _MemberModelPolicy:
+    """Shared core-side member binding, model allowlist, and request limits."""
+
+    def __init__(self, *, members, context, models,
+                 max_context_bytes=262144, max_response_bytes=1048576,
+                 timeout_seconds=60, model_factory, clock=time.time_ns):
+        if (not isinstance(context, Context) or not callable(getattr(members, "execute", None))
+                or type(models) is not tuple or not models or len(models) > 128
+                or len(set(models)) != len(models)
+                or any(type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
+                       for model in models)
+                or not callable(model_factory) or not callable(clock)):
+            raise ValueError("Core model access requires trusted registry, context and model configuration")
+        if (type(max_context_bytes) is not int or not 1 <= max_context_bytes <= 1048576
+                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
+                or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
+                or not .05 <= timeout_seconds <= 120):
+            raise ValueError("Invalid core model request limits")
+        self._members, self._context, self._models = members, context, frozenset(models)
+        self._limits = {"max_context_bytes": max_context_bytes,
+                        "max_response_bytes": max_response_bytes, "timeout_seconds": timeout_seconds}
+        self._clock, self._model_factory = clock, model_factory
+
+    def _member_available(self, member_id):
+        try:
+            outcome = self._members.execute(self._context, "read", {"member_id": member_id}, None)
+            member = outcome.result["member"] if outcome.status == "known" else None
+            return (type(member) is dict and member.get("member_id") == member_id
+                    and member.get("identity_state") == "registered"
+                    and type(member.get("retention_until_ns")) is int
+                    and self._clock() < member["retention_until_ns"])
+        except Exception:
+            return False
+
+    def for_member(self, member_id, authorize):
+        """Bind existing registry identity and policy; expose no auth operations."""
+        if type(member_id) is not str or not callable(authorize) or not self._member_available(member_id):
+            raise PermissionError("Existing registered member and current authority required")
+        context = Context(member_id, self._context.scope, self._context.guest_boot)
+        return _MemberModel(self, context, authorize)
+
+
+class CoreModelAccess(_MemberModelPolicy):
+    """Trusted OAuth operator interface with a shared member-bound model policy.
+
+    ``root`` is the core's private OAuth profile, outside every guest image and
+    shared directory. Only operator auth actions or a model request open it.
+    The durable harness owns per-turn budgets; this seam caps each model step.
+    """
+
+    _credential_ref = _CREDENTIAL
+
+    def __init__(self, root, *, members, context, models,
+                 max_context_bytes=262144, max_response_bytes=1048576,
+                 timeout_seconds=60, oauth_factory=OpenAIPlanOAuth,
+                 model_factory=OpenAIResponsesModel, clock=time.time_ns):
+        if not callable(oauth_factory):
+            raise ValueError("A trusted OAuth factory is required")
+        super().__init__(members=members, context=context, models=models,
+            max_context_bytes=max_context_bytes, max_response_bytes=max_response_bytes,
+            timeout_seconds=timeout_seconds, model_factory=model_factory, clock=clock)
+        self._oauth_factory, self._oauth_root = oauth_factory, Path(root).absolute()
+        self._oauth_instance, self._oauth_lock = None, threading.Lock()
+
+    @property
+    def _oauth(self):
+        # A core read or guest-tool request must not open the credential profile
+        # or contend with an interactive login. Only explicit auth/model actions
+        # acquire its storage lock; concurrent first model steps share one owner.
+        with self._oauth_lock:
+            if self._oauth_instance is None:
+                self._oauth_instance = self._oauth_factory(self._oauth_root)
+            return self._oauth_instance
+
+    def status(self):
+        """Operator-only account status; no login, refresh or inference occurs."""
+        return self._oauth.status()
+
+    def begin_login(self, *, port=0):
+        """Prepare a core-local callback listener before presenting its public URL."""
+        return self._oauth.begin_login(port=port)
+
+    def refresh(self):
+        """Explicit operator renewal, serialized by the existing OAuth profile."""
+        return self._oauth.refresh()
+
+    def catalog(self):
+        """Operator-only account choices, filtered by the core's model policy."""
+        return [item for item in self._model().catalog(_CREDENTIAL) if item["slug"] in self._models]
+
+    def _model(self):
+        # A fresh broker can bind after an explicit login that followed an earlier
+        # auth_required result. Neither bind nor acquire exchanges credentials.
+        broker = CredentialBroker(clock=self._clock)
+        self._oauth.bind(broker, _CREDENTIAL)
+        return self._model_factory(broker)
+
+    def __repr__(self):
+        return "CoreModelAccess(credentials=<core-owned>)"
+
+
+class _MemberModel:
+    """A trusted core object; never serialize it or expose it to guest Python."""
+
+    def __init__(self, owner, context, authorize):
+        self._owner, self._context, self._authorize = owner, context, authorize
+
+    def step(self, *, model, input_items, tools, credential_ref=None, guard,
+             timeout_seconds=60, max_response_bytes=1048576, interrupted=lambda: False):
+        owner = self._owner
+        if (type(model) is not str or model not in owner._models
+                or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
+                or not .05 <= timeout_seconds <= 120
+                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
+                or type(input_items) is not list or type(tools) is not list
+                or not callable(guard) or not callable(interrupted)):
+            raise ModelStepError("core_model_request_rejected")
+        try:
+            copied = json_copy({"input_items": input_items, "tools": tools}, owner._limits["max_context_bytes"])
+        except (ValueError, TypeError, RecursionError, UnicodeError):
+            raise ModelStepError("core_model_context_budget_exceeded") from None
+        # The guest cannot select a credential. This argument exists solely for
+        # compatibility with ReefAgentBackend's injected one-step interface.
+        del credential_ref
+        timeout_seconds = min(timeout_seconds, owner._limits["timeout_seconds"])
+        max_response_bytes = min(max_response_bytes, owner._limits["max_response_bytes"])
+        policy_arguments = {"member_id": self._context.principal, "model": model,
+                            "timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes}
+
+        def allowed(action, arguments):
+            try:
+                return (action == "model_request" and arguments == {"model": model}
+                        and owner._member_available(self._context.principal)
+                        and self._authorize(self._context, "brains", "model_request",
+                                            dict(policy_arguments), None) is True
+                        and guard(action, arguments) is True)
+            except Exception:
+                return False
+
+        if not allowed("model_request", {"model": model}):
+            raise ModelStepError("core_model_not_authorized")
+        if interrupted():
+            raise ModelStepError("model_interrupted")
+        try:
+            result = owner._model().step(model=model, input_items=copied["input_items"], tools=copied["tools"],
+                credential_ref=owner._credential_ref, guard=allowed, timeout_seconds=timeout_seconds,
+                max_response_bytes=max_response_bytes, interrupted=interrupted)
+            # Only model observations cross this seam. Never return a broker,
+            # credential lease, provider transport or arbitrary injected object.
+            if type(result) is not dict or set(result) - {"output", "usage", "response_id"}:
+                raise ValueError("Invalid core model observation")
+            return json_copy(result, max_response_bytes)
+        except (AuthRequired, RefreshUnknown, ModelStepError):
+            raise
+        except Exception:
+            raise ModelStepError("core_model_outcome_unknown", uncertain=True) from None
+
+    def __repr__(self):
+        return "MemberModelAccess(member=%r, credentials=<core-owned>)" % self._context.principal
