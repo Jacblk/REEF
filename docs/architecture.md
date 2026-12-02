@@ -12,6 +12,13 @@ full design history maintained on `design`.
 | Members | `MemberRegistry`, `MembersAdapter`, `LocalRuntime`; local operator CLI | Reserve finite resources, initialize private state, register identities and recover the original first activity |
 | Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
 
+The brains module also exposes `ReefAgentBackend`, `OpenAIPlanOAuth` and
+`OpenAIResponsesModel`. The harness owns orchestration behind an injected single
+model-step interface and a member-bound `Session` factory; it does not import
+member internals or launch Codex. Capability discovery and original-operation
+completion evidence remain owned by the capabilities contracts and adapters.
+See [Reef-owned execution](reef-agent.md).
+
 `reef._foundation` is an internal shared module for canonical encoding, hashing
 and safe-directory handling. It contains no member lifecycle or brain state
 machine. Only `reef` implementation and its focused tests may import it.

@@ -4,7 +4,7 @@ Trusted embedding applications configure connections, credentials and protocol
 adapters here. Member-facing effects use the registered BrainsAdapter.
 """
 
-from .contracts import BackendCall, BackendResult, BrainConnection, ProtocolRegistry
+from .contracts import BackendCall, BackendResult, BrainConnection, ModelStepError, ProtocolRegistry
 from ._impl.acp import ACPBackend
 from ._impl.auth import AuthRequired, CredentialBroker, CredentialLease, RefreshUnknown
 from ._impl.capability import BrainsAdapter
@@ -12,10 +12,14 @@ from ._impl.codex import AppServerError, AppServerUnavailable, CodexAppServer
 from ._impl.codex_backend import CodexAppServerBackend
 from ._impl.manager import BrainManager
 from ._impl.model import ChatCompletionsBackend
+from ._impl.harness import ReefAgentBackend
+from ._impl.openai_oauth import OpenAIPlanOAuth
+from ._impl.responses_model import OpenAIResponsesModel
 
 __all__ = [
     "ACPBackend", "AuthRequired", "BackendCall", "BackendResult", "BrainConnection",
     "BrainManager", "BrainsAdapter", "ChatCompletionsBackend", "CredentialBroker",
     "AppServerError", "AppServerUnavailable", "CodexAppServer", "CodexAppServerBackend",
     "CredentialLease", "ProtocolRegistry", "RefreshUnknown",
+    "ModelStepError", "OpenAIPlanOAuth", "OpenAIResponsesModel", "ReefAgentBackend",
 ]

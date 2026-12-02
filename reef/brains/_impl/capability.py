@@ -58,3 +58,8 @@ class BrainsAdapter:
 
     def lookup(self, operation_id):
         return self.manager.lookup(self.context, operation_id)
+
+    def operation_complete(self, operation_id, outcome):
+        # A ready session completes open/resume; turn and cancellation evidence
+        # must be terminal. Known queued/running/auth-required remain unresolved.
+        return outcome["result"].get("operation_state") in {"ready", "completed", "failed", "cancelled"}

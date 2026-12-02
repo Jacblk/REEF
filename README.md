@@ -12,6 +12,7 @@ prototype; historical experiments do not establish general autonomy or productio
 - [Validation scope and historical evidence](docs/validation.md)
 - [Development and branch workflow](docs/development.md)
 - [Codex app-server and OAuth setup](docs/codex-app-server.md)
+- [Reef-owned agent loop and direct OAuth inference](docs/reef-agent.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 
 ## Repository layout

@@ -72,7 +72,8 @@ def _resolve(host, port, remaining):
     return addresses[0]
 
 
-def _exchange(endpoint, body, headers, settings, guard, guard_arguments):
+def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, method="POST", interrupted=None,
+              read_error_body=False, response_info=None, stop_body=None):
     """One bounded socket attempt; the watchdog also bounds slow response headers."""
     deadline = time.monotonic() + settings["timeout_seconds"]
     family, kind, protocol, _, address = _resolve(endpoint.hostname, endpoint.port or
@@ -108,6 +109,16 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments):
     watchdog = threading.Timer(remaining, expire)
     watchdog.daemon = True
     watchdog.start()
+    finished = threading.Event()
+
+    def watch_interruption():
+        while not finished.wait(.05):
+            if interrupted():
+                expire()
+                return
+
+    if interrupted is not None:
+        threading.Thread(target=watch_interruption, daemon=True).start()
     connection = None
     try:
         transport = track(socket.socket(family, kind, protocol))
@@ -124,9 +135,11 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments):
         connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port)
         connection.sock = transport
         # HTTPConnection receives the already connected (and, for HTTPS, verified) socket.
-        connection.request("POST", endpoint.path or "/", body=body, headers=headers)
+        connection.request(method, endpoint.path or "/", body=body, headers=headers)
         response = connection.getresponse()
-        if response.status != 200:
+        if response_info is not None:
+            response_info.update(status=response.status, request_id=response.getheader("x-request-id"))
+        if response.status != 200 and not read_error_body:
             return response.status, b""
         if response.getheader("Content-Encoding", "identity").lower() != "identity":
             raise ValueError("Unsupported response compression")
@@ -135,6 +148,7 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments):
             raise ValueError("Response limit exceeded")
         chunks = []
         total = 0
+        terminal = False
         while True:
             if time.monotonic() >= deadline:
                 raise TimeoutError("Request deadline exceeded")
@@ -145,10 +159,14 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments):
             if total > limit:
                 raise ValueError("Response limit exceeded")
             chunks.append(chunk)
-        if response.length not in (None, 0) or state["expired"]:
+            if stop_body is not None and stop_body(chunk):
+                terminal = True
+                break
+        if (not terminal and response.length not in (None, 0)) or state["expired"]:
             raise ValueError("Incomplete response")
         return response.status, b"".join(chunks)
     finally:
+        finished.set()
         watchdog.cancel()
         if connection is not None:
             connection.close()

@@ -1,0 +1,208 @@
+"""One OAuth Responses step; Reef, not the provider adapter, owns the loop.
+
+The ChatGPT-plan route requires SSE, stateless full input, and namespaced tools.
+This adapter buffers a bounded stream and releases output only after an explicit
+successful completion event. It never retries or performs implicit OAuth refresh.
+"""
+
+import json
+import math
+import re
+from urllib.parse import urlsplit
+
+from reef.brains._impl.auth import AuthRequired, RefreshUnknown
+from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number
+from reef.brains.contracts import ModelStepError as ModelError
+from reef.capabilities.contracts import json_copy
+
+
+_ADMISSION_ERRORS = {"subscription_sharing_user_not_eligible", "subscription_sharing_usage_limit_exceeded",
+    "subscription_sharing_usage_unavailable", "subscription_sharing_unsupported_capability",
+    "subscription_sharing_route_not_supported", "subscription_sharing_invalid_user",
+    "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context",
+    "subscription_sharing_user_unavailable"}
+
+
+class _StreamTerminal:
+    """Recognize complete SSE frames without depending on HTTP connection EOF."""
+
+    def __init__(self):
+        self.pending = b""
+
+    def __call__(self, chunk):
+        self.pending += chunk
+        # Normalize after accumulation, so split CRLF bytes remain intact.
+        normalized = self.pending.replace(b"\r\n", b"\n")
+        blocks = normalized.split(b"\n\n")
+        self.pending = blocks[-1]
+        for block in blocks[:-1]:
+            data = b"\n".join(line[5:].lstrip(b" ") for line in block.split(b"\n") if line.startswith(b"data:"))
+            if not data or data == b"[DONE]":
+                continue
+            try:
+                event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
+            except (ValueError, UnicodeError, TypeError):
+                continue
+            if type(event) is dict and event.get("type") in {
+                    "response.completed", "response.failed", "response.incomplete", "error"}:
+                return True
+        return False
+
+
+class OpenAIResponsesModel:
+    def __init__(self, broker, *, transport=_exchange):
+        self.broker, self.transport = broker, transport
+
+    def _headers(self, reference):
+        lease = self.broker.acquire(reference, "oauth")
+        return {"Authorization": "Bearer " + lease.access_token,
+                "Content-Type": "application/json", "Accept": "text/event-stream"}
+
+    def catalog(self, credential_ref):
+        """Return current account choices; this does not establish inference access."""
+        headers = self._headers(credential_ref)
+        headers["Accept"] = "application/json"
+        try:
+            status, data = self.transport(urlsplit("https://api.openai.com/v1/models"), None,
+                headers, {"timeout_seconds": 30, "max_response_bytes": 1048576}, lambda *args: True, {}, method="GET")
+            self._status(status)
+            value = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
+            if type(value) is not dict or type(value.get("models")) is not list:
+                raise ValueError()
+            result = []
+            for model in value["models"]:
+                if type(model) is not dict:
+                    raise ValueError()
+                if model.get("visibility") == "list":
+                    if type(model.get("slug")) is not str or type(model.get("display_name")) is not str:
+                        raise ValueError()
+                    result.append({"slug": model["slug"], "display_name": model["display_name"]})
+            return result
+        except (AuthRequired, RefreshUnknown, ModelError):
+            raise
+        except Exception:
+            raise ModelError("model_catalog_unavailable") from None
+
+    @staticmethod
+    def _status(status, data=b"", response_info=None):
+        if status != 200:
+            try:
+                value = json.loads(data)
+                error = value.get("error")
+                code = error.get("code") if type(error) is dict else None
+                if code in _ADMISSION_ERRORS:
+                    failure = ModelError(code)
+                    failure.http_status = status
+                    request_id = (response_info or {}).get("request_id")
+                    failure.request_id = request_id if type(request_id) is str and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", request_id) else None
+                    raise failure
+            except (ValueError, TypeError, AttributeError, UnicodeError):
+                pass
+        if status == 401:
+            raise AuthRequired("model_credential_rejected")
+        if status == 403:
+            raise ModelError("model_access_denied")
+        if status == 429:
+            raise ModelError("model_rate_limited")
+        if status != 200:
+            raise ModelError("model_http_%d" % status, uncertain=status >= 500)
+
+    def step(self, *, model, input_items, tools, credential_ref, guard,
+             timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False):
+        if (type(model) is not str or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model)
+                or type(input_items) is not list or type(tools) is not list
+                or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
+                or not .05 <= timeout_seconds <= 120
+                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608):
+            raise ModelError("model_request_invalid")
+        try:
+            items = json_copy(input_items, 1048576)
+            catalog = json_copy(tools, 262144)
+            for item in items:
+                if type(item) is not dict or item.get("role") == "system":
+                    raise ValueError()
+            for tool in catalog:
+                if (type(tool) is not dict or tool.get("type") != "function"
+                        or set(tool) - {"type", "name", "description", "parameters", "strict"}
+                        or type(tool.get("name")) is not str
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool["name"])):
+                    raise ValueError()
+            payload = {"model": model, "input": items, "store": False, "stream": True,
+                       "include": ["reasoning.encrypted_content"]}
+            if catalog:
+                payload["tools"] = [{"type": "namespace", "name": "reef",
+                    "description": "Tools authorized and executed by this Reef member.", "tools": catalog}]
+            body = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            if len(body) > 1048576:
+                raise ValueError()
+        except (ValueError, TypeError, RecursionError):
+            raise ModelError("model_request_invalid") from None
+        if interrupted():
+            raise ModelError("model_interrupted")
+        try:
+            if guard("model_request", {"model": model}) is not True:
+                raise ModelError("model_permission_revoked")
+        except ModelError:
+            raise
+        except Exception:
+            raise ModelError("model_permission_revoked") from None
+        headers = self._headers(credential_ref)
+        try:
+            response_info = {}
+            status, stream = self.transport(urlsplit("https://api.openai.com/v1/responses"), body,
+                headers, {"timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes},
+                guard, {"model": model}, interrupted=interrupted, read_error_body=True,
+                response_info=response_info, stop_body=_StreamTerminal())
+            if interrupted():
+                raise ModelError("model_interrupted", uncertain=True)
+            self._status(status, stream, response_info)
+            return self._completed(stream)
+        except (AuthRequired, RefreshUnknown, ModelError):
+            raise
+        except _Denied:
+            raise ModelError("model_permission_revoked") from None
+        except Exception:
+            reason = "model_interrupted" if interrupted() else "model_stream_unconfirmed"
+            raise ModelError(reason, uncertain=True) from None
+
+    @staticmethod
+    def _completed(stream):
+        try:
+            text = stream.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            completed = None
+            for block in text.split("\n\n"):
+                data = "\n".join(line[5:].lstrip(" ") for line in block.split("\n") if line.startswith("data:"))
+                if not data or data == "[DONE]":
+                    continue
+                event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
+                if type(event) is not dict:
+                    raise ValueError()
+                kind = event.get("type")
+                if kind in {"response.failed", "response.incomplete", "error"}:
+                    raise ModelError("model_response_failed")
+                if kind == "response.completed":
+                    if completed is not None:
+                        raise ValueError()
+                    completed = event.get("response")
+                    if (type(completed) is not dict or completed.get("status") != "completed"
+                            or type(completed.get("output")) is not list):
+                        raise ValueError()
+            if completed is None:
+                raise ModelError("model_stream_unconfirmed", uncertain=True)
+            identifier = completed.get("id")
+            if type(identifier) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", identifier):
+                raise ValueError()
+            for item in completed["output"]:
+                if type(item) is not dict or item.get("status") in {"in_progress", "incomplete"}:
+                    raise ValueError()
+            usage = completed.get("usage") or {}
+            if type(usage) is not dict:
+                raise ValueError()
+            usage = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
+            if any(type(value) is not int or value < 0 for value in usage.values()):
+                raise ValueError()
+            return {"response_id": identifier, "output": completed["output"], "usage": usage}
+        except ModelError:
+            raise
+        except (ValueError, UnicodeError, TypeError, RecursionError):
+            raise ModelError("model_stream_invalid", uncertain=True) from None

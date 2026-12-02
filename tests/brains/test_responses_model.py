@@ -1,0 +1,168 @@
+"""OAuth model steps honor the plan route and require completed stream evidence."""
+
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
+import time
+import unittest
+from urllib.parse import urlsplit
+
+from reef.brains import AuthRequired, CredentialBroker
+from reef.brains.contracts import ModelStepError
+from reef.brains._impl.responses_model import OpenAIResponsesModel
+from reef.brains._impl.model import _exchange
+
+
+def stream(response):
+    return ("event: response.completed\ndata: " + json.dumps({"type": "response.completed", "response": response}) + "\n\n").encode()
+
+
+class ResponsesModelTests(unittest.TestCase):
+    def setUp(self):
+        self.record = {"access_token": "oauth-secret", "refresh_token": "refresh-secret", "subject": "account-one",
+                       "expires_ns": time.time_ns() + 3_600_000_000_000}
+        self.broker = CredentialBroker()
+        self.broker.register_oauth("oauth", load=lambda: self.record, save=lambda value: None,
+                                   refresh=lambda value: self.fail("No implicit refresh"), expected_subject="account-one")
+        self.response = {"id": "resp_one", "status": "completed", "output": [
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done"}]}],
+            "usage": {"input_tokens": 12, "output_tokens": 8, "total_tokens": 20}}
+        self.status = 200
+        self.data = None
+        self.requests = []
+        self.model = OpenAIResponsesModel(self.broker, transport=self.transport)
+
+    def transport(self, endpoint, body, headers, settings, guard, arguments, **kwargs):
+        self.requests.append({"url": endpoint.geturl(), "body": json.loads(body) if body else None,
+                              "headers": headers, "settings": settings, **kwargs})
+        return self.status, stream(self.response) if self.data is None else self.data
+
+    def step(self, **options):
+        return self.model.step(**{"model": "account-model", "input_items": [{"role": "user", "content": "Do work"}],
+            "tools": [{"type": "function", "name": "workspace_read", "description": "Read delegated files",
+                       "parameters": {"type": "object", "properties": {}}}],
+            "credential_ref": "oauth", "guard": lambda *args: True, **options})
+
+    def test_completed_step_uses_public_route_oauth_namespace_and_full_context(self):
+        output = self.step()
+        request = self.requests[0]
+        self.assertEqual(request["url"], "https://api.openai.com/v1/responses")
+        self.assertEqual(request["headers"]["Authorization"], "Bearer oauth-secret")
+        body = request["body"]
+        self.assertEqual(body["tools"][0]["type"], "namespace")
+        self.assertEqual(body["tools"][0]["name"], "reef")
+        self.assertFalse(body["store"])
+        self.assertTrue(body["stream"])
+        self.assertEqual(set(body), {"model", "input", "store", "stream", "tools", "include"})
+        self.assertEqual(output["usage"], {"input_tokens": 12, "output_tokens": 8})
+        self.assertEqual(output["output"], self.response["output"])
+        self.assertNotIn("oauth-secret", repr(output))
+
+    def test_reasoning_and_tool_identifiers_survive_completed_stream(self):
+        self.response["output"] = [{"type": "reasoning", "id": "rs_one", "encrypted_content": "encrypted-reasoning", "summary": []},
+            {"type": "function_call", "namespace": "reef", "name": "workspace_read", "call_id": "call_one",
+             "id": "fc_one", "arguments": "{}", "status": "completed"}]
+        result = self.step()
+        self.assertEqual(result["output"], self.response["output"])
+
+    def test_partial_failed_malformed_and_duplicate_completions_never_release_tools(self):
+        variants = [b'data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
+                    b'data: {"type":"response.failed","response":{"error":{"message":"oauth-secret"}}}\n\n',
+                    b'data: not-json\n\n', stream(self.response) + stream(self.response)]
+        for data in variants:
+            with self.subTest(data=data):
+                self.data = data
+                with self.assertRaises(ModelStepError) as caught:
+                    self.step()
+                self.assertNotIn("oauth-secret", str(caught.exception))
+
+    def test_revocation_and_expiry_are_explicit_without_network_or_refresh(self):
+        with self.assertRaisesRegex(ModelStepError, "model_permission_revoked"):
+            self.step(guard=lambda *args: False)
+        self.record["expires_ns"] = 1
+        with self.assertRaises(AuthRequired):
+            self.step()
+        self.assertEqual(self.requests, [])
+
+    def test_http_failures_and_interruption_are_safe_codes_without_retry(self):
+        for status, reason in ((403, "model_access_denied"), (429, "model_rate_limited"), (520, "model_http_520")):
+            self.status = status
+            before = len(self.requests)
+            with self.assertRaisesRegex(ModelStepError, reason):
+                self.step()
+            self.assertEqual(len(self.requests), before + 1)
+        self.status = 401
+        with self.assertRaises(AuthRequired):
+            self.step()
+        before = len(self.requests)
+        with self.assertRaisesRegex(ModelStepError, "model_interrupted"):
+            self.step(interrupted=lambda: True)
+        self.assertEqual(len(self.requests), before)
+
+    def test_catalog_is_separate_from_inference_and_filters_visibility(self):
+        self.data = json.dumps({"models": [{"slug": "visible", "display_name": "Visible", "visibility": "list"},
+                                           {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"}]}).encode()
+        self.assertEqual(self.model.catalog("oauth"), [{"slug": "visible", "display_name": "Visible"}])
+        self.assertEqual(self.requests[-1]["url"], "https://api.openai.com/v1/models")
+        self.assertEqual(self.requests[-1]["method"], "GET")
+
+    def test_unsupported_tools_and_system_items_fail_before_request(self):
+        with self.assertRaisesRegex(ModelStepError, "model_request_invalid"):
+            self.step(tools=[{"type": "tool_search"}])
+        with self.assertRaisesRegex(ModelStepError, "model_request_invalid"):
+            self.step(input_items=[{"type": "message", "role": "system", "content": "instruction"}])
+        self.assertEqual(self.requests, [])
+
+    def test_known_admission_error_is_preserved_without_provider_message(self):
+        self.status = 403
+        self.data = json.dumps({"error": {"code": "subscription_sharing_user_not_eligible",
+                                          "message": "oauth-secret must never appear"}}).encode()
+        with self.assertRaisesRegex(ModelStepError, "subscription_sharing_user_not_eligible") as caught:
+            self.step()
+        self.assertEqual(caught.exception.http_status, 403)
+        self.assertNotIn("oauth-secret", str(caught.exception))
+
+    def test_completed_sse_returns_before_http_connection_closes(self):
+        release = threading.Event()
+        completed = stream(self.response).replace(b"\n", b"\r\n")
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                # Deliberately split both UTF-8/event and CRLF frame boundaries.
+                for part in (completed[:-3], completed[-3:-1], completed[-1:]):
+                    self.wfile.write(part)
+                    self.wfile.flush()
+                release.wait(3)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
+        worker.start()
+
+        def transport(endpoint, *args, **kwargs):
+            return _exchange(urlsplit("http://127.0.0.1:%s/responses" % server.server_port), *args, **kwargs)
+
+        self.model = OpenAIResponsesModel(self.broker, transport=transport)
+        try:
+            started = time.monotonic()
+            result = self.step(timeout_seconds=1)
+            self.assertEqual(result["response_id"], "resp_one")
+            self.assertLess(time.monotonic() - started, .9)
+        finally:
+            release.set()
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14,7 +14,8 @@ from reef.capabilities import Context, Session
 from reef.brains import BrainsAdapter
 from reef.members import MembersAdapter
 from reef.brains.contracts import BackendResult, BrainConnection, ProtocolRegistry
-from reef.brains import BrainManager
+from reef.brains import AuthRequired, BrainManager
+from reef.brains._impl.harness import ReefAgentBackend
 from reef.members import MemberRegistry
 
 
@@ -587,6 +588,145 @@ class BrainManagerTests(unittest.TestCase):
         self.backend.release.set()
         self.wait_state(self.session, {"completed"})
         self.assertEqual([call[0] for call in self.backend.calls], ["open", "submit"])
+
+    def test_backend_receives_trusted_context_and_output_replay_is_idempotent(self):
+        self.open_brain()
+
+        def submit(call, prompt, emit, guard):
+            self.assertEqual(call.context, self.context)
+            item = {"kind": "output", "text": "One durable answer", "item_id": "answer-1"}
+            emit(item)
+            emit(item)
+            return BackendResult("completed", session_id=call.session_id, turn_id=call.turn_id)
+
+        self.backend.submit = submit
+        self.session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Produce an answer"}))
+        self.wait_state(self.session, {"completed"})
+        events = self.session.execute("brains", self.command("events", {
+            "member_id": self.member_id, "generation": 1, "cursor": 0, "limit": 32}))
+        self.assertEqual([event["text"] for event in events["result"]["events"]], ["One durable answer"])
+
+    def test_conflicting_output_replay_cannot_rewrite_durable_output(self):
+        self.open_brain()
+
+        def submit(call, prompt, emit, guard):
+            emit({"kind": "output", "text": "Original", "item_id": "answer-1"})
+            emit({"kind": "output", "text": "Changed", "item_id": "answer-1"})
+            return BackendResult("completed")
+
+        self.backend.submit = submit
+        self.session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Produce an answer"}))
+        self.wait_state(self.session, {"unknown"})
+        events = self.session.execute("brains", self.command("events", {
+            "member_id": self.member_id, "generation": 1, "cursor": 0, "limit": 32}))
+        self.assertEqual([event["text"] for event in events["result"]["events"]], ["Original"])
+
+    def agent_session(self, model, checkpoint=None):
+        root = self.folder / "harness"
+        if not root.exists():
+            ReefAgentBackend.provision(root)
+        backend = ReefAgentBackend(root, model=model, checkpoint=checkpoint,
+            sessions=lambda call: Session(Context(call.member_id, call.context.scope,
+                call.context.guest_boot), [], authorize=self.authorize))
+        protocols = ProtocolRegistry()
+        protocols.register("reef_agent", "1", "reef_loop", backend)
+        self.protocols = protocols
+        self.connection = BrainConnection("primary", 1, "fixture", "none", None,
+            "reef_agent", "1", "reef_loop", "local", model="fixture",
+            capabilities=("resume", "interrupt", "usage"))
+        return self.open_session()
+
+    def test_agent_resume_after_login_keeps_original_reef_operation(self):
+        class Model:
+            def __init__(self):
+                self.ready = False
+            def step(self, **request):
+                if not self.ready:
+                    raise AuthRequired("credential_expired")
+                return {"output": [{"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": "Resumed original task"}]}]}
+        model = Model()
+        session = self.agent_session(model)
+        self.open_brain(session)
+        submitted = session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Complete my task"}))
+        self.wait_state(session, {"auth_required"})
+        model.ready = True
+        resumed = session.execute("brains", self.command("resume", {
+            "member_id": self.member_id, "generation": 1}))
+        self.assertEqual(resumed["status"], "known")
+        self.wait_state(session, {"completed"})
+        self.assertEqual(session.lookup(submitted["operation"])["result"]["operation_state"], "completed")
+
+    def test_agent_restart_after_output_emit_does_not_duplicate_manager_history(self):
+        class Model:
+            calls = 0
+            def step(self, **request):
+                self.calls += 1
+                return {"output": [{"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": "Exactly once"}]}]}
+        model = Model()
+        def fail_after_emit(event):
+            if event == "output_emitted":
+                raise RuntimeError("Simulated return-path loss")
+        session = self.agent_session(model, fail_after_emit)
+        self.open_brain(session)
+        submitted = session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "One durable reply"}))
+        self.wait_state(session, {"unknown"})
+        self.managers[-1].close()
+        fresh = self.agent_session(model)
+        fresh.execute("brains", self.command("resume", {"member_id": self.member_id, "generation": 1}))
+        self.wait_state(fresh, {"completed"})
+        events = fresh.execute("brains", self.command("events", {
+            "member_id": self.member_id, "generation": 1, "cursor": 0, "limit": 32}))
+        self.assertEqual([event["text"] for event in events["result"]["events"]], ["Exactly once"])
+        self.assertEqual(model.calls, 1)
+        self.assertEqual(fresh.lookup(submitted["operation"])["result"]["operation_state"], "completed")
+
+    def test_agent_interrupt_before_first_backend_journal_blocks_inference(self):
+        class Model:
+            calls = 0
+
+            def step(self, **request):
+                self.calls += 1
+                return {"output": [{"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": "Must not run"}]}]}
+
+        model = Model()
+        session = self.agent_session(model)
+        self.open_brain(session)
+        backend = self.protocols.resolve(self.connection)
+        submit = backend.submit
+        entered, release = threading.Event(), threading.Event()
+
+        def pause_before_journal(call, prompt, emit, guard):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Test barrier expired")
+            return submit(call, prompt, emit, guard)
+
+        backend.submit = pause_before_journal
+        submitted = session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Cancel before first journal"}))
+        try:
+            self.assertTrue(entered.wait(5))
+            interrupted = session.execute("brains", self.command("interrupt", {
+                "member_id": self.member_id, "generation": 1}))
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                observed = session.lookup(interrupted["operation"])
+                if observed.get("result", {}).get("operation_state") == "unknown":
+                    break
+                time.sleep(.01)
+            self.assertEqual(observed["result"]["operation_state"], "unknown")
+        finally:
+            release.set()
+        self.wait_state(session, {"cancelled"})
+        self.assertEqual(model.calls, 0)
+        self.assertEqual(session.lookup(submitted["operation"])["result"]["operation_state"], "cancelled")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,9 @@ B/P/Q/R questions into confirmations or confer operating authority.
 Import `Context` and `Session` from `reef.capabilities`. A trusted embedding
 application supplies an authenticated principal, stable scope, guest identity,
 explicit adapters and an authorization callback. Constructing a `Context` is not
-an authentication mechanism. There is no implicit adapter discovery or plugin import.
+an authentication mechanism. An optional trusted supplier enables runtime
+`tools.discover` / `tools.connect`; it can return only adapters in the same Context.
+There is no model-selected plugin import or authority escalation.
 
 `describe()` lists currently permitted commands and their schemas. `execute()`
 validates the command version, action, arguments and current permission before
@@ -25,6 +27,11 @@ domain state. An exception after dispatch may conceal a committed effect;
 `unknown` never authorizes an automatic replacement. Adapter input and output
 cross a bounded JSON interface. Protocol version and durable operation identity
 remain unchanged by the source-tree migration.
+
+`Session.operation_complete()` classifies an existing observation using the
+adapter's trusted terminal-evidence hook. It does not dispatch, perform lookup,
+or grant authority. Absent or nonterminal evidence is false. The Reef-owned
+harness requires affirmative evidence before continuing past a mutating tool.
 
 ## Members
 
@@ -67,7 +74,7 @@ alone is not completion evidence. Uncertain dispatch and token rotation remain
 unknown until the original outcome is established. Authentication does not grant
 member, filesystem, outbound or tool authority.
 
-The HTTP adapter supports bounded Chat Completions text exchanges; it does not
+The Chat Completions adapter supports bounded text exchanges; it does not
 advertise model tools, streaming, remote cancellation or uncertain-call recovery.
 The ACP adapter uses an operator-supplied subprocess and negotiated capabilities;
 loading a session is not proof that an interrupted turn completed. Native runtime
@@ -75,6 +82,21 @@ tools still need a separately supplied sandbox. Live vendor authentication,
 subscription entitlement, protected credential storage and native Habitat
 support are outside the fixture-based acceptance record. See the
 [historical brain reference](../reef/brains/README.md).
+
+`ReefAgentBackend` registers `reef_agent/1/reef_loop` and owns the complete
+model/tool loop through injected model access and member-bound capability
+sessions. It persists full context, tool bindings, call IDs, stable child
+operations and results. Uncertain child effects are looked up under the original
+reference and require terminal evidence; unknown model responses remain unknown.
+Stable output IDs make recovered emissions idempotent in BrainManager. Budgets
+and interruption stop new work without claiming in-flight effects were cancelled.
+
+`OpenAIPlanOAuth` supplies a separate Reef application identity and protected
+direct ChatGPT-plan credentials through the existing CredentialBroker.
+`OpenAIResponsesModel` implements one supported public Responses request with
+namespaced tools and validated streaming completion. Login and refresh remain
+explicit. The [agent guide](reef-agent.md) records configuration, account-route
+restrictions, dynamic capabilities, runner isolation responsibilities and checks.
 
 The `CodexAppServerBackend` adapter registers `codex_app_server/2/external_runtime`
 for an explicitly configured local Codex process. Codex manages OAuth in its

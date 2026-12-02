@@ -41,6 +41,7 @@ class MemberRegistryTests(unittest.TestCase):
     def test_create_is_durable_and_read_does_not_disclose_initial_state(self):
         created = self.create()
         self.assertEqual(created["status"], "known", created)
+        self.assertTrue(self.session.operation_complete(created["operation"], created))
         member = created["result"]["member"]
         self.assertEqual(member["identity_state"], "registered")
         self.assertEqual(member["activity_state"], "not_started")
@@ -142,6 +143,7 @@ class MemberRegistryTests(unittest.TestCase):
                 break
             time.sleep(0.03)
         self.assertEqual(observed["result"]["member"]["activity_state"], "completed", observed)
+        self.assertTrue(self.session.operation_complete(observed["operation"], observed))
         self.assertEqual(self.open_session().execute("members", command)["result"], observed["result"])
         rejected = self.session.execute("members", {**command, "operation_id": uuid4().hex})
         self.assertEqual(rejected["reason"], "first_activity_already_reserved")
@@ -156,6 +158,7 @@ class MemberRegistryTests(unittest.TestCase):
             return {"version": 1, "action": "activate", "operation_id": uuid4().hex,
                     "arguments": {"member_id": member_id}}
         original = session.execute("members", activation(first))
+        self.assertFalse(session.operation_complete(original["operation"], original))
         other = activation(second)
         self.assertEqual(session.execute("members", other)["reason"], "activity_capacity_unavailable")
         deadline = time.monotonic() + 10

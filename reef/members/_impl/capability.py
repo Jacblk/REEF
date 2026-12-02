@@ -35,3 +35,8 @@ class MembersAdapter:
 
     def lookup(self, operation_id):
         return self.registry.lookup(self.context, operation_id)
+
+    def operation_complete(self, operation_id, outcome):
+        # Registration and the bounded first activity use the same terminal
+        # marker; pending/running/unknown observations do not establish it.
+        return outcome["result"].get("operation_state") == "completed"

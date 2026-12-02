@@ -44,6 +44,11 @@ an isolated runtime profile, guides explicit OAuth login, and executes existing
 brain capability commands against an authorized member registry. Follow the
 [Codex app-server guide](codex-app-server.md) for setup and evidence limits.
 
+The Reef-owned loop has a separate operator CLI,
+`python -B -m reef.brains.agent --help`. It uses Reef's direct OAuth registration,
+member capability sessions and a durable local harness. See the
+[agent guide](reef-agent.md) for configuration, delegated tools and recovery.
+
 ## Source objects and preservation checks
 
 `docs/provenance/design-sources.json` pins every referenced source to a complete

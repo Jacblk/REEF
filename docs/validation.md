@@ -30,6 +30,14 @@ inference, with an exact response check and independent-process lookup of the
 same durable operation. Continuing member activity and broader recovery remain
 outside that evidence.
 
+The [Reef-owned harness record](reef-agent.md#verification) separately covers
+direct Reef OAuth inference, dynamic capability discovery and a completed
+multi-step member task whose file output was independently calculated. A prior
+unconfirmed model response remains unknown. Deterministic tests cover script
+creation/use, revocation, interruption and process-loss recovery; production
+isolation, live script/network/installation autonomy and host-loss recovery are
+not established by that run.
+
 ## Evidence availability
 
 - **Current local checks:** repository structure/provenance and tests run against this working tree. They establish only their actual platform and fixture scope.

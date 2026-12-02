@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import re
 from uuid import UUID
 
-from reef.capabilities.contracts import CommandSpec, Outcome, fields_schema, json_copy, response, validate_fields
+from reef.capabilities.contracts import CommandSpec, Field, Outcome, fields_schema, json_copy, response, validate_fields
 
 
 NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
@@ -30,20 +30,67 @@ class Context:
 class Session:
     """Public seam. Construction belongs to the trusted embedding application."""
 
-    def __init__(self, context, adapters, *, authorize):
+    def __init__(self, context, adapters, *, authorize, discover=None):
         if not isinstance(context, Context) or not callable(authorize):
             raise ValueError("Trusted context and authorization policy are required")
+        if discover is not None and not callable(discover):
+            raise ValueError("Dynamic discovery requires a trusted adapter supplier")
         self.context = context
         self._adapters = {}
         for adapter in adapters:
-            if (type(adapter.name) is not str or NAME.fullmatch(adapter.name) is None
-                    or type(adapter.version) is not int or adapter.version < 1
-                    or adapter.name in self._adapters or adapter.context != context
-                    or not adapter.commands or any(not isinstance(spec, CommandSpec)
-                                                  for spec in adapter.commands.values())):
+            self._validate_adapter(adapter)
+            if adapter.name in self._adapters:
                 raise ValueError("Invalid, duplicate, or differently bound capability")
             self._adapters[adapter.name] = adapter
         self._authorize = authorize
+        self._discover = discover
+        if discover is not None:
+            if "tools" in self._adapters:
+                raise ValueError("Dynamic discovery reserves the tools capability")
+            self._adapters["tools"] = _Discovery(self)
+
+    def _validate_adapter(self, adapter):
+        if (type(adapter.name) is not str or NAME.fullmatch(adapter.name) is None
+                or type(adapter.version) is not int or adapter.version < 1
+                or adapter.context != self.context or not adapter.commands
+                or any(type(action) is not str or NAME.fullmatch(action) is None
+                       or not isinstance(spec, CommandSpec) for action, spec in adapter.commands.items())):
+            raise ValueError("Invalid or differently bound capability")
+
+    def _candidates(self):
+        """Suppliers construct facades only; installation is a separate command."""
+        result = {}
+        if self._discover is not None:
+            for adapter in self._discover():
+                self._validate_adapter(adapter)
+                if adapter.name == "tools" or adapter.name in result:
+                    raise ValueError("Invalid dynamic capability name")
+                result[adapter.name] = adapter
+        return result
+
+    def _resolve(self, name):
+        if name in self._adapters:
+            return self._adapters[name]
+        # Rebuild a facade after restart. This never runs an install or a tool
+        # operation, and execute/lookup still check the current action grant.
+        try:
+            adapter = self._candidates().get(name)
+            if adapter is not None:
+                self._adapters[name] = adapter
+            return adapter
+        except Exception:
+            return None
+
+    def _describe_adapter(self, name, adapter):
+        commands = {action: spec.describe() for action, spec in adapter.commands.items()
+                    if self._allowed(name, action, None)}
+        lookup_allowed = self._allowed(name, "lookup", None)
+        if not commands and not lookup_allowed:
+            return None
+        return {"name": name, "version": adapter.version, "commands": commands,
+                "lookup_allowed": lookup_allowed,
+                "lookup_effects": list(getattr(adapter, "lookup_effects", ())),
+                "lookup_output_schema": fields_schema(getattr(adapter, "lookup_fields", None))}
 
     def _allowed(self, name, action, arguments, operation_id=None):
         try:
@@ -54,14 +101,9 @@ class Session:
     def describe(self):
         result = []
         for name, adapter in sorted(self._adapters.items()):
-            commands = {action: spec.describe() for action, spec in adapter.commands.items()
-                        if self._allowed(name, action, None)}
-            lookup_allowed = self._allowed(name, "lookup", None)
-            if commands or lookup_allowed:
-                result.append({"name": name, "version": adapter.version, "commands": commands,
-                               "lookup_allowed": lookup_allowed,
-                               "lookup_effects": list(getattr(adapter, "lookup_effects", ())),
-                               "lookup_output_schema": fields_schema(getattr(adapter, "lookup_fields", None))})
+            description = self._describe_adapter(name, adapter)
+            if description is not None:
+                result.append(description)
         return json_copy(result)
 
     def _observe(self, call, reference, result_fields=None):
@@ -81,9 +123,8 @@ class Session:
             return response("unknown", "outcome_unavailable", reference)
 
     def execute(self, capability, command):
-        if type(capability) is not str or capability not in self._adapters:
+        if type(capability) is not str or (adapter := self._resolve(capability)) is None:
             return response("rejected", "capability_unavailable")
-        adapter = self._adapters[capability]
         try:
             command = json_copy(command, 16384)
             if (type(command) is not dict or not {"version", "action", "arguments"} <= set(command)
@@ -109,21 +150,81 @@ class Session:
         return self._observe(lambda: adapter.execute(command["action"], command["arguments"], operation),
                              reference, spec.result_fields)
 
+    def _operation_ref(self, operation_ref):
+        ref = json_copy(operation_ref)
+        if (type(ref) is not dict or set(ref) != {"principal", "scope", "capability", "version", "operation_id"}
+                or ref["principal"] != self.context.principal or ref["scope"] != self.context.scope
+                or type(ref["capability"]) is not str
+                or type(ref["version"]) is not int or type(ref["operation_id"]) is not str
+                or OPERATION.fullmatch(ref["operation_id"]) is None):
+            raise ValueError("Invalid operation reference")
+        adapter = self._resolve(ref["capability"])
+        if adapter is None or adapter.version != ref["version"]:
+            raise ValueError("Incompatible operation reference")
+        return ref, adapter
+
     def lookup(self, operation_ref):
         try:
-            ref = json_copy(operation_ref)
-            if (type(ref) is not dict or set(ref) != {"principal", "scope", "capability", "version", "operation_id"}
-                    or ref["principal"] != self.context.principal or ref["scope"] != self.context.scope
-                    or type(ref["capability"]) is not str or ref["capability"] not in self._adapters
-                    or type(ref["version"]) is not int or type(ref["operation_id"]) is not str
-                    or OPERATION.fullmatch(ref["operation_id"]) is None):
-                raise ValueError("Invalid operation reference")
-            adapter = self._adapters[ref["capability"]]
-            if adapter.version != ref["version"]:
-                raise ValueError("Incompatible operation reference")
+            ref, adapter = self._operation_ref(operation_ref)
         except (ValueError, TypeError, RecursionError, UnicodeError):
             return response("rejected", "invalid_operation_reference")
         if not self._allowed(ref["capability"], "lookup", {}, ref["operation_id"]):
             return response("rejected", "not_authorized")
         return self._observe(lambda: adapter.lookup(ref["operation_id"]), ref,
                              getattr(adapter, "lookup_fields", None))
+
+    def operation_complete(self, operation_ref, outcome):
+        """Ask the trusted adapter to classify an already authorized observation.
+
+        ``known`` alone never proves a mutating operation has ended. An adapter
+        may supply ``operation_complete(operation_id, outcome)`` to affirm that
+        its original operation is terminal. The hook must be observational and
+        must not dispatch, retry, refresh credentials or return new result data.
+        Missing, invalid or failing evidence remains incomplete. This method is
+        a coordinator seam, not a model-visible command or a new lookup grant.
+        """
+        try:
+            ref, adapter = self._operation_ref(operation_ref)
+            observed = json_copy(outcome)
+            if (type(observed) is not dict or observed.get("status") != "known"
+                    or observed.get("operation") != ref or type(observed.get("result")) is not dict):
+                return False
+            hook = getattr(adapter, "operation_complete", None)
+            return callable(hook) and hook(ref["operation_id"], observed) is True
+        except Exception:
+            return False
+
+
+class _Discovery:
+    """Attach only trusted, currently supplied facades in this exact context."""
+
+    name, version = "tools", 1
+    commands = {
+        "discover": CommandSpec("Discover additional capabilities available in this delegated environment.",
+                                {}, result_fields={"capabilities": Field(list)}),
+        "connect": CommandSpec("Connect a discovered capability by name; this grants no new authority.",
+                               {"capability": Field(str, pattern=NAME.pattern)},
+                               result_fields={"capability": Field(dict)}),
+    }
+
+    def __init__(self, session):
+        self.session, self.context = session, session.context
+
+    def execute(self, action, arguments, operation_id):
+        candidates = self.session._candidates()
+        if action == "discover":
+            result = [description for name, adapter in sorted(candidates.items())
+                      if (description := self.session._describe_adapter(name, adapter)) is not None]
+            return Outcome("known", {"capabilities": result})
+        name = arguments["capability"]
+        adapter = candidates.get(name)
+        if adapter is None or (description := self.session._describe_adapter(name, adapter)) is None:
+            return Outcome("rejected", reason="capability_unavailable")
+        existing = self.session._adapters.get(name)
+        if existing is not None and existing.version != adapter.version:
+            return Outcome("rejected", reason="capability_version_changed")
+        self.session._adapters[name] = existing or adapter
+        return Outcome("known", {"capability": description})
+
+    def lookup(self, operation_id):
+        return Outcome("unknown", reason="no_durable_operations")

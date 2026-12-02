@@ -369,12 +369,17 @@ class BrainManager:
                 history.extend(({"role": "user", "content": row["prompt"]},
                                 {"role": "assistant", "content": row["answer"] or ""}))
             turn_id = binding["turn_id"]
+            original_operation_id = operation_id if action == "submit" else None
+            if operation["target_key"]:
+                target = self._operation(db, operation["target_key"])
+                if target and target["action"] == "submit":
+                    original_operation_id = target["operation_id"]
             if action == "resume" and operation["target_key"]:
                 original = self._operation(db, operation["target_key"])
                 if original["state"] in TERMINAL | {"ready", "auth_required"}:
                     turn_id = None
             call = BackendCall(connection, operation["member_id"], generation, binding["session_id"],
-                               turn_id, operation_id, tuple(history))
+                               turn_id, operation_id, tuple(history), context, original_operation_id)
             db.execute("UPDATE operations SET phase='dispatched',state='running',owner=? WHERE operation_key=?",
                        (self.instance, key))
             if action in {"open", "submit"}:
@@ -406,8 +411,13 @@ class BrainManager:
         event = json_copy(event, 8192)
         kind = event.get("kind")
         if kind == "output":
-            if set(event) != {"kind", "text"} or type(event["text"]) is not str:
+            if (set(event) not in ({"kind", "text"}, {"kind", "text", "item_id"})
+                    or type(event["text"]) is not str):
                 raise ValueError("Invalid output event")
+            if "item_id" in event and (type(event["item_id"]) is not str
+                    or not 1 <= len(event["item_id"]) <= 200
+                    or not event["item_id"].isprintable()):
+                raise ValueError("Invalid output identity")
         elif kind == "permission":
             if (set(event) != {"kind", "request_id", "description", "options"}
                     or type(event["request_id"]) is not str or not event["request_id"]
@@ -433,6 +443,13 @@ class BrainManager:
                 raise PermissionError("Stale runtime event")
             if source["phase"] != "dispatched" or operation["state"] in TERMINAL:
                 raise PermissionError("Closed operation")
+            if kind == "output" and "item_id" in event:
+                for row in db.execute("SELECT payload FROM events WHERE operation_key=?", (key,)):
+                    previous = json.loads(row[0])
+                    if previous.get("item_id") == event["item_id"]:
+                        if previous != event:
+                            raise ValueError("Conflicting output identity")
+                        return
             total = db.execute("SELECT COALESCE(SUM(length(payload)),0) FROM events WHERE member_id=?",
                                (operation["member_id"],)).fetchone()[0]
             member = self._member(context, operation["member_id"])

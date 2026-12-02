@@ -7,6 +7,7 @@ Neither status nor acquire performs login, refresh, or a provider request.
 """
 
 from dataclasses import dataclass, field
+from contextlib import nullcontext
 import re
 import threading
 import time
@@ -40,6 +41,7 @@ class _Registration:
     subject: str | None = field(default=None, repr=False)
     lock: object = field(default_factory=threading.RLock, repr=False)
     uncertain: bool = False
+    refresh_lock: object = field(default=None, repr=False)
 
 
 def _token(value):
@@ -69,12 +71,14 @@ class CredentialBroker:
             raise ValueError("API credentials need a trusted loader")
         self._register(reference, _Registration("api_credentials", load_token))
 
-    def register_oauth(self, reference, *, load, save, refresh, login=None, expected_subject):
+    def register_oauth(self, reference, *, load, save, refresh, login=None, expected_subject, refresh_lock=None):
         if (not all(callable(value) for value in (load, save, refresh))
                 or login is not None and not callable(login)
+                or refresh_lock is not None and not callable(refresh_lock)
                 or type(expected_subject) is not str or not expected_subject or len(expected_subject) > 512):
             raise ValueError("OAuth requires protected storage, refresh, and a pinned subject")
-        self._register(reference, _Registration("oauth", load, save, refresh, login, expected_subject))
+        self._register(reference, _Registration("oauth", load, save, refresh, login, expected_subject,
+                                               refresh_lock=refresh_lock))
 
     def _entry(self, reference):
         entry = self._registrations.get(reference)
@@ -140,13 +144,13 @@ class CredentialBroker:
     def refresh(self, reference):
         """Explicitly renew near expiry once, with a durable uncertain-exchange marker.
 
-        One broker owns a registration. Sharing its store across processes needs
-        an equivalent cross-process lock in the trusted embedding application.
+        One broker owns a registration. A shared store supplies a refresh_lock
+        context factory to serialize the entire exchange across processes.
         """
         entry = self._entry(reference)
         if entry.method != "oauth":
             raise ValueError("The selected strategy has no refresh operation")
-        with entry.lock:
+        with entry.lock, entry.refresh_lock() if entry.refresh_lock else nullcontext():
             try:
                 old = self._load(entry)
                 if old["expires_ns"] > self.clock() + self.refresh_window_ns:

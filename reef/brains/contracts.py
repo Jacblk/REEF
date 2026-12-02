@@ -8,11 +8,24 @@ from dataclasses import dataclass, field
 import re
 
 from reef.capabilities.contracts import json_copy
+from reef.capabilities import Context
 
 
 CAPABILITIES = frozenset({"resume", "interrupt", "permissions", "usage", "streaming"})
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
 STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", "unknown"}
+
+
+class ModelStepError(Exception):
+    """Sanitized model failure, distinguishing rejection from uncertain dispatch."""
+
+    def __init__(self, reason, *, uncertain=False):
+        if type(reason) is not str or re.fullmatch(r"[a-z0-9_]{1,100}", reason) is None:
+            raise ValueError("Model failure reasons must be safe codes")
+        if type(uncertain) is not bool:
+            raise ValueError("Invalid model uncertainty")
+        super().__init__(reason)
+        self.reason, self.uncertain = reason, uncertain
 
 
 @dataclass(frozen=True)
@@ -69,6 +82,10 @@ class BackendCall:
     turn_id: str | None
     operation_id: str
     history: tuple = ()
+    # Trusted caller context supplied by BrainManager, never parsed from model text.
+    context: Context | None = None
+    # Stable Reef identity remains available when a runtime has no native turn ID.
+    original_operation_id: str | None = None
 
 
 @dataclass(frozen=True)
