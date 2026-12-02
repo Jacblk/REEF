@@ -76,6 +76,16 @@ subscription entitlement, protected credential storage and native Habitat
 support are outside the fixture-based acceptance record. See the
 [historical brain reference](../reef/brains/README.md).
 
+The `CodexAppServerBackend` adapter registers `codex_app_server/2/external_runtime`
+for an explicitly configured local Codex process. Codex manages OAuth in its
+dedicated home; this path does not acquire or refresh tokens through REEF's
+credential broker. Operator login is explicit and separate from member commands.
+The initial profile requests read-only sandboxing, denies approval escalation,
+and preserves REEF operation identity independently of native turn IDs. Only
+matching terminal turn evidence establishes completion; uncertain dispatch is
+never replayed. Explicit session resume does not resolve an unknown turn after
+process loss. See the [Codex operator guide](codex-app-server.md).
+
 ## Experimental lifecycle
 
 Task experiments preserve independent policy adoption, finite resource custody,

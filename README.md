@@ -11,6 +11,7 @@ prototype; historical experiments do not establish general autonomy or productio
 - [Current interface and behavior contracts](docs/contracts.md)
 - [Validation scope and historical evidence](docs/validation.md)
 - [Development and branch workflow](docs/development.md)
+- [Codex app-server and OAuth setup](docs/codex-app-server.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 
 ## Repository layout

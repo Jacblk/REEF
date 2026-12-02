@@ -39,6 +39,11 @@ an explicit task-owned store and valid operation IDs. The old `prototypes` modul
 paths are removed. Historical documents keep their original commands for provenance;
 use this page and the current module interfaces when working on this tree.
 
+The Codex brain operator CLI is `python -B -m reef.brains --help`. It initializes
+an isolated runtime profile, guides explicit OAuth login, and executes existing
+brain capability commands against an authorized member registry. Follow the
+[Codex app-server guide](codex-app-server.md) for setup and evidence limits.
+
 ## Source objects and preservation checks
 
 `docs/provenance/design-sources.json` pins every referenced source to a complete
