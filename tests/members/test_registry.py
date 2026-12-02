@@ -1,0 +1,185 @@
+"""Member lifecycle behavior through the public capability Session."""
+
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+import json
+import tempfile
+import time
+import unittest
+from uuid import uuid4
+
+from reef.capabilities import Context, Session
+from reef.members import MembersAdapter
+from reef.members import MemberRegistry
+from reef.members import LocalRuntime
+
+
+class MemberRegistryTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory(prefix="reef-members-")
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name) / "registry"
+        MemberRegistry.provision(self.root, max_members=2, capacity_bytes=4 * 1024 * 1024)
+        self.context = Context("operator", "members-local", str(uuid4()))
+        self.allowed = True
+        self.authorize = lambda *args: self.allowed
+        self.session = self.open_session()
+        self.arguments = {"name": "Fern", "initial_note": "A private beginning.",
+                          "storage_bytes": 1024 * 1024, "retention_seconds": 3600}
+        self.operation = uuid4().hex
+
+    def open_session(self, context=None, **options):
+        context = context or self.context
+        backend = MemberRegistry(self.root, authorize=self.authorize, **options)
+        return Session(context, [MembersAdapter(context, backend)], authorize=self.authorize)
+
+    def create(self, session=None, operation=None, arguments=None):
+        return (session or self.session).execute("members", {
+            "version": 1, "action": "create", "operation_id": operation or self.operation,
+            "arguments": self.arguments if arguments is None else arguments})
+
+    def test_create_is_durable_and_read_does_not_disclose_initial_state(self):
+        created = self.create()
+        self.assertEqual(created["status"], "known", created)
+        member = created["result"]["member"]
+        self.assertEqual(member["identity_state"], "registered")
+        self.assertEqual(member["activity_state"], "not_started")
+        fresh = self.open_session(Context("operator", "members-local", str(uuid4())))
+        read = fresh.execute("members", {"version": 1, "action": "read",
+            "arguments": {"member_id": member["member_id"]}})
+        self.assertEqual(read["result"]["member"], member)
+        self.assertNotIn("A private beginning.", str(read))
+        self.assertEqual(fresh.lookup(created["operation"])["result"]["member"], member)
+        self.assertEqual(self.create(fresh)["result"]["member"]["member_id"], member["member_id"])
+
+    def test_conflicting_replay_cannot_change_initial_materials(self):
+        first = self.create()
+        conflict = self.create(arguments={**self.arguments, "initial_note": "Replacement history"})
+        self.assertEqual(conflict["reason"], "operation_conflict")
+        self.assertEqual(self.session.lookup(first["operation"])["result"], first["result"])
+
+    def test_other_principal_and_scope_cannot_read_or_claim_original_operations(self):
+        first = self.create()
+        member_id = first["result"]["member"]["member_id"]
+        for context in (Context("other", "members-local", str(uuid4())),
+                        Context("operator", "other-scope", str(uuid4()))):
+            with self.subTest(context=context):
+                foreign = self.open_session(context)
+                self.assertEqual(foreign.lookup(first["operation"])["status"], "rejected")
+                for action in ("read", "activate"):
+                    command = {"version": 1, "action": action, "arguments": {"member_id": member_id}}
+                    if action == "activate":
+                        command["operation_id"] = uuid4().hex
+                    self.assertEqual(foreign.execute("members", command)["reason"], "member_unavailable")
+
+    def test_same_operation_id_in_another_caller_namespace_creates_a_different_member(self):
+        first = self.create()
+        other = self.open_session(Context("other", "members-local", str(uuid4())))
+        second = self.create(other)
+        self.assertEqual(second["status"], "known")
+        self.assertNotEqual(first["result"]["member"]["member_id"], second["result"]["member"]["member_id"])
+
+    def test_create_replay_does_not_consume_another_slot_and_capacity_is_serialized(self):
+        self.create()
+        self.create()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: self.create(self.open_session(), operation=uuid4().hex), range(2)))
+        self.assertEqual(sorted(item["status"] for item in results), ["known", "rejected"])
+        self.assertEqual(next(item for item in results if item["status"] == "rejected")["reason"],
+                         "capacity_unavailable")
+
+    def test_revocation_after_preparation_blocks_commit_and_recovery_rechecks_it(self):
+        def checkpoint(event):
+            if event == "create_prepared":
+                self.allowed = False
+        denied = self.create(self.open_session(checkpoint=checkpoint))
+        self.assertEqual(denied["status"], "rejected")
+        self.assertEqual(self.create()["status"], "rejected")
+        self.allowed = True
+        pending = self.session.lookup(denied["operation"])
+        self.assertEqual(pending["result"]["member"]["identity_state"], "preparing")
+        complete = self.create()
+        self.assertEqual(complete["result"]["member"]["member_id"], pending["result"]["member"]["member_id"])
+        self.assertEqual(complete["result"]["member"]["identity_state"], "registered")
+
+    def test_expired_retention_blocks_first_start_without_erasing_identity(self):
+        created = self.create()
+        member = created["result"]["member"]
+        expired = self.open_session(clock=lambda: member["retention_until_ns"] + 1)
+        reply = expired.execute("members", {"version": 1, "action": "activate",
+            "operation_id": uuid4().hex, "arguments": {"member_id": member["member_id"]}})
+        self.assertEqual(reply["reason"], "retention_expired")
+        self.assertEqual(expired.lookup(created["operation"])["result"]["member"]["identity_state"], "registered")
+
+    def test_revocation_at_runtime_dispatch_prevents_the_actual_process_start(self):
+        created = self.create()
+        member_id = created["result"]["member"]["member_id"]
+        def revoke(event):
+            if event == "reserved":
+                self.allowed = False
+        runtime = LocalRuntime(self.root / "private", hook=revoke)
+        command = {"version": 1, "action": "activate", "operation_id": uuid4().hex,
+                   "arguments": {"member_id": member_id}}
+        reply = self.open_session(runtime=runtime).execute("members", command)
+        self.assertEqual(reply["reason"], "not_authorized", reply)
+        self.allowed = True
+        original = self.session.lookup(reply["operation"])
+        observation = runtime.observe(member_id, original["result"]["member"]["activation_id"])
+        self.assertNotIn("process", observation)
+        self.assertNotEqual(observation["state"], "completed")
+
+    def test_first_activity_completes_once_and_preserves_member_identity(self):
+        created = self.create()
+        member_id = created["result"]["member"]["member_id"]
+        command = {"version": 1, "action": "activate", "operation_id": uuid4().hex,
+                   "arguments": {"member_id": member_id}}
+        launched = self.session.execute("members", command)
+        self.assertEqual(launched["status"], "known", launched)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            observed = self.open_session().lookup(launched["operation"])
+            if observed["result"]["member"]["activity_state"] == "completed":
+                break
+            time.sleep(0.03)
+        self.assertEqual(observed["result"]["member"]["activity_state"], "completed", observed)
+        self.assertEqual(self.open_session().execute("members", command)["result"], observed["result"])
+        rejected = self.session.execute("members", {**command, "operation_id": uuid4().hex})
+        self.assertEqual(rejected["reason"], "first_activity_already_reserved")
+        self.assertNotIn(self.arguments["initial_note"], json.dumps(observed))
+
+    def test_active_capacity_is_released_only_by_a_confirmed_completion(self):
+        first = self.create()["result"]["member"]["member_id"]
+        second = self.create(operation=uuid4().hex)["result"]["member"]["member_id"]
+        runtime = LocalRuntime(self.root / "private", worker_delay_seconds=.5)
+        session = self.open_session(runtime=runtime)
+        def activation(member_id):
+            return {"version": 1, "action": "activate", "operation_id": uuid4().hex,
+                    "arguments": {"member_id": member_id}}
+        original = session.execute("members", activation(first))
+        other = activation(second)
+        self.assertEqual(session.execute("members", other)["reason"], "activity_capacity_unavailable")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if session.lookup(original["operation"])["result"]["member"]["activity_state"] == "completed":
+                break
+            time.sleep(.02)
+        admitted = self.session.execute("members", other)
+        self.assertEqual(admitted["status"], "known", admitted)
+        while time.monotonic() < deadline:
+            observed = self.session.lookup(admitted["operation"])
+            if observed["result"]["member"]["activity_state"] == "completed":
+                break
+            time.sleep(.02)
+        self.assertEqual(observed["result"]["member"]["activity_state"], "completed")
+
+    def test_read_with_operation_id_and_caller_supplied_identity_are_rejected(self):
+        for arguments in ({**self.arguments, "member_id": uuid4().hex},
+                          {**self.arguments, "path": "elsewhere"}):
+            self.assertEqual(self.create(arguments=arguments)["reason"], "invalid_command")
+        reply = self.session.execute("members", {"version": 1, "action": "read",
+            "operation_id": uuid4().hex, "arguments": {"member_id": uuid4().hex}})
+        self.assertEqual(reply["reason"], "invalid_command")
+
+
+if __name__ == "__main__":
+    unittest.main()

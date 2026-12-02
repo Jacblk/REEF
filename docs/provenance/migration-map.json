@@ -1,0 +1,1431 @@
+{
+  "format": "reef-structure-migration-v1",
+  "baseline_commit": "3f675ba3b66ee49dee3c00269505ad67c2400ca8",
+  "files": [
+    {
+      "source": "prototypes/brains/README.md",
+      "target": "reef/brains/README.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/VALIDATION.md",
+      "target": "reef/brains/VALIDATION.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/__init__.py",
+      "target": "reef/brains/__init__.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/_acp_fixture.py",
+      "target": "tests/brains/_acp_fixture.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/_recovery_harness.py",
+      "target": "tests/brains/_recovery_harness.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/acp.py",
+      "target": "reef/brains/_impl/acp.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/auth.py",
+      "target": "reef/brains/_impl/auth.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/contracts.py",
+      "target": "reef/brains/contracts.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/manager.py",
+      "target": "reef/brains/_impl/manager.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/model.py",
+      "target": "reef/brains/_impl/model.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/test_acp.py",
+      "target": "tests/brains/test_acp.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/test_auth.py",
+      "target": "tests/brains/test_auth.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/test_manager.py",
+      "target": "tests/brains/test_manager.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/test_model.py",
+      "target": "tests/brains/test_model.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/brains/test_recovery.py",
+      "target": "tests/brains/test_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/CONNECTOR_LOSS_SPEC.md",
+      "target": "experiments/task_lifecycle/CONNECTOR_LOSS_SPEC.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/CONTROLLER_RESULTS.md",
+      "target": "experiments/task_lifecycle/CONTROLLER_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/CONTROLLER_SPEC.md",
+      "target": "experiments/task_lifecycle/CONTROLLER_SPEC.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/LIFECYCLE_RESULTS.md",
+      "target": "experiments/task_lifecycle/LIFECYCLE_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/LIFECYCLE_SPEC.md",
+      "target": "experiments/task_lifecycle/LIFECYCLE_SPEC.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/LIVE_RECOVERY_PLAN.md",
+      "target": "experiments/task_lifecycle/LIVE_RECOVERY_PLAN.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/NATIVE_NEGATIVE_PLAN.md",
+      "target": "experiments/task_lifecycle/NATIVE_NEGATIVE_PLAN.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/NATIVE_NEGATIVE_RESULTS.md",
+      "target": "experiments/task_lifecycle/NATIVE_NEGATIVE_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/NATIVE_RESULTS.md",
+      "target": "experiments/task_lifecycle/NATIVE_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/NATIVE_TERMINAL_PLAN.md",
+      "target": "experiments/task_lifecycle/NATIVE_TERMINAL_PLAN.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/NATIVE_TERMINAL_RESULTS.md",
+      "target": "experiments/task_lifecycle/NATIVE_TERMINAL_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/NATIVE_TERMINAL_SPEC.md",
+      "target": "experiments/task_lifecycle/NATIVE_TERMINAL_SPEC.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/OPPORTUNITY_HANDOFF.md",
+      "target": "experiments/task_lifecycle/OPPORTUNITY_HANDOFF.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/OPPORTUNITY_PLAN.md",
+      "target": "experiments/task_lifecycle/OPPORTUNITY_PLAN.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/OPPORTUNITY_RESULTS.md",
+      "target": "experiments/task_lifecycle/OPPORTUNITY_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/OPPORTUNITY_SPEC.md",
+      "target": "experiments/task_lifecycle/OPPORTUNITY_SPEC.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/PROVIDER_DIAGNOSTICS.md",
+      "target": "experiments/task_lifecycle/PROVIDER_DIAGNOSTICS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/README.md",
+      "target": "experiments/task_lifecycle/README.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/RECOVERY_RESULTS.md",
+      "target": "experiments/task_lifecycle/RECOVERY_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/RECOVERY_SPEC.md",
+      "target": "experiments/task_lifecycle/RECOVERY_SPEC.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/REVIEW_REPAIR_LIVE_PLAN.md",
+      "target": "experiments/task_lifecycle/REVIEW_REPAIR_LIVE_PLAN.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/REVIEW_REPAIR_LIVE_RESULTS.md",
+      "target": "experiments/task_lifecycle/REVIEW_REPAIR_LIVE_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/REVIEW_REPAIR_RESULTS.md",
+      "target": "experiments/task_lifecycle/REVIEW_REPAIR_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/REVOKED_CLAIM_RERUN_RESULTS.md",
+      "target": "experiments/task_lifecycle/REVOKED_CLAIM_RERUN_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/TASK_PROVIDER_GRANT.md",
+      "target": "experiments/task_lifecycle/TASK_PROVIDER_GRANT.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/__init__.py",
+      "target": "reef/capabilities/__init__.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/brains.py",
+      "target": "reef/brains/_impl/capability.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/connector_bridge.py",
+      "target": "experiments/task_lifecycle/connector_bridge.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/connector_native_transport.py",
+      "target": "experiments/task_lifecycle/connector_native_transport.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/connector_transport.py",
+      "target": "experiments/task_lifecycle/connector_transport.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/contracts.py",
+      "target": "reef/capabilities/contracts.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/members.py",
+      "target": "reef/members/_impl/capability.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/native_acceptance.py",
+      "target": "experiments/task_lifecycle/native_acceptance.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/opportunity_handoff.py",
+      "target": "experiments/task_lifecycle/opportunity_handoff.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/rules.py",
+      "target": "experiments/task_lifecycle/rules.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/session.py",
+      "target": "reef/capabilities/_impl/session.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_cognition.py",
+      "target": "experiments/task_lifecycle/task_cognition.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_connector_loss.py",
+      "target": "experiments/task_lifecycle/task_connector_loss.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_endpoint.py",
+      "target": "experiments/task_lifecycle/task_endpoint.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_evidence.py",
+      "target": "experiments/task_lifecycle/task_evidence.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_guest.sh",
+      "target": "experiments/task_lifecycle/task_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_live.py",
+      "target": "experiments/task_lifecycle/task_live.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_live_connector_loss.py",
+      "target": "experiments/task_lifecycle/task_live_connector_loss.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_live_fault.py",
+      "target": "experiments/task_lifecycle/task_live_fault.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_live_negative.py",
+      "target": "experiments/task_lifecycle/task_live_negative.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_live_opportunity.py",
+      "target": "experiments/task_lifecycle/task_live_opportunity.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_live_opportunity_handoff.py",
+      "target": "experiments/task_lifecycle/task_live_opportunity_handoff.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_live_recovery.py",
+      "target": "experiments/task_lifecycle/task_live_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_live_terminal.py",
+      "target": "experiments/task_lifecycle/task_live_terminal.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_memory.py",
+      "target": "experiments/task_lifecycle/task_memory.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_messaging.py",
+      "target": "experiments/task_lifecycle/task_messaging.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_native.py",
+      "target": "experiments/task_lifecycle/task_native.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_opportunity.py",
+      "target": "experiments/task_lifecycle/task_opportunity.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_opportunity_handoff_local.py",
+      "target": "experiments/task_lifecycle/task_opportunity_handoff_local.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_protocol.py",
+      "target": "experiments/task_lifecycle/task_protocol.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_recovery.py",
+      "target": "experiments/task_lifecycle/task_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_rules.py",
+      "target": "experiments/task_lifecycle/task_rules.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_stage.py",
+      "target": "experiments/task_lifecycle/task_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/task_workflow.py",
+      "target": "experiments/task_lifecycle/task_workflow.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_connector_transport.py",
+      "target": "tests/experiments/task_lifecycle/test_connector_transport.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_native_acceptance.py",
+      "target": "tests/experiments/task_lifecycle/test_native_acceptance.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_opportunity_guest.py",
+      "target": "tests/experiments/task_lifecycle/test_opportunity_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_opportunity_handoff.py",
+      "target": "tests/experiments/task_lifecycle/test_opportunity_handoff.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_opportunity_handoff_local.py",
+      "target": "tests/experiments/task_lifecycle/test_opportunity_handoff_local.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_opportunity_integration.py",
+      "target": "tests/experiments/task_lifecycle/test_opportunity_integration.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_provider_diagnostics.py",
+      "target": "tests/experiments/task_lifecycle/test_provider_diagnostics.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_rules.py",
+      "target": "tests/experiments/task_lifecycle/test_rules.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_session.py",
+      "target": "tests/capabilities/test_session.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_cognition.py",
+      "target": "tests/experiments/task_lifecycle/test_task_cognition.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_connector_loss.py",
+      "target": "tests/experiments/task_lifecycle/test_task_connector_loss.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_controller.py",
+      "target": "tests/experiments/task_lifecycle/test_task_controller.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_endpoint.py",
+      "target": "tests/experiments/task_lifecycle/test_task_endpoint.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_live.py",
+      "target": "tests/experiments/task_lifecycle/test_task_live.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_live_connector_loss.py",
+      "target": "tests/experiments/task_lifecycle/test_task_live_connector_loss.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_live_negative.py",
+      "target": "tests/experiments/task_lifecycle/test_task_live_negative.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_live_opportunity.py",
+      "target": "tests/experiments/task_lifecycle/test_task_live_opportunity.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_live_opportunity_handoff.py",
+      "target": "tests/experiments/task_lifecycle/test_task_live_opportunity_handoff.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_live_recovery.py",
+      "target": "tests/experiments/task_lifecycle/test_task_live_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_live_terminal.py",
+      "target": "tests/experiments/task_lifecycle/test_task_live_terminal.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_memory.py",
+      "target": "tests/experiments/task_lifecycle/test_task_memory.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_messaging.py",
+      "target": "tests/experiments/task_lifecycle/test_task_messaging.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_native.py",
+      "target": "tests/experiments/task_lifecycle/test_task_native.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_opportunity.py",
+      "target": "tests/experiments/task_lifecycle/test_task_opportunity.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_protocol.py",
+      "target": "tests/experiments/task_lifecycle/test_task_protocol.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_recovery.py",
+      "target": "tests/experiments/task_lifecycle/test_task_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_rules.py",
+      "target": "tests/experiments/task_lifecycle/test_task_rules.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_stage.py",
+      "target": "tests/experiments/task_lifecycle/test_task_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_terminal_integration.py",
+      "target": "tests/experiments/task_lifecycle/test_task_terminal_integration.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_task_workflow.py",
+      "target": "tests/experiments/task_lifecycle/test_task_workflow.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_connector_loss.py",
+      "target": "tests/verification/task_lifecycle/test_verify_connector_loss.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_controller_proof.py",
+      "target": "tests/verification/task_lifecycle/test_verify_controller_proof.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_live_negative.py",
+      "target": "tests/verification/task_lifecycle/test_verify_live_negative.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_live_recovery.py",
+      "target": "tests/verification/task_lifecycle/test_verify_live_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_native_terminal.py",
+      "target": "tests/verification/task_lifecycle/test_verify_native_terminal.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_opportunity_handoff.py",
+      "target": "tests/verification/task_lifecycle/test_verify_opportunity_handoff.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_opportunity_handoff_native.py",
+      "target": "tests/verification/task_lifecycle/test_verify_opportunity_handoff_native.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_opportunity_proof.py",
+      "target": "tests/verification/task_lifecycle/test_verify_opportunity_proof.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_recovery_proof.py",
+      "target": "tests/verification/task_lifecycle/test_verify_recovery_proof.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_verify_task_proof.py",
+      "target": "tests/verification/task_lifecycle/test_verify_task_proof.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/test_wakeup.py",
+      "target": "tests/experiments/task_lifecycle/test_wakeup.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_connector_loss.py",
+      "target": "verification/task_lifecycle/verify_connector_loss.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_controller_proof.py",
+      "target": "verification/task_lifecycle/verify_controller_proof.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_live_negative.py",
+      "target": "verification/task_lifecycle/verify_live_negative.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_live_recovery.py",
+      "target": "verification/task_lifecycle/verify_live_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_native_proof.py",
+      "target": "verification/task_lifecycle/verify_native_proof.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_native_terminal.py",
+      "target": "verification/task_lifecycle/verify_native_terminal.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_opportunity_handoff.py",
+      "target": "verification/task_lifecycle/verify_opportunity_handoff.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_opportunity_handoff_native.py",
+      "target": "verification/task_lifecycle/verify_opportunity_handoff_native.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_opportunity_proof.py",
+      "target": "verification/task_lifecycle/verify_opportunity_proof.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_provider_diagnostics.py",
+      "target": "verification/task_lifecycle/verify_provider_diagnostics.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_recovery_proof.py",
+      "target": "verification/task_lifecycle/verify_recovery_proof.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_task_native.py",
+      "target": "verification/task_lifecycle/verify_task_native.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/verify_task_proof.py",
+      "target": "verification/task_lifecycle/verify_task_proof.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/capabilities/wakeup.py",
+      "target": "experiments/task_lifecycle/wakeup.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/d05_recovery/guest_images.py",
+      "target": "experiments/legacy/d05_recovery/guest_images.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/d05_recovery/guest_init.sh",
+      "target": "experiments/legacy/d05_recovery/guest_init.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/d05_recovery/guest_runtime.py",
+      "target": "experiments/legacy/d05_recovery/guest_runtime.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/d05_recovery/guest_trial.py",
+      "target": "experiments/legacy/d05_recovery/guest_trial.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/d05_recovery/store_engine.py",
+      "target": "experiments/legacy/d05_recovery/store_engine.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/d05_recovery/store_trial.py",
+      "target": "experiments/legacy/d05_recovery/store_trial.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/d05_recovery/trial.py",
+      "target": "experiments/legacy/d05_recovery/trial.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/BINDINGS.md",
+      "target": "experiments/legacy/g4_cognition/BINDINGS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/RESULTS.md",
+      "target": "experiments/legacy/g4_cognition/RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/RETURN_IMPORT_RETRY_BINDINGS.md",
+      "target": "experiments/legacy/g4_cognition/RETURN_IMPORT_RETRY_BINDINGS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/RETURN_LIVE_BINDINGS.md",
+      "target": "experiments/legacy/g4_cognition/RETURN_LIVE_BINDINGS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/REVISION_BINDINGS.md",
+      "target": "experiments/legacy/g4_cognition/REVISION_BINDINGS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/REVISION_RESULTS.md",
+      "target": "experiments/legacy/g4_cognition/REVISION_RESULTS.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/REVISION_SPEC.md",
+      "target": "experiments/legacy/g4_cognition/REVISION_SPEC.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/approved_checkpoint.py",
+      "target": "experiments/legacy/g4_cognition/approved_checkpoint.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/approved_init.sh",
+      "target": "experiments/legacy/g4_cognition/approved_init.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/approved_stage.py",
+      "target": "experiments/legacy/g4_cognition/approved_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/deepseek_call.py",
+      "target": "experiments/legacy/g4_cognition/deepseek_call.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/fern_sample.txt",
+      "target": "experiments/legacy/g4_cognition/fern_sample.txt",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/followup_guest.sh",
+      "target": "experiments/legacy/g4_cognition/followup_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/followup_protocol.py",
+      "target": "experiments/legacy/g4_cognition/followup_protocol.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/followup_stage.py",
+      "target": "experiments/legacy/g4_cognition/followup_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/followup_store.py",
+      "target": "experiments/legacy/g4_cognition/followup_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/guest_controls.py",
+      "target": "experiments/legacy/g4_cognition/guest_controls.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/guest_image.py",
+      "target": "experiments/legacy/g4_cognition/guest_image.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/guest_init.sh",
+      "target": "experiments/legacy/g4_cognition/guest_init.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/idle_guest.sh",
+      "target": "experiments/legacy/g4_cognition/idle_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/idle_protocol.py",
+      "target": "experiments/legacy/g4_cognition/idle_protocol.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/idle_stage.py",
+      "target": "experiments/legacy/g4_cognition/idle_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/inbox_submit.py",
+      "target": "experiments/legacy/g4_cognition/inbox_submit.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/index_guest.sh",
+      "target": "experiments/legacy/g4_cognition/index_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/index_pages.txt",
+      "target": "experiments/legacy/g4_cognition/index_pages.txt",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/index_protocol.py",
+      "target": "experiments/legacy/g4_cognition/index_protocol.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/index_stage.py",
+      "target": "experiments/legacy/g4_cognition/index_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/index_store.py",
+      "target": "experiments/legacy/g4_cognition/index_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/observation_guest.sh",
+      "target": "experiments/legacy/g4_cognition/observation_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/observation_stage.py",
+      "target": "experiments/legacy/g4_cognition/observation_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/observation_store.py",
+      "target": "experiments/legacy/g4_cognition/observation_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/persistent_stage.py",
+      "target": "experiments/legacy/g4_cognition/persistent_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/persistent_store.py",
+      "target": "experiments/legacy/g4_cognition/persistent_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/resume_guest.sh",
+      "target": "experiments/legacy/g4_cognition/resume_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/resume_protocol.py",
+      "target": "experiments/legacy/g4_cognition/resume_protocol.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/resume_stage.py",
+      "target": "experiments/legacy/g4_cognition/resume_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/resume_store.py",
+      "target": "experiments/legacy/g4_cognition/resume_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_continue_stage.py",
+      "target": "experiments/legacy/g4_cognition/return_continue_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_continue_stage3.py",
+      "target": "experiments/legacy/g4_cognition/return_continue_stage3.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_continue_stage4.py",
+      "target": "experiments/legacy/g4_cognition/return_continue_stage4.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_continue_stage5.py",
+      "target": "experiments/legacy/g4_cognition/return_continue_stage5.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_controls.py",
+      "target": "experiments/legacy/g4_cognition/return_controls.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_full_stage.py",
+      "target": "experiments/legacy/g4_cognition/return_full_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_full_stage7.py",
+      "target": "experiments/legacy/g4_cognition/return_full_stage7.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_full_stage8.py",
+      "target": "experiments/legacy/g4_cognition/return_full_stage8.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_guest.sh",
+      "target": "experiments/legacy/g4_cognition/return_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_live_operator.py",
+      "target": "experiments/legacy/g4_cognition/return_live_operator.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_live_stage.py",
+      "target": "experiments/legacy/g4_cognition/return_live_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_protocol.py",
+      "target": "experiments/legacy/g4_cognition/return_protocol.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_stage.py",
+      "target": "experiments/legacy/g4_cognition/return_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/return_store.py",
+      "target": "experiments/legacy/g4_cognition/return_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/review_guest.sh",
+      "target": "experiments/legacy/g4_cognition/review_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/review_stage.py",
+      "target": "experiments/legacy/g4_cognition/review_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/review_store.py",
+      "target": "experiments/legacy/g4_cognition/review_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/revision_guest.sh",
+      "target": "experiments/legacy/g4_cognition/revision_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/revision_history_evidence.py",
+      "target": "experiments/legacy/g4_cognition/revision_history_evidence.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/revision_protocol.py",
+      "target": "experiments/legacy/g4_cognition/revision_protocol.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/revision_stage.py",
+      "target": "experiments/legacy/g4_cognition/revision_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/revision_store.py",
+      "target": "experiments/legacy/g4_cognition/revision_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/revision_witness.py",
+      "target": "experiments/legacy/g4_cognition/revision_witness.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/rule_revision_guest.sh",
+      "target": "experiments/legacy/g4_cognition/rule_revision_guest.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/rule_revision_stage.py",
+      "target": "experiments/legacy/g4_cognition/rule_revision_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/run_return_checks.py",
+      "target": "experiments/legacy/g4_cognition/run_return_checks.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/run_stage.py",
+      "target": "experiments/legacy/g4_cognition/run_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/service.py",
+      "target": "experiments/legacy/g4_cognition/service.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_approved_habitat.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_approved_habitat.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_deepseek_call.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_deepseek_call.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_followup_guest.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_followup_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_followup_store.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_followup_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_idle_guest.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_idle_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_index_guest.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_index_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_index_store.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_index_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_observation_guest.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_observation_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_observation_store.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_observation_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_persistent_store.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_persistent_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_resume_guest.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_resume_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_resume_store.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_resume_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_return_admission.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_return_admission.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_return_guest.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_return_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_return_live_operator.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_return_live_operator.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_return_live_stage.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_return_live_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_review_guest.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_review_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_revision_guest.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_revision_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_revision_history_evidence.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_revision_history_evidence.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_revision_store.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_revision_store.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_revision_witness.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_revision_witness.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_rule_revision_evidence.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_rule_revision_evidence.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_rule_revision_guest.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_rule_revision_guest.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_rule_revision_stage.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_rule_revision_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_service.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_service.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_verify_return_archive.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_verify_return_archive.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_verify_return_run.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_verify_return_run.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/test_verify_revision_run.py",
+      "target": "tests/experiments/legacy/g4_cognition/test_verify_revision_run.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/trial_windows.py",
+      "target": "experiments/legacy/g4_cognition/trial_windows.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/verify_followup.py",
+      "target": "experiments/legacy/g4_cognition/verify_followup.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/verify_idle.py",
+      "target": "experiments/legacy/g4_cognition/verify_idle.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/verify_index.py",
+      "target": "experiments/legacy/g4_cognition/verify_index.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/verify_persistent.py",
+      "target": "experiments/legacy/g4_cognition/verify_persistent.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/verify_return_archive.py",
+      "target": "experiments/legacy/g4_cognition/verify_return_archive.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/verify_return_run.py",
+      "target": "experiments/legacy/g4_cognition/verify_return_run.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_cognition/verify_revision_run.py",
+      "target": "experiments/legacy/g4_cognition/verify_revision_run.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_habitat_cycle/guest_images.py",
+      "target": "experiments/legacy/g4_habitat_cycle/guest_images.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_habitat_cycle/guest_init.sh",
+      "target": "experiments/legacy/g4_habitat_cycle/guest_init.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_habitat_cycle/run_stage.py",
+      "target": "experiments/legacy/g4_habitat_cycle/run_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_habitat_cycle/service.py",
+      "target": "experiments/legacy/g4_habitat_cycle/service.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_habitat_cycle/test_choices.py",
+      "target": "tests/experiments/legacy/g4_habitat_cycle/test_choices.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_habitat_cycle/verify_policy.py",
+      "target": "experiments/legacy/g4_habitat_cycle/verify_policy.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_private_window/guest_controls.py",
+      "target": "experiments/legacy/g4_private_window/guest_controls.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_private_window/guest_image.py",
+      "target": "experiments/legacy/g4_private_window/guest_image.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_private_window/guest_init.sh",
+      "target": "experiments/legacy/g4_private_window/guest_init.sh",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_private_window/observation.py",
+      "target": "experiments/legacy/g4_private_window/observation.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_private_window/run_stage.py",
+      "target": "experiments/legacy/g4_private_window/run_stage.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_private_window/service.py",
+      "target": "experiments/legacy/g4_private_window/service.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/g4_private_window/test_service.py",
+      "target": "tests/experiments/legacy/g4_private_window/test_service.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/README.md",
+      "target": "reef/members/README.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/__init__.py",
+      "target": "reef/members/__init__.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/__main__.py",
+      "target": "reef/members/__main__.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/_recovery_harness.py",
+      "target": "tests/members/_recovery_harness.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/registry.py",
+      "target": "reef/members/_impl/registry.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/runtime.py",
+      "target": "reef/members/_impl/runtime.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/test_cli.py",
+      "target": "tests/members/test_cli.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/test_recovery.py",
+      "target": "tests/members/test_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/test_registry.py",
+      "target": "tests/members/test_registry.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/test_runtime.py",
+      "target": "tests/members/test_runtime.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/members/worker.py",
+      "target": "reef/members/_impl/worker.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/G3.md",
+      "target": "experiments/legacy/rest_preference/G3.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/G4.md",
+      "target": "experiments/legacy/rest_preference/G4.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/README.md",
+      "target": "experiments/legacy/rest_preference/README.md",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/client.py",
+      "target": "experiments/legacy/rest_preference/client.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/g3_recovery.py",
+      "target": "experiments/legacy/rest_preference/g3_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/g3_trial.py",
+      "target": "experiments/legacy/rest_preference/g3_trial.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/g4_client.py",
+      "target": "experiments/legacy/rest_preference/g4_client.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/g4_inbox.py",
+      "target": "experiments/legacy/rest_preference/g4_inbox.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/g4_trial.py",
+      "target": "experiments/legacy/rest_preference/g4_trial.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/g4_watch.py",
+      "target": "experiments/legacy/rest_preference/g4_watch.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/install.py",
+      "target": "experiments/legacy/rest_preference/install.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/reef-rest-preference.service",
+      "target": "experiments/legacy/rest_preference/reef-rest-preference.service",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/service.py",
+      "target": "experiments/legacy/rest_preference/service.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/test_g3_recovery.py",
+      "target": "tests/experiments/legacy/rest_preference/test_g3_recovery.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/test_g4_inbox.py",
+      "target": "tests/experiments/legacy/rest_preference/test_g4_inbox.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/test_service.py",
+      "target": "tests/experiments/legacy/rest_preference/test_service.py",
+      "kind": "move"
+    },
+    {
+      "source": "prototypes/rest_preference/verify.py",
+      "target": "experiments/legacy/rest_preference/verify.py",
+      "kind": "move"
+    },
+    {
+      "source": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/build_initramfs.py",
+      "target": "experiments/support/g2b/build_initramfs.py",
+      "kind": "derived-support"
+    },
+    {
+      "source": "REEF_Design_Documents/Topic_Conclusions/D10_G2b_Fixture/guest-init",
+      "target": "experiments/support/g2b/guest-init",
+      "kind": "derived-support"
+    },
+    {
+      "source": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/cpu_guest_image.py",
+      "target": "experiments/support/g2c/cpu_guest_image.py",
+      "kind": "derived-support"
+    },
+    {
+      "source": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/cpu_guest_init.sh",
+      "target": "experiments/support/g2c/cpu_guest_init.sh",
+      "kind": "derived-support"
+    },
+    {
+      "source": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/rehearsal_service.py",
+      "target": "experiments/support/g2c/rehearsal_service.py",
+      "kind": "derived-support"
+    },
+    {
+      "source": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/rehearsal_witness.py",
+      "target": "experiments/support/g2c/rehearsal_witness.py",
+      "kind": "derived-support"
+    },
+    {
+      "source": "REEF_Design_Documents/Topic_Conclusions/D10_G2c_Dual_Habitat/rehearsal_notice.py",
+      "target": "experiments/support/g2c/rehearsal_notice.py",
+      "kind": "derived-support"
+    }
+  ]
+}

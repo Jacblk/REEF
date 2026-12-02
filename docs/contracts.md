@@ -1,0 +1,109 @@
+# Current contracts
+
+These are contracts of the current implementation, derived from the pinned
+[design baseline](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/01_Shared_Baseline.md),
+[decision register](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/02_Decision_Register.md)
+and the historical module references linked below. They do not convert open
+B/P/Q/R questions into confirmations or confer operating authority.
+
+## Capability sessions
+
+Import `Context` and `Session` from `reef.capabilities`. A trusted embedding
+application supplies an authenticated principal, stable scope, guest identity,
+explicit adapters and an authorization callback. Constructing a `Context` is not
+an authentication mechanism. There is no implicit adapter discovery or plugin import.
+
+`describe()` lists currently permitted commands and their schemas. `execute()`
+validates the command version, action, arguments and current permission before
+calling a registered adapter. Mutating commands require a stable 32-character
+lowercase hexadecimal operation ID. `lookup()` validates the original reference,
+scope and current lookup permission; it does not substitute a new operation.
+
+The response status is `known`, `unknown` or `rejected`. `known` establishes an
+observation, not necessarily a completed task. Callers must read the returned
+domain state. An exception after dispatch may conceal a committed effect;
+`unknown` never authorizes an automatic replacement. Adapter input and output
+cross a bounded JSON interface. Protocol version and durable operation identity
+remain unchanged by the source-tree migration.
+
+## Members
+
+Import `MemberRegistry`, `MembersAdapter` and `LocalRuntime` from `reef.members`.
+The version 1 capability supports `create`, `read` and `activate`:
+
+- `create` reserves finite capacity, initializes immutable private material and commits one identity under the original operation.
+- `read` observes permitted metadata without launching work or returning private notes.
+- `activate` records and runs one fixed local first activity. Exact replay retains the original activation; an uncertain dispatch cannot become a replacement worker.
+
+Private initialization precedes registration. Current authority is rechecked at
+admission, registration and process dispatch. Expiry blocks new activity; it does
+not terminate identity or delete data. Pending creation and unknown activation
+retain their reservations. Read and lookup do not advance business state.
+
+The local profile relies on the trusted OS account. Separate private stores do
+not establish per-member OS isolation. The bootstrap performs no model request
+and does not create continuing autonomous activity. The
+[historical member reference](../reef/members/README.md) records the original
+state and recovery cases; the [D01 proposal](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md)
+remains a proposal beyond the scoped implementation.
+
+## Brains
+
+Import trusted embedding classes from `reef.brains`; use `reef.brains.contracts`
+for the backend and connection contracts. `BrainConnection` separately records
+authentication, protocol/version, execution kind, location and capabilities.
+Provider labels do not select business logic. The operator explicitly registers
+protocol adapters and protected credential callbacks.
+
+The `brains` capability supports `bind`, `open`, `submit`, `read`, `events`,
+`interrupt`, `respond` and `resume`, subject to the selected protocol and current
+permission. Binding advances a generation; stale callbacks and approvals cannot
+mutate a new generation. At most one original turn is active per member. Member
+creation and fixed bootstrap remain independent of brain binding and turns.
+
+Reads and lookup never dispatch a runtime or refresh credentials. Interrupting
+or resuming a task requires explicit commands; cancellation request acceptance
+alone is not completion evidence. Uncertain dispatch and token rotation remain
+unknown until the original outcome is established. Authentication does not grant
+member, filesystem, outbound or tool authority.
+
+The HTTP adapter supports bounded Chat Completions text exchanges; it does not
+advertise model tools, streaming, remote cancellation or uncertain-call recovery.
+The ACP adapter uses an operator-supplied subprocess and negotiated capabilities;
+loading a session is not proof that an interrupted turn completed. Native runtime
+tools still need a separately supplied sandbox. Live vendor authentication,
+subscription entitlement, protected credential storage and native Habitat
+support are outside the fixture-based acceptance record. See the
+[historical brain reference](../reef/brains/README.md).
+
+## Experimental lifecycle
+
+Task experiments preserve independent policy adoption, finite resource custody,
+original receipt association and single-use launch admission. Default delivery
+is separate from waking a stopped guest. Terminal deferral creates no promise of
+a later wake. Supervisor, connector and pre-claim coordinator recovery evidence
+each retains its particular same-boot fault scope. Host reboot/loss, combined
+failures, continual service operation and general task autonomy need separate
+contracts and evidence; see [validation](validation.md).
+
+## New source packages
+
+New task proof packages declare `source_layout: "reef-source-layout-v2"` and
+include the [layout marker](../experiments/source-layout.json). Their inventory
+captures the `reef`, `experiments`, `verification` and `tests` trees, including
+worker entry points, package initializers, guest assets and the explicit dynamic
+runtime dependencies. Test fixtures are included because native profiles use
+some of them to construct controlled histories.
+
+The producer and [independent auditor](../verification/task_lifecycle/source_layout.py)
+each check required files and repository-local import closure. Directory and
+archive auditing reject missing, redirected, altered or unlisted source files.
+An unknown or historical layout is rejected; historical packages require the
+auditors at the pinned design baseline. Do not relabel an old package as v2 or
+rewrite its source inventory.
+
+The native proof profile requires the eight suites declared by
+[its auditor](../verification/task_lifecycle/verify_native_proof.py). In particular,
+`capability-kernel` and `task-auditors` preserve the coverage moved out of the
+former combined capability directory. These requirements define acceptance for
+a future authorized native capture; local migration checks are separate evidence.

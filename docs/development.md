@@ -1,0 +1,116 @@
+# Development and branch workflow
+
+Commands below run from the repository root with Python 3.11 or later. The local
+implementation uses the standard library. Native Linux/KVM experiments and real
+provider runs have separate dependencies, environment bindings and authorization;
+local test success does not supply them.
+
+## Current commands
+
+```sh
+python -I -B tools/verify_repository.py
+python -B tools/run_tests.py
+```
+
+The offline runner also supports `--suite core`, `experiments`, `verification`,
+or `repository`; `all` is the default. `--list` lists discovered test IDs without
+running them. `--report <OUTPUT_PATH>` writes a JSON result to a task-owned output
+path. It does not start remote acceptance runs. For example:
+
+```sh
+python -B tools/run_tests.py --suite core
+python -B tools/run_tests.py --suite repository
+```
+
+Focused discovery commands use the same root:
+
+```sh
+python -B -m unittest discover -s tests/capabilities -t .
+python -B -m unittest discover -s tests/members -t .
+python -B -m unittest discover -s tests/brains -t .
+python -B -m unittest discover -s tests/experiments/task_lifecycle -t .
+python -B -m unittest discover -s tests/verification/task_lifecycle -t .
+python -B -m unittest discover -s tests/tools -t .
+```
+
+The local member CLI is `python -B -m reef.members --help`. It exposes only the
+bounded member lifecycle. Real initialization, creation and activation require
+an explicit task-owned store and valid operation IDs. The old `prototypes` module
+paths are removed. Historical documents keep their original commands for provenance;
+use this page and the current module interfaces when working on this tree.
+
+## Source objects and preservation checks
+
+`docs/provenance/design-sources.json` pins every referenced source to a complete
+Git commit and blob identity, with its SHA-256 and byte count. The repository
+checker reads Git objects without checking out or executing historical code.
+A shallow checkout may omit those objects. Fetch the maintained source branch
+before verification if necessary:
+
+```sh
+git fetch origin refs/heads/design:refs/remotes/origin/design
+```
+
+If the pinned commit is still absent because history is shallow, deepen the fetch
+until that exact object is available. Missing objects fail verification; no
+network fallback or silent skip occurs in the checker. Do not replace a pinned
+commit with the latest design revision simply to make a check pass.
+The checker accepts the local `design` branch or the fetched `origin/design`
+reference and requires the preservation baseline to remain its ancestor.
+
+The complete historical publication check remains `python -I -B tools/verify_publication.py`
+from a separate checkout of the pinned design revision. That check verifies the
+original 598-file manifest and H27 evidence dependencies at their original paths.
+It is distinct from the current repository checker and does not rerun experiments.
+
+## Long-lived branches
+
+| Branch | Maintained scope | Integration rule |
+| --- | --- | --- |
+| `main` | Current runnable integration, contracts and validation | Accept independently reviewed, verified changes |
+| `design` | Complete D01-D10 discussions, baseline and historical evidence | Never merge the whole branch into an implementation branch |
+| `capabilities` | Capability dispatch and its tests/contracts | Start each work item from synchronized main; integrate its specific change |
+| `members` | Member lifecycle and its tests/contracts | Coordinate shared capability changes before merging |
+| `brains` | Connections, protocols and durable turns | Depend only on public peer interfaces |
+| `experiments` | Integrated scenarios, legacy profiles and runtime support | Preserve acceptance scopes and record new source identities |
+| `verification` | Independent auditors and repository verification | Keep verdict logic independent from runtime controllers |
+
+The temporary `restructure` branch contains this migration. It is integrated
+only after the relocation, dependency, source-provenance and relevant test checks
+pass. It is not an additional permanent integration branch.
+
+These branches represent ownership of work, not partial copies of the project.
+The five implementation work branches retain the complete implementation tree.
+Synchronize them with `main` before new work. Avoid unrelated changes on another
+work branch and resolve shared contract changes on a small, explicit integration
+change first. A component change includes its tests and current documentation;
+it is not split into a separate long-lived documentation branch.
+
+Integrate complete verified change sets with ancestry-preserving merges, then
+merge the updated `main` back into the implementation work branches. Do not
+squash or repeatedly cherry-pick between these long-lived branches. Changes that
+must update several module contracts together use a temporary integration branch
+and pass the combined checks before entering `main`.
+
+`design` is different: it retains the complete archive. Do not merge or rebase
+`design` onto `main`, or merge main's archive removal into design. Transfer an
+accepted design conclusion through a small branch based on current main, updating
+only the affected contract, provenance and implementation. Record the exact design
+commit and original status. Send implementation findings back through a change
+based on design, using a fixed main commit link. Unaccepted proposals stay on design.
+
+A new source reference uses a complete commit SHA in both the GitHub link and the
+source register. Verify that commit's original bytes before updating the register.
+Do not rewrite historical manifests, verdicts or source digests to match current code.
+The main repository checker rejects a restored design tree or compatibility
+`prototypes` tree. The design publication checker rejects missing or altered
+protected original evidence.
+
+## Local hygiene
+
+Keep credentials, private stores, machine configuration and caches ignored.
+Generated evidence belongs in an explicitly selected run directory, not in the
+source tree by accident. Before integrating a change, review the diff, remove
+only task-created temporary files and report actual checks plus platform skips.
+Commits, pushes, native execution and provider spending need their applicable
+explicit authorization; the branch structure does not grant it.

@@ -15,6 +15,7 @@ venv/
 .vscode/
 .reef-members-local/
 .reef-brains-local/
+.reef-legacy-cache/
 .DS_Store
 Thumbs.db
 

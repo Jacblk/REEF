@@ -1,4 +1,0 @@
-# Apply these two entries only after checking the proposed names on Reef.
-# Numeric IDs are allocated locally and must be read back after creation.
-u reef-g2c-a - "Reef Habitat A test launcher" /nonexistent /usr/sbin/nologin
-u reef-g2c-b - "Reef Habitat B test launcher" /nonexistent /usr/sbin/nologin

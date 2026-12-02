@@ -1,0 +1,58 @@
+# Architecture
+
+The active system has three flat peer modules under `reef/`. Each module exposes
+its supported imports through `__init__.py` and, where present, `contracts.py`.
+Implementation files live under `_impl/`. A caller must not import another
+module's private files. This layout separates ongoing implementation from the
+full design history maintained on `design`.
+
+| Module | Interface | Implementation responsibility |
+| --- | --- | --- |
+| Capabilities | `Context`, `Session`, `response`; command, field and outcome contracts | Validate registered commands, apply current authorization and return bounded observations |
+| Members | `MemberRegistry`, `MembersAdapter`, `LocalRuntime`; local operator CLI | Reserve finite resources, initialize private state, register identities and recover the original first activity |
+| Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
+
+`reef._foundation` is an internal shared module for canonical encoding, hashing
+and safe-directory handling. It contains no member lifecycle or brain state
+machine. Only `reef` implementation and its focused tests may import it.
+
+## Dependency direction
+
+- Capabilities use only the standard library and their own implementation and contracts.
+- Members and brains may use the public capabilities contracts and internal foundation.
+- Brains receive the member registry through their constructor; they do not reach into members' `_impl` files.
+- `reef` never imports `experiments`, `verification` or `tests`.
+- Experiments compose public `reef` interfaces with their own legacy adapters and image helpers.
+- Independent task proof auditors depend only on the standard library and other auditors. They do not import the runtime's business-state implementations to decide whether its evidence passes.
+- Tests may inspect the implementation of the module they test. Integration fixtures may compose public modules and experimental code.
+
+The repository checker enforces static import direction, private-module access
+and the retirement of the old runtime paths. This is a maintainability check,
+not a sandbox or a proof against dynamically constructed imports.
+
+## Experiment and evidence layout
+
+`experiments/task_lifecycle/` owns controllers, transport, messages, task memory,
+opportunity policies and native run orchestration. These features have coupled
+state and explicit acceptance profiles; moving them does not promote them to a
+production service. `experiments/legacy/` retains the earlier cognition, rest,
+private-window, Habitat-cycle and D05 experiments still used by those profiles.
+
+`experiments/support/g2b/` and `g2c/` hold active copies of required image and
+Habitat helpers. They no longer resolve files inside the design archive.
+`verification/task_lifecycle/` contains separate proof auditors; their results
+must be derived from raw, sealed evidence rather than a controller's asserted verdict.
+
+New evidence packages capture the current `reef`, `experiments` and relevant
+verification sources. Existing frozen source inventories and historical digests
+continue to identify their original layout. The provenance register links that
+layout to this one without rewriting old proof packages.
+
+## Source of requirements
+
+[Current contracts](contracts.md) state the implemented invariants and remaining
+limits. The [design baseline](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/01_Shared_Baseline.md)
+and [decision register](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/02_Decision_Register.md)
+remain fixed sources. D01-D10 organize design discussions; they do not imply ten
+runtime modules. New accepted design changes enter the implementation tree through
+an explicit contract update, with an exact source commit and a separate verification scope.

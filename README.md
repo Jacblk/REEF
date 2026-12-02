@@ -1,153 +1,57 @@
 # REEF
 
-REEF is a concept, architecture and experimental-validation project exploring autonomous Agents, a management Core, execution Habitats, permissions, resource limits and controlled recovery.
+REEF explores autonomous members, controlled execution habitats, capability access,
+resource limits and recovery. The active Python implementation is organized around
+three modules: **capabilities**, **members** and **brains**. It remains a bounded
+prototype; historical experiments do not establish general autonomy or production readiness.
 
-The repository contains design decisions, proposals, experimental fixtures and retained evidence. A design proposal or historical experiment does not establish a production capability. Consult each document's confirmation status and measured scope.
+## Start here
 
-## Reading order
+- [Architecture and dependency rules](docs/architecture.md)
+- [Current interface and behavior contracts](docs/contracts.md)
+- [Validation scope and historical evidence](docs/validation.md)
+- [Development and branch workflow](docs/development.md)
+- [Publication preservation and provenance](PUBLICATION_NOTES.md)
 
-Start with the [current evidence and remaining scope](REEF_Design_Documents/02_Decision_Register.md#current-evidence-and-remaining-scope) for the latest recorded validation status, then use the design documents below for principles and historical context.
+## Repository layout
 
-1. [Design guide](REEF_Design_Documents/00_Design_Guide.md)
-2. [Shared baseline](REEF_Design_Documents/01_Shared_Baseline.md)
-3. [Decision register](REEF_Design_Documents/02_Decision_Register.md)
-4. [Integrated design](REEF_Design_Documents/03_Integrated_Design.md)
+| Path | Purpose |
+| --- | --- |
+| `reef/capabilities/` | Authorized discovery, execution and original-operation lookup |
+| `reef/members/` | Durable registration and one fixed local first activity |
+| `reef/brains/` | Member-bound connections, protocol adapters and durable turns |
+| `experiments/task_lifecycle/` | Integrated task, Habitat, messaging and recovery experiments |
+| `experiments/legacy/` | Earlier experiments still needed for reproduction or explicit adapters |
+| `experiments/support/` | Active copies of required image and Habitat helpers |
+| `verification/task_lifecycle/` | Independent, read-only proof auditors |
+| `tests/` | Local module, experiment, auditor and repository checks |
+| `docs/provenance/` | Migration mapping and immutable historical source references |
 
-[Publication corrections and preservation](PUBLICATION_NOTES.md) describe the wording corrections, repaired navigation and original-source archive. [External evidence availability](REEF_Design_Documents/Evidence_Access.md) identifies referenced artifacts that are outside this repository snapshot.
+Public imports use `reef.capabilities`, `reef.members`, `reef.brains` and their
+`contracts` modules. `_impl` and `_foundation` are private. The former `prototypes`
+import paths are retired; there is no compatibility package.
 
-The [private-rule revision results](prototypes/g4_cognition/REVISION_RESULTS.md) record the enrolled generation-6-to-7 revision, separately from H40's isolated-copy repair.
-
-The [capability interface prototype](prototypes/capabilities/README.md) provides a
-local interface for discovering, invoking and querying registered capabilities,
-initially adapting the existing rule and wake-up prototypes. Its
-[native validation results](prototypes/capabilities/NATIVE_RESULTS.md) record
-actual-account checks and unchanged enrolled state without broader authority.
-The [integrated task milestone](prototypes/capabilities/LIFECYCLE_SPEC.md) adds
-bounded task memory, cognition and request/result/acknowledgement routes. Its
-[current results](prototypes/capabilities/LIFECYCLE_RESULTS.md) distinguish local
-verification, native controls and one independently verified live run with
-three actual B visits, two original wake-up claims, one provider submission and
-an acknowledged result. This controlled experiment uses a supervisor-authored
-workflow and authenticated guest relay; it does not establish general autonomy.
-The [Habitat-local controller milestone](prototypes/capabilities/CONTROLLER_RESULTS.md)
-moves the finite next-call selection into the guest for the new run path. Its
-local substituted controller and independent guest-origin evidence checks pass;
-one frozen run also passed actual-account, pinned-BusyBox, real Habitat, real
-provider, functional and sealed-source gates. This remains bounded evidence,
-not general autonomy.
-
-The [same-outer-boot supervisor recovery results](prototypes/capabilities/RECOVERY_RESULTS.md)
-record actual external termination and independent reconstruction of supervisor
-processes for the same run/task. Local real-process scenarios cover original
-operations, claims, guest identity, release, bounded unknown outcomes, and
-terminal replay. A separate integrated Reef run also passed native account,
-KVM/Habitat, one real-provider exchange, and independent raw-evidence gates for
-the same process-failure scope. Host-reboot and host-loss recovery remain
-outside this milestone.
-
-The [review repairs](prototypes/capabilities/REVIEW_REPAIR_RESULTS.md) strengthen
-guest reconciliation before dispatch, authority checks before claim consumption,
-result acknowledgement, and independent proof verification. The
-[subsequent live validation](prototypes/capabilities/REVIEW_REPAIR_LIVE_RESULTS.md)
-records 254 passing Linux-native tests with one documented skip, one new
-three-Habitat recovery run with ten supervisor kills and one provider submission,
-and a passing read-only re-audit of the historical controller proof. The new live
-run covered `perform` and `compare`; it did not inject every recovery negative
-case into a real Habitat. The subsequent negative controls test bounded
-`unknown` outcomes, original operations and refusal to start replacements.
-
-The [native negative-control results](prototypes/capabilities/NATIVE_NEGATIVE_RESULTS.md)
-now record three independently audited passes: guest identity mismatch,
-unresolved provider recovery, and revocation during the original wait. The
-fourth case observed refusal to launch after claim consumption and revocation,
-but a provider transport error prevented its required submission. That case
-and the original matrix remain failed/partial.
-
-A [separately authorized fresh REVOKED_CLAIM run](prototypes/capabilities/REVOKED_CLAIM_RERUN_RESULTS.md)
-then passed all eleven independent native audit gates with one B start, one
-provider submission and one original consumed claim. Revocation prevented the
-second guest from starting, and terminal replay added no effects. The four
-negative-case classes now each have bounded native evidence across the original
-three passes and this new pass. The new result preserves the failed history;
-it neither establishes the external cause of the earlier TLS failure nor
-extends acceptance to host or connector loss.
-
-The [independent terminal-rule milestone](prototypes/capabilities/NATIVE_TERMINAL_RESULTS.md)
-adds a separate canonical rule/task binding and native execution profile for
-`defer` and `decline`, with one original guest and zero model requests, wake-up
-windows, results or acknowledgements per case. A separately authorized fresh
-native pair passed all eight independent gates for both choices; its Linux
-preflight ran 321 tests, with 320 passing and one skip. Both guests released,
-replay added no effects, and scoped cleanup completed. The first failed/partial
-matrix and its corrected read-only defer audit remain separately recorded in
-the [plan](prototypes/capabilities/NATIVE_TERMINAL_PLAN.md) and results. Across
-both matrices, three B starts and zero provider requests occurred. `deferred` is a terminal
-decision, not a promise to wake later. The earlier controller run already
-completed `sum(17,29) = 46` with its exact acknowledgement.
-
-The parallel [provider diagnostics](prototypes/capabilities/PROVIDER_DIAGNOSTICS.md)
-record bounded DNS, TCP, TLS, send and response timings for the existing OpenAI
-and DeepSeek senders. OpenAI receives its documented client request-ID header;
-DeepSeek retains local correlation only. Local controls add no real provider
-request and do not establish the external cause of the historical TLS failure.
-
-The [stopped-Habitat opportunity milestone](prototypes/capabilities/OPPORTUNITY_RESULTS.md)
-adds a separately adopted finite wake policy, original-message association and
-single-use launch admission. Its [contract](prototypes/capabilities/OPPORTUNITY_SPEC.md)
-keeps default delivery separate from wake-up and preserves terminal task
-decisions. One separately authorized native run passed all eleven independent
-audit gates: B adopted its policy, released, received one original request while
-stopped, and woke once to record an independent-rule `declined` decision. The
-run used two B starts and zero model requests; replay added no effects. Receipt
-and dispatch remained in the same bounded outer coordinator. Detached service
-operation, coordinator-process loss and broader task inputs remain separate
-scopes.
-
-The [active-guest connector-loss results](REEF_Design_Documents/Connector_Loss_Results.md)
-record one same-boot KVM run. The original connector died after B committed its
-decision and before the connector sent the first byte of the reply. A replacement
-attached to the same running guest and delivered the original receipt. B then read
-back its committed decision and exited normally. All eight native audit gates
-passed, and an offline audit of the export reproduced the result. The run used
-one B start and zero provider requests.
-
-The [coordinator handoff results](REEF_Design_Documents/Opportunity_Handoff_Results.md)
-cover three native KVM runs. In each, the receiving coordinator was killed
-after the request was durably queued while B was stopped and before a wake
-claim existed. A successor recovered the original receipt on the same outer
-boot. A valid policy woke B once, and B read the request and declined it.
-Revocation or expiry during the outage left B stopped and the task at its
-initial version. The three runs used four B starts and zero provider requests.
-
-## Evidence and history
-
-The [unified brain connection prototype](prototypes/brains/README.md) adds
-independent authentication, protocol and execution configuration through the
-`brains` capability. API credentials and vendor OAuth share the same connection
-contract. Local protocol tests cover model HTTP and ACP subprocess adapters,
-durable tasks, approval and interruption handling, and conservative recovery.
-Its [validation record](prototypes/brains/VALIDATION.md) records 71 passing new
-tests and 453 existing regression tests (444 passed and nine skipped). This does
-not establish live provider, subscription or native Habitat support.
-
-The [minimal member lifecycle](prototypes/members/README.md) adds creation,
-metadata query and first activation for fresh member identities through the
-existing capability interface. Its local process profile uses durable admission,
-separate private stores and original-operation recovery after coordinator loss.
-It includes a local operator CLI and real-process interruption tests. This is
-local prototype implementation, not a new native Reef/KVM or provider run.
-
-- Original experimental files, including SQLite databases, rollback journals, logs, JSON records, scripts and evidence ZIPs, are retained without byte changes.
-- The [original Markdown archive](REEF_Design_Documents/Historical_Archive/Publication_Originals/README.md) preserves the pre-correction text and a hash baseline for all original files.
-- [Historical design snapshots](REEF_Design_Documents/Historical_Archive/README.md) retain earlier decisions and proposals. Use the current reading order above to determine the present design status.
-- Historical records include environment identifiers and original timestamps. Those records describe prior experiments; they are not configuration instructions or authorization to operate those environments.
-
-## Local verification
+## Local checks
 
 With Python 3.11 or later, run from the project root:
 
 ```sh
-python -I -B tools/verify_publication.py
+python -I -B tools/verify_repository.py
+python -B tools/run_tests.py
 ```
 
-The verifier checks preserved-source hashes, unchanged original non-Markdown files, H27 evidence manifests and repository document links. It does not rerun experiments or validate external websites. Some archived scripts control remote machines or virtual machines; review their original scope before executing them.
+The repository checker needs the pinned Git source objects described in
+[development](docs/development.md). Local checks do not launch native Habitat
+experiments or establish live provider support. See the validation page for the
+limits of recorded evidence and the migration verification record.
+
+## Design and historical evidence
+
+The long-lived `design` branch maintains the complete D01-D10 design discussions,
+original manifests and retained evidence. Implementation work uses accepted
+contracts in this branch; cross-branch source references pin an exact commit.
+
+The [design guide](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/00_Design_Guide.md) and
+[decision register](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/02_Decision_Register.md)
+link to the preserved baseline. Changes to a design proposal are not automatic
+changes to implementation requirements or operating authority.
