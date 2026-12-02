@@ -1,17 +1,19 @@
 # REEF | Integrated Design
 
-> Version H74 (2026-11-29). Section 70 adds same-boot coordinator replacement between stopped-period delivery and the first wake claim. Decision register H89 maintains the current evidence index.
-> Supersedes H73. The [previous integrated design](Historical_Archive/03_Integrated_Design_H73_Superseded_by_H74.md) is preserved. Read shared baseline H20, guide H89 and decision register H89 for the current reading order, proposals and evidence status.
-> Sources include `01_Shared_Baseline.md` H20, `02_Decision_Register.md` H89, M00/H1, D01/H1—H3, D02/H1—H3, D03/H1, D04/H1—H2, D05/H1–H4, D06/H1—H13, D07/H1–H3, D08/H1—H6, D09/H1—H4 and D10/H1—H24 plus H26—H40, together with the prototype reports linked in section 70. No D10/H25 package was present. User choices, established project facts, proposed mechanisms and runtime evidence are recorded separately.
+> Version H75 (2026-12-02). Section 71 adds D02/H4 member-selected memory and its candidate interface and verification scope. Decision register H90 maintains the current confirmation and evidence status.
+> Supersedes H74. The [previous integrated design](Historical_Archive/D02_H4_Previous_Shared_Documents.zip) is preserved. Read shared baseline H21, guide H90 and decision register H90 for the current reading order, proposals and evidence status. The ZIP stores the original as `REEF_Design_Documents/03_Integrated_Design.md`; it is not a directly browsable Markdown copy.
+> Sources include `01_Shared_Baseline.md` H21, `02_Decision_Register.md` H90, M00/H1, D01/H1—H3, D02/H1-H4, D03/H1, D04/H1—H2, D05/H1–H4, D06/H1—H13, D07/H1–H3, D08/H1—H6, D09/H1—H4 and D10/H1—H24 plus H26—H40, together with the prototype reports linked in section 70. No D10/H25 package was present. User choices, established project facts, proposed mechanisms and runtime evidence are recorded separately.
 > This document records boundaries that can currently be stated consistently and identifies what still needs work. Open questions remain open. Historical stage records cannot override the latest register. Use its [current evidence and remaining scope](02_Decision_Register.md#current-evidence-and-remaining-scope) when an earlier section describes work as pending. See §§19–31 for D06 resource and recovery design and §49 for inbox storage, §§32–34 for earlier D09 proposals and §50 for invitation decisions and queries, §35 for the D10 foundations, §36 for confirmation of B26 and the H2 specifications, §37 for the minimal contract, §38 for the H4 platform mapping, §39 for the H5 comparison of approaches, and §40 for H6's current KVM prerequisites and host security boundary. See §41 for H7's KVM backend initialization subtest and the limits of guest boot evidence, §42 for H8's actual guest execution, normal shutdown and remaining isolation criteria, §43 for H9's guest panic pause, outer system survival and remaining isolation gaps, and §44 for H10's cgroup v2/systemd and resource configuration of the current SSH scope. See §46 for the D03/H1 autonomy boundary and §§47–48 for D07/H1–H3 on collaboration, contact, money and sharing.
 
-> Current implementation supplement: section 70 now also records the bounded local `members` and `brains` interfaces and their separate validation scope. This supplement does not revise H74's historical run records or introduce new baseline confirmations.
+> Current implementation supplement: section 70 records the bounded local `members` and `brains` interfaces and their separate validation scope. Section 71 adds a design confirmation and proposals only; it does not revise historical run records or claim a memory implementation.
 
 ## 1. What the design currently establishes
 
 REEF is an ecosystem for multiple independent Agents, initially designed as one REEF. Core is its management layer. Agents have their own spaces, may choose an operating system and may use temporary Habitats on demand. Identity, cognitive model and working environment are distinct. No single model, process or OS account is equivalent to the whole Agent.
 
 An Agent's memory is private by default. It chooses its own long-term goals and may fully modify itself, including its own kernel. These freedoms must be designed together with the boundaries of infrastructure, other individuals and finite resources. No specific combination of products has yet been shown to meet these requirements.
+
+B36 confirms that members explicitly select experiences, judgments and self-descriptions for lasting memory, conversation history serves as finite context, and recovery-essential operation records are kept separately. Section 71 and D02/H4 retain the open questions on structure, duration, disposal and implementation.
 
 B17 is confirmed. An identity must never be restored or reactivated once formal termination has been validly completed. Use a recoverable state for temporary inactivity. A successor requires separate, explicit authorization for that purpose and a new identity. Termination authority and the conditions and enforcement of formal finality remain open.
 
@@ -1181,3 +1183,29 @@ The manager persists operation identity, bounded private events and original res
 The external runtime's executable and working directory come from trusted operator configuration. Client filesystem and terminal RPCs are denied, and credential injection is scoped to the selected reference. Native tools inside that runtime still require operator-provided isolation. These interfaces do not create a native Habitat, a general autonomous scheduler or a production authentication service.
 
 The [brain validation record](../prototypes/brains/VALIDATION.md) records 71 passing new tests and the separate existing-suite result of 453 tests: 444 passed and nine platform-dependent skips. Session, real SQLite stores, local HTTP servers, real ACP fixture subprocesses and coordinator termination tests exercise the stated boundaries. They do not verify live vendor OAuth, subscription entitlement, commercial runtime compatibility or actual local model weights. Earlier native Habitat and real-provider runs retain their original bindings and verdicts; they are not evidence that these new adapters ran against those accounts or guests. Baseline H20, the formal B/P/Q/R decisions and all historical run records remain unchanged.
+
+## 71. D02/H4 | Member-selected memory and the next interface proposal
+
+### Confirmed selection default
+
+D02-002/B36 records the user's explicit choice: a member selects which experiences, judgments and self-descriptions to retain as lasting memory. Conversation history serves only as finite context by default. Operation records necessary for recovery are retained separately. These records keep their existing purposes and constraints; they do not turn all conversation history into permanent evidence.
+
+This partially resolves P21/Q18 only for the default selection policy. It does not settle retention durations, deletion authority or erasure guarantees, the five logical record categories, physical storage, an interface, automatic extraction or implementation. B02/B09/B18/B19/B22-B25 continue to apply. P22-P25/P28 and Q19/Q22/Q23 remain open.
+
+### Candidate module and state relationships
+
+[D02/H4](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H4.md) proposes a general member-memory interface whose state belongs to the member across brain connections and generations. A brain turn can produce candidate content; an explicit authorized adoption would publish selected memory under the current record version. A conversation transcript would remain finite context. Durable operation identity and outcome records would remain available under their separate recovery contract.
+
+This proposal preserves the distinction between adopted memory, subjective interpretation, objective observations and actual external effects. Remembering an old permission does not make it current. An absent memory does not establish that an external action never occurred. A late response from an earlier brain generation cannot silently replace the current selected version. D09/H3's candidate atomic publication, original-operation lookup and expected-head checks remain relevant inputs, without selecting a storage layout in this round.
+
+The next design decision compares a general record with structured current views against a fixed type schema. Neither option is confirmed. The H2 five-category structure remains an input; it does not require five modules or make a self-description view an independent source of truth.
+
+### Candidate verification and dependencies
+
+The next proposed slice should demonstrate selected memory surviving a brain-session or generation change and a process restart, finite conversation context remaining separate, and original-operation lookup recovering a lost save reply without a replacement write. It should exercise rejection of stale versions, writes after permission revocation and unauthorized cross-member access, while preserving unresolved external outcomes independently of memory selection. These are proposed acceptance cases, not passed checks.
+
+D06/D08 must still supply bounded retention, processing and disposal conditions. D01 supplies member identity and current eligibility; brains supplies the actual connection generation and original turn association. Existing D10/H34-H38 results remain evidence for their fixed inputs and historical bindings. They do not establish a general memory interface, semantic retrieval quality or the new cross-generation acceptance scope.
+
+### Archive and status
+
+The [previous shared-document ZIP](Historical_Archive/D02_H4_Previous_Shared_Documents.zip) retains guide H89, baseline H20, register H89 and integrated design H74 byte for byte at their original repository paths. Its manifest records their source commit, paths, sizes and digests. To use their unchanged relative links, extract the files at those paths in a checkout of the source commit; the ZIP is not a directly browsable Markdown archive. This revision advances them to H90/H21/H90/H75 and makes D02/H4 the current topic entry. B36 is the only new baseline confirmation. No historical result, implementation contract, runtime code or original source digest is changed.
