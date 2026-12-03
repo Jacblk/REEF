@@ -384,6 +384,18 @@ class CoreRuntimeTests(unittest.TestCase):
         self.factories["memory_disclosure"] = disclose
         self.core = self.reopen()
 
+    def allow_source(self, member_id, source, **overrides):
+        context = Context(member_id, self.core.context.scope, self.core.context.guest_boot)
+        snapshot = self.core.memories.source_snapshot(context, [])
+        self.assertEqual(snapshot.status, "known", snapshot)
+        observation = {"revision": source["revision"], "content_sha256": source["content_sha256"],
+                       "readable": True, "use_allowed": True, "current": True,
+                       "recipients": [self.core.memory_recipient()], **overrides}
+        result = self.core.update_memory_source(member_id, source["source_id"], observation,
+                                              expected_epoch=snapshot.result["epoch"])
+        self.assertEqual(result.status, "known", result)
+        return result
+
     def test_memory_saved_through_harness_is_loaded_independently_after_restart(self):
         self.enable_memories()
         member_id = self.member()
@@ -391,6 +403,7 @@ class CoreRuntimeTests(unittest.TestCase):
                   "body": "Synthetic member prefers explicit evidence.",
                   "source": {"source_id": "synthetic:fixture-observation", "revision": "v1",
                              "content_sha256": "a" * 64}}
+        self.allow_source(member_id, record["source"])
         self.steps.extend((self.choose("tools.connect", {"capability": "memories"}, "connect-memory"),
             self.choose("memories.commit", {"expected_head": 0, "record": record,
                                            "adopt": True, "initial": "required"}, "save-memory"),
@@ -425,6 +438,8 @@ class CoreRuntimeTests(unittest.TestCase):
         self.assertEqual(gate["manifest"]["records"][0]["revision"], reference["revision"])
 
     def seed_memory(self, member_id, *, adopt=True, initial="required"):
+        self.allow_source(member_id, {"source_id": "synthetic:evidence", "revision": "v1",
+                                      "content_sha256": "b" * 64})
         return self.core.workspace(member_id).execute("memories", {
             "version": 1, "action": "commit", "operation_id": uuid4().hex,
             "arguments": {"expected_head": 0, "adopt": adopt, "initial": initial,
@@ -498,6 +513,7 @@ class CoreRuntimeTests(unittest.TestCase):
         member_id = self.member()
         record = {"record_id": "3" * 32, "kind": "experience", "body": "Synthetic committed-once fact.",
                   "source": {"source_id": "synthetic:lost-reply", "revision": "v1", "content_sha256": "c" * 64}}
+        self.allow_source(member_id, record["source"])
         self.steps.extend((self.choose("tools.connect", {"capability": "memories"}, "connect-memory"),
             self.choose("memories.commit", {"expected_head": 0, "record": record,
                                            "adopt": True, "initial": "required"}, "save-memory"),

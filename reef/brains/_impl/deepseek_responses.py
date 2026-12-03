@@ -14,7 +14,7 @@ import re
 from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired
-from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number
+from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number, _payload_guard
 from reef.brains._impl.responses_model import OpenAIResponsesModel, _StreamTerminal, _context_metadata
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
 from reef.capabilities.contracts import json_copy
@@ -40,6 +40,8 @@ class DeepSeekResponsesModel:
     No request retry, implicit renewal, server-side conversation or built-in tool
     execution is used. Only a completed response may leave this adapter.
     """
+
+    endpoint = "https://api.deepseek.com/responses"
 
     def __init__(self, broker, *, credential_ref="reef-core-deepseek-api-key",
                  reasoning_effort="max", max_output_tokens=8192, transport=_exchange):
@@ -130,6 +132,8 @@ class DeepSeekResponsesModel:
             raise ModelStepError("model_request_invalid") from None
         if interrupted():
             raise ModelStepError("model_interrupted")
+        guard = _payload_guard(guard, model=model, endpoint=self.endpoint,
+                               input_items=payload["input"], tools=payload.get("tools", []))
         try:
             if guard("model_request", {"model": model}) is not True:
                 raise ModelStepError("model_permission_revoked")
@@ -141,7 +145,7 @@ class DeepSeekResponsesModel:
         headers = {"Authorization": "Bearer " + lease.access_token,
                    "Content-Type": "application/json", "Accept": "text/event-stream"}
         try:
-            status, data = self.transport(urlsplit("https://api.deepseek.com/responses"), body, headers,
+            status, data = self.transport(urlsplit(self.endpoint), body, headers,
                 {"timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes},
                 guard, {"model": model}, interrupted=interrupted, stop_body=_StreamTerminal())
             if interrupted():

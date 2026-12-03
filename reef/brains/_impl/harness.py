@@ -258,6 +258,24 @@ class ReefAgentBackend:
         except Exception:
             return False
 
+    def _model_guard(self, call, key, session, guard, payload, manifest):
+        """Bind memory admission again after a provider serializes its tools."""
+        def checked(actual):
+            return lambda action, arguments: (not self._interrupted(key)
+                and self._allowed(guard, action, arguments)
+                and (manifest is None or self._memory_allowed(call, session, actual, manifest)))
+
+        allowed = checked(payload)
+        if manifest is not None:
+            def for_payload(*, model, endpoint, input_items, tools):
+                recipient = manifest["recipient"]
+                if model != recipient["model"] or endpoint != recipient["endpoint"]:
+                    raise ValueError("Serialized memory recipient differs")
+                actual = json_copy({"input_items": input_items, "tools": tools}, MODEL_REQUEST_MAX_BYTES)
+                return checked(actual)
+            allowed.for_payload = for_payload
+        return allowed
+
     @contextmanager
     def _lock(self, key):
         """OS-owned locks release on process death; never infer a stale lease."""
@@ -481,9 +499,7 @@ class ReefAgentBackend:
                 result = self.model.step(model=call.connection.model,
                     input_items=payload["input_items"], tools=payload["tools"],
                     credential_ref=call.connection.credential_ref,
-                    guard=lambda action, arguments: not self._interrupted(key)
-                        and self._allowed(guard, action, arguments)
-                        and (manifest is None or self._memory_allowed(call, session, payload, manifest)),
+                    guard=self._model_guard(call, key, session, guard, payload, manifest),
                     timeout_seconds=min(settings["timeout_seconds"],
                         max(.01, settings["max_elapsed_seconds"] - (self.clock() - document["created"]))),
                     max_response_bytes=settings["max_response_bytes"],
@@ -626,9 +642,7 @@ class ReefAgentBackend:
         try:
             result = self.model.step(model=call.connection.model, input_items=inputs, tools=[],
                 credential_ref=call.connection.credential_ref,
-                guard=lambda action, arguments: not self._interrupted(key)
-                    and self._allowed(guard, action, arguments)
-                    and (manifest is None or self._memory_allowed(call, session, payload, manifest)),
+                guard=self._model_guard(call, key, session, guard, payload, manifest),
                 timeout_seconds=min(settings["timeout_seconds"],
                     max(.01, settings["max_elapsed_seconds"] - (self.clock() - document["created"]))),
                 max_response_bytes=settings["max_response_bytes"],

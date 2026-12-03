@@ -12,6 +12,7 @@ class MemoriesAdapter:
     commands = {
         "catalog": CommandSpec("Page through one collection head and its explicit selections.",
             {"expected_head": Field(int, required=False, minimum=0),
+             "expected_source_epoch": Field(int, required=False, minimum=0),
              "cursor": Field(int, required=False, minimum=0),
              "limit": Field(int, required=False, minimum=1, maximum=32)},
             effects=("memory_metadata_read",)),

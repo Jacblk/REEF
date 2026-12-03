@@ -19,7 +19,8 @@ import time
 from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
-from reef.brains.contracts import BackendResult
+from reef.brains.contracts import BackendResult, MODEL_REQUEST_MAX_BYTES, ModelStepError
+from reef.capabilities.contracts import json_copy
 
 
 class _Denied(Exception):
@@ -31,6 +32,21 @@ def _allowed(guard, arguments):
         return guard("model_request", arguments) is True
     except Exception:
         return False
+
+
+def _payload_guard(guard, *, model, endpoint, input_items, tools):
+    """Opt in to exact serializer output without changing legacy callables."""
+    try:
+        bind = getattr(guard, "for_payload", None)
+        if bind is None:
+            return guard
+        payload = json_copy({"input_items": input_items, "tools": tools}, MODEL_REQUEST_MAX_BYTES)
+        bound = bind(model=model, endpoint=endpoint, **payload)
+        if not callable(bound):
+            raise ValueError("A concrete payload guard must be callable")
+        return bound
+    except Exception:
+        raise ModelStepError("model_permission_revoked") from None
 
 
 def _json_object(pairs):

@@ -606,13 +606,42 @@ class Core:
 
     def _memory_authority(self, context, capability, action, arguments, operation_id, *, generation=None):
         allowed = (self.memories is not None and context.scope == self.context.scope
-                and capability == "memories" and action in {"catalog", "read", "commit", "lookup"}
+                and capability == "memories" and action in {
+                    "catalog", "read", "commit", "lookup", "source_snapshot", "admission"}
                 and self._member_available(context.principal))
         if allowed and action == "commit" and generation is not None:
             current = self._read_brain(context.principal)
             return (current["status"] == "known"
                     and current["result"]["brain"]["generation"] == generation)
         return allowed
+
+    def update_memory_source(self, member_id, source_id, observation, *, expected_epoch):
+        """Record a trusted synthetic source observation, never a member tool.
+
+        This operator-only route orders source readability and recipient grants
+        with memory changes and final disclosure admission in the same store.
+        It does not fetch or establish authority over any real external source.
+        """
+        self._current()
+        if self.memories is None or not self._member_available(member_id):
+            raise PermissionError("Member synthetic memory is unavailable")
+        context = Context(member_id, self.context.scope, self.context.guest_boot)
+
+        def authority(ctx, capability, action, arguments, operation_id):
+            self._current()
+            return (ctx == context and capability == "memories" and action == "update_source"
+                    and self._member_available(member_id))
+
+        store = MemoryStore(self.root / "memories", authorize=authority)
+        return store.update_source(context, source_id, observation, expected_epoch=expected_epoch)
+
+    def memory_recipient(self, connection_id="reef-core"):
+        """Describe the concrete destination required by a source grant."""
+        self._current()
+        connection = self._brain_connection(connection_id)
+        return {"connection_id": connection.connection_id, "revision": connection.revision,
+                "provider": connection.provider, "model": connection.model,
+                "endpoint": self.model_access(connection_id).endpoint}
 
     def _brain_authority(self, member_id):
         def authority(ctx, capability, action, arguments, op):

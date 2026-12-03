@@ -69,8 +69,20 @@ Multiple immutable revisions coexist. Only explicit self-description adoption
 changes the current self-description; adopting an experience does not replace it.
 Initial selectors either follow that current choice or name an exact historical
 revision. Withdrawal prevents further ordinary reads and dependent context use
-while preserving original evidence. Catalog pages bind one collection head.
-Legacy stores upgrade only inside a newly admitted commit, preserving old receipts.
+while preserving original evidence. Catalog pages bind one collection head and
+source epoch. Legacy reads and receipt replay do not migrate storage; an admitted
+memory commit or trusted source update upgrades only the schema it requires,
+preserving old receipts. Missing source observations never imply permission.
+
+The trusted `Core.update_memory_source` route records bounded synthetic source
+observations with an expected epoch. An exact source revision and digest must
+match, and current/readable/use flags must permit use. Model disclosure also
+requires an exact recipient grant from `Core.memory_recipient`, including the
+effective transport endpoint. Unknown or restricted support withholds the
+judgment without deleting it or changing adoption. Exact authorized recovery
+restores eligibility; corrected evidence never silently replaces the record's
+historical support. These observations are trusted fixture declarations, not
+external-source discovery or independent verification of source bytes.
 
 Core enables this path only when provisioning an isolated synthetic profile and
 reopening with an explicit content-disclosure policy. The normal configuration
@@ -78,17 +90,31 @@ remains disabled. Every enabled turn starts from the selected exact memory and
 its new objective, with a durable policy marker. It does not inherit old dialogue.
 The Harness checks the complete payload at admission and the model send guard;
 permission to invoke the model does not grant permission to disclose memory.
+The final guard binds the provider's serialized input and normalized tools,
+including namespace wrapping, to the effective endpoint, model and trusted
+manifest. Preparation checks remain over the canonical Harness payload; the
+manifest is never added to the provider request.
+Source changes, recipient grants, memory commits and the final disclosure check
+share a SQLite writer lock. A successful final check defines local admission;
+later changes do not promise cancellation of that request. The explicit
+disclosure callback is a bounded, side-effect-free additional veto, not a
+replacement for the versioned source grants.
 The version-2 preparation/dependency/admission interface propagates trusted
 dependencies through model output, complete tool exchanges and summaries.
 Current-selection dependencies change on adoption; catalog observations expire
-when their collection head changes. Compaction preserves selected original memory
+when their collection head or source epoch changes. Source epochs also invalidate
+derived context even if a source changes away and back between checks. A catalog
+exchange containing held metadata is omitted from model context as a complete
+call/result pair. Compaction preserves selected original memory
 and revalidates saved summaries before installation. Invalid dependent material
 is filtered before another request; unknown model or tool effects are never
 redispatched. Missing policy or a legacy journal without lineage cannot silently
-restore marked context through the ordinary history fallback.
+restore marked context through the ordinary history fallback. Resuming older
+memory lineage without the source-policy marker is refused; a new turn may
+assemble a fresh, authorized projection.
 
-These milestones do not implement recoverable memory holds, revised source
-eligibility, normal cross-provider switching or content cleanup. Its explicit
+These milestones do not implement recoverable memory holds, normal cross-provider
+switching or content cleanup. Their explicit
 refusals must not be presented as the later hold/repair contract. See the
 [memory contract and acceptance scope](member-memory.md).
 

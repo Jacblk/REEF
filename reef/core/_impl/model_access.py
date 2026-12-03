@@ -90,6 +90,7 @@ class CoreModelAccess(_MemberModelPolicy):
     """
 
     _credential_ref = _CREDENTIAL
+    endpoint = OpenAIResponsesModel.endpoint
 
     def __init__(self, root, *, members, context, models,
                  max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
@@ -174,15 +175,42 @@ class _MemberModel:
         policy_arguments = {"member_id": self._context.principal, "model": model,
                             "timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes}
 
-        def allowed(action, arguments):
+        def authorized(action, arguments):
             try:
                 return (action == "model_request" and arguments == {"model": model}
                         and owner._member_available(self._context.principal)
                         and self._authorize(self._context, "brains", "model_request",
-                                            dict(policy_arguments), None) is True
-                        and guard(action, arguments) is True)
+                                            dict(policy_arguments), None) is True)
             except Exception:
                 return False
+
+        def allowed(action, arguments):
+            try:
+                return authorized(action, arguments) and guard(action, arguments) is True
+            except Exception:
+                return False
+
+        requested_model = model
+
+        def for_payload(*, model, endpoint, input_items, tools):
+            if model != requested_model or endpoint != owner.endpoint:
+                raise ModelStepError("core_model_recipient_rejected")
+            actual = json_copy({"input_items": input_items, "tools": tools}, owner._limits["max_context_bytes"])
+            bind = getattr(guard, "for_payload", None)
+            if bind is None:
+                return allowed
+            bound = bind(model=model, endpoint=endpoint, **actual)
+            if not callable(bound):
+                raise ModelStepError("core_model_request_rejected")
+
+            def final(action, arguments):
+                try:
+                    return authorized(action, arguments) and bound(action, arguments) is True
+                except Exception:
+                    return False
+            return final
+
+        allowed.for_payload = for_payload
 
         if not allowed("model_request", {"model": model}):
             raise ModelStepError("core_model_not_authorized")

@@ -122,6 +122,19 @@ class CoreModelAccessTests(unittest.TestCase):
             self.assertIsNone(operation)
         self.assertNotIn("core-private-", repr(result) + repr(self.access) + repr(self.proxy()))
 
+    def test_payload_binding_rejects_a_provider_endpoint_outside_the_core_route(self):
+        class RedirectedModel(OpenAIResponsesModel):
+            endpoint = "https://unapproved.example/responses"
+
+        sent = []
+        self.access = self.make_access(model_factory=lambda broker: RedirectedModel(broker,
+            transport=lambda *args, **kwargs: sent.append(True)))
+        self.access.begin_login()
+        with self.assertRaisesRegex(ModelStepError, "model_permission_revoked") as caught:
+            self.step()
+        self.assertFalse(caught.exception.uncertain)
+        self.assertEqual(sent, [])
+
     def test_unregistered_or_foreign_member_cannot_obtain_proxy(self):
         for member_id in ("invented-member", self.context.principal):
             with self.assertRaises(PermissionError):

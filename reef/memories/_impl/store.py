@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import time
 
 from reef._foundation import canonical, digest, safe_directory
@@ -13,11 +14,13 @@ from reef.capabilities import Context
 from reef.capabilities.contracts import Outcome, json_copy
 from reef.memories.contracts import SyntheticMemoryProfile
 from .capability import MemoriesAdapter
+from . import sources
 
 
 FORMAT = "reef-synthetic-memories-v1"
 ID = re.compile(r"[0-9a-f]{32}")
 HASH = re.compile(r"[0-9a-f]{64}")
+_ADMISSIONS = threading.local()
 
 
 class MemoryStore:
@@ -46,7 +49,10 @@ class MemoryStore:
                 CREATE TABLE operations (member_id TEXT NOT NULL, operation_id TEXT NOT NULL,
                     arguments_hash TEXT NOT NULL, receipt TEXT NOT NULL,
                     PRIMARY KEY(member_id, operation_id));
-                PRAGMA user_version=2;
+                CREATE TABLE source_epochs (member_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL);
+                CREATE TABLE sources (member_id TEXT NOT NULL, source_id TEXT NOT NULL,
+                    observation TEXT NOT NULL, PRIMARY KEY(member_id, source_id));
+                PRAGMA user_version=3;
             """)
             db.execute("INSERT INTO configuration VALUES (1, ?)",
                 (canonical({"format": FORMAT, "scope": scope, "profile": asdict(profile)}),))
@@ -61,7 +67,7 @@ class MemoryStore:
         self.authorize, self.clock = authorize, clock
         self.checkpoint = checkpoint or (lambda event: None)
         with self._connect() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2):
+            if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3):
                 raise ValueError("Unknown memory store version")
             self.config = json.loads(db.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
             if self.config.get("format") != FORMAT:
@@ -70,6 +76,8 @@ class MemoryStore:
 
     @contextmanager
     def _connect(self, *, write=False):
+        if write and self._admitting():
+            raise PermissionError("A memory admission cannot mutate its observed state")
         safe_directory(self.root)
         if self.path.is_symlink() or self.path.resolve() != self.path or not self.path.is_file():
             raise ValueError("Memory store is unavailable or redirected")
@@ -164,13 +172,14 @@ class MemoryStore:
             reference = state["current"] if item["mode"] == "current" else {
                 name: item[name] for name in ("record_id", "revision")}
             retained = records.get((reference["record_id"], reference["revision"])) if reference else None
-            resolved.append({**item, **(reference or {}), "available": bool(retained and not retained["withdrawn"])})
+            resolved.append({**item, **(reference or {}), "available": bool(
+                retained and not retained["withdrawn"] and retained.get("eligible", True))})
         initial = [{name: item[name] for name in ("record_id", "revision", "requirement")}
                    for item in resolved if item["available"]]
         return {"initial": initial, "resolved_initial": resolved}
 
     def _upgrade(self, db):
-        if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
             return
         # DDL remains in the admitted write transaction. No read or replay
         # upgrades a store, and rollback also restores the old schema.
@@ -182,6 +191,113 @@ class MemoryStore:
         db.execute("DROP TABLE records_v1")
         db.execute("PRAGMA user_version=2")
         self.checkpoint("memory_schema_migrated")
+
+    def _upgrade_sources(self, db):
+        self._upgrade(db)
+        if db.execute("PRAGMA user_version").fetchone()[0] == 3:
+            return
+        db.execute("CREATE TABLE source_epochs (member_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL)")
+        db.execute("CREATE TABLE sources (member_id TEXT NOT NULL, source_id TEXT NOT NULL, "
+                   "observation TEXT NOT NULL, PRIMARY KEY(member_id, source_id))")
+        db.execute("PRAGMA user_version=3")
+        self.checkpoint("memory_sources_migrated")
+
+    @staticmethod
+    def _source_state(db, member):
+        if db.execute("PRAGMA user_version").fetchone()[0] < 3:
+            return 0, {}
+        row = db.execute("SELECT epoch FROM source_epochs WHERE member_id=?", (member,)).fetchone()
+        observed = db.execute("SELECT source_id, observation FROM sources WHERE member_id=?", (member,)).fetchall()
+        return (row[0] if row else 0), {item[0]: json.loads(item[1]) for item in observed}
+
+    def _admitting(self):
+        return self.path in getattr(_ADMISSIONS, "paths", set())
+
+    @contextmanager
+    def admission(self, context):
+        """Order an exact final check against source changes and memory commits.
+
+        The callback's successful decision is the local admission point. No
+        network I/O or cancellation guarantee is implied by releasing this lock.
+        Trusted callbacks must be bounded and cannot mutate this store.
+        """
+        if not self._allowed(context, "admission", {}):
+            raise PermissionError("Memory admission is not authorized")
+        with self._connect(write=True):
+            if not self._allowed(context, "admission", {}):
+                raise PermissionError("Memory admission is not authorized")
+            paths = getattr(_ADMISSIONS, "paths", set())
+            _ADMISSIONS.paths = paths
+            paths.add(self.path)
+            try:
+                yield
+                if not self._allowed(context, "admission", {}):
+                    raise PermissionError("Memory admission authority changed")
+            finally:
+                paths.remove(self.path)
+
+    def update_source(self, context, source_id, observation, *, expected_epoch):
+        """Record trusted synthetic evidence; never exposed as a member tool."""
+        try:
+            source_id = sources.source_id(source_id)
+            observation = sources.observation(source_id, json_copy(observation, 32768))
+            if type(expected_epoch) is not int or expected_epoch < 0:
+                raise ValueError("An expected source epoch is required")
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return Outcome("rejected", reason="invalid_arguments")
+        arguments = {"source_id": source_id, "observation": observation, "expected_epoch": expected_epoch}
+        if not self._allowed(context, "update_source", arguments):
+            return Outcome("rejected", reason="not_authorized")
+        if self._admitting():
+            return Outcome("rejected", reason="admission_in_progress")
+        with self._connect(write=True) as db:
+            if not self._allowed(context, "update_source", arguments):
+                return Outcome("rejected", reason="not_authorized")
+            epoch, observed = self._source_state(db, context.principal)
+            if epoch != expected_epoch:
+                return Outcome("rejected", reason="stale_source_epoch")
+            encoded = canonical(observation)
+            existing = observed.get(source_id)
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
+                count, used = db.execute("SELECT COUNT(*), COALESCE(SUM(LENGTH(observation)),0) FROM sources").fetchone()
+            else:
+                count, used = 0, 0
+            used += db.execute("SELECT COALESCE(SUM(LENGTH(envelope)),0) FROM records").fetchone()[0]
+            used += db.execute("SELECT COALESCE(SUM(LENGTH(receipt)),0) FROM operations").fetchone()[0]
+            added = len(encoded) - (len(canonical(existing)) if existing else 0)
+            if (count + (existing is None) > self.profile.max_records or used + added > self.profile.max_bytes):
+                return Outcome("rejected", reason="memory_capacity_exhausted")
+            self._upgrade_sources(db)
+            db.execute("INSERT OR REPLACE INTO sources VALUES (?, ?, ?)", (context.principal, source_id, encoded))
+            db.execute("INSERT OR REPLACE INTO source_epochs VALUES (?, ?)", (context.principal, epoch + 1))
+            self.checkpoint("memory_source_before_commit")
+            if not self._allowed(context, "update_source", arguments):
+                raise PermissionError("Memory source authority changed before commit")
+        return Outcome("known", {"source_epoch": epoch + 1, "source_id": source_id, "observation": observation})
+
+    def source_snapshot(self, context, references, recipient=None):
+        """Evaluate exact support and optional recipient rights within a bound."""
+        try:
+            if type(references) is not list:
+                raise ValueError("Source references must be a list")
+            if len(references) > 32:
+                return Outcome("rejected", reason="source_evaluation_incomplete")
+            references = [sources.reference(item) for item in json_copy(references, 16384)]
+            destination = sources.recipient(recipient) if recipient is not None else None
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return Outcome("rejected", reason="invalid_arguments")
+        arguments = {"references": references, "recipient": destination}
+        if not self._allowed(context, "source_snapshot", arguments):
+            return Outcome("rejected", reason="not_authorized")
+        with self._connect() as db:
+            if not self._allowed(context, "source_snapshot", arguments):
+                return Outcome("rejected", reason="not_authorized")
+            epoch, observed = self._source_state(db, context.principal)
+            projected = []
+            for reference in references:
+                reason = sources.eligibility(reference, observed.get(reference["source_id"]), destination)
+                projected.append({"source": reference, "eligible": reason is None, "reason": reason})
+            return Outcome("known", {"epoch": epoch, "complete": True, "observations": projected})
 
     @staticmethod
     def _operation(db, member, operation_id):
@@ -242,22 +358,36 @@ class MemoryStore:
                 state = self._collection(db, context.principal)
                 if arguments.get("expected_head", state["head"]) != state["head"]:
                     return Outcome("rejected", reason="stale_head")
+                epoch, observed = self._source_state(db, context.principal)
+                if arguments.get("expected_source_epoch", epoch) != epoch:
+                    return Outcome("rejected", reason="stale_source_epoch")
                 cursor, limit = arguments.get("cursor", 0), arguments.get("limit", 32)
                 records = self._records(db, context.principal)
-                if (cursor and "expected_head" not in arguments) or cursor > len(records):
+                if (cursor and not {"expected_head", "expected_source_epoch"} <= set(arguments)) or cursor > len(records):
                     return Outcome("rejected", reason="invalid_cursor")
+                for retained in records.values():
+                    source = retained["record"]["source"]
+                    retained["eligible"] = sources.eligibility(source, observed.get(source["source_id"])) is None
                 page = sorted(records)[cursor:cursor + limit]
                 next_cursor = cursor + len(page) if cursor + len(page) < len(records) else None
                 refs = lambda withdrawn: [{"record_id": key[0], "revision": key[1]}
-                                         for key in page if records[key]["withdrawn"] == withdrawn]
-                return Outcome("known", {**state, **self._resolved(state, records),
+                                         for key in page if records[key]["withdrawn"] == withdrawn
+                                         and (withdrawn or records[key]["eligible"])]
+                return Outcome("known", {**state, **self._resolved(state, records), "source_epoch": epoch,
                     "records": refs(False), "withdrawn": refs(True),
                     "next_cursor": next_cursor, "complete": next_cursor is None})
             retained = self._records(db, context.principal).get((arguments["record_id"], arguments["revision"]))
-            return (Outcome("known", {"record": retained["record"]}) if retained and not retained["withdrawn"]
-                    else Outcome("rejected", reason="record_unavailable"))
+            if not retained or retained["withdrawn"]:
+                return Outcome("rejected", reason="record_unavailable")
+            epoch, observed = self._source_state(db, context.principal)
+            source = retained["record"]["source"]
+            if sources.eligibility(source, observed.get(source["source_id"])) is not None:
+                return Outcome("rejected", reason="source_unavailable")
+            return Outcome("known", {"record": retained["record"], "source_epoch": epoch})
 
     def _commit(self, context, arguments, operation_id, record):
+        if self._admitting():
+            return Outcome("rejected", reason="admission_in_progress")
         member, request_hash = context.principal, digest(arguments)
         reference = {"record_id": record["record_id"], "revision": record["revision"]} if record else None
         with self._connect(write=True) as db:
@@ -314,6 +444,8 @@ class MemoryStore:
             operation_count = db.execute("SELECT COUNT(*) FROM operations").fetchone()[0]
             used = db.execute("SELECT COALESCE(SUM(LENGTH(envelope)),0) FROM records").fetchone()[0]
             used += db.execute("SELECT COALESCE(SUM(LENGTH(receipt)),0) FROM operations").fetchone()[0]
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
+                used += db.execute("SELECT COALESCE(SUM(LENGTH(observation)),0) FROM sources").fetchone()[0]
             added = len(encoded_receipt) + (len(encoded_record) if record and not existing else 0)
             if (record_count + (1 if record and not existing else 0) > self.profile.max_records
                     or operation_count + 1 > self.profile.max_operations or used + added > self.profile.max_bytes):

@@ -192,6 +192,7 @@ class CoreApiKeyAccess(_MemberModelPolicy):
     """Operator key installation and a member-bound model proxy, without OAuth."""
 
     _credential_ref = _CREDENTIAL
+    endpoint = DeepSeekResponsesModel.endpoint
 
     def __init__(self, root, *, members, context, models, timeout_seconds=60,
                  max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,

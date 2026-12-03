@@ -27,6 +27,15 @@ class MemoryStoreTests(unittest.TestCase):
             "body": "I prefer checking a small worked example before generalizing.",
             "source": {"source_id": "synthetic:worked-example", "revision": "v1",
                        "content_sha256": "c" * 64}}
+        self.allow_source()
+
+    def allow_source(self):
+        source = self.record["source"]
+        result = MemoryStore(self.root, authorize=lambda *args: True).update_source(
+            self.context, source["source_id"], {"revision": source["revision"],
+            "content_sha256": source["content_sha256"], "current": True, "readable": True,
+            "use_allowed": True, "recipients": []}, expected_epoch=0)
+        self.assertEqual(result.status, "known", result)
 
     def session(self, *, context=None, **options):
         context = context or self.context
@@ -235,7 +244,8 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual(first_page["next_cursor"], 1)
         unbound = self.execute(session, "catalog", {"cursor": 1, "limit": 1})
         self.assertEqual(unbound["reason"], "invalid_cursor")
-        second_page = self.execute(session, "catalog", {"expected_head": 2, "cursor": 1, "limit": 1})["result"]
+        second_page = self.execute(session, "catalog", {"expected_head": 2,
+            "expected_source_epoch": first_page["source_epoch"], "cursor": 1, "limit": 1})["result"]
         self.assertTrue(second_page["complete"])
         self.assertIsNone(second_page["next_cursor"])
         self.assertCountEqual(first_page["records"] + second_page["records"],
@@ -258,10 +268,12 @@ class MemoryStoreTests(unittest.TestCase):
         session = self.session()
         catalog = self.execute(session, "catalog", {})["result"]
         self.assertEqual(catalog["selection"], [{"mode": "current", "requirement": "required"}])
-        self.assertEqual(self.execute(session, "read", first["result"]["record"])["result"]["record"]["body"], self.record["body"])
+        self.assertEqual(self.execute(session, "read", first["result"]["record"])["reason"], "source_unavailable")
+        self.assertEqual(catalog["records"], [])
         self.assertEqual(session.lookup(first["operation"]), first)
         self.assertEqual(self.commit(session, operation_id="f" * 32), first)
         self.assertEqual((self.root / "memories.sqlite").read_bytes(), original_bytes)
+        self.allow_source()
         second = self.commit(session, head=1, record={**self.record, "body": "Explicitly adopted second revision."}, initial="none")
         self.assertEqual(second["status"], "known", second)
         self.assertEqual(self.execute(self.session(), "catalog", {})["result"]["initial"],
@@ -296,6 +308,7 @@ class MemoryStoreTests(unittest.TestCase):
     def test_legacy_experience_selection_remains_exact_after_new_adoption(self):
         experience = {**self.record, "kind": "experience"}
         first = self.use_legacy_store(record=experience)
+        self.allow_source()
         updated = self.commit(self.session(), head=1, record={**experience, "body": "Newly adopted experience."}, initial="none")
         self.assertEqual(updated["status"], "known", updated)
         catalog = self.execute(self.session(), "catalog", {})["result"]

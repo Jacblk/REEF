@@ -45,12 +45,16 @@ the module and Core/Harness test scope separately from historical counts.
 It exercises actual public capabilities and actual fixture model inputs, with
 provider and QEMU execution substituted. The second milestone adds revision,
 selection, withdrawal, catalog pagination, transactional legacy-store migration,
-and dependency invalidation across ordinary context and saved summaries. Its
-fault tests preserve original-operation evidence and do not resend unknown
+and dependency invalidation across ordinary context and saved summaries. The
+third milestone adds persistent source observations, exact source recovery,
+recipient grants, source-epoch pagination and ordered final disclosure. Tests
+inspect actual serialized Responses requests through a substituted transport,
+exercise changes before and after admission, and check compaction and recovery.
+Fault tests preserve original-operation evidence and do not resend unknown
 requests. Listed commands and test coverage are not a new full-suite result.
-They do not establish live inference, complete continuity, automatic erasure or
-host-loss durability; source eligibility, recoverable memory holds and normal
-cross-provider rebind remain later acceptance work.
+They do not establish live inference, real-source verification, complete
+continuity, automatic erasure or host-loss durability; recoverable memory holds,
+normal cross-provider rebind and combined-failure acceptance remain later work.
 
 - **Current local checks:** repository structure/provenance and tests run against this working tree. They establish only their actual platform and fixture scope.
 - **Archived in design:** original reports, source manifests and included experiment evidence remain in the pinned design commit at their original paths. A source-link check validates identity and availability in Git, not the experiment's conclusion.

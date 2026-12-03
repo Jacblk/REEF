@@ -11,7 +11,7 @@ import re
 from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
-from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number
+from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number, _payload_guard
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError as ModelError
 from reef.capabilities.contracts import json_copy
 
@@ -93,6 +93,8 @@ class OpenAIResponsesModel:
     includes delegation policy and is not a valid literal Responses effort.
     Accepted values pass through exactly, without fallback or normalization.
     """
+
+    endpoint = "https://api.openai.com/v1/responses"
 
     def __init__(self, broker, *, reasoning_effort=None, transport=_exchange):
         if reasoning_effort is not None and (type(reasoning_effort) is not str or reasoning_effort not in {
@@ -214,6 +216,8 @@ class OpenAIResponsesModel:
             raise ModelError("model_request_invalid") from None
         if interrupted():
             raise ModelError("model_interrupted")
+        guard = _payload_guard(guard, model=model, endpoint=self.endpoint,
+                               input_items=payload["input"], tools=payload.get("tools", []))
         try:
             if guard("model_request", {"model": model}) is not True:
                 raise ModelError("model_permission_revoked")
@@ -224,7 +228,7 @@ class OpenAIResponsesModel:
         headers = self._headers(credential_ref)
         try:
             response_info = {}
-            status, stream = self.transport(urlsplit("https://api.openai.com/v1/responses"), body,
+            status, stream = self.transport(urlsplit(self.endpoint), body,
                 headers, {"timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes},
                 guard, {"model": model}, interrupted=interrupted, read_error_body=True,
                 response_info=response_info, stop_body=_StreamTerminal())

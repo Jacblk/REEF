@@ -5,7 +5,7 @@ from copy import deepcopy
 from reef._foundation import canonical, digest
 
 
-MUTABLE = {"head", "records", "selection", "eligible_dependencies", "required_unavailable"}
+MUTABLE = {"head", "source_epoch", "records", "selection", "eligible_dependencies", "required_unavailable"}
 
 
 def tokens(values):

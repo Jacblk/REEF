@@ -10,10 +10,15 @@ from tests.core import test_runtime as fixtures
 class MemoryRevisionTests(unittest.TestCase):
     setUp = fixtures.CoreRuntimeTests.setUp
     reopen = fixtures.CoreRuntimeTests.reopen
-    member = fixtures.CoreRuntimeTests.member
+    allow_source = fixtures.CoreRuntimeTests.allow_source
     enable_memories = fixtures.CoreRuntimeTests.enable_memories
     choose = staticmethod(fixtures.CoreRuntimeTests.choose)
     final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def member(self):
+        member = fixtures.CoreRuntimeTests.member(self)
+        self.allow_source(member, self.record("Source registration")["source"])
+        return member
 
     @staticmethod
     def record(body):

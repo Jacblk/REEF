@@ -11,7 +11,7 @@ full design history maintained on `design`.
 | --- | --- | --- |
 | Capabilities | `Context`, `Session`, `response`; command, field and outcome contracts | Validate registered commands, apply current authorization and return bounded observations |
 | Members | `MemberRegistry`, `MembersAdapter`, `LocalRuntime`; local operator CLI | Reserve finite resources, initialize private state, register identities and recover the original first activity |
-| Memories | `MemoryStore`, `MemoriesAdapter`, `SyntheticMemoryProfile` | Retain immutable synthetic revisions; atomically change adoption, selection and withdrawal with original receipts |
+| Memories | `MemoryStore`, `MemoriesAdapter`, `SyntheticMemoryProfile` | Retain immutable synthetic revisions and original receipts; order adoption, withdrawal, trusted source observations and disclosure admission |
 | Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
 | Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Reserve and operate an independent QEMU runtime and private disk for a registered member |
 | Core | Core orchestration and `CoreModelAccess` | Own OAuth profiles, authorize member model access, allocate habitats and connect the harness to guest tools |
@@ -34,7 +34,7 @@ machine. Only `reef` implementation and its focused tests may import it.
 
 - Capabilities use only the standard library and their own implementation and contracts.
 - Members and brains may use the public capabilities contracts and internal foundation.
-- Memories uses the public capabilities contracts and internal foundation. Core assembles complete catalog pages and exact public observations; brains receives a preparation/dependency/admission interface and never reads the memory store.
+- Memories uses the public capabilities contracts and internal foundation. Core assembles complete catalog pages and exact public observations under the store's admission interface; brains receives a preparation/dependency/admission interface and never reads the memory store.
 - Brains receive the member registry through their constructor; they do not reach into members' `_impl` files.
 - Core composes public interfaces from the lower-level modules. Those modules and `reef._foundation` must not import core, including through relative imports.
 - Habitats owns QEMU allocation and process observation. Core supplies existing member identities and current authorization; it does not bypass habitat operation lookup.
@@ -42,12 +42,16 @@ machine. Only `reef` implementation and its focused tests may import it.
 - `reef` never imports `experiments`, `verification` or `tests`.
 
 The opt-in synthetic memory path keeps storage and context lineage separate.
-Core binds exact record, current-selection and collection-head dependencies to
-trusted observations. The Harness propagates those dependencies through ordinary
-inference, complete tool exchanges and compaction, rebuilding eligible context
-before another request. Historical journals retain the original evidence;
-withdrawal changes use eligibility rather than erasing that evidence. This path
-does not enable ordinary member rollout. See [member memory](member-memory.md).
+Core binds exact record, current-selection, collection-head and source-epoch
+dependencies to trusted observations. Source identity, observed revision/digest,
+readability, permitted use and exact recipient grants govern eligibility. Core's
+operator-only source update and the final disclosure check use the same memory
+store writer lock as commits and withdrawals. The Harness propagates dependencies
+through ordinary inference, complete tool exchanges and compaction, rebuilding
+eligible context before another request. Historical journals retain the original
+evidence; withdrawal or source restriction changes use eligibility rather than
+erasing that evidence. This path does not enable ordinary member rollout or fetch
+real external sources. See [member memory](member-memory.md).
 - Experiments compose public `reef` interfaces with their own legacy adapters and image helpers.
 - Independent task proof auditors depend only on the standard library and other auditors. They do not import the runtime's business-state implementations to decide whether its evidence passes.
 - Tests may inspect the implementation of the module they test. Integration fixtures may compose public modules and experimental code.
