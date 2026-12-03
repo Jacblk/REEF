@@ -14,9 +14,9 @@ import re
 from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired
-from reef.brains._impl.model import _Denied, _exchange
-from reef.brains._impl.responses_model import OpenAIResponsesModel, _StreamTerminal
-from reef.brains.contracts import ModelStepError
+from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number
+from reef.brains._impl.responses_model import OpenAIResponsesModel, _StreamTerminal, _context_metadata
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
 from reef.capabilities.contracts import json_copy
 
 
@@ -48,11 +48,49 @@ class DeepSeekResponsesModel:
             raise ValueError("A trusted DeepSeek credential reference and transport are required")
         if type(reasoning_effort) is not str or reasoning_effort not in {"none", "low", "high", "max"}:
             raise ValueError("Invalid DeepSeek reasoning effort")
-        if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 32768:
+        if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 393216:
             raise ValueError("Invalid DeepSeek output token budget")
         self.broker, self.credential_ref, self.transport = broker, credential_ref, transport
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
+
+    def context_limits(self, model, *, credential_ref=None):
+        """Read the provider catalog with the owner's fixed API credential."""
+        del credential_ref
+        if model != "deepseek-flash":
+            raise ModelStepError("model_request_invalid")
+        lease = self.broker.acquire(self.credential_ref, "api_credentials")
+        headers = {"Authorization": "Bearer " + lease.access_token, "Accept": "application/json"}
+        try:
+            status, data = self.transport(urlsplit("https://api.deepseek.com/models"), None, headers,
+                {"timeout_seconds": 30, "max_response_bytes": 1048576}, lambda *args: True, {}, method="GET")
+            OpenAIResponsesModel._status(status)
+            value = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
+            if type(value) is not dict or type(value.get("data")) is not list:
+                raise ValueError("Invalid model catalog")
+            if _contains_secret(value, lease.access_token):
+                raise ModelStepError("model_catalog_credential_rejected")
+            selected = [item for item in value["data"] if type(item) is dict and item.get("id") == model]
+            if len(selected) != 1:
+                raise ModelStepError("model_context_metadata_unavailable")
+            metadata = _context_metadata(selected[0])
+            window, output = metadata.get("context_window"), metadata.get("max_output_tokens")
+            if type(window) is not int or type(output) is not int or not self.max_output_tokens <= output < window:
+                raise ModelStepError("model_context_metadata_unavailable")
+            declared_input = metadata.get("max_input_tokens")
+            if declared_input is None:
+                declared_input = window
+            if type(declared_input) is not int or not 1 <= declared_input <= window:
+                raise ModelStepError("model_context_metadata_unavailable")
+            return {"context_window_tokens": window,
+                    "max_input_tokens": min(declared_input, window - self.max_output_tokens),
+                    "max_output_tokens": output, "auto_compact_token_limit": metadata.get("auto_compact_token_limit"),
+                    "effective_context_window_percent": metadata.get("effective_context_window_percent", 95),
+                    "source": "provider_catalog"}
+        except (AuthRequired, ModelStepError):
+            raise
+        except Exception:
+            raise ModelStepError("model_catalog_unavailable") from None
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
              timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False):
@@ -65,7 +103,8 @@ class DeepSeekResponsesModel:
                 or not callable(guard) or not callable(interrupted)):
             raise ModelStepError("model_request_invalid")
         try:
-            items, catalog = json_copy(input_items, 1048576), json_copy(tools, 262144)
+            items = json_copy(input_items, MODEL_REQUEST_MAX_BYTES)
+            catalog = json_copy(tools, MODEL_REQUEST_MAX_BYTES)
             if any(type(item) is not dict for item in items):
                 raise ValueError()
             names = set()
@@ -84,8 +123,8 @@ class DeepSeekResponsesModel:
                        "max_output_tokens": self.max_output_tokens}
             if catalog:
                 payload["tools"] = catalog
-            body = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(body) > 1048576:
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            if len(body) > MODEL_REQUEST_MAX_BYTES:
                 raise ValueError()
         except (ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid") from None

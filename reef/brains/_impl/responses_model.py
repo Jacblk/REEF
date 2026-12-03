@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number
-from reef.brains.contracts import ModelStepError as ModelError
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError as ModelError
 from reef.capabilities.contracts import json_copy
 
 
@@ -21,6 +21,42 @@ _ADMISSION_ERRORS = {"subscription_sharing_user_not_eligible", "subscription_sha
     "subscription_sharing_route_not_supported", "subscription_sharing_invalid_user",
     "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context",
     "subscription_sharing_user_unavailable"}
+
+
+def _contains_secret(value, secret):
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if type(item) is str and secret in item:
+            return True
+        if type(item) is dict:
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif type(item) is list:
+            pending.extend(item)
+    return False
+
+
+def _context_metadata(model):
+    """Preserve known provider fields; absent metadata is not a guessed window."""
+    result = {}
+    for name in ("context_window", "max_context_window", "auto_compact_token_limit",
+                 "max_input_tokens", "max_output_tokens"):
+        if name not in model:
+            continue
+        value = model[name]
+        if value is not None and (type(value) is not int or not 1 <= value <= 2**63 - 1):
+            raise ValueError("Invalid model token metadata")
+        result[name] = value
+    if "effective_context_window_percent" in model:
+        value = model["effective_context_window_percent"]
+        if type(value) is not int or not 1 <= value <= 100:
+            raise ValueError("Invalid model usable-window percentage")
+        result["effective_context_window_percent"] = value
+    if (result.get("context_window") is not None and result.get("max_context_window") is not None
+            and result["context_window"] > result["max_context_window"]):
+        raise ValueError("Conflicting model context windows")
+    return result
 
 
 class _StreamTerminal:
@@ -81,19 +117,44 @@ class OpenAIResponsesModel:
             value = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
             if type(value) is not dict or type(value.get("models")) is not list:
                 raise ValueError()
+            if _contains_secret(value, headers["Authorization"][7:]):
+                raise ModelError("model_catalog_credential_rejected")
             result = []
+            seen = set()
             for model in value["models"]:
                 if type(model) is not dict:
                     raise ValueError()
                 if model.get("visibility") == "list":
                     if type(model.get("slug")) is not str or type(model.get("display_name")) is not str:
                         raise ValueError()
-                    result.append({"slug": model["slug"], "display_name": model["display_name"]})
+                    if model["slug"] in seen:
+                        raise ValueError("Duplicate model identifier")
+                    seen.add(model["slug"])
+                    result.append({"slug": model["slug"], "display_name": model["display_name"],
+                                   **_context_metadata(model)})
             return result
         except (AuthRequired, RefreshUnknown, ModelError):
             raise
         except Exception:
             raise ModelError("model_catalog_unavailable") from None
+
+    def context_limits(self, model, *, credential_ref):
+        """Explicit account-metadata request; never infer limits from a model name."""
+        if type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None:
+            raise ModelError("model_request_invalid")
+        selected = next((item for item in self.catalog(credential_ref) if item["slug"] == model), None)
+        if selected is None or type(selected.get("context_window")) is not int:
+            raise ModelError("model_context_metadata_unavailable")
+        result = {"context_window_tokens": selected["context_window"],
+                  "auto_compact_token_limit": selected.get("auto_compact_token_limit"),
+                  "effective_context_window_percent": selected.get("effective_context_window_percent", 95),
+                  "source": "provider_catalog"}
+        for source, target in (("max_context_window", "max_context_window_tokens"),
+                               ("max_input_tokens", "max_input_tokens"),
+                               ("max_output_tokens", "max_output_tokens")):
+            if selected.get(source) is not None:
+                result[target] = selected[source]
+        return result
 
     @staticmethod
     def _status(status, data=b"", response_info=None):
@@ -128,8 +189,8 @@ class OpenAIResponsesModel:
                 or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608):
             raise ModelError("model_request_invalid")
         try:
-            items = json_copy(input_items, 1048576)
-            catalog = json_copy(tools, 262144)
+            items = json_copy(input_items, MODEL_REQUEST_MAX_BYTES)
+            catalog = json_copy(tools, MODEL_REQUEST_MAX_BYTES)
             for item in items:
                 if type(item) is not dict or item.get("role") == "system":
                     raise ValueError()
@@ -146,8 +207,8 @@ class OpenAIResponsesModel:
             if catalog:
                 payload["tools"] = [{"type": "namespace", "name": "reef",
                     "description": "Tools authorized and executed by this Reef member.", "tools": catalog}]
-            body = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(body) > 1048576:
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            if len(body) > MODEL_REQUEST_MAX_BYTES:
                 raise ValueError()
         except (ValueError, TypeError, RecursionError):
             raise ModelError("model_request_invalid") from None

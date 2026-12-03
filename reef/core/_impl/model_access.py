@@ -14,6 +14,7 @@ import time
 
 from reef.brains import (AuthRequired, CredentialBroker, ModelStepError,
                          OpenAIPlanOAuth, OpenAIResponsesModel, RefreshUnknown)
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 from reef.capabilities import Context
 from reef.capabilities.contracts import json_copy
 
@@ -25,7 +26,7 @@ class _MemberModelPolicy:
     """Shared core-side member binding, model allowlist, and request limits."""
 
     def __init__(self, *, members, context, models,
-                 max_context_bytes=262144, max_response_bytes=1048576,
+                 max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
                  timeout_seconds=60, model_factory, clock=time.time_ns):
         if (not isinstance(context, Context) or not callable(getattr(members, "execute", None))
                 or type(models) is not tuple or not models or len(models) > 128
@@ -34,7 +35,7 @@ class _MemberModelPolicy:
                        for model in models)
                 or not callable(model_factory) or not callable(clock)):
             raise ValueError("Core model access requires trusted registry, context and model configuration")
-        if (type(max_context_bytes) is not int or not 1 <= max_context_bytes <= 1048576
+        if (type(max_context_bytes) is not int or not 1 <= max_context_bytes <= MODEL_REQUEST_MAX_BYTES
                 or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
                 or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                 or not .05 <= timeout_seconds <= 120):
@@ -62,6 +63,20 @@ class _MemberModelPolicy:
         context = Context(member_id, self._context.scope, self._context.guest_boot)
         return _MemberModel(self, context, authorize)
 
+    def context_limits(self, model):
+        """Explicit operator-only catalog lookup; never available on member proxies."""
+        if type(model) is not str or model not in self._models:
+            raise ModelStepError("core_model_request_rejected")
+        try:
+            result = self._model().context_limits(model, credential_ref=self._credential_ref)
+            if type(result) is not dict:
+                raise ValueError("Invalid model limits")
+            return json_copy(result, 8192)
+        except (AuthRequired, RefreshUnknown, ModelStepError):
+            raise
+        except Exception:
+            raise ModelStepError("model_context_metadata_unavailable") from None
+
 
 class CoreModelAccess(_MemberModelPolicy):
     """Trusted OAuth operator interface with a shared member-bound model policy.
@@ -77,7 +92,7 @@ class CoreModelAccess(_MemberModelPolicy):
     _credential_ref = _CREDENTIAL
 
     def __init__(self, root, *, members, context, models,
-                 max_context_bytes=262144, max_response_bytes=1048576,
+                 max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
                  timeout_seconds=60, oauth_factory=OpenAIPlanOAuth,
                  model_factory=OpenAIResponsesModel, reasoning_effort=None, clock=time.time_ns):
         if not callable(oauth_factory):

@@ -29,6 +29,13 @@ def parser():
     login.add_argument("--wait-seconds", type=float, default=900)
     for action in ("status", "refresh", "models"):
         commands.add_parser(action)
+    commands.add_parser("compaction-status", help="Read the context policy without model or credential access")
+    compaction = commands.add_parser("configure-compaction", help="Discover model token windows for new turns")
+    compaction.add_argument("--disable", action="store_true")
+    compaction.add_argument("--model", help="Registered model whose persistent window override is changed")
+    window = compaction.add_mutually_exclusive_group()
+    window.add_argument("--context-window-tokens", type=int, help="Persist a window override across catalog refreshes")
+    window.add_argument("--clear-context-window", action="store_true", help="Return this model to its catalog window")
     provider = commands.add_parser("register-deepseek", help="Register the official DeepSeek API route without a key")
     provider.add_argument("--connection", default="deepseek-flash")
     provider.add_argument("--reasoning-effort", choices=("none", "low", "high", "max"), default="max")
@@ -91,6 +98,16 @@ def run(options):
             disk_mb=options.disk_mb, oauth_profile=options.oauth_profile)
         return {"status": "known", "result": {"initialized": True}}
     core = Core(options.root)
+    if options.action == "compaction-status":
+        return {"status": "known", "result": core.compaction_status()}
+    if options.action == "configure-compaction":
+        change_window = options.context_window_tokens is not None or options.clear_context_window
+        if ((options.model is not None) != change_window or options.disable and change_window):
+            raise ValueError("Window changes require a model and cannot be combined with disabling compaction")
+        overrides = {options.model: options.context_window_tokens} if change_window else None
+        configured = (core.configure_compaction(policy=None) if options.disable else
+                      core.configure_compaction(context_window_overrides=overrides))
+        return {"status": "known", "result": configured}
     if options.action == "expand-capacity":
         return core.expand_capacity(options.max_members, options.operation_id)
     if options.action == "register-deepseek":

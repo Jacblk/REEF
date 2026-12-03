@@ -10,7 +10,7 @@ import unittest
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from reef.brains import (AuthRequired, BackendCall, BrainConnection, CredentialBroker,
+from reef.brains import (AuthRequired, BackendCall, BrainConnection, ContextCompactionPolicy, CredentialBroker,
                          DeepSeekResponsesModel, ModelStepError, ReefAgentBackend)
 from reef.brains._impl.model import _exchange
 from reef.capabilities import Context, Session, WorkspaceAdapter
@@ -34,8 +34,9 @@ class DeepSeekResponsesTests(unittest.TestCase):
         self.model = DeepSeekResponsesModel(self.broker, transport=self.transport)
 
     def transport(self, endpoint, body, headers, settings, guard, arguments, **options):
-        self.requests.append({"url": endpoint.geturl(), "payload": json.loads(body),
-                              "headers": headers, "settings": settings, "options": options})
+        self.requests.append({"url": endpoint.geturl(), "payload": json.loads(body) if body else None,
+                              "headers": headers, "settings": settings, "options": options,
+                              "body_bytes": len(body or b"")})
         return self.status, stream(self.response) if self.data is None else self.data
 
     def step(self, **options):
@@ -71,14 +72,86 @@ class DeepSeekResponsesTests(unittest.TestCase):
                 DeepSeekResponsesModel(self.broker, reasoning_effort=invalid, transport=self.transport)
 
     def test_output_token_budget_is_validated_and_sent_by_trusted_constructor(self):
-        for limit in (1, 8192, 32768):
+        for limit in (1, 8192, 32768, 393216):
             with self.subTest(limit=limit):
                 self.model = DeepSeekResponsesModel(self.broker, max_output_tokens=limit, transport=self.transport)
                 self.step()
                 self.assertEqual(self.requests[-1]["payload"]["max_output_tokens"], limit)
-        for invalid in (None, True, 0, 32769, 8192.0, "8192"):
+        for invalid in (None, True, 0, 393217, 8192.0, "8192"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 DeepSeekResponsesModel(self.broker, max_output_tokens=invalid, transport=self.transport)
+
+    def test_context_metadata_uses_fixed_key_and_reserves_configured_output(self):
+        self.data = json.dumps({"object": "list", "data": [{"id": "deepseek-flash",
+            "context_window": 1048576, "max_output_tokens": 393216}]}).encode()
+        for budget in (8192, 393216):
+            with self.subTest(output_budget=budget):
+                self.model = DeepSeekResponsesModel(self.broker, max_output_tokens=budget, transport=self.transport)
+                limits = self.model.context_limits("deepseek-flash", credential_ref="untrusted-reference")
+                self.assertEqual(limits, {"context_window_tokens": 1048576,
+                    "max_input_tokens": 1048576 - budget, "max_output_tokens": 393216,
+                    "auto_compact_token_limit": None, "effective_context_window_percent": 95,
+                    "source": "provider_catalog"})
+                request = self.requests[-1]
+                self.assertEqual(request["url"], "https://api.deepseek.com/models")
+                self.assertEqual(request["options"]["method"], "GET")
+                self.assertIsNone(request["payload"])
+                self.assertEqual(request["headers"]["Authorization"], "Bearer private-deepseek-fixture-key")
+                self.assertNotIn("private-deepseek-fixture-key", repr(limits))
+
+    def test_context_metadata_respects_independent_input_limit_and_output_reservation(self):
+        for declared_input, expected_input in ((400000, 400000), (1048576, 1040384), (None, 1040384)):
+            with self.subTest(declared_input=declared_input):
+                self.data = json.dumps({"data": [{"id": "deepseek-flash", "context_window": 1048576,
+                    "max_input_tokens": declared_input, "max_output_tokens": 393216}]}).encode()
+                limits = self.model.context_limits("deepseek-flash")
+                self.assertEqual(limits["max_input_tokens"], expected_input)
+                self.assertEqual(self.model.max_output_tokens, 8192)
+                if declared_input == 400000:
+                    policy = ContextCompactionPolicy(context_window_tokens=limits["context_window_tokens"],
+                        max_input_tokens=limits["max_input_tokens"])
+                    self.assertEqual(policy.usable_tokens, 400000)
+                    self.assertEqual(policy.trigger_tokens, 380000)
+
+    def test_context_metadata_missing_invalid_or_conflicting_is_rejected(self):
+        invalid = ({}, {"context_window": True, "max_output_tokens": 393216},
+                   {"context_window": 1048576, "max_output_tokens": "393216"},
+                   {"context_window": 1048576, "max_output_tokens": 4096},
+                   {"context_window": 8192, "max_output_tokens": 8192},
+                   {"context_window": 1048576, "max_output_tokens": 393216, "max_input_tokens": 1048577},
+                   {"context_window": 1048576, "max_output_tokens": 393216,
+                    "effective_context_window_percent": 0})
+        for metadata in invalid:
+            with self.subTest(metadata=metadata):
+                self.data = json.dumps({"data": [{"id": "deepseek-flash", **metadata}]}).encode()
+                before = len(self.requests)
+                with self.assertRaises(ModelStepError) as caught:
+                    self.model.context_limits("deepseek-flash")
+                self.assertIn(caught.exception.reason, {"model_catalog_unavailable", "model_context_metadata_unavailable"})
+                self.assertEqual(len(self.requests), before + 1)
+
+    def test_context_metadata_unknown_model_and_missing_key_do_not_contact_provider(self):
+        with self.assertRaisesRegex(ModelStepError, "model_request_invalid"):
+            self.model.context_limits("unknown-model")
+        self.model = DeepSeekResponsesModel(CredentialBroker(), transport=self.transport)
+        with self.assertRaises(AuthRequired):
+            self.model.context_limits("deepseek-flash")
+        self.assertEqual(self.requests, [])
+
+    def test_context_metadata_cannot_return_a_credential_echo(self):
+        self.data = json.dumps({"data": [{"id": "deepseek-flash", "context_window": 1048576,
+            "max_output_tokens": 393216, "name": "private-deepseek-fixture-key"}]}).encode()
+        self.data = self.data.replace(b"private-deepseek-fixture-key", b"\\u0070rivate-deepseek-fixture-key")
+        with self.assertRaisesRegex(ModelStepError, "model_catalog_credential_rejected") as caught:
+            self.model.context_limits("deepseek-flash")
+        self.assertNotIn("private-deepseek-fixture-key", str(caught.exception))
+
+    def test_large_utf8_input_passes_transport_above_the_old_one_mib_limit(self):
+        text = "Checked input 界🙂 " * 70000
+        result = self.step(input_items=[{"role": "user", "content": text}], tools=[])
+        self.assertEqual(result["response_id"], "resp_deepseek_one")
+        self.assertGreater(self.requests[-1]["body_bytes"], 1048576)
+        self.assertEqual(self.requests[-1]["payload"]["input"][0]["content"], text)
 
     def test_reasoning_and_function_call_are_passed_back_in_full_with_original_identifiers(self):
         self.response["output"] = [

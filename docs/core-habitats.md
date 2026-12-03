@@ -151,9 +151,12 @@ writes; Python is available in the image. The guest has no package repository
 or external network access in this profile.
 
 The defaults are 512 MiB RAM, one vCPU and a 128 MiB persistent disk per member.
-The turn budgets are 16 model steps, 32 tool calls, 90 seconds per model request,
-600 seconds total elapsed time and 32,768 locally observed tokens. These are local
-limits; the route does not promise server-enforced completion-token limits. The
+Without token-window compaction, the default turn budgets are 16 model steps,
+32 tool calls, 90 seconds per model request, 600 seconds total elapsed time and
+32,768 locally observed tokens. The compaction configuration below replaces the
+legacy cumulative-token and context-byte caps for new turns while retaining the
+other task limits. These are local limits; the route does not promise
+server-enforced completion-token limits. The
 default OpenAI OAuth connection does not set `reasoning.effort`; its provider
 default reasoning strength is not reported as a verified value. Named OAuth
 profiles can explicitly select model and reasoning effort as described below.
@@ -211,13 +214,121 @@ so an interruption before binding cannot change providers on retry. Initial brai
 binding and model assignment share the configuration lock; model and guest I/O
 run outside that lock.
 
-DeepSeek uses flat function tools and full stateless context with plain reasoning
+DeepSeek uses flat function tools and the current stateless context with plain reasoning
 items. The provider adapter does not reuse OpenAI's OAuth-specific request fields
 or forward credentials to another endpoint. Its default server-side output limit
 is 8,192 tokens per request, including thinking; `max` controls thinking effort,
 not an unlimited token budget. Reef still enforces its per-turn budgets and
 requires a completed response before executing model-selected tools. Unknown
 responses and tool effects are not automatically repeated.
+
+## Configure context compaction
+
+Compaction runs in the core-owned harness for both OpenAI OAuth and DeepSeek
+API-key members. Core persists a policy for each model and the source model
+metadata at the top level of its profile, separately from immutable connections.
+Enabling it does not
+change an existing connection fingerprint, reasoning effort, member identity,
+QEMU allocation or credential store. New core profiles leave it disabled.
+
+Run from the project root on the core host, between active turns:
+
+```sh
+python -m reef.core --root "$CORE_ROOT" configure-compaction
+python -m reef.core --root "$CORE_ROOT" compaction-status
+```
+
+`configure-compaction` reads model catalogs for the registered connections and
+saves each model's token window and any separate provider input limit. It preserves
+explicit per-model window selections while refreshing their catalog evidence;
+it does not perform inference. The default trigger is 90 percent of the selected
+window, and the default usable window is 95 percent. A separate maximum input size also caps
+the trigger at 95 percent of that size and caps the usable window at that size.
+There is no fixed byte trigger, replacement target or eight-compaction limit.
+
+`compaction-status` reports `enabled`, saved `context_window_overrides` when
+present, each enabled model's resolved context, trigger and usable limits, and
+`metadata.source`. It reads only saved configuration: it does
+not call a model, open credentials, refresh the catalog or resume a task. Verify
+these recorded limits before a run. For example, an Astra catalog entry declaring
+a 272,000-token context and 872,000-token maximum selects the 272,000-token window
+when no override is present, giving a 244,800-token trigger and 258,400-token usable
+limit; it does not
+automatically expand to the maximum. A DeepSeek Flash entry declaring 1,048,576
+context tokens is resolved independently, including any declared input limit.
+
+To persist an explicit window for one registered model, use its catalog-supported
+maximum or a smaller supported value. For example, when the Astra catalog permits
+872,000 tokens:
+
+```sh
+python -m reef.core --root "$CORE_ROOT" configure-compaction --model gpt-6-astra --context-window-tokens 872000
+python -m reef.core --root "$CORE_ROOT" configure-compaction
+python -m reef.core --root "$CORE_ROOT" compaction-status
+```
+
+The selected model retains that window across ordinary catalog refreshes and
+disable/re-enable cycles. Core stores the operator selections separately in
+`context_compaction_overrides`; the choice does not replace the provider's catalog
+default or rewrite immutable model connections. Overridden metadata reports
+`source: "trusted_operator"`, preserves the original provider metadata in
+`catalog`, and records `selected_context_window_tokens`. With the default
+percentages and no tighter input or explicit compaction limit, a selected
+872,000-token window gives a 784,800-token trigger and an 828,400-token usable
+window. These values follow the selection, not a hardcoded model-name rule.
+
+Setting or clearing one model's override changes only that saved selection and
+preserves other saved overrides. These commands still refresh catalog metadata
+and derived limits for all registered models; they do not freeze other models'
+catalog-derived policies. Clear the selected model's override to return it to its
+current catalog default:
+
+```sh
+python -m reef.core --root "$CORE_ROOT" configure-compaction --model gpt-6-astra --clear-context-window
+```
+
+Every refresh validates the persisted choice against current provider limits.
+If a new catalog maximum is below the selected window, configuration fails without
+changing the saved policies or overrides; it does not silently lower the selected
+window or use a stale maximum as current authority.
+
+`configure-compaction --disable` disables the policy for subsequent turns while
+retaining the independent override map. A later plain `configure-compaction`
+re-enables it after catalog validation.
+`Core.configure_compaction()` is the Python equivalent of automatic catalog
+configuration. Its `context_window_overrides` argument accepts a patch such as
+`{"gpt-6-astra": 872000}` to set one selection, or `{"gpt-6-astra": None}` to
+clear it. Omitting the argument preserves the saved map. Setting or clearing an
+override enables compaction after catalog validation, including when it was
+previously disabled. A trusted embedding can also pass
+`policy=ContextCompactionPolicy(context_window_tokens=..., ...)` to apply an
+explicit policy to the currently registered models, or `policy=None` to disable
+it. The per-model CLI above persists a window selection independently of those
+resolved policy snapshots.
+
+Only new turns snapshot the policy; old turns without a snapshot keep their
+original behavior, and resumed turns retain their saved settings. New turns can
+compact inherited completed history without rewriting the original turn. Core
+compaction-policy changes do not revoke an active turn, which keeps its snapshot;
+subsequent new turns read the latest policy. Other core configuration changes
+still revoke stale facades and require reconstructing the core.
+
+New core turns with this policy snapshot trusted `execution_limits`: the model
+request transport cap is 32 MiB, and the old 256 KiB context ceiling and
+32,768-token cumulative usage limit do not restrict those new turns. Existing
+turns without the new snapshots retain their previous behavior. Independent task
+limits remain, including the core defaults of 16 model steps, 32 tool calls,
+600 seconds per turn and 90 seconds per model request. Summary calls count toward
+the model-step and time budgets; context compaction does not make a task unlimited.
+
+Every summary uses the member's same model, provider, reasoning effort and
+core-bound credentials, with no tools offered. The original context, model and
+tool evidence remains in the core journal; only the next model input is reduced.
+Guest data access still requires its existing tool grant. Unresolved tool effects
+block compaction, and a lost summary response remains `unknown` without automatic
+replay. Summaries are included in cumulative inference usage. See the
+[harness compaction contract](reef-agent.md#context-compaction) for retention,
+crash recovery, bounded-input failures and summary-quality limitations.
 
 ## Change model profiles and display names
 

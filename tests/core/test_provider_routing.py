@@ -2,8 +2,11 @@
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 from pathlib import Path
+import runpy
 import tempfile
 import threading
 import time
@@ -17,9 +20,9 @@ from reef.core import Core, CoreApiKeyAccess, CoreModelAccess
 from reef.habitats import QemuManager
 
 
-def completed(output):
+def completed(output, *, input_tokens=6, output_tokens=3):
     response = {"id": "resp_fixture", "status": "completed", "output": output,
-                "usage": {"input_tokens": 6, "output_tokens": 3}}
+                "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens}}
     return ("data: " + json.dumps({"type": "response.completed", "response": response}) + "\n\n").encode()
 
 
@@ -66,6 +69,15 @@ class ProviderRoutingTests(unittest.TestCase):
         self.driver = QemuIO()
         self.steps = {"OpenAI": deque(), "DeepSeek": deque()}
         self.requests, self.channels, self.images, self.oauth_bindings = [], [], [], []
+        self.catalog_requests = []
+        self.catalogs = {
+            "OpenAI": {"models": [
+                {"slug": "oauth-fixture-model", "display_name": "Fixture OAuth", "visibility": "list",
+                 "context_window": 272000},
+                {"slug": "gpt-6-astra", "display_name": "GPT-6-Astra", "visibility": "list",
+                 "context_window": 272000, "max_context_window": 872000}]},
+            "DeepSeek": {"data": [{"id": "deepseek-flash", "context_window": 1048576,
+                                     "max_output_tokens": 393216}]}}
         self.guest_sessions, self.guest_workspaces = {}, {}
         owner = self
 
@@ -85,6 +97,11 @@ class ProviderRoutingTests(unittest.TestCase):
                 self.assertTrue(guard("model_request", arguments))
                 expected_key = "oauth-fixture-key" if provider == "OpenAI" else "deepseek-fixture-key"
                 self.assertEqual(headers["Authorization"], "Bearer " + expected_key)
+                if options.get("method") == "GET":
+                    self.assertIsNone(body)
+                    self.catalog_requests.append({"provider": provider, "endpoint": endpoint.geturl()})
+                    selected = self.catalogs[provider]
+                    return 200, json.dumps(selected() if callable(selected) else selected).encode()
                 payload = json.loads(body)
                 self.requests.append({"provider": provider, "endpoint": endpoint.geturl(), "payload": payload})
                 if not self.steps[provider]:
@@ -176,12 +193,12 @@ class ProviderRoutingTests(unittest.TestCase):
         return value["result"]["brain"]
 
     @staticmethod
-    def final(text):
+    def final(text, *, output_tokens=3):
         return completed([{"type": "message", "role": "assistant", "content": [
-            {"type": "output_text", "text": text}]}])
+            {"type": "output_text", "text": text}]}], output_tokens=output_tokens)
 
     @staticmethod
-    def choose(action, arguments, call_id):
+    def choose(action, arguments, call_id, *, input_tokens=6):
         def response(payload):
             catalog = [function for tool in payload["tools"]
                        for function in (tool["tools"] if tool["type"] == "namespace" else [tool])]
@@ -189,7 +206,7 @@ class ProviderRoutingTests(unittest.TestCase):
             return completed([{"type": "reasoning", "content": [
                 {"type": "reasoning_text", "text": "Fixture reasoning for delegated work."}]},
                 {"type": "function_call", "call_id": call_id, "name": tool["name"],
-                 "arguments": json.dumps(arguments), "status": "completed"}])
+                 "arguments": json.dumps(arguments), "status": "completed"}], input_tokens=input_tokens)
         return response
 
     def run_member(self, member, objective, operation_id=None):
@@ -674,6 +691,482 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(self.core.execute("members", "read", {"member_id": member})["result"]
                          ["member"]["identity_state"], "removed")
         self.assertEqual(other.execute("habitats", "start", {"member_id": member}, uuid4().hex)["status"], "rejected")
+
+    def test_compaction_configuration_preserves_both_existing_unknown_bindings(self):
+        from reef.brains import ContextCompactionPolicy
+
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.register_deepseek()
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        baselines = []
+        for provider, connection in (("OpenAI", "astra-xhigh"), ("DeepSeek", "deepseek-flash")):
+            member = self.create(provider, connection=connection)
+            self.start(member)
+            operation = uuid4().hex
+            self.steps[provider].append(b'data: {"type":"response.in_progress"}\n\n')
+            original = self.run_member(member, "Keep this uncertain original", operation)
+            self.assertEqual(original["result"]["operation_state"], "unknown")
+            baselines.append((member, operation, original, self.read(member),
+                self.core.brain(member, "events"), self.core.habitats.allocation(self.core.context, member)))
+        budgets = dict(self.core.profile["budgets"])
+        requests, bindings = len(self.requests), len(self.oauth_bindings)
+        self.assertEqual(self.core.compaction_status(), {"enabled": False})
+        configured = self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=272000))
+        self.assertTrue(configured["enabled"])
+        self.assertEqual(configured["version"], 2)
+        self.assertEqual(set(configured["models"]), {"oauth-fixture-model", "gpt-6-astra", "deepseek-flash"})
+        for selected in configured["models"].values():
+            self.assertEqual((selected["context_window_tokens"], selected["trigger_tokens"], selected["usable_tokens"]),
+                             (272000, 244800, 258400))
+            self.assertEqual(selected["metadata"]["source"], "trusted_operator")
+        self.core = self.reopen()
+        self.assertEqual(self.core.compaction_status(), configured)
+        self.assertEqual(self.core.profile["budgets"], budgets)
+        for member, operation, original, brain, events, habitat in baselines:
+            self.assertEqual(self.read(member), brain)
+            self.assertEqual(self.core.brain(member, "events"), events)
+            self.assertEqual(self.core.brain(member, "lookup", operation_id=operation)["result"], original["result"])
+            self.assertEqual(self.run_member(member, "Keep this uncertain original", operation)["result"],
+                             original["result"])
+            self.assertEqual(self.core.habitats.allocation(self.core.context, member), habitat)
+        self.assertEqual(self.core.configure_compaction(policy=None), {"enabled": False})
+        self.assertEqual(self.reopen().compaction_status(), {"enabled": False})
+        self.assertEqual((len(self.requests), len(self.oauth_bindings)), (requests, bindings))
+        self.assertEqual(len(self.driver.launches), 2)
+
+    def test_compaction_configuration_and_status_do_not_access_credentials(self):
+        from reef.brains import ContextCompactionPolicy
+
+        before = (self.root / "core.json").read_bytes()
+        for invalid in ({"context_window_tokens": 8192}, True, 272000):
+            with self.subTest(policy=invalid), self.assertRaises(ValueError):
+                self.core.configure_compaction(policy=invalid)
+            self.assertEqual((self.root / "core.json").read_bytes(), before)
+        self.assertEqual(self.core.compaction_status(), {"enabled": False})
+        selected = self.core.configure_compaction(policy=ContextCompactionPolicy(
+            context_window_tokens=4096, retained_history_tokens=512))
+        self.assertEqual(self.reopen().compaction_status(), selected)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.oauth_bindings, [])
+        self.assertEqual(self.channels, [])
+        self.assertFalse((self.root / "credentials").exists())
+
+    def test_core_cli_discovers_context_policy_then_reads_it_without_authentication(self):
+        def invoke(*arguments, expected_code=0):
+            output = io.StringIO()
+            with (patch("reef.core._impl.runtime.Core", lambda root: self.reopen()),
+                  patch("sys.argv", ["reef.core", "--root", str(self.root), *arguments]),
+                  redirect_stdout(output)):
+                with self.assertRaises(SystemExit) as stopped:
+                    runpy.run_module("reef.core", run_name="__main__")
+            self.assertEqual(stopped.exception.code, expected_code)
+            return json.loads(output.getvalue())
+
+        self.assertEqual(invoke("compaction-status"), {"status": "known", "result": {"enabled": False}})
+        selected = invoke("configure-compaction")
+        self.assertEqual(selected["status"], "known")
+        configured = selected["result"]["models"]["oauth-fixture-model"]
+        self.assertEqual((configured["context_window_tokens"], configured["trigger_tokens"]), (272000, 244800))
+        self.assertEqual(configured["metadata"]["source"], "provider_catalog")
+        catalogs, bindings = len(self.catalog_requests), len(self.oauth_bindings)
+        self.assertEqual(invoke("compaction-status"), selected)
+        self.assertEqual(invoke("configure-compaction", "--disable"),
+                         {"status": "known", "result": {"enabled": False}})
+        self.assertEqual(self.requests, [])
+        self.assertEqual((len(self.catalog_requests), len(self.oauth_bindings)), (catalogs, bindings))
+        self.assertEqual(self.channels, [])
+
+    def test_automatic_compaction_uses_each_catalog_window_and_retains_metadata(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.register_deepseek()
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        selected = self.core.configure_compaction()
+        self.assertEqual((selected["enabled"], selected["version"]), (True, 2))
+        astra = selected["models"]["gpt-6-astra"]
+        deepseek = selected["models"]["deepseek-flash"]
+        self.assertEqual((astra["context_window_tokens"], astra["trigger_tokens"], astra["usable_tokens"]),
+                         (272000, 244800, 258400))
+        self.assertEqual(astra["metadata"]["max_context_window_tokens"], 872000)
+        self.assertEqual((deepseek["context_window_tokens"], deepseek["trigger_tokens"], deepseek["usable_tokens"]),
+                         (1048576, 943718, 996147))
+        self.assertEqual(deepseek["max_input_tokens"], 1040384)
+        self.assertEqual(astra["metadata"]["source"], "provider_catalog")
+        self.assertEqual(deepseek["metadata"]["source"], "provider_catalog")
+        catalogs, bindings = len(self.catalog_requests), len(self.oauth_bindings)
+        self.assertEqual(catalogs, 3)
+        self.assertEqual(self.reopen().compaction_status(), selected)
+        self.assertEqual((len(self.catalog_requests), len(self.oauth_bindings)), (catalogs, bindings))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.channels, [])
+
+    def test_context_window_override_survives_refresh_reopen_and_disable(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.register_deepseek()
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        original = self.core.configure_compaction()
+        override = {"gpt-6-astra": 872000}
+        selected = self.core.configure_compaction(context_window_overrides=override)
+        self.assertEqual(selected["context_window_overrides"], override)
+        astra = selected["models"]["gpt-6-astra"]
+        self.assertEqual((astra["context_window_tokens"], astra["trigger_tokens"], astra["usable_tokens"]),
+                         (872000, 784800, 828400))
+        for model in ("oauth-fixture-model", "deepseek-flash"):
+            self.assertEqual(selected["models"][model], original["models"][model])
+        for _ in range(2):
+            self.core = self.reopen()
+            self.assertEqual(self.core.compaction_status(), selected)
+            self.assertEqual(self.core.configure_compaction(), selected)
+        disabled = {"enabled": False, "context_window_overrides": override}
+        self.assertEqual(self.core.configure_compaction(policy=None), disabled)
+        self.core = self.reopen()
+        self.assertEqual(self.core.compaction_status(), disabled)
+        self.assertEqual(self.core.configure_compaction(), selected)
+        self.assertEqual(self.core.connection("astra-xhigh")["reasoning_effort"], "xhigh")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.driver.launches, [])
+
+    def test_context_window_override_patch_and_clear_are_model_scoped(self):
+        from reef.brains import ContextCompactionPolicy
+
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.configure_compaction(context_window_overrides={"gpt-6-astra": 872000})
+        selected = self.core.configure_compaction(context_window_overrides={"oauth-fixture-model": 200000})
+        self.assertEqual(selected["context_window_overrides"],
+                         {"gpt-6-astra": 872000, "oauth-fixture-model": 200000})
+        selected = self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=100000))
+        self.assertEqual(selected["models"]["gpt-6-astra"]["context_window_tokens"], 872000)
+        self.assertEqual(selected["models"]["oauth-fixture-model"]["context_window_tokens"], 200000)
+        selected = self.core.configure_compaction(context_window_overrides={"gpt-6-astra": None})
+        self.assertEqual(selected["context_window_overrides"], {"oauth-fixture-model": 200000})
+        self.assertEqual(selected["models"]["gpt-6-astra"]["context_window_tokens"], 272000)
+        self.assertEqual(selected["models"]["oauth-fixture-model"]["context_window_tokens"], 200000)
+        selected = self.core.configure_compaction(context_window_overrides={"oauth-fixture-model": None})
+        self.assertNotIn("context_window_overrides", selected)
+        self.assertEqual(selected["models"]["oauth-fixture-model"]["context_window_tokens"], 272000)
+        self.assertEqual(self.reopen().configure_compaction(), selected)
+
+    def test_invalid_context_window_override_leaves_all_configuration_unchanged(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        selected = self.core.configure_compaction(context_window_overrides={"gpt-6-astra": 872000})
+        before = (self.root / "core.json").read_bytes()
+        invalid = [True, [], {"unknown-model": 872000}, {"unknown-model": None},
+                   {"gpt-6-astra": True}, {"gpt-6-astra": "872000"}, {"gpt-6-astra": 872000.0},
+                   {"gpt-6-astra": 511}, {"gpt-6-astra": 100000001}, {"gpt-6-astra": 872001},
+                   {"gpt-6-astra": None, "oauth-fixture-model": 272001}]
+        for override in invalid:
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                self.core.configure_compaction(context_window_overrides=override)
+            self.assertEqual((self.root / "core.json").read_bytes(), before)
+            self.assertEqual(self.reopen().compaction_status(), selected)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.channels, [])
+
+    def test_catalog_limit_reduction_rejects_refresh_without_losing_saved_override(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        selected = self.core.configure_compaction(context_window_overrides={"gpt-6-astra": 872000})
+        before = (self.root / "core.json").read_bytes()
+        self.catalogs["OpenAI"]["models"][1]["max_context_window"] = 500000
+        with self.assertRaises(ValueError):
+            self.reopen().configure_compaction()
+        self.assertEqual((self.root / "core.json").read_bytes(), before)
+        self.assertEqual(self.reopen().compaction_status(), selected)
+        cleared = self.reopen().configure_compaction(context_window_overrides={"gpt-6-astra": None})
+        self.assertEqual(cleared["models"]["gpt-6-astra"]["context_window_tokens"], 272000)
+        self.assertNotIn("context_window_overrides", cleared)
+
+    def test_concurrent_refresh_on_same_core_cannot_erase_a_new_window_override(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.configure_compaction()
+        catalog = self.catalogs["OpenAI"]
+        entered, release = threading.Event(), threading.Event()
+        first_request = threading.Lock()
+
+        def pause_first_catalog():
+            with first_request:
+                should_pause = not entered.is_set()
+                if should_pause:
+                    entered.set()
+            if should_pause and not release.wait(10):
+                raise RuntimeError("Catalog response was not released")
+            return catalog
+
+        self.catalogs["OpenAI"] = pause_first_catalog
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.core.configure_compaction,
+                                  context_window_overrides={"gpt-6-astra": 872000})
+            try:
+                self.assertTrue(entered.wait(5), "The first refresh did not reach the catalog")
+                published = self.core.configure_compaction(
+                    context_window_overrides={"oauth-fixture-model": 200000})
+                self.assertEqual(published["context_window_overrides"], {"oauth-fixture-model": 200000})
+                committed = (self.root / "core.json").read_bytes()
+            finally:
+                release.set()
+            with self.assertRaises(PermissionError):
+                pending.result(timeout=5)
+        self.assertEqual((self.root / "core.json").read_bytes(), committed)
+        self.assertEqual(self.reopen().compaction_status(), published)
+        self.assertEqual(published["models"]["gpt-6-astra"]["context_window_tokens"], 272000)
+        self.assertEqual(published["models"]["oauth-fixture-model"]["context_window_tokens"], 200000)
+        self.assertEqual(self.requests, [])
+
+    def test_cli_persists_and_explicitly_clears_model_window_override(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+
+        def invoke(*arguments, expected_code=0):
+            output, errors = io.StringIO(), io.StringIO()
+            with (patch("reef.core._impl.runtime.Core", lambda root: self.reopen()),
+                  patch("sys.argv", ["reef.core", "--root", str(self.root), *arguments]),
+                  redirect_stdout(output), redirect_stderr(errors)):
+                with self.assertRaises(SystemExit) as stopped:
+                    runpy.run_module("reef.core", run_name="__main__")
+            self.assertEqual(stopped.exception.code, expected_code)
+            return json.loads(output.getvalue()) if output.getvalue().strip() else None
+
+        selected = invoke("configure-compaction", "--model", "gpt-6-astra", "--context-window-tokens", "872000")
+        self.assertEqual(selected["result"]["models"]["gpt-6-astra"]["context_window_tokens"], 872000)
+        self.assertEqual(selected["result"]["context_window_overrides"], {"gpt-6-astra": 872000})
+        self.assertEqual(invoke("configure-compaction"), selected)
+        before = (self.root / "core.json").read_bytes()
+        for arguments in (("--model", "gpt-6-astra"), ("--context-window-tokens", "872000"),
+                          ("--clear-context-window",),
+                          ("--model", "gpt-6-astra", "--context-window-tokens", "872000", "--clear-context-window"),
+                          ("--disable", "--model", "gpt-6-astra", "--context-window-tokens", "872000"),
+                          ("--disable", "--model", "gpt-6-astra", "--clear-context-window")):
+            with self.subTest(arguments=arguments):
+                invoke("configure-compaction", *arguments, expected_code=2)
+            self.assertEqual((self.root / "core.json").read_bytes(), before)
+        cleared = invoke("configure-compaction", "--model", "gpt-6-astra", "--clear-context-window")
+        self.assertEqual(cleared["result"]["models"]["gpt-6-astra"]["context_window_tokens"], 272000)
+        self.assertNotIn("context_window_overrides", cleared["result"])
+        self.assertEqual(invoke("configure-compaction"), cleared)
+        self.assertEqual(self.requests, [])
+
+    def test_context_window_override_preserves_active_turn_and_changes_later_turn(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.configure_compaction()
+        member = self.create("Astra", connection="astra-xhigh")
+        self.start(member)
+        self.steps["OpenAI"].append(self.final("Previously completed observations. " * 2000))
+        seeded = self.run_member(member, "Record initial observations for a later task.")
+        self.assertEqual(seeded["result"]["operation_state"], "completed", seeded)
+        request_start = len(self.requests)
+
+        def expand_window(payload):
+            self.reopen().configure_compaction(context_window_overrides={"gpt-6-astra": 872000})
+            return self.choose("tools.discover", {}, "original-discover", input_tokens=300000)(payload)
+
+        self.steps["OpenAI"].extend((expand_window, self.final("The user requested a capability listing."),
+                                    self.final("Original task completed")))
+        original = self.run_member(member, "List available capabilities, then report completion.")
+        self.assertEqual(original["result"]["operation_state"], "completed", original)
+        first_requests = [item["payload"] for item in self.requests][request_start:]
+        self.assertEqual(len(first_requests), 3)
+        self.assertFalse(first_requests[1].get("tools"))
+        self.assertTrue(first_requests[2].get("tools"))
+        configured = (self.root / "core.json").read_bytes()
+        with self.assertRaises(PermissionError):
+            self.core.configure_compaction(context_window_overrides={"gpt-6-astra": None})
+        self.assertEqual((self.root / "core.json").read_bytes(), configured)
+        self.steps["OpenAI"].extend((self.choose("tools.discover", {}, "later-discover", input_tokens=300000),
+                                    self.final("Later task completed")))
+        later = self.run_member(member, "List available capabilities again.")
+        self.assertEqual(later["result"]["operation_state"], "completed", later)
+        later_requests = [item["payload"] for item in self.requests][request_start + 3:]
+        self.assertEqual(len(later_requests), 2)
+        self.assertTrue(all(item.get("tools") for item in later_requests))
+        self.assertFalse(self.steps["OpenAI"])
+        self.assertEqual(self.core.compaction_status()["context_window_overrides"], {"gpt-6-astra": 872000})
+        self.assertEqual(len(self.driver.launches), 1)
+
+    def test_catalog_context_discovery_is_operator_only_and_rejects_foreign_models_before_auth(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        member = self.create("Astra", connection="astra-xhigh")
+        access = self.core.model_access("astra-xhigh")
+        proxy = access.for_member(member, lambda *args: True)
+        self.assertFalse(hasattr(proxy, "context_limits"))
+        with self.assertRaises(ModelStepError) as rejected:
+            access.context_limits("different-model")
+        self.assertEqual(rejected.exception.reason, "core_model_request_rejected")
+        self.assertEqual(self.catalog_requests, [])
+        self.assertEqual(self.oauth_bindings, [])
+
+    def test_model_catalog_failure_leaves_previous_compaction_configuration_unchanged(self):
+        from reef.brains import ContextCompactionPolicy
+
+        self.core.register_deepseek()
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        selected = self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=272000))
+        before = (self.root / "core.json").read_bytes()
+        self.catalogs["DeepSeek"] = {"data": []}
+        with self.assertRaises(ModelStepError):
+            self.core.configure_compaction()
+        self.assertEqual((self.root / "core.json").read_bytes(), before)
+        self.assertEqual(self.core.compaction_status(), selected)
+        self.assertEqual(self.requests, [])
+
+    def test_large_observed_input_usage_does_not_consume_a_hidden_context_budget(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.register_deepseek()
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        self.core.configure_compaction()
+        for provider, connection in (("OpenAI", "astra-xhigh"), ("DeepSeek", "deepseek-flash")):
+            member = self.create(provider, connection=connection)
+            self.start(member)
+            self.steps[provider].extend((self.choose("tools.discover", {}, "discover", input_tokens=40000),
+                self.choose("tools.connect", {"capability": "workspace"}, "connect", input_tokens=40000),
+                self.choose("workspace.write", {"path": "large-context.txt", "content": "Completed"},
+                            "write", input_tokens=40000), self.final("Finished")))
+            outcome = self.run_member(member, "Write the delegated result after reading a large context.")
+            self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
+            self.assertEqual(self.guest_workspaces[member].joinpath("large-context.txt").read_text(), "Completed")
+            self.assertGreater(self.read(member)["usage"]["input_tokens"], 32768)
+            self.assertFalse(self.steps[provider])
+
+    def test_core_model_proxies_send_multi_megabyte_context_through_both_provider_adapters(self):
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.register_deepseek()
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        material = "A retained context item. " * 150000
+        for provider, connection, model in (("OpenAI", "astra-xhigh", "gpt-6-astra"),
+                                             ("DeepSeek", "deepseek-flash", "deepseek-flash")):
+            member = self.create(provider, connection=connection)
+            access = self.core.model_access(connection).for_member(member, lambda *args: True)
+            self.steps[provider].append(self.final("Received the context"))
+            result = access.step(model=model, input_items=[{"role": "user", "content": material}],
+                tools=[], guard=lambda *args: True)
+            self.assertEqual(result["output"][0]["content"][0]["text"], "Received the context")
+            payload = self.requests[-1]["payload"]
+            self.assertEqual(payload["input"][0]["content"], material)
+            self.assertGreater(len(json.dumps(payload).encode()), 3 * 1048576)
+            self.assertFalse(self.steps[provider])
+        self.assertEqual(self.channels, [])
+
+    def test_stale_compaction_operator_cannot_overwrite_new_provider_configuration(self):
+        from reef.brains import ContextCompactionPolicy
+
+        stale = self.reopen()
+        configured = self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        before = (self.root / "core.json").read_bytes()
+        with self.assertRaises(PermissionError):
+            stale.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=272000))
+        self.assertEqual((self.root / "core.json").read_bytes(), before)
+        current = self.reopen()
+        self.assertEqual(current.connection("astra-xhigh"), configured)
+        self.assertEqual(current.compaction_status(), {"enabled": False})
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.oauth_bindings, [])
+
+    def test_policy_change_rejects_stale_capacity_growth_before_any_reservation(self):
+        from reef.brains import ContextCompactionPolicy
+
+        stale = self.core
+        self.reopen().configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=272000))
+        before = (self.root / "core.json").read_bytes()
+        operation = uuid4().hex
+        with self.assertRaises(PermissionError):
+            stale.expand_capacity(3, operation)
+        self.assertEqual((self.root / "core.json").read_bytes(), before)
+        for core in (stale, self.reopen()):
+            capacity = core.members.inspect_capacity(core.context)
+            self.assertEqual(capacity.status, "known")
+            self.assertEqual(capacity.result["capacity"]["max_members"], 2)
+            self.assertEqual(core.profile["max_members"], 2)
+            self.assertEqual(core.habitats.max_habitats, 2)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.driver.launches, [])
+
+    def test_both_providers_compact_existing_history_and_continue_in_the_same_generation(self):
+        from reef.brains import ContextCompactionPolicy
+
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.register_deepseek()
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        members = []
+        filler = "Unimportant old details. " * 1000
+        for provider, connection, model, effort in (
+                ("OpenAI", "astra-xhigh", "gpt-6-astra", "xhigh"),
+                ("DeepSeek", "deepseek-flash", "deepseek-flash", "max")):
+            member = self.create(provider, connection=connection)
+            self.start(member)
+            self.steps[provider].append(self.final(filler, output_tokens=len(filler) // 4))
+            original = self.run_member(member, "Remember the check word BLUEBIRD-73 for the next task.")
+            self.assertEqual(original["result"]["operation_state"], "completed", original)
+            members.append((member, provider, model, effort, self.read(member)))
+        self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=32768,
+            auto_compact_token_limit=4096, retained_history_tokens=512))
+        self.core = self.reopen()
+        for member, provider, model, effort, original in members:
+            self.steps[provider].extend((self.final("The user asked to retain the check word BLUEBIRD-73."),
+                                        self.final("BLUEBIRD-73")))
+            outcome = self.run_member(member, "Give the retained check word now.")
+            self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
+            current = self.read(member)
+            self.assertEqual((current["generation"], current["session_id"], current["connection"]),
+                             (original["generation"], original["session_id"], original["connection"]))
+            compact, continued = [item["payload"] for item in self.requests if item["provider"] == provider][-2:]
+            self.assertFalse(compact.get("tools"))
+            self.assertTrue(continued.get("tools"))
+            self.assertIn("BLUEBIRD-73", json.dumps(continued["input"]))
+            self.assertIn("Give the retained check word now.", json.dumps(continued["input"]))
+            self.assertNotIn(filler, json.dumps(continued["input"]))
+            for payload in (compact, continued):
+                self.assertEqual(payload["model"], model)
+                self.assertEqual(payload["reasoning"], {"effort": effort})
+            self.assertFalse(self.steps[provider])
+        self.assertEqual(len(self.requests), 6)
+        self.assertEqual(len(self.driver.launches), 2)
+
+    def test_compaction_updates_do_not_revoke_running_turns_and_apply_to_later_turns(self):
+        from reef.brains import ContextCompactionPolicy
+
+        self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
+        self.core.register_deepseek()
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        policy = ContextCompactionPolicy(context_window_tokens=32768,
+            auto_compact_token_limit=4096, retained_history_tokens=512)
+        filler = "Completed original tool work. " * 1000
+        for provider, connection in (("OpenAI", "astra-xhigh"), ("DeepSeek", "deepseek-flash")):
+            self.core = self.reopen()
+            self.core.configure_compaction(policy=None)
+            member = self.create(provider, connection=connection)
+            self.start(member)
+
+            def reconfigure(payload):
+                self.reopen().configure_compaction(policy=policy)
+                return self.choose("tools.discover", {}, "discover")(payload)
+
+            self.steps[provider].extend((reconfigure,
+                self.choose("tools.connect", {"capability": "workspace"}, "connect"),
+                self.choose("workspace.write", {"path": "continued.txt", "content": "Original work completed"}, "write"),
+                self.final(filler, output_tokens=len(filler) // 4)))
+            original = self.run_member(member, "Write the delegated file and retain check word BLUEBIRD-73.")
+            self.assertEqual(original["status"], "known", original)
+            self.assertEqual(original["result"]["operation_state"], "completed", original)
+            self.assertEqual(self.guest_workspaces[member].joinpath("continued.txt").read_text(),
+                             "Original work completed")
+            self.assertTrue(self.core.compaction_status()["enabled"])
+            for selected in self.core.compaction_status()["models"].values():
+                self.assertEqual((selected["context_window_tokens"], selected["trigger_tokens"]), (32768, 4096))
+            configured = (self.root / "core.json").read_bytes()
+            with self.assertRaises(PermissionError):
+                self.core.configure_compaction(policy=None)
+            self.assertEqual((self.root / "core.json").read_bytes(), configured)
+            for fresh in (False, True):
+                if fresh:
+                    self.core = self.reopen()
+                self.steps[provider].extend((self.final("The check word is BLUEBIRD-73; the file was written."),
+                                            self.final(filler, output_tokens=len(filler) // 4)))
+                outcome = self.run_member(member, "Retain the check word and report the completed work.")
+                self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
+                compact, continued = [item["payload"] for item in self.requests
+                                      if item["provider"] == provider][-2:]
+                self.assertFalse(compact.get("tools"))
+                self.assertTrue(continued.get("tools"))
+                self.assertIn("BLUEBIRD-73", json.dumps(continued["input"]))
+                self.assertFalse(self.steps[provider])
+        self.assertEqual(len(self.requests), 16)
+        self.assertEqual(len(self.driver.launches), 2)
 
     def test_removal_commit_with_lost_reply_replays_only_the_original_tombstone(self):
         member = self.create("Lost removal reply")

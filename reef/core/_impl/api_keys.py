@@ -16,6 +16,7 @@ import time
 from uuid import uuid4
 
 from reef.brains import AuthRequired, CredentialBroker, DeepSeekResponsesModel
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 from .model_access import _MemberModelPolicy
 
 
@@ -193,7 +194,7 @@ class CoreApiKeyAccess(_MemberModelPolicy):
     _credential_ref = _CREDENTIAL
 
     def __init__(self, root, *, members, context, models, timeout_seconds=60,
-                 max_context_bytes=262144, max_response_bytes=1048576,
+                 max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
                  model_factory=DeepSeekResponsesModel, reasoning_effort="max", clock=time.time_ns):
         if type(reasoning_effort) is not str or reasoning_effort not in {"none", "low", "high", "max"}:
             raise ValueError("Invalid core model reasoning effort")

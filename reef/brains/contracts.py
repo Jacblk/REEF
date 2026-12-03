@@ -14,6 +14,7 @@ from reef.capabilities import Context
 CAPABILITIES = frozenset({"resume", "interrupt", "permissions", "usage", "streaming"})
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
 STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", "unknown"}
+MODEL_REQUEST_MAX_BYTES = 32 * 1024 * 1024
 
 
 class ModelStepError(Exception):
@@ -26,6 +27,39 @@ class ModelStepError(Exception):
             raise ValueError("Invalid model uncertainty")
         super().__init__(reason)
         self.reason, self.uncertain = reason, uncertain
+
+
+@dataclass(frozen=True)
+class ContextCompactionPolicy:
+    """Trusted model token window, separate from transport and task budgets."""
+
+    context_window_tokens: int
+    auto_compact_token_limit: int | None = None
+    effective_context_window_percent: int = 95
+    max_input_tokens: int | None = None
+    retained_history_tokens: int = 20000
+
+    def __post_init__(self):
+        if (type(self.context_window_tokens) is not int or not 512 <= self.context_window_tokens <= 100000000
+                or type(self.effective_context_window_percent) is not int
+                or not 50 <= self.effective_context_window_percent <= 100
+                or type(self.retained_history_tokens) is not int
+                or not 1 <= self.retained_history_tokens <= 100000000):
+            raise ValueError("Invalid context compaction policy")
+        for value in (self.auto_compact_token_limit, self.max_input_tokens):
+            if value is not None and (type(value) is not int or not 1 <= value <= self.context_window_tokens):
+                raise ValueError("Invalid model context token limit")
+
+    @property
+    def usable_tokens(self):
+        return min(self.context_window_tokens * self.effective_context_window_percent // 100,
+                   self.max_input_tokens or self.context_window_tokens)
+
+    @property
+    def trigger_tokens(self):
+        return min(self.context_window_tokens * 9 // 10, self.usable_tokens,
+                   self.auto_compact_token_limit or self.context_window_tokens,
+                   self.max_input_tokens * 95 // 100 if self.max_input_tokens else self.context_window_tokens)
 
 
 @dataclass(frozen=True)

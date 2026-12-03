@@ -34,7 +34,7 @@ class ResponsesModelTests(unittest.TestCase):
 
     def transport(self, endpoint, body, headers, settings, guard, arguments, **kwargs):
         self.requests.append({"url": endpoint.geturl(), "body": json.loads(body) if body else None,
-                              "headers": headers, "settings": settings, **kwargs})
+                              "headers": headers, "settings": settings, "body_bytes": len(body or b""), **kwargs})
         return self.status, stream(self.response) if self.data is None else self.data
 
     def step(self, **options):
@@ -129,6 +129,59 @@ class ResponsesModelTests(unittest.TestCase):
         self.assertEqual(self.model.catalog("oauth"), [{"slug": "visible", "display_name": "Visible"}])
         self.assertEqual(self.requests[-1]["url"], "https://api.openai.com/v1/models")
         self.assertEqual(self.requests[-1]["method"], "GET")
+
+    def test_account_context_metadata_preserves_current_window_separately_from_maximum(self):
+        metadata = {"slug": "gpt-6-astra", "display_name": "GPT-6-Astra", "visibility": "list",
+                    "context_window": 272000, "max_context_window": 872000,
+                    "auto_compact_token_limit": None, "effective_context_window_percent": 95,
+                    "unrelated_account_field": "must not leave the adapter"}
+        self.data = json.dumps({"models": [metadata]}).encode()
+        catalog = self.model.catalog("oauth")
+        self.assertEqual(catalog, [{key: value for key, value in metadata.items()
+                                   if key not in {"visibility", "unrelated_account_field"}}])
+        limits = self.model.context_limits("gpt-6-astra", credential_ref="oauth")
+        self.assertEqual(limits, {"context_window_tokens": 272000, "max_context_window_tokens": 872000,
+            "auto_compact_token_limit": None, "effective_context_window_percent": 95, "source": "provider_catalog"})
+        self.assertEqual(len(self.requests), 2)
+        for request in self.requests:
+            self.assertEqual(request["url"], "https://api.openai.com/v1/models")
+            self.assertEqual(request["method"], "GET")
+            self.assertIsNone(request["body"])
+            self.assertEqual(request["headers"]["Authorization"], "Bearer oauth-secret")
+        self.assertNotIn("oauth-secret", repr(limits))
+
+    def test_missing_or_invalid_window_metadata_never_uses_a_model_name_fallback(self):
+        base = {"slug": "gpt-6-astra", "display_name": "GPT-6-Astra", "visibility": "list"}
+        invalid = ({}, {"context_window": None, "max_context_window": 872000},
+                   {"context_window": True}, {"context_window": "1050000"}, {"context_window": 0},
+                   {"context_window": 272000, "max_context_window": 100000},
+                   {"context_window": 272000, "auto_compact_token_limit": False},
+                   {"context_window": 272000, "effective_context_window_percent": 101})
+        for values in invalid:
+            with self.subTest(values=values):
+                self.data = json.dumps({"models": [{**base, **values}]}).encode()
+                before = len(self.requests)
+                with self.assertRaises(ModelStepError) as caught:
+                    self.model.context_limits("gpt-6-astra", credential_ref="oauth")
+                self.assertIn(caught.exception.reason, {"model_catalog_unavailable", "model_context_metadata_unavailable"})
+                self.assertEqual(len(self.requests), before + 1)
+        self.data = json.dumps({"models": [{**base, "context_window": 272000}]}).encode()
+        with self.assertRaisesRegex(ModelStepError, "model_context_metadata_unavailable"):
+            self.model.context_limits("another-model", credential_ref="oauth")
+
+    def test_metadata_rejects_secret_echoes_including_escaped_json(self):
+        self.data = json.dumps({"models": [{"slug": "gpt-6-astra", "display_name": "oauth-secret",
+            "visibility": "list", "context_window": 272000}]}).encode().replace(b"oauth-secret", b"\\u006fauth-secret")
+        with self.assertRaisesRegex(ModelStepError, "model_catalog_credential_rejected") as caught:
+            self.model.context_limits("gpt-6-astra", credential_ref="oauth")
+        self.assertNotIn("oauth-secret", str(caught.exception))
+
+    def test_large_utf8_input_passes_transport_above_the_old_one_mib_limit(self):
+        text = "Checked input 界🙂 " * 70000
+        result = self.step(input_items=[{"role": "user", "content": text}], tools=[])
+        self.assertEqual(result["response_id"], "resp_one")
+        self.assertGreater(self.requests[-1]["body_bytes"], 1048576)
+        self.assertEqual(self.requests[-1]["body"]["input"][0]["content"], text)
 
     def test_unsupported_tools_and_system_items_fail_before_request(self):
         with self.assertRaisesRegex(ModelStepError, "model_request_invalid"):

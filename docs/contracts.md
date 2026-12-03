@@ -103,6 +103,46 @@ reference and require terminal evidence; unknown model responses remain unknown.
 Stable output IDs make recovered emissions idempotent in BrainManager. Budgets
 and interruption stop new work without claiming in-flight effects were cancelled.
 
+An optional trusted `ContextCompactionPolicy` reduces the context sent to the
+model while retaining original context snapshots, model steps, tool records and
+operation identities for audit. It requires the selected model's context window
+in tokens. The default trigger is 90 percent of that window and the usable input
+window is 95 percent; explicit thresholds and separate provider input limits can
+lower these values. Recent history has a 20,000-token retention budget, reduced
+for small windows. There is no fixed byte target or compaction-count cap. Active
+context usage combines the latest confirmed provider count with an estimate of
+new context, separately from cumulative inference usage. It is not an exact
+tokenizer. A new turn snapshots the policy; existing turns
+without a snapshot retain their behavior, and resume uses the original snapshot.
+Core resolves and records each model's catalog limits separately from immutable
+connection options. Explicit per-model window overrides are stored independently
+and persist across catalog refresh and disable/re-enable. Each refresh validates
+the selected window against current provider maxima, preserving catalog metadata
+alongside operator provenance. A newly incompatible maximum rejects the refresh
+without altering saved configuration; it does not silently reset an override.
+Setting or clearing one model's override preserves other saved overrides while
+refreshing catalog-derived policies for all registered models. Active turns
+retain their existing snapshots. Without an override, the current
+catalog window remains the default rather than its advertised maximum.
+For newly configured turns, trusted execution limits replace
+the legacy context-byte and cumulative-token caps with an independent 32 MiB
+transport cap. Existing turns without these snapshots keep their prior behavior;
+the model-step, tool-call and time budgets remain independent task limits.
+
+Compaction uses the same provider, model, reasoning effort, credentials and
+authorization as ordinary inference, with `tools=[]`. It preserves the latest
+user message and trusted system/developer messages verbatim, and keeps retained
+tool calls paired with their outputs. It accepts only a completed assistant text
+summary; that summary does not grant authority. Original unresolved effects must
+be reconciled before compaction. Intent, confirmed result and installation are
+durable: an unconfirmed summary remains `unknown` without replay, while a saved
+result can be installed without another model request. A failed summary leaves
+the original context intact. A replacement must shrink the source and fall below
+the trigger; lack of progress fails explicitly rather than looping. Summary calls
+consume normal model-step and time budgets and add to cumulative usage, and
+oversized indivisible inputs fail explicitly rather than being silently dropped.
+See [context compaction](reef-agent.md#context-compaction) for limits and sources.
+
 `OpenAIPlanOAuth` supplies a separate Reef application identity and protected
 direct ChatGPT-plan credentials through the existing CredentialBroker.
 `OpenAIResponsesModel` implements one supported public Responses request with

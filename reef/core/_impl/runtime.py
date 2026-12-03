@@ -2,6 +2,7 @@
 
 import hashlib
 from contextlib import contextmanager
+from dataclasses import asdict, replace
 import json
 import math
 import os
@@ -12,8 +13,11 @@ import time
 from uuid import uuid4
 
 from reef._foundation import canonical, digest, safe_directory
-from reef.brains import BrainConnection, BrainManager, BrainsAdapter, ProtocolRegistry, ReefAgentBackend
+from reef.brains import (BrainConnection, BrainManager, BrainsAdapter,
+                        ContextCompactionPolicy, ProtocolRegistry, ReefAgentBackend)
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 from reef.capabilities import Context, Session
+from reef.capabilities.contracts import json_copy
 from reef.habitats import HabitatsAdapter, QemuManager
 from reef.members import MemberRegistry, MembersAdapter
 from .guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
@@ -21,6 +25,7 @@ from .model_access import CoreModelAccess
 
 
 FORMAT = "reef-core-v1"
+_AUTO_COMPACTION = object()
 
 
 def linux_identity():
@@ -131,6 +136,8 @@ class Core:
         if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
                 or self.profile.get("principal") != principal):
             raise PermissionError("Core operator or profile unavailable")
+        self._compaction_policies()
+        self._compaction_overrides()
         self._principal, self._image_builder, self._channel_factory = principal, image_builder, channel_factory
         if api_model_access_factory is None:
             from .api_keys import CoreApiKeyAccess
@@ -148,9 +155,18 @@ class Core:
         self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
             HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
 
-    def _current(self):
-        if _profile(self.root) != self.profile:
+    def _current(self, *, exact=False):
+        current = _profile(self.root)
+        if exact and current != self.profile:
+            raise PermissionError("Core configuration changed")
+        # Context policy is pinned by each new turn; changing it does not revoke
+        # already delegated model or tool work. Every other profile field still
+        # participates in the original execution authority check.
+        policy_keys = {"context_compaction", "context_compaction_overrides"}
+        if ({key: value for key, value in current.items() if key not in policy_keys}
+                != {key: value for key, value in self.profile.items() if key not in policy_keys}):
             raise PermissionError("Core delegation changed")
+        return current
 
     def _operator_authority(self, context, capability, action, arguments, operation_id):
         self._current()
@@ -160,7 +176,7 @@ class Core:
 
     def _save_profile(self, updated):
         """Caller holds the configuration lock; never overwrite another edit."""
-        self._current()
+        self._current(exact=True)
         encoded = (canonical(updated) + "\n").encode("ascii")
         if len(encoded) > 65536:
             raise ValueError("Core configuration exceeds its budget")
@@ -182,12 +198,131 @@ class Core:
         finally:
             temporary.unlink(missing_ok=True)
 
+    def _compaction_overrides(self, *, profile=None):
+        profile = self.profile if profile is None else profile
+        overrides = profile.get("context_compaction_overrides", {})
+        if type(overrides) is not dict or len(overrides) > 129:
+            raise ValueError("Invalid context window overrides")
+        registered = [profile.get("model"), *(connection.get("model")
+            for connection in profile.get("connections", {}).values() if type(connection) is dict)]
+        for model, window in overrides.items():
+            if (type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
+                    or model not in registered):
+                raise ValueError("A context window override requires a registered model")
+            ContextCompactionPolicy(context_window_tokens=window)
+        return dict(overrides)
+
+    def _compaction_policies(self, *, fresh=False, profile=None):
+        profile = (self._current() if fresh else self.profile) if profile is None else profile
+        configured = profile.get("context_compaction")
+        if configured is None:
+            return {}
+        if (type(configured) is not dict or set(configured) != {"version", "models"}
+                or type(configured["version"]) is not int or configured["version"] != 2
+                or type(configured["models"]) is not dict
+                or not 1 <= len(configured["models"]) <= 129):
+            raise ValueError("Invalid core context compaction configuration")
+        policies = {}
+        for model, entry in configured["models"].items():
+            if (type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
+                    or type(entry) is not dict or set(entry) != {"policy", "metadata"}
+                    or type(entry["policy"]) is not dict or type(entry["metadata"]) is not dict
+                    or type(entry["metadata"].get("source")) is not str
+                    or not entry["metadata"]["source"]):
+                raise ValueError("Invalid model context policy")
+            policies[model] = (ContextCompactionPolicy(**entry["policy"]), json_copy(entry["metadata"]))
+        return policies
+
+    def compaction_status(self):
+        """Read trusted context policy without opening credentials or a guest."""
+        profile = self._current()
+        policies = self._compaction_policies(profile=profile)
+        overrides = self._compaction_overrides(profile=profile)
+        saved = {"context_window_overrides": overrides} if overrides else {}
+        if not policies:
+            return {"enabled": False, **saved}
+        return {"enabled": True, "version": 2, **saved, "models": {
+            model: {**asdict(policy), "trigger_tokens": policy.trigger_tokens,
+                "usable_tokens": policy.usable_tokens, "metadata": metadata}
+            for model, (policy, metadata) in policies.items()}}
+
+    def configure_compaction(self, *, policy=_AUTO_COMPACTION, context_window_overrides=None):
+        """Refresh policies while retaining explicit per-model window choices.
+
+        The optional override mapping patches saved choices; None values remove
+        only the named choices. Disabling compaction does not erase them.
+        """
+        if policy is not _AUTO_COMPACTION and policy is not None and type(policy) is not ContextCompactionPolicy:
+            raise ValueError("A trusted context compaction policy is required")
+        original = self._current(exact=True)
+        overrides = self._compaction_overrides(profile=original)
+        if context_window_overrides is not None:
+            if type(context_window_overrides) is not dict or len(context_window_overrides) > 129:
+                raise ValueError("A context window override patch must be a mapping")
+            registered = {self.connection(connection_id)["model"]
+                          for connection_id in ("reef-core", *original.get("connections", {}))}
+            for model, window in context_window_overrides.items():
+                if type(model) is not str or model not in registered:
+                    raise ValueError("A context window override requires a registered model")
+                if window is None:
+                    overrides.pop(model, None)
+                else:
+                    ContextCompactionPolicy(context_window_tokens=window)
+                    overrides[model] = window
+        configured = None
+        if policy is not None:
+            models = {}
+            fields = {"context_window_tokens", "auto_compact_token_limit", "effective_context_window_percent",
+                      "max_input_tokens", "retained_history_tokens"}
+            for connection_id in ("reef-core", *original.get("connections", {})):
+                model = self.connection(connection_id)["model"]
+                if model in models:
+                    continue
+                if policy is _AUTO_COMPACTION:
+                    metadata = json_copy(self.model_access(connection_id).context_limits(model))
+                    if type(metadata) is not dict or type(metadata.get("source")) is not str or not metadata["source"]:
+                        raise ValueError("Model context metadata is unavailable")
+                    selected = ContextCompactionPolicy(**{name: value for name, value in metadata.items()
+                                                          if name in fields})
+                else:
+                    selected = policy
+                    metadata = {"source": "trusted_operator", **asdict(policy)}
+                if model in overrides:
+                    window = overrides[model]
+                    if policy is _AUTO_COMPACTION:
+                        maximum = metadata.get("max_context_window_tokens", selected.context_window_tokens)
+                        if type(maximum) is not int or window > maximum:
+                            raise ValueError("The context window override exceeds the model catalog maximum")
+                    selected = replace(selected, context_window_tokens=window,
+                        max_input_tokens=min(selected.max_input_tokens, window)
+                            if selected.max_input_tokens is not None else None,
+                        auto_compact_token_limit=min(selected.auto_compact_token_limit, window)
+                            if selected.auto_compact_token_limit is not None else None)
+                    metadata = {"source": "trusted_operator", "catalog": metadata,
+                                "selected_context_window_tokens": window}
+                models[model] = {"policy": asdict(selected), "metadata": metadata}
+            configured = {"version": 2, "models": models}
+        with _configuration_lock(self.root):
+            # A concurrent call can also replace this instance's self.profile.
+            # Compare against this call's immutable read, not the mutable facade.
+            if self._current(exact=True) != original:
+                raise PermissionError("Core configuration changed during context discovery")
+            updated = {**original, "context_compaction": configured}
+            if overrides:
+                updated["context_compaction_overrides"] = overrides
+            else:
+                updated.pop("context_compaction_overrides", None)
+            self._save_profile(updated)
+        return self.compaction_status()
+
     def expand_capacity(self, max_members, operation_id):
         """Increase the existing registry and QEMU quota without replacing state."""
         if type(max_members) is not int or not 1 <= max_members <= 128:
             raise ValueError("Invalid core capacity")
         with _configuration_lock(self.root):
-            self._current()
+            # The registry expands durably before the profile is saved. Reject a
+            # stale writer, including a policy-only change, before that effect.
+            self._current(exact=True)
             observed = self.members.inspect_capacity(self.context)
             if observed.status != "known":
                 return {"status": observed.status, "reason": observed.reason, "result": observed.result}
@@ -486,8 +621,14 @@ class Core:
                 raise PermissionError("Member execution binding differs")
             return self.workspace(member_id)
 
+        model = self.connection(connection_id)["model"]
+        selected = self._compaction_policies(fresh=True).get(model)
+        policy = selected[0] if selected else None
+        execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
+                                           "max_total_tokens": None}} if policy else {}
         backend = ReefAgentBackend(self.root / "harness",
-            model=self.model_access(connection_id).for_member(member_id, model_authority), sessions=sessions)
+            model=self.model_access(connection_id).for_member(member_id, model_authority), sessions=sessions,
+            compaction_policy=policy, **execution)
         protocols = ProtocolRegistry()
         protocols.register("reef_agent", "1", "reef_loop", backend)
         connections = [self._brain_connection(name) for name in ("reef-core", *self.profile.get("connections", {}))]

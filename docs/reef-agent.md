@@ -54,7 +54,7 @@ sign-in again. Disconnecting Reef in ChatGPT Settings ends remote access; this
 CLI does not currently expose a remote sign-out/revocation command.
 
 `OpenAIResponsesModel` sends the OAuth token only to the public Responses API.
-It sends `store: false`, `stream: true`, full input history and function tools
+It sends `store: false`, `stream: true`, the current input context and function tools
 inside the `reef` namespace. It preserves reasoning items, including encrypted
 continuation content. It releases output only after a valid terminal completion
 event; it does not execute partial streamed tool arguments. A completed stream
@@ -145,7 +145,8 @@ approval; revoking the operator profile stops new authorized actions.
 The private harness journal persists complete model context, tool schemas and
 bindings, raw arguments, model call IDs, stable child operation IDs, results and
 step phases. The existing member/brain operation stores remain authoritative.
-New turns retain the previous completed turn's full context. Connection revision,
+New turns inherit the previous completed turn's current model context. Without
+an enabled compaction policy, this is the full conversation history. Connection revision,
 generation, caller, scope and member fence journal access. Output items have
 stable IDs so a crash after emission cannot duplicate BrainManager history.
 
@@ -175,13 +176,133 @@ elapsed time and observed token usage. Token usage is checked before new tool
 dispatch; it cannot prevent one provider response from exceeding the local limit.
 These are client limits, not server-enforced token/tool limits. Model HTTP waits
 are bounded; a supplied tool runner owns its hard execution deadline and resource
-controls. Context is bounded but not automatically compacted.
+controls. Automatic compaction is opt-in; its model-window policy and the
+independent task budgets are described below.
+
+## Context compaction
+
+A trusted embedding can supply `ContextCompactionPolicy` through the
+`ReefAgentBackend` constructor's `compaction_policy` argument. It requires
+`context_window_tokens` for the selected model. The optional fields are
+`auto_compact_token_limit`, `effective_context_window_percent` (default 95),
+`max_input_tokens` and `retained_history_tokens` (default 20,000). Core obtains the
+window and any separate input limit from each model's catalog and saves their
+source. An explicit per-model window selection is stored independently of the
+resolved policy and reapplied during catalog refresh or disable/re-enable. Core
+validates that selection against the current provider maximum, retains both
+provider metadata and operator provenance, and rejects an incompatible refresh
+without changing the saved configuration. Without a selection, the current
+catalog window remains the default; a larger advertised maximum is not selected
+automatically. Model names and transport bytes do not determine the window.
+
+For model window `C`, the automatic trigger is the minimum of `floor(0.90 * C)`,
+an explicit auto-compaction threshold when supplied, and `floor(0.95 * I)` when
+the provider also declares a separate maximum input size `I`; it cannot exceed
+the usable window. The usable input
+window is `floor(C * effective_context_window_percent / 100)`, capped by `I` when
+present. The default five percent headroom accounts for instructions, tools and
+model output. There is no fixed byte trigger, fixed replacement size or separate
+per-turn compaction-count limit. [Core configuration](core-habitats.md#configure-context-compaction)
+explicitly enables the policy for new turns.
+
+Current context usage is distinct from cumulative task usage. Reef uses the last
+confirmed provider input-plus-output count for the corresponding history prefix,
+then estimates newly added user input and tool results. Without a usable provider
+count it estimates model-visible content. These estimates are not an exact model
+tokenizer. Input tokens charged on successive requests remain in the cumulative
+usage ledger; adding those repeated charges is not a context-window measurement.
+Installing a compressed context resets the active-context measurement baseline,
+not the cumulative usage record.
+
+Each new turn snapshots its trusted policy. A turn created without one retains
+its original behavior, even if the operator later enables compaction. Resuming a
+turn uses its saved policy rather than current settings. A new turn may compact
+history inherited from a completed turn; this does not rewrite that completed
+turn or reuse an uncertain turn's context. Connection revisions, fingerprints,
+model selection and reasoning effort remain unchanged.
+Setting or clearing one model's window selection preserves other saved
+selections. Configuration still refreshes catalog-derived policies for all
+registered models. Changes affect subsequent new turns, while active or resumed
+turns retain their original policy and execution-limit snapshots. See the
+[core window-selection commands](core-habitats.md#configure-context-compaction).
+
+For new core turns with the token policy, trusted `execution_limits` replace the
+legacy 256 KiB input ceiling with a separate 32 MiB transport safety cap and
+remove the legacy 32,768-token cumulative input/output budget. These resolved
+settings are also snapshotted. Existing turns without policy or resolved settings
+retain their original limits. Task limits remain independent: the existing core
+defaults are 16 model steps, 32 tool calls, 600 seconds overall and 90 seconds per
+model request. Summary calls count as model steps and consume that time. Removing
+a compaction-count limit does not create an unlimited task.
+
+When the threshold is reached, Reef asks the same configured provider and model
+for a concise task handoff through the existing one-step model interface. The
+summary request uses the member's existing reasoning effort, credential binding,
+authorization guard and timeout, with `tools=[]`. GPT-6-Astra therefore uses its
+OpenAI OAuth route and DeepSeek Flash its core-owned API-key route. Reef does not
+start another runtime, switch models, request native server-side compaction or
+pass one provider's opaque checkpoint to another. DeepSeek's
+[Responses compatibility table](https://api-docs.deepseek.com/guides/responses_api/#top-level-request-parameters)
+lists `context_management` as unsupported; sending that field is not a portable
+compression strategy.
+
+The replacement keeps the latest user message and trusted system/developer
+messages verbatim. It retains recent user messages and complete tool groups
+within the 20,000-token history budget, reducing that allowance for small model
+windows. Retained tool calls and outputs remain paired.
+Older context is summarized in bounded chunks into the objective, constraints,
+completed work, relevant evidence and remaining actions. Only completed assistant
+output text supplies the summary; reasoning content is not used as its substitute.
+The summary is model-generated assistant memory, not a new user instruction or
+permission grant. Current authorization and tool discovery still run through
+their original trusted interfaces. No compaction begins while a tool outcome is
+unresolved, and no summary can turn an `unknown` operation into a completed or
+cancelled operation.
+
+The journal retains the original context snapshots, model steps, tool arguments,
+results and operation identities separately from the replacement context. It
+records compaction intent before inference, then the validated result and its
+installation. A saved result can be installed after a crash without calling the
+model again. An intent with no confirmed result remains `unknown`; recovery does
+not replay the summary request. Successful installation is durable before normal
+inference continues. A rejected or incomplete summary leaves the prior context
+intact. Summary requests count toward the normal model-step and elapsed-time
+budgets and are included in usage accounting, without an additional fixed
+compaction-count cap.
+
+Compression is bounded and lossy. The latest user message, required instructions,
+retained tool groups and each summary request must fit the configured limits. A
+single oversized input or inseparable tool group fails explicitly when neither
+compaction nor the normal request fits the applicable limits. A proposed
+replacement must be smaller than its source and below the automatic trigger;
+otherwise it fails explicitly, preventing repeated compression without progress.
+Empty summaries and attempted tool calls are rejected. This policy does
+not provide a tokenizer, retrieval over archived history, guaranteed factual
+retention, unlimited task duration or automatic recovery of lost model replies.
+Critical facts must still be checked against the original artifacts.
+
+This implementation adapts the local summarization approach in Codex at
+`40f961b069b0a64df138a55ab393fc4803b76778`: its
+[summary request and checkpoint installation](https://github.com/openai/codex/blob/40f961b069b0a64df138a55ab393fc4803b76778/codex-rs/core/src/compact.rs),
+[handoff prompt](https://github.com/openai/codex/blob/40f961b069b0a64df138a55ab393fc4803b76778/codex-rs/prompts/templates/compact/prompt.md)
+and [history-pairing invariants](https://github.com/openai/codex/blob/40f961b069b0a64df138a55ab393fc4803b76778/codex-rs/core/src/context_manager/history.rs#L1316).
+The 90 percent trigger and 95 percent usable-window default follow
+[Codex's model-window calculations](https://github.com/openai/codex/blob/40f961b069b0a64df138a55ab393fc4803b76778/codex-rs/protocol/src/openai_models.rs#L564).
+Its local compaction uses a
+[20,000-token user-message retention budget](https://github.com/openai/codex/blob/40f961b069b0a64df138a55ab393fc4803b76778/codex-rs/core/src/compact.rs#L70),
+not a fixed total replacement size. Reef also retains complete recent tool groups
+and keeps its own original-operation recovery rules; it does
+not import Codex's remote compaction protocol or synthesize successful tool
+outcomes for missing results.
 
 ## Verification
 
 Run the [repository checks](development.md#current-commands), including the full
 offline suite. Focused behavior tests live in
 [harness tests](../tests/brains/test_harness.py),
+[context compaction](../tests/brains/test_compaction.py),
+[both provider protocols](../tests/brains/test_compaction_providers.py),
+[compaction process recovery](../tests/brains/test_compaction_recovery.py),
 [manager integration](../tests/brains/test_manager.py),
 [operator integration](../tests/brains/test_agent_cli.py),
 [OAuth tests](../tests/brains/test_openai_oauth.py),
