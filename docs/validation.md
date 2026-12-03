@@ -69,9 +69,11 @@ remain observable across switching and reopen.
 Fault tests preserve original-operation evidence and do not resend unknown
 requests. Listed commands and test coverage are not a new full-suite result.
 They do not establish live inference, real-source verification, complete
-continuity, automatic erasure or host-loss durability. The combined-failure
-acceptance matrix, including real local process exits across these integrated
-boundaries, remains the sixth milestone.
+information-flow tracking, automatic erasure or host-loss durability. The sixth
+milestone's [combined local acceptance record](member-memory-acceptance.md)
+separates the complete fixture flow, real subprocess-exit cases, discovery,
+static validation and full regression results. Ordinary member activation,
+real-source verification and real provider calls remain outside that evidence.
 
 - **Current local checks:** repository structure/provenance and tests run against this working tree. They establish only their actual platform and fixture scope.
 - **Archived in design:** original reports, source manifests and included experiment evidence remain in the pinned design commit at their original paths. A source-link check validates identity and availability in Git, not the experiment's conclusion.

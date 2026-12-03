@@ -1,14 +1,15 @@
-# Synthetic member memory: milestones 1 through 5
+# Synthetic member memory: local continuity
 
-The first five memory-continuity milestones support durable retention through
+The memory-continuity milestones support durable retention through
 Core/Harness, explicit adoption and selection, immutable revisions, withdrawal
 from use, source eligibility, ordered disclosure, and invalidation of dependent
 working context and summaries. They also provide bounded request preparation,
 recoverable required-memory holds, independent operator repair and normal model
 switching after a completed turn. A new generation assembles selected exact
 records without inheriting dialogue or provider-private state.
-This remains an isolated synthetic-data profile, disabled by default. Ordinary
-member rollout waits for the combined acceptance milestone.
+This remains an isolated synthetic-data profile, disabled by default. The local
+acceptance boundary covers the connected flow and combined process failures;
+it does not enable ordinary member rollout or replace real-source integration.
 
 ## Trusted configuration
 
@@ -422,8 +423,8 @@ as mechanisms for carrying its own context. DeepSeek's
 does not support `previous_response_id`, `conversation` or encrypted reasoning
 input. Reef transfers only its own admitted member memory across this boundary.
 
-Step 6 remains the combined failure and repository acceptance matrix, including
-real local process exits at the integrated recovery boundaries.
+The [combined acceptance record](member-memory-acceptance.md) maps the complete
+flow and real local process exits to their observable recovery evidence.
 
 Ordinary rollout remains closed.
 No claim is made about general information-flow tracking, external copies,
@@ -440,6 +441,7 @@ python -B -m unittest tests.core.test_runtime tests.core.test_memory_versions te
 python -B -m unittest tests.core.test_memory_holds tests.brains.test_input_budget
 python -B -m unittest tests.core.test_memory_switching tests.brains.test_manager
 python -B -m unittest tests.core.test_memory_generation tests.core.test_model_switching
+python -B -m unittest tests.core.test_memory_acceptance tests.core.test_memory_process tests.brains.test_memory_process
 python -B -m unittest tests.brains.test_memory_context tests.brains.test_memory_compaction tests.brains.test_compaction
 python -B -m unittest tests.brains.test_payload_guard tests.core.test_model_access
 python -B tools/run_tests.py --suite core --list
@@ -479,6 +481,12 @@ Concurrent-write tests check both admission orders around normal rebind and
 verify that initial binding also waits for an already admitted memory write.
 Required recipient denial and reduced capacity retain the hold/repair contract;
 unreadable supporting material cannot return through old context.
-These commands describe the acceptance scope; they do not record a new full-suite
-result. Discovery checks establish inclusion, not success.
+The combined acceptance tests add actual subprocess exits around memory commits,
+normal binding, saved summary installation and held-turn repair. Independent
+reopen observes original receipts, current state, effect counts and actual model
+inputs. An unresolved original effect remains unknown; successful repair never
+implicitly resumes the held task or resets its cumulative budget.
+These commands describe the acceptance scope. The separate
+[acceptance record](member-memory-acceptance.md) records observed results and
+their source identity. Discovery checks establish inclusion, not success.
 These local fixtures do not contact a model provider or boot a native VM.

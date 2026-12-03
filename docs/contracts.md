@@ -134,6 +134,13 @@ public brain binding operation. A new generation/session starts from permitted
 member memory; provider-private session state and reasoning are not transferred.
 Required recipient or capacity failures retain the hold/repair contract. Ordinary
 memory rollout and automatic content cleanup remain outside these milestones.
+The [combined local acceptance](member-memory-acceptance.md) checks this contract
+across real subprocess exits as well as ordinary reopen. A caller's missing reply
+does not imply rollback: original lookup and exact replay recover committed
+evidence, while absent original proof remains unknown. Current heads and bindings
+are observed separately. A saved summary must
+be revalidated after restart; retained journals cannot restore ineligible context.
+These checks cover local process loss, not host loss or external provider effects.
 See the
 [memory contract and acceptance scope](member-memory.md).
 
