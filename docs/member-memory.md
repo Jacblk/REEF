@@ -1,13 +1,14 @@
-# Synthetic member memory: milestones 1 through 4
+# Synthetic member memory: milestones 1 through 5
 
-The first four memory-continuity milestones support durable retention through
+The first five memory-continuity milestones support durable retention through
 Core/Harness, explicit adoption and selection, immutable revisions, withdrawal
 from use, source eligibility, ordered disclosure, and invalidation of dependent
 working context and summaries. They also provide bounded request preparation,
-recoverable required-memory holds and independent operator repair. A new
-generation can assemble selected exact records without inheriting dialogue.
+recoverable required-memory holds, independent operator repair and normal model
+switching after a completed turn. A new generation assembles selected exact
+records without inheriting dialogue or provider-private state.
 This remains an isolated synthetic-data profile, disabled by default. Ordinary
-member rollout waits for the remaining continuity milestones.
+member rollout waits for the combined acceptance milestone.
 
 ## Trusted configuration
 
@@ -356,10 +357,73 @@ in place until its binding commit and a later explicit resume. Repair does not
 broaden source grants, revive withdrawn records or replace normal generation
 switching for a completed turn.
 
-The remaining milestones are:
+## Normal model switching
 
-1. Step 5: normal generation rebind and switching across authorized providers.
-2. Step 6: the combined failure and repository acceptance matrix.
+`Core.rebind_model(member_id, connection_id, expected_generation, operation_id)`
+uses the existing public `brains.bind` operation to select an already configured
+connection after an ordinary completed turn. The operator must supply the current
+generation and a new original operation ID. Binding atomically advances the
+generation and saves its original receipt. It leaves the new binding `bound`;
+the next explicit `run` opens a fresh brain session and starts a new task.
+Rebinding itself does not call a model or start a guest.
+
+The BrainManager journal is the sole authority for the current connection and
+generation. Initial member assignment remains creation evidence and is not
+rewritten to route a switch. Member identity, Habitat ownership and durable
+memory remain unchanged. Pending turns and control operations block normal
+rebind, including a held or unknown original turn. Use the independent held-task
+repair route for a hold; the separate unknown-only rotation contract still
+applies to an uncertain turn. Stale callbacks and writes from the old generation
+cannot change the new binding or current memory.
+
+Normal Core rebind takes the memory store's existing admission writer lock before
+the brain binding transaction. An earlier admitted memory write commits before
+the generation transition. If rebind takes the lock first, a delayed old-generation
+write rechecks authority under that lock and is rejected. This orders these local
+operations without combining their databases into a distributed transaction or
+extending the ordering to external mutable policy. An error while leaving
+admission can occur after the binding has committed; recover through lookup of
+the original rebind operation rather than treating the error as rollback.
+
+If a rebind reply is lost, look up or replay its original operation ID and
+arguments. The original receipt resolves the same generation transition, even
+after another rebind. It does not restore the old route. Changed arguments under
+that ID conflict; an unrelated new operation with a stale expected generation
+is rejected.
+
+The operator CLI exposes normal rebind for profiles without synthetic memory.
+It does not supply the disclosure callback required to open a synthetic-memory
+profile. Commands run from the repository root; replace the placeholders with the
+configured profile, member, connection, observed generation and distinct
+32-character hexadecimal operation IDs:
+
+```sh
+python -B -m reef.core --root <CORE_ROOT> rebind-model --member <MEMBER_ID> --connection <CONNECTION_ID> --expected-generation <GENERATION> --operation-id <REBIND_OPERATION_ID>
+python -B -m reef.core --root <CORE_ROOT> lookup-brain --member <MEMBER_ID> --operation-id <REBIND_OPERATION_ID>
+python -B -m reef.core --root <CORE_ROOT> run --member <MEMBER_ID> --objective "Begin the next task on the selected model." --operation-id <TURN_OPERATION_ID>
+```
+
+Synthetic-memory integration uses the Python Core API with its explicit
+`memory_disclosure` callback on every reopening. Its new session assembles permitted
+member-owned records and its new objective. A draft does not change the selected
+current self-description; explicit adoption does. On-demand reads use the same
+source and recipient checks as initial selection. Missing-source judgments stay
+retained but withheld, and old dialogue cannot reintroduce them. A disallowed
+required record or smaller model window follows the existing hold, independent
+repair and explicit-resume behavior. Selecting a registered connection does not
+grant disclosure rights or establish working provider credentials.
+
+This continuity boundary excludes provider conversation IDs, previous response
+links, internal reasoning and encrypted reasoning state. OpenAI documents
+[response chaining](https://developers.openai.com/api/docs/guides/conversation-state)
+and [encrypted reasoning replay](https://developers.openai.com/api/docs/guides/migrate-to-responses)
+as mechanisms for carrying its own context. DeepSeek's
+[Responses compatibility contract](https://api-docs.deepseek.com/guides/responses_api/)
+does not support `previous_response_id`, `conversation` or encrypted reasoning
+input. Reef transfers only its own admitted member memory across this boundary.
+
+Step 6 remains the combined failure and repository acceptance matrix, including
+real local process exits at the integrated recovery boundaries.
 
 Ordinary rollout remains closed.
 No claim is made about general information-flow tracking, external copies,
@@ -374,6 +438,8 @@ Commands run from the repository root:
 python -B -m unittest tests.memories.test_store tests.memories.test_sources
 python -B -m unittest tests.core.test_runtime tests.core.test_memory_versions tests.core.test_memory_sources tests.core.test_memory_admission
 python -B -m unittest tests.core.test_memory_holds tests.brains.test_input_budget
+python -B -m unittest tests.core.test_memory_switching tests.brains.test_manager
+python -B -m unittest tests.core.test_memory_generation tests.core.test_model_switching
 python -B -m unittest tests.brains.test_memory_context tests.brains.test_memory_compaction tests.brains.test_compaction
 python -B -m unittest tests.brains.test_payload_guard tests.core.test_model_access
 python -B tools/run_tests.py --suite core --list
@@ -405,6 +471,14 @@ admission, held restart, guest-independent maintenance, explicit revision
 adoption, lost repair replies, configured-model repair and cumulative budget
 exhaustion. They also combine an original committed effect with a later required
 source hold and recover its original completion before continuing.
+Normal-switch tests exercise the public Core rebind route and inspect serialized
+OpenAI and DeepSeek requests through substituted transports. They check initial
+selection, on-demand reads, draft versus adopted self-description, unchanged
+member/Habitat ownership, old-generation fencing and original rebind receipts.
+Concurrent-write tests check both admission orders around normal rebind and
+verify that initial binding also waits for an already admitted memory write.
+Required recipient denial and reduced capacity retain the hold/repair contract;
+unreadable supporting material cannot return through old context.
 These commands describe the acceptance scope; they do not record a new full-suite
 result. Discovery checks establish inclusion, not success.
 These local fixtures do not contact a model provider or boot a native VM.

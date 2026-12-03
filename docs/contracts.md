@@ -129,8 +129,12 @@ objective, usage, model/tool counts and elapsed-time origin; it does not repleni
 exhausted task budgets. Interrupted repairs remain recoverable through their
 original receipts, and unauthorized repairs are rejected.
 
-These milestones do not implement normal completed-turn cross-provider
-switching or content cleanup. See the
+`Core.rebind_model` supports normal completed-turn switching through the existing
+public brain binding operation. A new generation/session starts from permitted
+member memory; provider-private session state and reasoning are not transferred.
+Required recipient or capacity failures retain the hold/repair contract. Ordinary
+memory rollout and automatic content cleanup remain outside these milestones.
+See the
 [memory contract and acceptance scope](member-memory.md).
 
 ## Brains
@@ -147,7 +151,16 @@ permission. Binding advances a generation; stale callbacks and approvals cannot
 mutate a new generation. At most one original turn is active per member. Member
 creation and fixed bootstrap remain independent of brain binding and turns.
 
-Ordinary `bind` cannot replace an unresolved turn. The separate operator `rotate`
+Ordinary `bind` cannot replace an unresolved turn or a pending control operation.
+`Core.rebind_model(member_id, connection_id, expected_generation, operation_id)`
+and the `rebind-model` CLI expose this operation for an already configured
+connection. The generation transition and original receipt commit atomically;
+replay recovers that receipt without restoring a superseded route. The next
+explicit run opens a new session. Member identity, Habitat ownership and retained
+memory stay unchanged. The brain journal remains the sole current-route authority;
+initial profile assignments are not rewritten during rebind.
+
+The separate operator `rotate`
 command can establish a fresh generation only after the registered backend
 fences the settled unknown turn and proves no local worker or unfinished guest
 tool effect remains. Rotation does not cancel or complete the original provider

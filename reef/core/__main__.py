@@ -44,11 +44,14 @@ def parser():
     provider.add_argument("--model", required=True)
     provider.add_argument("--reasoning-effort", required=True,
         choices=("none", "minimal", "low", "medium", "high", "xhigh", "max"))
-    rotate = commands.add_parser("rotate-model", help="Fence an unresolved model turn and bind a fresh generation")
-    rotate.add_argument("--member", required=True)
-    rotate.add_argument("--connection", required=True)
-    rotate.add_argument("--expected-generation", type=int, required=True)
-    rotate.add_argument("--operation-id", required=True)
+    for action, description in (
+            ("rebind-model", "Bind a fresh model generation after ordinary work has settled"),
+            ("rotate-model", "Fence an unresolved model turn and bind a fresh generation")):
+        binding = commands.add_parser(action, help=description)
+        binding.add_argument("--member", required=True)
+        binding.add_argument("--connection", required=True)
+        binding.add_argument("--expected-generation", type=int, required=True)
+        binding.add_argument("--operation-id", required=True)
     rename = commands.add_parser("rename", help="Update display name without replacing the member")
     rename.add_argument("--member", required=True)
     rename.add_argument("--name", required=True)
@@ -118,6 +121,8 @@ def run(options):
             model=options.model, reasoning_effort=options.reasoning_effort)}
     if options.action == "rotate-model":
         return core.rotate_model(options.member, options.connection, options.expected_generation, options.operation_id)
+    if options.action == "rebind-model":
+        return core.rebind_model(options.member, options.connection, options.expected_generation, options.operation_id)
     if options.action == "rename":
         return core.rename_member(options.member, options.name, options.operation_id)
     if options.action == "remove":

@@ -58,11 +58,20 @@ repeated repair before resume, original-effect reconciliation and cumulative
 token exhaustion. Backend tests cover repair interruption, unauthorized repair
 and original-turn lifecycle behavior. Actual provider request fixtures verify
 the enforced output cap and no-send admission failures.
+The fifth milestone adds normal completed-turn rebind through Core and the
+existing public brain binding contract. Two provider transport fixtures inspect
+the new generation's initial selected memory and on-demand reads. They cover
+explicit adoption, withheld missing-source judgments, required recipient denial
+and smaller-window holds with independent repair. Lifecycle checks cover pending
+work, old-generation fencing and replay of the original rebind receipt without
+repeating or undoing a later transition. Member identity and Habitat ownership
+remain observable across switching and reopen.
 Fault tests preserve original-operation evidence and do not resend unknown
 requests. Listed commands and test coverage are not a new full-suite result.
 They do not establish live inference, real-source verification, complete
-continuity, automatic erasure or host-loss durability; normal completed-turn
-cross-provider rebind and combined-failure acceptance remain later work.
+continuity, automatic erasure or host-loss durability. The combined-failure
+acceptance matrix, including real local process exits across these integrated
+boundaries, remains the sixth milestone.
 
 - **Current local checks:** repository structure/provenance and tests run against this working tree. They establish only their actual platform and fixture scope.
 - **Archived in design:** original reports, source manifests and included experiment evidence remain in the pinned design commit at their original paths. A source-link check validates identity and availability in Git, not the experiment's conclusion.

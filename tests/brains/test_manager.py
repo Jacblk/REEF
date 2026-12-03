@@ -222,6 +222,134 @@ class BrainManagerTests(unittest.TestCase):
             "member_id": self.member_id, "generation": 1, "prompt": "Old generation"}))
         self.assertEqual(stale["reason"], "stale_generation", stale)
 
+    def test_pending_control_before_open_blocks_normal_rebinding(self):
+        self.assertEqual(self.bind()["status"], "known")
+        entered = threading.Event()
+
+        def pending(event):
+            if event == "dispatch_intent":
+                entered.set()
+                if not self.backend.release.wait(5):
+                    raise TimeoutError("Control barrier expired")
+
+        control = self.open_session(checkpoint=pending)
+        resumed = control.execute("brains", self.command("resume", {
+            "member_id": self.member_id, "generation": 1}))
+        self.assertTrue(entered.wait(5))
+        try:
+            self.assertEqual(self.bind(expected_generation=1)["reason"], "control_operation_pending")
+            current = self.wait_state(self.session, {"bound"})["result"]["brain"]
+            self.assertEqual(current["generation"], 1)
+        finally:
+            self.backend.release.set()
+            self.managers[-1].close()
+        self.assertEqual(control.lookup(resumed["operation"])["result"]["operation_state"], "ready")
+        self.assertEqual(self.bind(expected_generation=1)["result"]["brain"]["generation"], 2)
+
+    def test_rebind_reply_loss_recovers_one_transition_without_replaying_old_routes(self):
+        self.open_brain()
+        submitted = self.session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Finish before switching"}))
+        self.wait_state(self.session, {"completed"})
+        original = self.session.lookup(submitted["operation"])
+        replacement = replace(self.connection, connection_id="secondary", provider="Other", model="other-model")
+        session = self.open_session(connections=[self.connection, replacement])
+
+        class LostReply(BrainsAdapter):
+            def execute(self, action, arguments, operation_id):
+                result = super().execute(action, arguments, operation_id)
+                if action == "bind" and result.status == "known":
+                    raise TimeoutError("Binding reply lost after commit")
+                return result
+
+        lossy = Session(self.context, [LostReply(self.context, self.managers[-1])], authorize=self.authorize)
+        command = self.command("bind", {"member_id": self.member_id, "connection_id": "secondary",
+                                       "revision": 1, "expected_generation": 1})
+        uncertain = lossy.execute("brains", command)
+        self.assertEqual(uncertain["status"], "unknown")
+        self.managers[-1].close()
+        fresh = self.open_session(connections=[self.connection, replacement])
+        recovered = fresh.lookup(uncertain["operation"])
+        self.assertEqual(recovered["result"]["brain"]["generation"], 2)
+        self.assertEqual(recovered["result"]["brain"]["connection"]["connection_id"], "secondary")
+        self.assertIsNone(recovered["result"]["brain"]["session_id"])
+        self.assertEqual(fresh.execute("brains", command), recovered)
+        self.assertEqual(fresh.lookup(submitted["operation"]), original)
+        self.assertEqual(self.bind(fresh, expected_generation=2)["result"]["brain"]["generation"], 3)
+        self.assertEqual(fresh.execute("brains", command), recovered)
+        self.assertEqual(self.wait_state(fresh, {"bound"})["result"]["brain"]["connection"]["connection_id"],
+                         "primary")
+        conflict = {**command, "arguments": {**command["arguments"], "connection_id": "primary"}}
+        self.assertEqual(fresh.execute("brains", conflict)["reason"], "operation_conflict")
+        self.assertEqual([item[0] for item in self.backend.calls], ["open", "submit"])
+
+    def test_pending_control_after_completion_blocks_normal_rebinding(self):
+        self.open_brain()
+        self.session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Finish before control"}))
+        completed = self.wait_state(self.session, {"completed"})["result"]["brain"]
+        entered = threading.Event()
+
+        def pending(event):
+            if event == "dispatch_intent":
+                entered.set()
+                if not self.backend.release.wait(5):
+                    raise TimeoutError("Control barrier expired")
+
+        control = self.open_session(checkpoint=pending)
+        resumed = control.execute("brains", self.command("resume", {
+            "member_id": self.member_id, "generation": 1}))
+        self.assertTrue(entered.wait(5))
+        try:
+            self.assertEqual(self.bind(expected_generation=1)["reason"], "control_operation_pending")
+            self.assertEqual(self.wait_state(self.session, {"completed"})["result"]["brain"], completed)
+        finally:
+            self.backend.release.set()
+            self.managers[-1].close()
+        self.assertEqual(control.lookup(resumed["operation"])["result"]["operation_state"], "ready")
+        self.assertEqual(self.bind(expected_generation=1)["result"]["brain"]["generation"], 2)
+
+    def test_old_callbacks_and_late_completion_cannot_modify_a_new_generation(self):
+        self.open_brain()
+        late = []
+
+        def delayed_submit(call, prompt, emit, guard):
+            self.backend.entered.set()
+            if not self.backend.release.wait(5):
+                raise TimeoutError("Old callback barrier expired")
+            late.append(guard("submit", {"prompt": prompt}))
+            try:
+                emit({"kind": "output", "text": "Old generation output"})
+            except PermissionError:
+                late.append("event_rejected")
+            return BackendResult("completed", session_id="old-session", turn_id=call.turn_id)
+
+        self.backend.submit = delayed_submit
+        submitted = self.session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Old generation task"}))
+        self.assertTrue(self.backend.entered.wait(5))
+        try:
+            self.assertEqual(self.bind(expected_generation=1)["reason"], "active_brain_unresolved")
+            self.session.execute("brains", self.command("interrupt", {
+                "member_id": self.member_id, "generation": 1}))
+            self.wait_state(self.session, {"cancelled"})
+            original = self.session.lookup(submitted["operation"])
+            rebound = self.bind(expected_generation=1)
+            self.assertEqual(rebound["result"]["brain"]["generation"], 2)
+            self.session.execute("brains", self.command("open", {
+                "member_id": self.member_id, "generation": 2}))
+            current = self.wait_state(self.session, {"ready"})["result"]["brain"]
+        finally:
+            self.backend.release.set()
+            self.managers[-1].close()
+        self.assertEqual(late, [False, "event_rejected"])
+        self.assertEqual(self.wait_state(self.session, {"ready"})["result"]["brain"], current)
+        self.assertEqual(self.session.lookup(submitted["operation"]), original)
+        for generation in (1, 2):
+            events = self.session.execute("brains", self.command("events", {
+                "member_id": self.member_id, "generation": generation, "cursor": 0, "limit": 32}))
+            self.assertEqual(events["result"]["events"], [])
+
     def test_completed_operation_keeps_its_original_turn_after_a_later_submission(self):
         self.open_brain()
         first = self.session.execute("brains", self.command("submit", {

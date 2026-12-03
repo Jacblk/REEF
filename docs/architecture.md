@@ -56,6 +56,12 @@ durable `held` task. Core supplies guest-independent memory maintenance and a
 held-only model repair route; explicit resume preserves the task's cumulative
 budgets. BrainManager's committed binding authorizes a repaired recipient, while
 the Harness retains its original journal and rechecks disclosure and capacity.
+Normal completed-turn switching uses Core's public rebind route and the existing
+brain `bind` operation. The same authoritative journal atomically advances the
+generation and records its original operation; no second routing profile is
+introduced. The next run opens a fresh session and assembles admitted member
+memory, preserving member identity and Habitat ownership while excluding prior
+provider-private state. Pending turns and controls prevent normal rebind.
 This path does not enable ordinary member rollout or fetch
 real external sources. See [member memory](member-memory.md).
 - Experiments compose public `reef` interfaces with their own legacy adapters and image helpers.

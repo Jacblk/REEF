@@ -303,9 +303,9 @@ class BrainManager:
             active = self._operation(db, binding["active_key"])
             if active["state"] not in TERMINAL | {"ready"}:
                 return Outcome("rejected", reason="active_brain_unresolved")
-            if db.execute("SELECT 1 FROM operations WHERE member_id=? AND generation=? "
-                          "AND phase!='settled'", (member_id, generation)).fetchone():
-                return Outcome("rejected", reason="control_operation_pending")
+        if binding and db.execute("SELECT 1 FROM operations WHERE member_id=? AND generation=? "
+                                  "AND phase!='settled'", (member_id, generation)).fetchone():
+            return Outcome("rejected", reason="control_operation_pending")
         connection = self.connections.get((arguments["connection_id"], arguments["revision"]))
         if connection is None:
             return Outcome("rejected", reason="connection_unavailable")

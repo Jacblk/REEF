@@ -759,13 +759,39 @@ class Core:
                 outcome.clear()
                 outcome.update(latest)
 
+    def rebind_model(self, member_id, connection_id, expected_generation, operation_id):
+        """Bind a fresh generation after ordinary work has settled."""
+        return self._change_brain_binding("bind", member_id, connection_id, expected_generation, operation_id)
+
     def rotate_model(self, member_id, connection_id, expected_generation, operation_id):
         """Fence an uncertain old turn and bind a fresh, separately auditable generation."""
+        return self._change_brain_binding("rotate", member_id, connection_id, expected_generation, operation_id)
+
+    def repair_memory_model(self, member_id, connection_id, expected_generation, operation_id):
+        """Select a configured recipient for a held task; explicit resume is separate."""
+        self._current()
+        if self.memories is None or not self._member_available(member_id):
+            raise PermissionError("Member synthetic memory is unavailable")
+        return self._change_brain_binding("repair", member_id, connection_id, expected_generation, operation_id)
+
+    @contextmanager
+    def _memory_binding_admission(self, member_id):
+        """Order local generation changes with writes under their captured generation."""
+        if self.memories is None:
+            yield
+        else:
+            context = Context(member_id, self.context.scope, self.context.guest_boot)
+            # Memory writers validate the generation while holding this same
+            # writer lock. Keep memory-before-brains ordering through commit.
+            with self.memories.admission(context):
+                yield
+
+    def _change_brain_binding(self, action, member_id, connection_id, expected_generation, operation_id):
         if not self._member_available(member_id):
             raise PermissionError("Member unavailable")
         arguments = {"member_id": member_id, "connection_id": connection_id,
                      "revision": 1, "expected_generation": expected_generation}
-        BrainsAdapter.commands["rotate"].validate(arguments)
+        BrainsAdapter.commands[action].validate(arguments)
         with _configuration_lock(self.root):
             self.connection(connection_id)
             observed = self._read_brain(member_id)
@@ -773,26 +799,13 @@ class Core:
                 return observed
             with self._brain_session(member_id, observed) as (session, _):
                 # The brain journal is the sole current-route authority. No
-                # profile rewrite follows this atomic generation transition.
-                return session.execute("brains", {"version": 1, "action": "rotate",
-                    "arguments": arguments, "operation_id": operation_id})
-
-    def repair_memory_model(self, member_id, connection_id, expected_generation, operation_id):
-        """Select a configured recipient for a held task; explicit resume is separate."""
-        self._current()
-        if self.memories is None or not self._member_available(member_id):
-            raise PermissionError("Member synthetic memory is unavailable")
-        arguments = {"member_id": member_id, "connection_id": connection_id,
-                     "revision": 1, "expected_generation": expected_generation}
-        BrainsAdapter.commands["repair"].validate(arguments)
-        with _configuration_lock(self.root):
-            self.connection(connection_id)
-            observed = self._read_brain(member_id)
-            if observed["status"] != "known":
-                return observed
-            with self._brain_session(member_id, observed) as (session, _):
-                return session.execute("brains", {"version": 1, "action": "repair",
-                    "arguments": arguments, "operation_id": operation_id})
+                # profile rewrite follows its atomic binding transition.
+                command = {"version": 1, "action": action,
+                    "arguments": arguments, "operation_id": operation_id}
+                if action == "bind":
+                    with self._memory_binding_admission(member_id):
+                        return session.execute("brains", command)
+                return session.execute("brains", command)
 
     def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
               generation=None, wait_seconds=660):
@@ -870,8 +883,9 @@ class Core:
                         self._current()
                         if self._member_connection(member_id) != connection_id:
                             raise PermissionError("Member model assignment changed before binding")
-                        observed = session.execute("brains", command("bind", {"connection_id": connection_id,
-                            "revision": 1, "expected_generation": 0}, stable("bind")))
+                        with self._memory_binding_admission(member_id):
+                            observed = session.execute("brains", command("bind", {"connection_id": connection_id,
+                                "revision": 1, "expected_generation": 0}, stable("bind")))
                     if observed["status"] != "known":
                         return observed
                     brain = observed["result"]["brain"]
