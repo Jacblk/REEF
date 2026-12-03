@@ -11,7 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 GROUPS = {
     "all": ("tests",),
-    "core": ("tests/capabilities", "tests/members", "tests/brains", "tests/habitats", "tests/core"),
+    "core": ("tests/capabilities", "tests/members", "tests/memories", "tests/brains", "tests/habitats", "tests/core"),
     "experiments": ("tests/experiments",),
     "verification": ("tests/verification",),
     "repository": ("tests/tools",),

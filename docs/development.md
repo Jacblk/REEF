@@ -22,7 +22,7 @@ python -B tools/run_tests.py --suite core
 python -B tools/run_tests.py --suite repository
 ```
 
-The `core` test group includes capabilities, members, brains, habitats and core
+The `core` test group includes capabilities, members, memories, brains, habitats and core
 orchestration. It is an offline runtime test group, not permission to boot a real
 VM, contact a model provider or use a remote host.
 
@@ -31,6 +31,7 @@ Focused discovery commands use the same root:
 ```sh
 python -B -m unittest discover -s tests/capabilities -t .
 python -B -m unittest discover -s tests/members -t .
+python -B -m unittest discover -s tests/memories -t .
 python -B -m unittest discover -s tests/brains -t .
 python -B -m unittest discover -s tests/habitats -t .
 python -B -m unittest discover -s tests/core -t .

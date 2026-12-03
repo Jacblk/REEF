@@ -60,6 +60,15 @@ class RepositoryChecks(unittest.TestCase):
         self.assertEqual(check.failures, [])
         self.assertEqual(check.stats["verified_source_blobs"], 1)
 
+    def test_layout_requires_memories_public_interface_and_contracts(self):
+        required = {"reef/memories/__init__.py", "reef/memories/contracts.py"}
+        missing = {row["path"] for row in self.check("layout").failures}
+        self.assertTrue(required <= missing)
+        for path in required:
+            self.write(path, "\"\"\"Member memory interface.\"\"\"\n")
+        missing = {row["path"] for row in self.check("layout").failures}
+        self.assertFalse(required & missing)
+
     def test_design_may_advance_while_preserving_baseline(self):
         descendant = self.git("commit-tree", self.tree, "-p", self.commit,
                               data=b"Later design discussion\n").decode().strip()
@@ -128,6 +137,21 @@ class RepositoryChecks(unittest.TestCase):
         self.write("reef/brains/_impl/local.py", "from reef.members._impl.registry import MemberRegistry\n")
         self.assertTrue(self.check("architecture").failures)
 
+    def test_memories_internals_are_private_to_its_module_and_tests(self):
+        self.write("reef/memories/__init__.py", "from ._impl.memory import Memory\n")
+        self.write("reef/memories/_impl/memory.py", "from reef.memories.contracts import Record\n")
+        self.write("tests/memories/test_memory.py", "from reef.memories._impl.memory import Memory\n")
+        self.write("reef/core/_impl/memory.py", "from reef.memories import Memory\n"
+                   "from reef.memories.contracts import Record\n")
+        self.assertEqual(self.check("architecture").failures, [])
+        for path in ("reef/core/_impl/memory.py", "reef/brains/_impl/memory.py",
+                     "tests/core/test_memory.py"):
+            with self.subTest(path=path):
+                self.write(path, "from reef.memories._impl.memory import Memory\n")
+                self.assertTrue(any(row["path"] == path and row["check"] == "dependency"
+                                    for row in self.check("architecture").failures))
+                self.write(path, "from reef.memories import Memory\n")
+
     def test_auditor_cannot_borrow_runtime_verdict_logic(self):
         self.write("verification/task_lifecycle/audit.py", "from experiments.task_lifecycle.rules import decide\n")
         self.assertTrue(self.check("architecture").failures)
@@ -163,7 +187,8 @@ class RepositoryChecks(unittest.TestCase):
 
     def test_lower_modules_and_foundation_cannot_import_core(self):
         for path in ("reef/capabilities/_impl/session.py", "reef/members/_impl/registry.py",
-                     "reef/brains/_impl/manager.py", "reef/habitats/_impl/manager.py", "reef/_foundation.py"):
+                     "reef/memories/_impl/memory.py", "reef/brains/_impl/manager.py",
+                     "reef/habitats/_impl/manager.py", "reef/_foundation.py"):
             with self.subTest(path=path):
                 self.write(path, "from reef.core import CoreModelAccess\n")
                 self.assertTrue(any(row["path"] == path and row["check"] == "dependency"
@@ -172,7 +197,8 @@ class RepositoryChecks(unittest.TestCase):
 
     def test_new_module_internals_cannot_be_imported_by_peers(self):
         for source, target in (("core", "habitats"), ("habitats", "core"),
-                               ("brains", "habitats"), ("members", "habitats")):
+                               ("brains", "habitats"), ("members", "habitats"),
+                               ("memories", "brains"), ("members", "memories")):
             path = "reef/" + source + "/_impl/peer.py"
             with self.subTest(source=source, target=target):
                 self.write(path, "from reef." + target + "._impl.manager import Manager\n")

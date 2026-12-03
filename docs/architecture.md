@@ -1,7 +1,7 @@
 # Architecture
 
-The active system has five modules under `reef/`. Core composes the lower-level
-capability, member, brain and habitat modules. Each module exposes
+The active system has six modules under `reef/`. Core composes the lower-level
+capability, member, memory, brain and habitat modules. Each module exposes
 its supported imports through `__init__.py` and, where present, `contracts.py`.
 Implementation files live under `_impl/`. A caller must not import another
 module's private files. This layout separates ongoing implementation from the
@@ -11,6 +11,7 @@ full design history maintained on `design`.
 | --- | --- | --- |
 | Capabilities | `Context`, `Session`, `response`; command, field and outcome contracts | Validate registered commands, apply current authorization and return bounded observations |
 | Members | `MemberRegistry`, `MembersAdapter`, `LocalRuntime`; local operator CLI | Reserve finite resources, initialize private state, register identities and recover the original first activity |
+| Memories | `MemoryStore`, `MemoriesAdapter`, `SyntheticMemoryProfile` | Atomically retain immutable synthetic records, explicit first adoption, selection and original receipts |
 | Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
 | Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Reserve and operate an independent QEMU runtime and private disk for a registered member |
 | Core | Core orchestration and `CoreModelAccess` | Own OAuth profiles, authorize member model access, allocate habitats and connect the harness to guest tools |
@@ -33,6 +34,7 @@ machine. Only `reef` implementation and its focused tests may import it.
 
 - Capabilities use only the standard library and their own implementation and contracts.
 - Members and brains may use the public capabilities contracts and internal foundation.
+- Memories uses the public capabilities contracts and internal foundation. Core assembles its public observations; brains receives a preparation/admission interface and never reads the memory store.
 - Brains receive the member registry through their constructor; they do not reach into members' `_impl` files.
 - Core composes public interfaces from the lower-level modules. Those modules and `reef._foundation` must not import core, including through relative imports.
 - Habitats owns QEMU allocation and process observation. Core supplies existing member identities and current authorization; it does not bypass habitat operation lookup.

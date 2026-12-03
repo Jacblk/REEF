@@ -83,12 +83,16 @@ class ReefAgentBackend:
         return root
 
     def __init__(self, root, *, model, sessions, checkpoint=None, clock=time.time,
-                 compaction_policy=None, execution_limits=None):
+                 compaction_policy=None, execution_limits=None, memory_context=None):
         if not callable(getattr(model, "step", None)) or not callable(sessions):
             raise ValueError("An injected model and member Session factory are required")
         self.root = safe_directory(root)
         self.path = self.root / "harness.sqlite"
         self.model, self.sessions = model, sessions
+        if memory_context is not None and (not callable(getattr(memory_context, "prepare", None))
+                or not callable(getattr(memory_context, "check", None)) or compaction_policy is not None):
+            raise ValueError("Memory context requires preparation and admission without compaction")
+        self.memory_context = memory_context
         if compaction_policy is not None and type(compaction_policy) is not ContextCompactionPolicy:
             raise ValueError("A trusted context compaction policy is required")
         self.compaction_policy = compaction_policy
@@ -214,11 +218,33 @@ class ReefAgentBackend:
         # The manager's text history is a fallback for an existing external session.
         with self._db() as db:
             rows = db.execute("SELECT identity,document FROM turns WHERE state='completed' ORDER BY rowid DESC")
+            candidate = None
             for previous, raw in rows:
-                if json.loads(previous)[:-1] == identity[:-1]:
-                    prior = json.loads(raw)
-                    return json_copy(prior["context"], limit), prior.get("context_usage")
+                previous_identity = json.loads(previous)
+                if previous_identity[:3] != identity[:3]:
+                    continue
+                prior = json.loads(raw)
+                if "memory" in prior:
+                    raise ModelStepError("memory_context_required")
+                if candidate is None and previous_identity[:-1] == identity[:-1]:
+                    candidate = prior
+            if candidate is not None:
+                return json_copy(candidate["context"], limit), candidate.get("context_usage")
         return json_copy(list(call.history), limit), None
+
+    def _prepare_memory(self, call, session, limit):
+        prepared = json_copy(self.memory_context.prepare(call, session), limit)
+        if (type(prepared) is not dict or set(prepared) != {"items", "manifest"}
+                or type(prepared["items"]) is not list or type(prepared["manifest"]) is not dict
+                or prepared["manifest"].get("version") != 1):
+            raise ValueError("Unsupported memory projection")
+        return prepared
+
+    def _memory_allowed(self, call, session, payload, manifest):
+        try:
+            return self.memory_context.check(call, session, payload, manifest) is True
+        except Exception:
+            return False
 
     @contextmanager
     def _lock(self, key):
@@ -288,16 +314,26 @@ class ReefAgentBackend:
                         # A completed output or a tool batch can exceed the next
                         # request's limit. Load bounded history before compacting.
                         limit += settings["max_response_bytes"] + 1048576
-                    items, context_usage = self._initial_context(call, identity, limit)
+                    prepared = None
+                    if self.memory_context is not None:
+                        prepared = self._prepare_memory(call, self._session(call), limit)
+                        items, context_usage = prepared["items"], None
+                    else:
+                        items, context_usage = self._initial_context(call, identity, limit)
                     items.append({"role": "user", "content": prompt})
                     json_copy(items, limit)
+                except ModelStepError as error:
+                    return BackendResult("failed", reason=error.reason)
                 except (ValueError, TypeError, RecursionError):
-                    return BackendResult("failed", reason="context_budget_exceeded")
+                    return BackendResult("failed", reason="memory_preparation_unavailable"
+                                         if self.memory_context is not None else "context_budget_exceeded")
                 document = {"state": "running", "phase": "ready", "prompt_hash": digest(prompt),
                     "connection_hash": digest(asdict(call.connection)), "context": items,
                     "model_steps": 0, "tool_calls": 0, "calls": [], "steps": [],
                     "usage": {"input_tokens": 0, "output_tokens": 0}, "created": self.clock(),
                     "final": "", "reason": None}
+                if prepared is not None:
+                    document["memory"] = {"version": 1, "manifest": prepared["manifest"]}
                 if self.compaction_policy is not None:
                     document["compaction_policy"] = {"version": 2, **asdict(self.compaction_policy)}
                     document["compactions"] = []
@@ -359,6 +395,11 @@ class ReefAgentBackend:
                 if not self._reconcile(key, document, unresolved, session):
                     return self._result(call, document, confirms=confirms)
                 continue
+            if (("memory" in document) != (self.memory_context is not None)
+                    or "memory" in document and (document["memory"].get("version") != 1
+                                                or document.get("compaction_policy") is not None)):
+                self._stop(key, document, "failed", "memory_context_required")
+                continue
             if self._interrupted(key):
                 self._stop(key, document, "cancelled", "interrupted")
                 continue
@@ -398,9 +439,29 @@ class ReefAgentBackend:
             except (ValueError, TypeError, RecursionError):
                 self._stop(key, document, "failed", "context_budget_exceeded")
                 continue
+            payload = {"input_items": json_copy(document["context"], settings["max_context_bytes"]),
+                       "tools": json_copy(tools, settings["max_context_bytes"])}
+            manifest = None
+            if self.memory_context is not None:
+                try:
+                    manifest = self._prepare_memory(call, session, settings["max_context_bytes"])["manifest"]
+                    previous = document["memory"]["manifest"]
+                    if ({name: value for name, value in manifest.items() if name not in {"head", "records"}}
+                            != {name: value for name, value in previous.items() if name not in {"head", "records"}}
+                            or any(record not in manifest.get("records", []) for record in previous.get("records", []))):
+                        raise ValueError("Original memory binding or dependency changed")
+                except Exception:
+                    self._stop(key, document, "failed", "memory_preparation_unavailable")
+                    continue
+                if not self._memory_allowed(call, session, payload, manifest):
+                    self._stop(key, document, "failed", "memory_disclosure_denied")
+                    continue
+                document["memory"]["manifest"] = manifest
             document.update(state="running", phase="model_pending", reason=None)
             document["model_steps"] += 1
             document["steps"].append({"index": document["model_steps"], "tools": tools, "phase": "dispatched"})
+            if manifest is not None:
+                document["steps"][-1].update(memory_manifest=manifest, payload_hash=digest(payload))
             self._save(key, document)
             self.checkpoint("model_intent")
             if self._interrupted(key):
@@ -411,10 +472,11 @@ class ReefAgentBackend:
                 continue
             try:
                 result = self.model.step(model=call.connection.model,
-                    input_items=json_copy(document["context"], settings["max_context_bytes"]),
-                    tools=tools, credential_ref=call.connection.credential_ref,
+                    input_items=payload["input_items"], tools=payload["tools"],
+                    credential_ref=call.connection.credential_ref,
                     guard=lambda action, arguments: not self._interrupted(key)
-                        and self._allowed(guard, action, arguments),
+                        and self._allowed(guard, action, arguments)
+                        and (manifest is None or self._memory_allowed(call, session, payload, manifest)),
                     timeout_seconds=min(settings["timeout_seconds"],
                         max(.01, settings["max_elapsed_seconds"] - (self.clock() - document["created"]))),
                     max_response_bytes=settings["max_response_bytes"],

@@ -65,6 +65,7 @@ class CoreRuntimeTests(unittest.TestCase):
         self.steps = deque()
         self.route_override = {}
         self.after_model = lambda request: None
+        self.before_model = lambda request: None
         owner = self
 
         class OAuthIO:
@@ -87,6 +88,7 @@ class CoreRuntimeTests(unittest.TestCase):
                 self.broker = broker
 
             def step(self, **request):
+                owner.before_model(request)
                 if request["guard"]("model_request", {"model": request["model"]}) is not True:
                     raise ModelStepError("model_permission_revoked")
                 self.broker.acquire(request["credential_ref"], "oauth")
@@ -363,6 +365,165 @@ class CoreRuntimeTests(unittest.TestCase):
         self.assertFalse((self.services[member_id].workspace / "forbidden.txt").exists())
         self.assertNotEqual((result.get("result") or {}).get("operation_state"), "completed")
         self.assertEqual(self.executions, [])
+
+    def enable_memories(self):
+        from reef.memories import SyntheticMemoryProfile
+        self.root = self.folder / "memory-core"
+        Core.provision(self.root, kernel=self.folder / "vmlinuz", model="fixture-model",
+            max_members=2, principal=self.principal,
+            memory_profile=SyntheticMemoryProfile(expires_ns=time.time_ns() + 3_600_000_000_000,
+                                                   cleanup_owner="test-runtime-fixture"))
+        self.disclosures = []
+        self.disclosure_allowed = True
+
+        def disclose(context, recipient, payload, manifest):
+            self.disclosures.append({"context": context, "recipient": recipient,
+                                     "payload": payload, "manifest": manifest})
+            return self.disclosure_allowed
+
+        self.factories["memory_disclosure"] = disclose
+        self.core = self.reopen()
+
+    def test_memory_saved_through_harness_is_loaded_independently_after_restart(self):
+        self.enable_memories()
+        member_id = self.member()
+        record = {"record_id": "1" * 32, "kind": "self_description",
+                  "body": "Synthetic member prefers explicit evidence.",
+                  "source": {"source_id": "synthetic:fixture-observation", "revision": "v1",
+                             "content_sha256": "a" * 64}}
+        self.steps.extend((self.choose("tools.connect", {"capability": "memories"}, "connect-memory"),
+            self.choose("memories.commit", {"expected_head": 0, "record": record,
+                                           "adopt": True, "initial": "required"}, "save-memory"),
+            self.final("Saved explicitly.")))
+        saved = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                               objective="Save the synthetic fixture memory.", wait_seconds=10)
+        self.assertEqual(saved["result"]["operation_state"], "completed", saved)
+        receipt = json.loads(self.model_requests[-1]["input_items"][-1]["output"])
+        reference = receipt["result"]["record"]
+        self.assertNotIn(record["body"], json.dumps(receipt))
+        self.core = self.reopen()
+        session = self.core.workspace(member_id)
+        read = session.execute("memories", {"version": 1, "action": "read", "arguments": reference})
+        self.assertEqual(read["result"]["record"]["body"], record["body"])
+        self.steps.append(self.final("Continued from retained memory."))
+        continued = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                   objective="Continue with a fresh request.", wait_seconds=10)
+        self.assertEqual(continued["result"]["operation_state"], "completed", continued)
+        inputs = self.model_requests[-1]["input_items"]
+        self.assertEqual(len(inputs), 2)
+        self.assertEqual(inputs[0]["role"], "user")
+        block = json.loads(inputs[0]["content"])
+        self.assertEqual(block["type"], "member_memory")
+        self.assertEqual(block["record"]["revision"], reference["revision"])
+        self.assertEqual(block["record"]["body"], record["body"])
+        self.assertEqual(block["record"]["member_id"], member_id)
+        self.assertNotIn("Saved explicitly.", json.dumps(inputs))
+        gate = self.disclosures[-1]
+        self.assertEqual(gate["payload"]["input_items"], inputs)
+        self.assertEqual(gate["recipient"]["connection_id"], "reef-core")
+        self.assertEqual(gate["manifest"]["records"][0]["revision"], reference["revision"])
+
+    def seed_memory(self, member_id, *, adopt=True, initial="required"):
+        return self.core.workspace(member_id).execute("memories", {
+            "version": 1, "action": "commit", "operation_id": uuid4().hex,
+            "arguments": {"expected_head": 0, "adopt": adopt, "initial": initial,
+                "record": {"record_id": "2" * 32, "kind": "experience", "body": "Synthetic restricted evidence.",
+                    "source": {"source_id": "synthetic:evidence", "revision": "v1", "content_sha256": "b" * 64}}}})
+
+    def test_model_authority_does_not_grant_memory_disclosure(self):
+        self.enable_memories()
+        member_id = self.member()
+        saved = self.seed_memory(member_id)
+        self.assertEqual(saved["status"], "known", saved)
+        self.disclosure_allowed = False
+        denied = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                objective="Read the selected evidence.", wait_seconds=10)
+        self.assertEqual(denied["result"]["brain"]["reason"], "memory_disclosure_denied", denied)
+        self.assertEqual(self.model_requests, [])
+        self.assertEqual(self.credential_binds, [])
+        read = self.core.workspace(member_id).execute("memories", {
+            "version": 1, "action": "read", "arguments": saved["result"]["record"]})
+        self.assertEqual(read["result"]["record"]["body"], "Synthetic restricted evidence.")
+
+    def test_memory_foreign_member_isolation_and_turn_does_not_adopt_draft(self):
+        self.enable_memories()
+        first, second = self.member("First"), self.member("Second")
+        draft = self.seed_memory(first, adopt=False, initial="none")
+        self.assertEqual(draft["status"], "known", draft)
+        foreign = self.core.workspace(second).execute("memories", {
+            "version": 1, "action": "read", "arguments": draft["result"]["record"]})
+        self.assertNotEqual(foreign["status"], "known", foreign)
+        self.assertNotIn("Synthetic restricted evidence.", json.dumps(foreign))
+        self.steps.append(self.final("Ordinary output is not an adopted memory."))
+        self.core.brain(first, "run", operation_id=uuid4().hex, objective="Complete a turn.", wait_seconds=10)
+        self.assertEqual(self.model_requests[-1]["input_items"], [{"role": "user", "content": "Complete a turn."}])
+        self.core = self.reopen()
+        catalog = self.core.workspace(first).execute("memories", {"version": 1, "action": "catalog", "arguments": {}})
+        self.assertEqual(catalog["result"]["head"], 1)
+        self.assertIsNone(catalog["result"]["current"])
+        self.assertEqual(catalog["result"]["initial"], [])
+
+    def test_memory_profile_needs_disclosure_policy_on_reopen(self):
+        self.enable_memories()
+        del self.factories["memory_disclosure"]
+        with self.assertRaisesRegex(ValueError, "disclosure policy"):
+            self.reopen()
+
+    def test_memory_disclosure_is_checked_again_at_the_provider_send_guard(self):
+        self.enable_memories()
+        member_id = self.member()
+        self.assertEqual(self.seed_memory(member_id)["status"], "known")
+        self.before_model = lambda request: setattr(self, "disclosure_allowed", False)
+        result = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                objective="Check authority at final send.", wait_seconds=10)
+        self.assertNotEqual(result["result"]["operation_state"], "completed")
+        self.assertEqual(self.model_requests, [])
+        self.assertTrue(self.disclosures)
+
+    def test_memory_compaction_is_rejected_before_model_admission(self):
+        from reef.brains import ContextCompactionPolicy
+        self.enable_memories()
+        member_id = self.member()
+        self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=4096))
+        with self.assertRaisesRegex(ValueError, "compaction is not supported"):
+            self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                            objective="No summary shortcut.", wait_seconds=10)
+        self.assertEqual(self.model_requests, [])
+
+    def test_harness_recovers_lost_memory_commit_reply_by_original_lookup(self):
+        self.enable_memories()
+        member_id = self.member()
+        record = {"record_id": "3" * 32, "kind": "experience", "body": "Synthetic committed-once fact.",
+                  "source": {"source_id": "synthetic:lost-reply", "revision": "v1", "content_sha256": "c" * 64}}
+        self.steps.extend((self.choose("tools.connect", {"capability": "memories"}, "connect-memory"),
+            self.choose("memories.commit", {"expected_head": 0, "record": record,
+                                           "adopt": True, "initial": "required"}, "save-memory"),
+            self.final("Recovered the original commit.")))
+        committed = []
+
+        def lose_reply(event):
+            if event == "memory_committed":
+                committed.append(event)
+                raise TimeoutError("Injected loss after the durable memory commit")
+
+        self.core.memories.checkpoint = lose_reply
+        original = uuid4().hex
+        result = self.core.brain(member_id, "run", operation_id=original,
+                                objective="Save once despite a lost reply.", wait_seconds=10)
+        self.assertEqual(result["result"]["operation_state"], "unknown", result)
+        self.assertEqual(len(self.model_requests), 2)
+        self.assertEqual(committed, ["memory_committed"])
+        self.core = self.reopen()
+        resumed = self.core.brain(member_id, "resume", operation_id=uuid4().hex, wait_seconds=10)
+        self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
+        self.assertEqual(len(self.model_requests), 3)
+        receipt = json.loads(self.model_requests[-1]["input_items"][-1]["output"])
+        self.assertEqual(receipt["result"]["committed_head"], 1)
+        self.assertEqual(receipt["result"]["operation_state"], "completed")
+        self.assertNotIn(record["body"], json.dumps(receipt))
+        catalog = self.core.workspace(member_id).execute("memories", {"version": 1, "action": "catalog", "arguments": {}})
+        self.assertEqual(catalog["result"]["head"], 1)
+        self.assertEqual(catalog["result"]["records"], [receipt["result"]["record"]])
 
 
 if __name__ == "__main__":

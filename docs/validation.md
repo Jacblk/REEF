@@ -40,6 +40,12 @@ not established by that run.
 
 ## Evidence availability
 
+The [synthetic member-memory milestone](member-memory.md#local-acceptance) records
+the new module and Core/Harness test scope separately from historical counts.
+It exercises actual public capabilities and actual fixture model inputs, with
+provider and QEMU execution substituted. It does not establish live inference,
+complete continuity, automatic erasure or host-loss durability.
+
 - **Current local checks:** repository structure/provenance and tests run against this working tree. They establish only their actual platform and fixture scope.
 - **Archived in design:** original reports, source manifests and included experiment evidence remain in the pinned design commit at their original paths. A source-link check validates identity and availability in Git, not the experiment's conclusion.
 - **External and unavailable:** artifacts listed in the [external evidence index](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/Evidence_Access.md) were not in the baseline repository. This migration does not obtain or independently re-audit them.

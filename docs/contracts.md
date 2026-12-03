@@ -58,6 +58,30 @@ and does not create continuing autonomous activity. The
 state and recovery cases; the [D01 proposal](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md)
 remains a proposal beyond the scoped implementation.
 
+## Synthetic member memory
+
+`reef.memories` exposes `MemoryStore`, `MemoriesAdapter` and the explicit finite
+`SyntheticMemoryProfile`. The member-bound `memories` capability offers bounded
+`catalog`, exact-revision `read` and atomic `commit`; Session `lookup` returns
+the original body-free receipt. Ownership comes from trusted Context, not a
+command field. Draft retention, adoption and initial selection are separate.
+The first milestone accepts immutable records and first adoption/selection;
+revision replacement, withdrawal and changing an existing selection are refused.
+
+Core enables this path only when provisioning an isolated synthetic profile and
+reopening with an explicit content-disclosure policy. The normal configuration
+remains disabled. Every enabled turn starts from the selected exact memory and
+its new objective, with a durable policy marker. It does not inherit old dialogue.
+The Harness checks the complete payload at admission and the model send guard;
+permission to invoke the model does not grant permission to disclose memory.
+Compaction is explicitly unsupported in this profile. Missing policy cannot
+silently restore marked context through the ordinary history fallback.
+
+This milestone does not implement recoverable memory holds, revised source
+eligibility, normal cross-provider switching or content cleanup. Its explicit
+refusals must not be presented as the later hold/repair contract. See the
+[memory contract and acceptance scope](member-memory.md).
+
 ## Brains
 
 Import trusted embedding classes from `reef.brains`; use `reef.brains.contracts`

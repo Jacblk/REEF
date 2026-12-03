@@ -20,8 +20,10 @@ from reef.capabilities import Context, Session
 from reef.capabilities.contracts import json_copy
 from reef.habitats import HabitatsAdapter, QemuManager
 from reef.members import MemberRegistry, MembersAdapter
+from reef.memories import MemoryStore, MemoriesAdapter, SyntheticMemoryProfile
 from .guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
 from .model_access import CoreModelAccess
+from .memory_context import SyntheticMemoryContext
 
 
 FORMAT = "reef-core-v1"
@@ -79,7 +81,9 @@ class Core:
     def provision(cls, root, *, kernel, model, max_members=8, memory_mb=512,
                   vcpus=1, disk_mb=128, timeout_seconds=90, max_elapsed_seconds=600,
                   max_model_steps=16, max_tool_calls=32, max_total_tokens=32768,
-                  principal=None, oauth_profile=None):
+                  principal=None, oauth_profile=None, memory_profile=None):
+        if memory_profile is not None and type(memory_profile) is not SyntheticMemoryProfile:
+            raise ValueError("An explicit finite synthetic memory profile is required")
         if principal is None:
             principal, _ = linux_identity()
         Context(principal, "core-provision", str(uuid4()))
@@ -112,6 +116,11 @@ class Core:
                 "max_total_tokens": max_total_tokens}}
         MemberRegistry.provision(root / "members", max_members=max_members, max_active=max_members,
                                  capacity_bytes=max_members * 1048576, max_retention_seconds=2678400)
+        if memory_profile is not None:
+            member_profile = MemberRegistry(root / "members", authorize=lambda *args: False).config
+            MemoryStore.provision(root / "memories", profile=memory_profile,
+                                  scope="members:" + member_profile["registry_id"])
+            profile["synthetic_memory"] = {"version": 1, **asdict(memory_profile)}
         BrainManager.provision(root / "brains")
         ReefAgentBackend.provision(root / "harness")
         QemuManager.provision(root / "h")
@@ -126,7 +135,7 @@ class Core:
     def __init__(self, root, *, principal=None, host_boot=None,
                  model_access_factory=CoreModelAccess, habitat_factory=QemuManager,
                  image_builder=build_guest_image, channel_factory=GuestChannel,
-                 api_model_access_factory=None):
+                 api_model_access_factory=None, memory_disclosure=None):
         if principal is None or host_boot is None:
             actual_principal, actual_boot = linux_identity()
             principal = principal or actual_principal
@@ -146,6 +155,21 @@ class Core:
         self._model_access_factory = model_access_factory
         self.members = MemberRegistry(self.root / "members", authorize=self._operator_authority)
         self.context = Context(principal, "members:" + self.members.config["registry_id"], host_boot)
+        memory_profile = self.profile.get("synthetic_memory")
+        self.memories = None
+        self._memory_context = None
+        if memory_profile is not None:
+            if (type(memory_profile) is not dict or memory_profile.get("version") != 1
+                    or not callable(memory_disclosure)):
+                raise ValueError("Synthetic memory requires its explicit disclosure policy")
+            SyntheticMemoryProfile(**{key: value for key, value in memory_profile.items() if key != "version"})
+            self.memories = MemoryStore(self.root / "memories", authorize=self._memory_authority)
+            if (asdict(self.memories.profile) != {key: value for key, value in memory_profile.items() if key != "version"}
+                    or self.memories.config["scope"] != self.context.scope):
+                raise ValueError("Synthetic memory profile differs from its original store")
+            self._memory_context = SyntheticMemoryContext(self, memory_disclosure)
+        elif (self.root / "memories").exists():
+            raise ValueError("A memory store cannot lose its synthetic profile")
         self.models = model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
             members=self.members, context=self.context,
             models=(self.profile["model"],), timeout_seconds=self.profile["budgets"]["timeout_seconds"])
@@ -555,14 +579,24 @@ class Core:
         def authorize(ctx, capability, action, arguments, operation_id):
             return (ctx == bound and self._member_available(member_id)
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
-                     or capability == "workspace" and action in {"list", "read", "write", "run", "lookup"}))
+                     or capability == "workspace" and action in {"list", "read", "write", "run", "lookup"}
+                     or capability == "memories" and self.memories is not None
+                        and action in {"catalog", "read", "commit", "lookup"}))
 
         def available():
             self._current()
-            return [GuestWorkspaceAdapter(bound, channel)]
+            adapters = [GuestWorkspaceAdapter(bound, channel)]
+            if self.memories is not None:
+                adapters.append(MemoriesAdapter(bound, self.memories))
+            return adapters
 
         return Session(bound, [] if discover else available(), authorize=authorize,
                        discover=available if discover else None)
+
+    def _memory_authority(self, context, capability, action, arguments, operation_id):
+        return (self.memories is not None and context.scope == self.context.scope
+                and capability == "memories" and action in {"catalog", "read", "commit", "lookup"}
+                and self._member_available(context.principal))
 
     def _brain_authority(self, member_id):
         def authority(ctx, capability, action, arguments, op):
@@ -624,11 +658,13 @@ class Core:
         model = self.connection(connection_id)["model"]
         selected = self._compaction_policies(fresh=True).get(model)
         policy = selected[0] if selected else None
+        if policy is not None and self._memory_context is not None:
+            raise ValueError("Synthetic memory compaction is not supported in this milestone")
         execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
                                            "max_total_tokens": None}} if policy else {}
         backend = ReefAgentBackend(self.root / "harness",
             model=self.model_access(connection_id).for_member(member_id, model_authority), sessions=sessions,
-            compaction_policy=policy, **execution)
+            compaction_policy=policy, memory_context=self._memory_context, **execution)
         protocols = ProtocolRegistry()
         protocols.register("reef_agent", "1", "reef_loop", backend)
         connections = [self._brain_connection(name) for name in ("reef-core", *self.profile.get("connections", {}))]

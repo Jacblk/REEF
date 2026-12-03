@@ -2,7 +2,7 @@
 
 REEF explores autonomous members, controlled execution habitats, capability access,
 resource limits and recovery. The active Python implementation separates
-**core** orchestration from **capabilities**, **members**, **brains** and **habitats**. It remains a bounded
+**core** orchestration from **capabilities**, **members**, **memories**, **brains** and **habitats**. It remains a bounded
 prototype; historical experiments do not establish general autonomy or production readiness.
 
 ## Start here
@@ -14,6 +14,7 @@ prototype; historical experiments do not establish general autonomy or productio
 - [Codex app-server and OAuth setup](docs/codex-app-server.md)
 - [Reef-owned agent loop and direct OAuth inference](docs/reef-agent.md)
 - [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
+- [Synthetic member-memory milestone](docs/member-memory.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 
 ## Repository layout
@@ -22,6 +23,7 @@ prototype; historical experiments do not establish general autonomy or productio
 | --- | --- |
 | `reef/capabilities/` | Authorized discovery, execution and original-operation lookup |
 | `reef/members/` | Durable registration and one fixed local first activity |
+| `reef/memories/` | Explicit synthetic memory retention, first adoption and original receipts |
 | `reef/brains/` | Member-bound connections, protocol adapters and durable turns |
 | `reef/habitats/` | Independent member QEMU allocations and original-runtime observation |
 | `reef/core/` | OAuth ownership, member orchestration and guest-tool mediation |
@@ -32,7 +34,7 @@ prototype; historical experiments do not establish general autonomy or productio
 | `tests/` | Local module, experiment, auditor and repository checks |
 | `docs/provenance/` | Migration mapping and immutable historical source references |
 
-Public imports use `reef.capabilities`, `reef.members`, `reef.brains`, `reef.habitats`, `reef.core` and their
+Public imports use `reef.capabilities`, `reef.members`, `reef.memories`, `reef.brains`, `reef.habitats`, `reef.core` and their
 `contracts` modules. `_impl` and `_foundation` are private. The former `prototypes`
 import paths are retired; there is no compatibility package.
 
