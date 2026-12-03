@@ -1,9 +1,10 @@
-# Synthetic member memory: milestones 1 through 3
+# Synthetic member memory: milestones 1 through 4
 
-The first three memory-continuity milestones support durable retention through
+The first four memory-continuity milestones support durable retention through
 Core/Harness, explicit adoption and selection, immutable revisions, withdrawal
 from use, source eligibility, ordered disclosure, and invalidation of dependent
-working context and summaries. A new
+working context and summaries. They also provide bounded request preparation,
+recoverable required-memory holds and independent operator repair. A new
 generation can assemble selected exact records without inheriting dialogue.
 This remains an isolated synthetic-data profile, disabled by default. Ordinary
 member rollout waits for the remaining continuity milestones.
@@ -54,7 +55,7 @@ requires the actual recipient in `recipients`. Local readability alone is not
 such a grant. An unknown, unreadable, corrected, withdrawn or unauthorized source
 leaves its judgment retained and its adoption unchanged, but withholds the
 judgment from model input. Optional initial entries are omitted; unavailable
-required entries still cause the bounded unsent failure described below.
+required entries place the original task in the recoverable hold described below.
 
 Restoring the exact source revision, digest, readability and current permissions
 restores eligibility without another adoption. A path returning or a replacement
@@ -142,9 +143,8 @@ The admitted changes are:
 A current selector changes only after explicit adoption, never when a new draft
 is saved. An exact selector keeps its original revision after a newer adoption,
 but withdrawal still makes it unavailable. Missing required selection content
-causes a known, unsent failure. This is not the later recoverable hold/repair
-state. All available selected entries remain verbatim, including optional ones;
-capacity-based omission is later work.
+causes a known, recoverable hold. Required entries remain verbatim; optional
+entries are admitted in selection order when request capacity permits.
 
 Catalog pages expose `next_cursor` and `complete`. A nonzero cursor requires the
 original `expected_head` and `expected_source_epoch`; either changing is rejected
@@ -249,8 +249,17 @@ installation still receive canonical Harness tools; final provider checks receiv
 the concrete tool structure. The journal's `payload_hash` identifies the original
 Harness payload, not a hash of HTTP bytes.
 
-Compaction uses the same disclosure interface. Selected memory remains exact and
-pinned; the summary cannot replace required content. Retained tool exchanges stay
+Budgeted requests use the stronger
+`guard.for_request(model, endpoint, input_items, tools, request_bytes,
+max_output_tokens)` binding. The Responses adapters report their serialized
+body length, normalized input/tools and actual output cap. The final guard
+checks that capacity and output reservation still match the admitted request;
+a known-unsent refusal does not consume a model step. Both OpenAI and DeepSeek
+write the reserved `max_output_tokens` into the provider request. Legacy callable
+guards and `for_payload` remain supported outside this stronger binding.
+
+Compaction uses the same disclosure interface. Admitted selected memory remains
+exact and pinned; the summary cannot replace required content. Retained tool exchanges stay
 paired. Summary dependencies include its historical chunks, previous summary and
 current request. A saved summary is revalidated before installation, including
 after restart. A changed dependency invalidates its plan, preserves evidence and
@@ -259,15 +268,100 @@ summary is filtered like other derived context. Unknown summary requests remain
 unknown and are never resent. Model output and archived snapshots are independent
 copies, so later tool results cannot rewrite original model evidence.
 
+## Input budgets and recoverable repair
+
+`InputBudgetPolicy(context_window_tokens, response_allowance_tokens,
+max_input_tokens=None, protocol_overhead_tokens=256)` separates request capacity
+from the compaction trigger and cumulative task limits. The available input is
+the smaller of the input cap and the context window minus the response allowance.
+The local counter charges complete serialized input/tool content as UTF-8 bytes,
+eight framing units per input item and the explicit protocol reserve. System and
+developer content, the current objective and tool schemas all consume that
+capacity. The transport byte cap also checks the actual serialized request body.
+This is a conservative local accounting rule, not an exact provider tokenizer
+or verification of provider-added instructions and hidden capacity.
+Provider reference points are OpenAI's
+[context-window guidance](https://developers.openai.com/api/docs/guides/conversation-state?api-mode=responses)
+and [input/tool token counting](https://developers.openai.com/api/docs/guides/token-counting),
+and DeepSeek's [context and output limit metadata](https://api-docs.deepseek.com/api/list-models/).
+The local counter does not invoke a provider token-counting endpoint.
+
+New synthetic Core turns snapshot a finite local policy: a 32,768-unit context
+window with a 4,096-token response allowance when no model policy is configured.
+That fallback does not establish a provider's actual capacity. With configured
+context metadata, Core uses that model's window and input cap, reserving its
+declared maximum output or, absent that value, the smaller of 4,096 and a quarter
+of the window. Ordinary profiles remain disabled for this memory flow.
+
+Required memory is reserved first, verbatim and as user-role data. Optional
+selections are then tried in their declared order; a later small selection may
+fit after an earlier large one is omitted. Omission changes only this request's
+projection, not the retained record, adoption, selection or complete manifest.
+If final serialization adds enough framing to exceed capacity, a known-unsent
+refusal records the observed extra cost and reselects optional memory against
+that cost before declaring required overflow. The next candidate retains required
+content, the original selection order and the same capacity limits. This does
+not repeat a dispatched effect or charge an unsent model step. A changed context
+or tool catalog starts a fresh packing calculation.
+Compaction can reduce eligible history, but crossing its trigger alone cannot
+reject an otherwise fitting request. Summary requests reserve their own
+instruction, framing and response capacity as well.
+Known-unsent summary serialization growth increases the recorded framing reserve
+and repacks complete exchanges into smaller batches. A history-retention target
+cannot reserve more content than the complete replacement can hold.
+
+A required source or recipient restriction reports `held` with
+`required_memory_unavailable`. An irreducible oversized request reports
+`required_memory_overflow`; denied disclosure reports `memory_disclosure_denied`.
+These are known preparation deferrals, not terminal failures or claims that an
+external effect is uncertain. Before holding, the Harness reconciles already
+dispatched tools under their original identities. A truly unknown tool or model
+effect remains `unknown` and is never silently converted to a hold or resent.
+
+The hold, original task and usage survive reopening. Lookup, replay of the
+original submission, repair and interruption do not resume the held task.
+Only an explicit `Core.brain(member_id, "resume", operation_id=...)` does so.
+It retains the original objective, turn identity, model/tool counts, consumed
+tokens and elapsed-time origin. Time spent held does not reset that origin.
+Exhausted task budgets remain exhausted after repair.
+
+An older synthetic-memory journal without an input-budget snapshot enters
+`input_budget_unavailable` before further model work. It is not silently assigned
+new limits by reopening or ordinary resume. An explicit held-model repair,
+including to the same configured connection, followed by explicit resume installs
+the current request-capacity policy while preserving original task counters and
+elapsed-time origin. This is a per-task repair, not a bulk journal migration.
+
+Two operator routes work without calling the blocked model:
+
+- `Core.memory_maintenance(member_id)` returns a Session exposing only
+  `memories`. It needs no running guest. Existing `catalog`, `read`, atomic
+  `commit` and original-receipt `lookup` can change selection or explicitly
+  adopt an eligible retained revision. Current Core/member authority is checked
+  again for each operation; a captured generation fences delayed writes.
+- `Core.repair_memory_model(member_id, connection_id, expected_generation,
+  operation_id)` selects an already configured connection for a settled hold.
+  It preserves the generation and original task, returns an idempotent repair
+  receipt and leaves the task held. The manager's committed binding authorizes
+  the route; the Harness's inert preparation alone cannot authorize it. Repeating
+  an older repair returns its original receipt without rolling back a later
+  route. Explicit resume refreshes recipient checks and request capacity while
+  preserving cumulative task budgets. Selecting a connection does not grant
+  disclosure rights or establish that its credentials are available.
+
+Interrupted memory repair preserves either the original atomic state or its
+committed original receipt. Reopening and lookup recover that result without
+repeating the effect. An interrupted route preparation leaves the original hold
+in place until its binding commit and a later explicit resume. Repair does not
+broaden source grants, revive withdrawn records or replace normal generation
+switching for a completed turn.
+
 The remaining milestones are:
 
-1. Step 4: token-capacity decisions, optional omission and recoverable required
-   memory hold/repair.
-2. Step 5: normal generation rebind and switching across authorized providers.
-3. Step 6: the combined failure and repository acceptance matrix.
+1. Step 5: normal generation rebind and switching across authorized providers.
+2. Step 6: the combined failure and repository acceptance matrix.
 
-Current synthetic admission failures use existing bounded failure results; they
-are not the future recoverable memory-hold state. Ordinary rollout remains closed.
+Ordinary rollout remains closed.
 No claim is made about general information-flow tracking, external copies,
 automatic conversation expiry, physical erasure, native QEMU or live-provider
 operation.
@@ -279,6 +373,7 @@ Commands run from the repository root:
 ```sh
 python -B -m unittest tests.memories.test_store tests.memories.test_sources
 python -B -m unittest tests.core.test_runtime tests.core.test_memory_versions tests.core.test_memory_sources tests.core.test_memory_admission
+python -B -m unittest tests.core.test_memory_holds tests.brains.test_input_budget
 python -B -m unittest tests.brains.test_memory_context tests.brains.test_memory_compaction tests.brains.test_compaction
 python -B -m unittest tests.brains.test_payload_guard tests.core.test_model_access
 python -B tools/run_tests.py --suite core --list
@@ -304,6 +399,12 @@ current/read/use restrictions, exact recipient grants, bounded evaluation,
 source-epoch pagination and transactional migration. Core tests inspect serialized
 Responses requests at a substituted transport, including changes on both sides
 of final admission, compaction, saved summaries and resumed original operations.
+Budget and hold tests cover required reservation, ordered optional omission,
+actual serialized growth, enforced output allowance, trigger-independent
+admission, held restart, guest-independent maintenance, explicit revision
+adoption, lost repair replies, configured-model repair and cumulative budget
+exhaustion. They also combine an original committed effect with a later required
+source hold and recover its original completion before continuing.
 These commands describe the acceptance scope; they do not record a new full-suite
 result. Discovery checks establish inclusion, not success.
 These local fixtures do not contact a model provider or boot a native VM.

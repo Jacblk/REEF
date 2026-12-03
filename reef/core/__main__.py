@@ -191,7 +191,7 @@ def main():
     print(json.dumps(result, ensure_ascii=True, sort_keys=True), flush=True)
     details = result.get("result")
     state = details.get("operation_state", details.get("state")) if isinstance(details, dict) else None
-    return 0 if result["status"] == "known" and state not in {"failed", "unknown", "queued", "running", "auth_required"} else 2
+    return 0 if result["status"] == "known" and state not in {"failed", "unknown", "queued", "running", "auth_required", "held"} else 2
 
 
 if __name__ == "__main__":

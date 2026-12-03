@@ -176,7 +176,7 @@ class MemoryRevisionTests(unittest.TestCase):
         member = self.member()
         first = self.commit(member, 0, record=self.record("Original source alpha."),
                             adopt=True, initial="optional")
-        self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=10000,
+        self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=32000,
             auto_compact_token_limit=4000, retained_history_tokens=1000))
 
         def large_observation(request):

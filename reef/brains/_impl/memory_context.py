@@ -75,7 +75,7 @@ def projected(segments, indices):
     return result
 
 
-def rebuild(document, prepared):
+def rebuild(document, prepared, select=None):
     """Replace selected memory and remove complete segments with stale lineage."""
     previous = document["memory"]["manifest"]
     if binding(previous) != binding(prepared["manifest"]):
@@ -101,6 +101,8 @@ def rebuild(document, prepared):
                     "operation_id": item["operation_id"], "status": "known"}
             current.append({"kind": "operation", "operation_id": item["operation_id"], "dependencies": [],
                             "items": [{"role": "user", "content": canonical(fact)}]})
+    if select is not None:
+        current = select(current)
     changed = current != segments
     if changed:
         document.setdefault("context_archive", []).append({"segments": deepcopy(segments), "head": previous["head"]})

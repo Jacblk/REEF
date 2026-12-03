@@ -46,7 +46,7 @@ class MemorySourceTests(unittest.TestCase):
         saved = self.commit(member, 0, record=self.record(), adopt=True, initial="required")
         result = self.core.brain(member, "run", operation_id=uuid4().hex,
                                 objective="Wait for original supporting material.", wait_seconds=10)
-        self.assertEqual(result["result"]["operation_state"], "failed", result)
+        self.assertEqual(result["result"]["operation_state"], "held", result)
         self.assertEqual(result["result"]["brain"]["reason"], "required_memory_unavailable")
         self.assertEqual((self.model_requests, self.credential_binds), ([], []))
         self.assertEqual(self.core.workspace(member).lookup(saved["operation"]), saved)

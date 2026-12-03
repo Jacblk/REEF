@@ -198,7 +198,7 @@ def execute(options, principal, profile):
                 observed = session.lookup(operation_ref(context, command["operation_id"]))
             results.append(observed)
             state = (observed.get("result") or {}).get("operation_state")
-            if observed["status"] != "known" or state in {"failed", "cancelled", "auth_required", "unknown", "running", "queued", "waiting_permission"}:
+            if observed["status"] != "known" or state in {"failed", "cancelled", "auth_required", "held", "unknown", "running", "queued", "waiting_permission"}:
                 break
     finally:
         # Closing the runtime first releases blocked adapter calls before joining

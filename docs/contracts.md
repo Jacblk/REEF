@@ -105,7 +105,7 @@ Current-selection dependencies change on adoption; catalog observations expire
 when their collection head or source epoch changes. Source epochs also invalidate
 derived context even if a source changes away and back between checks. A catalog
 exchange containing held metadata is omitted from model context as a complete
-call/result pair. Compaction preserves selected original memory
+call/result pair. Compaction preserves admitted selected original memory
 and revalidates saved summaries before installation. Invalid dependent material
 is filtered before another request; unknown model or tool effects are never
 redispatched. Missing policy or a legacy journal without lineage cannot silently
@@ -113,9 +113,24 @@ restore marked context through the ordinary history fallback. Resuming older
 memory lineage without the source-policy marker is refused; a new turn may
 assemble a fresh, authorized projection.
 
-These milestones do not implement recoverable memory holds, normal cross-provider
-switching or content cleanup. Their explicit
-refusals must not be presented as the later hold/repair contract. See the
+Required memory reserves capacity before optional selections are tried in order.
+Omission changes only the request projection, not the retained selection.
+Known-unsent serialized-size rejection can reselect optional memory using the
+observed framing cost before reporting required overflow, without repeating an
+effect or reducing required content.
+Required unavailability, irreducible input overflow and denied disclosure can
+produce a durable nonterminal `held` task. Dispatched effects must first be
+reconciled under their original identities; truly unknown effects remain unknown.
+Core's operator-only `memory_maintenance` returns a memories-only Session without
+requiring a guest or model. `repair_memory_model` can select a configured
+connection for a settled hold, retaining its generation and original task.
+Repair never resumes work implicitly. Explicit resume retains the original
+objective, usage, model/tool counts and elapsed-time origin; it does not replenish
+exhausted task budgets. Interrupted repairs remain recoverable through their
+original receipts, and unauthorized repairs are rejected.
+
+These milestones do not implement normal completed-turn cross-provider
+switching or content cleanup. See the
 [memory contract and acceptance scope](member-memory.md).
 
 ## Brains
@@ -126,7 +141,7 @@ authentication, protocol/version, execution kind, location and capabilities.
 Provider labels do not select business logic. The operator explicitly registers
 protocol adapters and protected credential callbacks.
 
-The `brains` capability supports `bind`, `rotate`, `open`, `submit`, `read`, `events`,
+The `brains` capability supports `bind`, `rotate`, `repair`, `open`, `submit`, `read`, `events`,
 `interrupt`, `respond` and `resume`, subject to the selected protocol and current
 permission. Binding advances a generation; stale callbacks and approvals cannot
 mutate a new generation. At most one original turn is active per member. Member
@@ -139,6 +154,16 @@ tool effect remains. Rotation does not cancel or complete the original provider
 request: its unknown snapshot, operation identity and events remain available.
 The new generation starts a new session, while member identity and habitat stay
 unchanged. Unsupported fencing and pending control operations block rotation.
+
+The separate operator `repair` command requires a settled `held` original turn,
+an expected generation and a configured target supported by the same backend.
+Its local preparation must not invoke a model, acquire credentials or resume the
+task. The manager atomically commits the authoritative binding and repair receipt;
+an inert backend preparation alone grants no route authority. The original
+generation, session and task remain. Replaying a completed repair returns its
+original receipt, and a later explicit resume rechecks the selected recipient.
+`held` is an observable nonterminal state; a successful maintenance operation does
+not establish that the original task completed.
 
 Reads and lookup never dispatch a runtime or refresh credentials. Interrupting
 or resuming a task requires explicit commands; cancellation request acceptance
@@ -188,6 +213,20 @@ For newly configured turns, trusted execution limits replace
 the legacy context-byte and cumulative-token caps with an independent 32 MiB
 transport cap. Existing turns without these snapshots keep their prior behavior;
 the model-step, tool-call and time budgets remain independent task limits.
+Synthetic memory turns additionally retain the configured cumulative-token
+limit, including when compaction is enabled.
+
+`InputBudgetPolicy` separately supplies a context window, response allowance,
+optional input cap and protocol reserve. It charges the complete local input and
+tool envelope conservatively as UTF-8 bytes plus per-item framing and the reserve;
+it is not a provider tokenizer. The usable input is bounded by both the input cap
+and the window minus the output allowance. Core supplies an explicit finite
+synthetic fallback when no model capacity metadata is configured, without
+claiming that fallback proves provider capacity. The Responses transports write
+the reserved `max_output_tokens` and bind final admission to normalized input,
+tools, output cap and actual serialized body size via `guard.for_request`.
+Known-unsent budget rejection cannot consume a model step or become an uncertain
+effect. A compaction trigger is a compression preference, not a request limit.
 
 Compaction uses the same provider, model, reasoning effort, credentials and
 authorization as ordinary inference, with `tools=[]`. It preserves the latest
@@ -198,10 +237,13 @@ be reconciled before compaction. Intent, confirmed result and installation are
 durable: an unconfirmed summary remains `unknown` without replay, while a saved
 result can be installed without another model request after applicable memory
 dependency and disclosure checks. A failed summary leaves
-the original context intact. A replacement must shrink the source and fall below
-the trigger; lack of progress fails explicitly rather than looping. Summary calls
+the original context intact. A replacement must shrink the source and satisfy
+request admission. Legacy turns without an input-budget policy still require a
+replacement below their original trigger; budgeted turns can use a fitting
+replacement above it without repeatedly compacting that same snapshot. Summary calls
 consume normal model-step and time budgets and add to cumulative usage, and
-oversized indivisible inputs fail explicitly rather than being silently dropped.
+oversized indivisible inputs fail explicitly or enter a recoverable memory hold
+rather than being silently dropped.
 See [context compaction](reef-agent.md#context-compaction) for limits and sources.
 
 `OpenAIPlanOAuth` supplies a separate Reef application identity and protected

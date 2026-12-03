@@ -183,12 +183,15 @@ class OpenAIResponsesModel:
             raise ModelError("model_http_%d" % status, uncertain=status >= 500)
 
     def step(self, *, model, input_items, tools, credential_ref, guard,
-             timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False):
+             timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,
+             max_output_tokens=None):
         if (type(model) is not str or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model)
                 or type(input_items) is not list or type(tools) is not list
                 or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                 or not .05 <= timeout_seconds <= 120
-                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608):
+                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
+                or max_output_tokens is not None and (type(max_output_tokens) is not int
+                    or not 1 <= max_output_tokens <= 100000000)):
             raise ModelError("model_request_invalid")
         try:
             items = json_copy(input_items, MODEL_REQUEST_MAX_BYTES)
@@ -206,6 +209,8 @@ class OpenAIResponsesModel:
                        "include": ["reasoning.encrypted_content"]}
             if self.reasoning_effort is not None:
                 payload["reasoning"] = {"effort": self.reasoning_effort}
+            if max_output_tokens is not None:
+                payload["max_output_tokens"] = max_output_tokens
             if catalog:
                 payload["tools"] = [{"type": "namespace", "name": "reef",
                     "description": "Tools authorized and executed by this Reef member.", "tools": catalog}]
@@ -217,7 +222,8 @@ class OpenAIResponsesModel:
         if interrupted():
             raise ModelError("model_interrupted")
         guard = _payload_guard(guard, model=model, endpoint=self.endpoint,
-                               input_items=payload["input"], tools=payload.get("tools", []))
+                               input_items=payload["input"], tools=payload.get("tools", []),
+                               request_bytes=len(body), max_output_tokens=payload.get("max_output_tokens"))
         try:
             if guard("model_request", {"model": model}) is not True:
                 raise ModelError("model_permission_revoked")

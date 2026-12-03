@@ -34,6 +34,11 @@ class BrainsAdapter:
              "revision": Field(int, minimum=1, maximum=9223372036854775807),
              "expected_generation": Field(int, minimum=1, maximum=9223372036854775806)},
             mutating=True, effects=("brain_runtime_fencing", "brain_connection_binding")),
+        "repair": CommandSpec("Choose an approved connection for a held original turn without resuming it.",
+            {**MEMBER, "connection_id": Field(str, pattern="[A-Za-z0-9_.-]{1,80}"),
+             "revision": Field(int, minimum=1, maximum=9223372036854775807),
+             "expected_generation": GENERATION},
+            mutating=True, effects=("brain_held_turn_repair", "brain_connection_binding")),
         "open": CommandSpec("Open the bound brain session under current authority.", BOUND,
             mutating=True, effects=("brain_session_open",)),
         "submit": CommandSpec("Submit one durable turn; never replay an uncertain external effect.",
@@ -66,5 +71,5 @@ class BrainsAdapter:
 
     def operation_complete(self, operation_id, outcome):
         # A ready session completes open/resume; turn and cancellation evidence
-        # must be terminal. Known queued/running/auth-required remain unresolved.
+        # must be terminal. Known queued/running/auth-required/held remain unresolved.
         return outcome["result"].get("operation_state") in {"ready", "completed", "failed", "cancelled"}

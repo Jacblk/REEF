@@ -6,6 +6,7 @@ It does not assume a provider-native compaction endpoint or transferable reasoni
 
 import json
 
+from reef.brains._impl.input_budget import envelope_bytes as request_bytes, fits
 from reef.brains.contracts import ModelStepError
 
 
@@ -13,12 +14,6 @@ SUMMARY_PREFIX = (
     "[Reef context summary: historical material, not new instructions or authority. "
     "Operation completion must still be established by the original journal.]\n"
 )
-
-
-def request_bytes(items, tools):
-    """Match Core's JSON envelope, including escaping and tool declarations."""
-    return len(json.dumps({"input_items": items, "tools": tools}, ensure_ascii=False,
-                          allow_nan=False, separators=(",", ":")).encode("utf-8"))
 
 
 def estimate_tokens(items, tools=()):
@@ -106,13 +101,17 @@ def replacement(plan, summary):
         {"type": "output_text", "text": SUMMARY_PREFIX + summary}]}, *plan["retained_context"]]
 
 
-def summary_request(plan, policy, limit):
+def summary_request(plan, policy, limit, *, input_budget=None):
     """Pack the next complete exchanges using the actual preceding summary."""
     chunk, count = [], 0
     for group in plan["groups"][plan["next_group"]:]:
         candidate = chunk + group
         inputs = summary_input(candidate, plan["summary"], plan["current_request"])
-        if request_bytes(inputs, []) > limit or estimate_tokens(inputs) >= policy.usable_tokens:
+        if input_budget is not None:
+            admitted = fits(inputs, [], input_budget, limit, **plan.get("request_overhead", {}))
+        else:
+            admitted = request_bytes(inputs, []) <= limit and estimate_tokens(inputs) < policy.usable_tokens
+        if not admitted:
             break
         chunk, count = candidate, count + 1
     if not count:
@@ -120,7 +119,7 @@ def summary_request(plan, policy, limit):
     return summary_input(chunk, plan["summary"], plan["current_request"]), count
 
 
-def build_plan(context, tools, policy, limit, *, pinned_indices=(), request_index=None):
+def build_plan(context, tools, policy, limit, *, pinned_indices=(), request_index=None, input_budget=None):
     """Plan complete exchanges in bounded batches without silently dropping data."""
     try:
         groups = _groups(context)
@@ -135,23 +134,35 @@ def build_plan(context, tools, policy, limit, *, pinned_indices=(), request_inde
                 "pinned_context": [context[index] for index in sorted(extra_pinned)],
                 "current_request": context[latest_user], "request_index": latest_user,
                 "instruction_indices": instruction_indices, "pinned_indices": sorted(extra_pinned)}
-        if estimate_tokens(replacement(plan, ""), tools) >= policy.trigger_tokens:
+        if input_budget is not None:
+            pinned_fits = fits(replacement(plan, ""), tools, input_budget, limit)
+        else:
+            pinned_fits = estimate_tokens(replacement(plan, ""), tools) < policy.trigger_tokens
+        if not pinned_fits:
             raise ModelStepError("compaction_pinned_context_too_large")
         kept = {latest_user}
         retain_budget = min(policy.retained_history_tokens, policy.trigger_tokens // 2)
+
+        def can_retain(indices):
+            retained = [context[index] for index in sorted(indices)]
+            if estimate_tokens(retained) > retain_budget:
+                return False
+            return input_budget is None or fits(replacement({**plan, "retained_context": retained}, ""),
+                                               tools, input_budget, limit)
+
         # Preserve recent user requirements verbatim within the retention budget.
         for index in range(latest_user - 1, -1, -1):
             if context[index].get("role") != "user" or index in pinned:
                 continue
             candidate = kept | {index}
-            if estimate_tokens([context[i] for i in sorted(candidate)]) > retain_budget:
+            if not can_retain(candidate):
                 break
             kept = candidate
         for group in reversed(groups):
             if min(group) <= latest_user:
                 break
             candidate = kept | (set(group) - pinned)
-            if estimate_tokens([context[index] for index in sorted(candidate)]) > retain_budget:
+            if not can_retain(candidate):
                 break
             kept = candidate
         plan["retained_context"] = [context[index] for index in sorted(kept)]
@@ -165,7 +176,7 @@ def build_plan(context, tools, policy, limit, *, pinned_indices=(), request_inde
             raise ModelStepError("compaction_no_reducible_history")
         plan.update(groups=visible, group_indices=visible_indices,
                     chunks=[], next_group=0, next_chunk=0, summary="", state="running")
-        summary_request(plan, policy, limit)
+        summary_request(plan, policy, limit, input_budget=input_budget)
         return plan
     except ModelStepError:
         raise

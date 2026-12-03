@@ -117,7 +117,7 @@ class MemoryCompactionTests(unittest.TestCase):
 
         model = GuardedModel(self.large_observation, final("Must not be sent."))
         backend = self.backend(model, revoke)
-        self.assertEqual(self.submit(backend).state, "failed")
+        self.assertEqual(self.submit(backend).state, "held")
         self.assertEqual(model.attempts, 2)
         self.assertEqual(len(model.requests), 1)
         self.assertEqual(self.memory.checks[-1]["manifest"]["purpose"], "compaction")

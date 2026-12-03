@@ -74,6 +74,34 @@ class PayloadGuardTests(unittest.TestCase):
                 self.assertFalse(caught.exception.uncertain)
         self.assertEqual(self.sent, [])
 
+    def test_output_allowance_and_request_size_bind_to_exact_wire_payload(self):
+        for provider in ("openai", "deepseek"):
+            with self.subTest(provider=provider):
+                self.sent.clear()
+                self.bound.clear()
+                guard = self.guard(lambda payload: True)
+
+                def for_request(**payload):
+                    self.bound.append(payload)
+                    return lambda *arguments: True
+
+                guard.for_request = for_request
+                if provider == "openai":
+                    model = OpenAIResponsesModel(self.broker, transport=self.transport)
+                    arguments = {"model": "fixture-model", "credential_ref": "oauth"}
+                else:
+                    model = DeepSeekResponsesModel(self.broker, credential_ref="key", transport=self.transport)
+                    arguments = {"model": "deepseek-flash"}
+                model.step(**arguments, input_items=self.inputs, tools=self.tools, guard=guard,
+                           max_output_tokens=128)
+                self.assertEqual(len(self.bound), 1)
+                self.assertEqual(self.sent[0]["max_output_tokens"], 128)
+                self.assertEqual(self.bound[0]["max_output_tokens"], 128)
+                self.assertEqual(self.bound[0]["request_bytes"], len(json.dumps(self.sent[0],
+                    ensure_ascii=False, separators=(",", ":")).encode("utf-8")))
+                self.assertEqual(self.bound[0]["input_items"], self.sent[0]["input"])
+                self.assertEqual(self.bound[0]["tools"], self.sent[0]["tools"])
+
 
 if __name__ == "__main__":
     unittest.main()

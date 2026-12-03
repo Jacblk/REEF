@@ -24,9 +24,9 @@ prototype; historical experiments do not establish general autonomy or productio
 | `reef/capabilities/` | Authorized discovery, execution and original-operation lookup |
 | `reef/members/` | Durable registration and one fixed local first activity |
 | `reef/memories/` | Synthetic immutable revisions, explicit adoption/selection, source eligibility, ordered disclosure and original receipts |
-| `reef/brains/` | Member-bound connections, protocol adapters and durable turns |
+| `reef/brains/` | Member-bound connections, durable turns, input budgets and recoverable preparation holds |
 | `reef/habitats/` | Independent member QEMU allocations and original-runtime observation |
-| `reef/core/` | OAuth ownership, member orchestration and guest-tool mediation |
+| `reef/core/` | OAuth ownership, member orchestration, guest-tool mediation and authorized memory repair |
 | `experiments/task_lifecycle/` | Integrated task, Habitat, messaging and recovery experiments |
 | `experiments/legacy/` | Earlier experiments still needed for reproduction or explicit adapters |
 | `experiments/support/` | Active copies of required image and Habitat helpers |

@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains import (BrainConnection, BrainManager, BrainsAdapter,
-                        ContextCompactionPolicy, ProtocolRegistry, ReefAgentBackend)
+                        ContextCompactionPolicy, InputBudgetPolicy, ProtocolRegistry, ReefAgentBackend)
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 from reef.capabilities import Context, Session
 from reef.capabilities.contracts import json_copy
@@ -635,6 +635,31 @@ class Core:
         store = MemoryStore(self.root / "memories", authorize=authority)
         return store.update_source(context, source_id, observation, expected_epoch=expected_epoch)
 
+    def memory_maintenance(self, member_id):
+        """Operator-authorized memory repair without constructing a guest or model.
+
+        The ordinary memory contract supplies atomic changes and original receipts.
+        A captured generation fences delayed writes after a route generation changes.
+        """
+        self._current()
+        if self.memories is None or not self._member_available(member_id):
+            raise PermissionError("Member synthetic memory is unavailable")
+        observed = self._read_brain(member_id)
+        if observed["status"] != "known":
+            raise PermissionError("Member brain state is unavailable")
+        generation = observed["result"]["brain"]["generation"]
+        context = Context(member_id, self.context.scope, self.context.guest_boot)
+
+        def authority(ctx, capability, action, arguments, operation_id):
+            self._current()
+            return (ctx == context and capability == "memories"
+                and action in {"catalog", "read", "commit", "lookup"}
+                and self._memory_authority(ctx, capability, action, arguments, operation_id,
+                                          generation=generation))
+
+        store = MemoryStore(self.root / "memories", authorize=authority, checkpoint=self.memories.checkpoint)
+        return Session(context, [MemoriesAdapter(context, store)], authorize=authority)
+
     def memory_recipient(self, connection_id="reef-core"):
         """Describe the concrete destination required by a source grant."""
         self._current()
@@ -705,6 +730,17 @@ class Core:
         policy = selected[0] if selected else None
         execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
                                            "max_total_tokens": None}} if policy else {}
+        if self._memory_context is not None:
+            # This isolated profile has an explicit finite local ceiling even
+            # without provider metadata. It does not certify a provider window.
+            budget = InputBudgetPolicy(32768, 4096)
+            if selected:
+                reserve = selected[1].get("max_output_tokens", min(4096, policy.context_window_tokens // 4))
+                budget = InputBudgetPolicy(policy.context_window_tokens, reserve,
+                    max_input_tokens=policy.max_input_tokens)
+                # Request capacity is distinct from the original task allowance.
+                execution["execution_limits"]["max_total_tokens"] = self.profile["budgets"]["max_total_tokens"]
+            execution["input_budget"] = budget
         backend = ReefAgentBackend(self.root / "harness",
             model=self.model_access(connection_id).for_member(member_id, model_authority), sessions=sessions,
             compaction_policy=policy, memory_context=self._memory_context, **execution)
@@ -739,6 +775,23 @@ class Core:
                 # The brain journal is the sole current-route authority. No
                 # profile rewrite follows this atomic generation transition.
                 return session.execute("brains", {"version": 1, "action": "rotate",
+                    "arguments": arguments, "operation_id": operation_id})
+
+    def repair_memory_model(self, member_id, connection_id, expected_generation, operation_id):
+        """Select a configured recipient for a held task; explicit resume is separate."""
+        self._current()
+        if self.memories is None or not self._member_available(member_id):
+            raise PermissionError("Member synthetic memory is unavailable")
+        arguments = {"member_id": member_id, "connection_id": connection_id,
+                     "revision": 1, "expected_generation": expected_generation}
+        BrainsAdapter.commands["repair"].validate(arguments)
+        with _configuration_lock(self.root):
+            self.connection(connection_id)
+            observed = self._read_brain(member_id)
+            if observed["status"] != "known":
+                return observed
+            with self._brain_session(member_id, observed) as (session, _):
+                return session.execute("brains", {"version": 1, "action": "repair",
                     "arguments": arguments, "operation_id": operation_id})
 
     def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,

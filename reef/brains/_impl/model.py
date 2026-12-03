@@ -34,13 +34,19 @@ def _allowed(guard, arguments):
         return False
 
 
-def _payload_guard(guard, *, model, endpoint, input_items, tools):
+def _payload_guard(guard, *, model, endpoint, input_items, tools,
+                   request_bytes=None, max_output_tokens=None):
     """Opt in to exact serializer output without changing legacy callables."""
     try:
-        bind = getattr(guard, "for_payload", None)
+        bind = getattr(guard, "for_request", None)
+        complete = bind is not None
+        if bind is None:
+            bind = getattr(guard, "for_payload", None)
         if bind is None:
             return guard
         payload = json_copy({"input_items": input_items, "tools": tools}, MODEL_REQUEST_MAX_BYTES)
+        if complete:
+            payload.update(request_bytes=request_bytes, max_output_tokens=max_output_tokens)
         bound = bind(model=model, endpoint=endpoint, **payload)
         if not callable(bound):
             raise ValueError("A concrete payload guard must be callable")

@@ -205,7 +205,7 @@ class MemoryAdmissionTests(unittest.TestCase):
             self.after_send_guard = update
         self.steps.append(self.final("Completed an admitted request."))
         result = self.run_turn(member)
-        self.assertEqual(result["result"]["operation_state"], "failed" if before else "completed", result)
+        self.assertEqual(result["result"]["operation_state"], "held" if before else "completed", result)
         self.assertEqual(len(self.transport_attempts), 1)
         self.assertEqual(len(self.wire_requests), 0 if before else 1)
         if not before:
@@ -213,7 +213,9 @@ class MemoryAdmissionTests(unittest.TestCase):
         self.assertEqual(self.core.workspace(member).lookup(original["operation"]), original)
         self.steps.clear()
         self.steps.append(self.final("Continued with currently eligible context."))
-        self.assertEqual(self.run_turn(member)["result"]["operation_state"], "completed")
+        continued = (self.core.brain(member, "resume", operation_id=uuid4().hex, wait_seconds=10)
+                     if before else self.run_turn(member))
+        self.assertEqual(continued["result"]["operation_state"], "completed")
         self.assertNotIn(self.record()["body"], json.dumps(self.wire_requests[-1]))
         self.assertNotIn(self.record()["source"]["source_id"], json.dumps(self.wire_requests[-1]))
 
@@ -267,7 +269,7 @@ class MemoryAdmissionTests(unittest.TestCase):
         self.assertIn(self.record()["body"], json.dumps(self.wire_requests[0]))
 
     def compaction_steps(self):
-        self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=10000,
+        self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=32000,
             auto_compact_token_limit=4000, retained_history_tokens=1000))
 
         def large(request):
@@ -292,7 +294,7 @@ class MemoryAdmissionTests(unittest.TestCase):
 
         self.before_send_guard = revoke
         result = self.run_turn(member)
-        self.assertEqual(result["result"]["operation_state"], "failed", result)
+        self.assertEqual(result["result"]["operation_state"], "held", result)
         self.assertEqual(len(self.wire_requests), 2)
         self.assertEqual(len(self.transport_attempts), 3)
         self.assertEqual(self.disclosures[-1]["manifest"]["purpose"], "compaction")
@@ -356,13 +358,15 @@ class MemoryAdmissionTests(unittest.TestCase):
         self.assertEqual(len(outcomes), 1)
         # A change after installation admission can either refresh before the
         # next preparation or reject an already prepared request at its guard.
-        self.assertIn(result["result"]["operation_state"], {"completed", "failed"})
+        self.assertIn(result["result"]["operation_state"], {"completed", "held"})
         for request in self.wire_requests[3:]:
             for text in (self.record()["body"], "Source-derived beta", "Saved source-derived gamma."):
                 self.assertNotIn(text, json.dumps(request))
         self.steps.clear()
         self.steps.append(self.final("Continue after the ordered source update."))
-        self.assertEqual(self.run_turn(member)["result"]["operation_state"], "completed")
+        continued = (self.core.brain(member, "resume", operation_id=uuid4().hex, wait_seconds=10)
+                     if result["result"]["operation_state"] == "held" else self.run_turn(member))
+        self.assertEqual(continued["result"]["operation_state"], "completed")
         self.assertNotIn("Saved source-derived gamma.", json.dumps(self.wire_requests[-1]))
 
     def test_resume_reconciles_original_commit_without_restoring_source_held_context(self):

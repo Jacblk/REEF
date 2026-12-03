@@ -83,7 +83,7 @@ class CoreRuntimeTests(unittest.TestCase):
                     refresh=lambda value: owner.fail("Unexpected refresh"), expected_subject="core-account")
 
         class ModelIO:
-            def __init__(self, broker):
+            def __init__(self, broker, *, reasoning_effort=None):
                 owner.model_constructions.append(True)
                 self.broker = broker
 

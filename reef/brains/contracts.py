@@ -13,7 +13,7 @@ from reef.capabilities import Context
 
 CAPABILITIES = frozenset({"resume", "interrupt", "permissions", "usage", "streaming"})
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
-STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", "unknown"}
+STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", "held", "unknown"}
 MODEL_REQUEST_MAX_BYTES = 32 * 1024 * 1024
 
 
@@ -27,6 +27,38 @@ class ModelStepError(Exception):
             raise ValueError("Invalid model uncertainty")
         super().__init__(reason)
         self.reason, self.uncertain = reason, uncertain
+
+
+@dataclass(frozen=True)
+class InputBudgetPolicy:
+    """Trusted request admission, separate from the compaction trigger.
+
+    Local counting conservatively charges UTF-8 bytes and explicit protocol
+    framing; it is not a provider tokenizer. The output allowance must also be
+    enforced by the selected transport. Unknown provider capacity is never
+    established by this operator-supplied policy.
+    """
+
+    context_window_tokens: int
+    response_allowance_tokens: int
+    max_input_tokens: int | None = None
+    protocol_overhead_tokens: int = 256
+
+    def __post_init__(self):
+        if (type(self.context_window_tokens) is not int
+                or not 512 <= self.context_window_tokens <= 100000000
+                or type(self.response_allowance_tokens) is not int
+                or not 1 <= self.response_allowance_tokens < self.context_window_tokens
+                or type(self.protocol_overhead_tokens) is not int
+                or not 0 <= self.protocol_overhead_tokens <= self.context_window_tokens
+                or self.max_input_tokens is not None and (type(self.max_input_tokens) is not int
+                    or not 1 <= self.max_input_tokens <= self.context_window_tokens)):
+            raise ValueError("Invalid trusted input budget")
+
+    @property
+    def usable_tokens(self):
+        return min(self.max_input_tokens or self.context_window_tokens,
+                   self.context_window_tokens - self.response_allowance_tokens)
 
 
 @dataclass(frozen=True)

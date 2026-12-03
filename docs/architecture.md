@@ -50,7 +50,13 @@ store writer lock as commits and withdrawals. The Harness propagates dependencie
 through ordinary inference, complete tool exchanges and compaction, rebuilding
 eligible context before another request. Historical journals retain the original
 evidence; withdrawal or source restriction changes use eligibility rather than
-erasing that evidence. This path does not enable ordinary member rollout or fetch
+erasing that evidence. Request capacity reserves required memory and output space
+before trying optional selections. An unavailable required input becomes a
+durable `held` task. Core supplies guest-independent memory maintenance and a
+held-only model repair route; explicit resume preserves the task's cumulative
+budgets. BrainManager's committed binding authorizes a repaired recipient, while
+the Harness retains its original journal and rechecks disclosure and capacity.
+This path does not enable ordinary member rollout or fetch
 real external sources. See [member memory](member-memory.md).
 - Experiments compose public `reef` interfaces with their own legacy adapters and image helpers.
 - Independent task proof auditors depend only on the standard library and other auditors. They do not import the runtime's business-state implementations to decide whether its evidence passes.

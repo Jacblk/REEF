@@ -95,14 +95,17 @@ class DeepSeekResponsesModel:
             raise ModelStepError("model_catalog_unavailable") from None
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
-             timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False):
+             timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,
+             max_output_tokens=None):
         # The shared harness argument cannot redirect the owner's API credential.
         del credential_ref
         if (model != "deepseek-flash" or type(input_items) is not list or type(tools) is not list
                 or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                 or not .05 <= timeout_seconds <= 120
                 or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
-                or not callable(guard) or not callable(interrupted)):
+                or not callable(guard) or not callable(interrupted)
+                or max_output_tokens is not None and (type(max_output_tokens) is not int
+                    or not 1 <= max_output_tokens <= 393216)):
             raise ModelStepError("model_request_invalid")
         try:
             items = json_copy(input_items, MODEL_REQUEST_MAX_BYTES)
@@ -122,7 +125,7 @@ class DeepSeekResponsesModel:
                 tool.pop("strict", None)
             payload = {"model": model, "input": items, "stream": True,
                        "reasoning": {"effort": self.reasoning_effort},
-                       "max_output_tokens": self.max_output_tokens}
+                       "max_output_tokens": self.max_output_tokens if max_output_tokens is None else max_output_tokens}
             if catalog:
                 payload["tools"] = catalog
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -133,7 +136,8 @@ class DeepSeekResponsesModel:
         if interrupted():
             raise ModelStepError("model_interrupted")
         guard = _payload_guard(guard, model=model, endpoint=self.endpoint,
-                               input_items=payload["input"], tools=payload.get("tools", []))
+                               input_items=payload["input"], tools=payload.get("tools", []),
+                               request_bytes=len(body), max_output_tokens=payload["max_output_tokens"])
         try:
             if guard("model_request", {"model": model}) is not True:
                 raise ModelStepError("model_permission_revoked")

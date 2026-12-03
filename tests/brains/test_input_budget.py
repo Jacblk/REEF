@@ -1,0 +1,357 @@
+"""Trusted request capacity through the public policy and Harness interfaces."""
+
+from dataclasses import replace
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from uuid import uuid4
+
+from reef.brains import (BackendCall, BrainConnection, ContextCompactionPolicy, CredentialBroker,
+                         InputBudgetPolicy, OpenAIResponsesModel, ReefAgentBackend)
+from reef.capabilities import Context, Session
+from reef.capabilities.contracts import CommandSpec, Field
+from tests.brains.test_harness import CounterAdapter, choose, final
+from tests.brains.test_memory_context import GuardedModel, MemoryContext
+
+
+class InputBudgetPolicyTests(unittest.TestCase):
+    def test_output_reservation_and_input_cap_share_one_window(self):
+        policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=2000)
+        self.assertEqual(policy.usable_tokens, 8000)
+        capped = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=2000,
+                                   max_input_tokens=5000)
+        self.assertEqual(capped.usable_tokens, 5000)
+        already_reserved = InputBudgetPolicy(context_window_tokens=10000,
+            response_allowance_tokens=2000, max_input_tokens=8000)
+        self.assertEqual(already_reserved.usable_tokens, 8000)
+
+
+class SelectedMemory(MemoryContext):
+    def __init__(self, entries):
+        super().__init__()
+        self.entries = entries
+
+    def prepare(self, call, session):
+        prepared = super().prepare(call, session)
+        prepared["items"] = [{"role": "user", "content": content} for _, content in self.entries]
+        prepared["manifest"]["selection"] = [{"record_id": str(index), "revision": 1,
+            "mode": "exact", "requirement": requirement, "dependencies": ["record:%d@1" % index]}
+            for index, (requirement, _) in enumerate(self.entries)]
+        prepared["manifest"]["eligible_dependencies"] = ["record:%d@1" % index
+            for index in range(len(self.entries))]
+        return prepared
+
+    def dependencies(self, call, session, binding, arguments, outcome):
+        return ["record:0@1"]
+
+
+class InputBudgetHarnessTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="reef-input-budget-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "harness"
+        ReefAgentBackend.provision(self.root)
+        context = Context("operator", "input-budget", str(uuid4()))
+        self.session = Session(Context("member", context.scope, context.guest_boot), [],
+                               authorize=lambda *args: True)
+        connection = BrainConnection("fixture", 1, "fixture", "none", None,
+            "reef_agent", "1", "reef_loop", "local", model="fixture-model",
+            capabilities=("resume", "interrupt", "usage"))
+        self.call = BackendCall(connection, "member", 1, "session", "a" * 32, "a" * 32,
+                                context=context)
+        self.policy = InputBudgetPolicy(context_window_tokens=2048, response_allowance_tokens=256,
+                                       protocol_overhead_tokens=64)
+
+    def backend(self, model, memory, **options):
+        return ReefAgentBackend(self.root, model=model, sessions=lambda call: self.session,
+                                memory_context=memory, input_budget=self.policy, **options)
+
+    def submit(self, backend):
+        return backend.submit(self.call, "Finish the original task.", lambda event: None, lambda *args: True)
+
+    def test_optional_selection_order_preserves_required_memory_and_later_small_entry(self):
+        entries = [("optional", "First optional: " + "a" * 900),
+                   ("required", "Required: " + "r" * 300),
+                   ("optional", "Second optional: " + "b" * 900),
+                   ("optional", "Small optional.")]
+        memory = SelectedMemory(entries)
+        model = GuardedModel(final("Completed with admitted memory."))
+        backend = self.backend(model, memory)
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(model.requests[0]["input_items"], [
+            {"role": "user", "content": entries[0][1]},
+            {"role": "user", "content": entries[1][1]},
+            {"role": "user", "content": entries[3][1]},
+            {"role": "user", "content": "Finish the original task."}])
+        self.assertEqual(model.requests[0]["max_output_tokens"], 256)
+        self.assertEqual(memory.entries, entries)
+        self.assertEqual(len(backend.inspect(self.call)["memory"]["manifest"]["selection"]), 4)
+
+    def test_required_byte_overflow_is_durable_and_repair_keeps_original_request(self):
+        self.policy = InputBudgetPolicy(context_window_tokens=32768, response_allowance_tokens=256)
+        memory = SelectedMemory([("required", "Required body: " + "r" * 2000)])
+        model = GuardedModel(final("Finished after explicit repair."))
+        backend = self.backend(model, memory, execution_limits={"max_context_bytes": 1024})
+        result = self.submit(backend)
+        self.assertEqual((result.state, result.reason), ("held", "required_memory_overflow"))
+        original = backend.inspect(self.call)
+        self.assertEqual(original["model_steps"], 0)
+        self.assertEqual(model.attempts, 0)
+        memory.entries = [("optional", memory.entries[0][1])]
+        restarted = self.backend(model, memory, execution_limits={"max_context_bytes": 1024})
+        result = restarted.resume(replace(self.call, operation_id="b" * 32),
+                                  lambda event: None, lambda *args: True)
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(model.requests[0]["input_items"], [
+            {"role": "user", "content": "Finish the original task."}])
+        self.assertEqual(restarted.inspect(self.call)["created"], original["created"])
+
+    def test_compaction_trigger_does_not_hold_required_input_within_real_capacity(self):
+        memory = SelectedMemory([("required", "Required body: " + "r" * 1000)])
+        model = GuardedModel(final("Completed without summarizing required memory."))
+        compaction = ContextCompactionPolicy(context_window_tokens=10000,
+            auto_compact_token_limit=100, retained_history_tokens=1)
+        backend = self.backend(model, memory, compaction_policy=compaction)
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(model.requests[0]["input_items"][0]["content"], memory.entries[0][1])
+        self.assertEqual(backend.inspect(self.call)["compactions"], [])
+
+    def test_summary_batches_also_reserve_capacity_for_protocol_and_response(self):
+        self.policy = InputBudgetPolicy(context_window_tokens=4500, response_allowance_tokens=256,
+                                       protocol_overhead_tokens=64)
+        adapter = CounterAdapter(self.session.context)
+        self.session = Session(self.session.context, [adapter], authorize=lambda *args: True)
+        memory = SelectedMemory([("required", "Remember the verified task constraints.")])
+
+        def observation(letter):
+            def respond(request):
+                result = choose("counter.add", {"amount": 1})(request)
+                result["output"][0]["call_id"] = "call-" + letter
+                result["output"].append(final(letter * 2000)["output"][0])
+                return result
+            return respond
+
+        model = GuardedModel(observation("x"), observation("y"),
+            final("First exchange completed."), final("Both exchanges completed."), final("Done."))
+        compaction = ContextCompactionPolicy(context_window_tokens=10000,
+            auto_compact_token_limit=1200, retained_history_tokens=1)
+        backend = self.backend(model, memory, compaction_policy=compaction)
+        result = self.submit(backend)
+        self.assertEqual((result.state, result.reason), ("completed", None))
+        self.assertEqual(adapter.total, 2)
+        self.assertEqual(len(adapter.dispatches), 2)
+        self.assertEqual(len([request for request in model.requests if not request["tools"]]), 2)
+
+    def test_system_request_tools_and_output_allowance_all_reduce_available_input(self):
+        class DescribedCounter(CounterAdapter):
+            commands = {"add": CommandSpec("Tool schema description: " + "t" * 800,
+                                           {"amount": Field(int)}, mutating=True)}
+
+        for index, (tools, output, expected) in enumerate((
+                (False, 1000, "completed"), (True, 1000, "failed"), (False, 2100, "failed")), 1):
+            with self.subTest(tools=tools, output=output):
+                model = GuardedModel(final("Done."))
+                session = Session(self.session.context,
+                    [DescribedCounter(self.session.context)] if tools else [], authorize=lambda *args: True)
+                policy = InputBudgetPolicy(context_window_tokens=4000, response_allowance_tokens=output,
+                                          protocol_overhead_tokens=64)
+                backend = ReefAgentBackend(self.root, model=model, sessions=lambda call: session,
+                                           input_budget=policy)
+                call = replace(self.call, generation=index, history=(
+                    {"role": "developer", "content": "System requirements: " + "s" * 1000},))
+                result = backend.submit(call, "Current request: " + "q" * 1000,
+                                        lambda event: None, lambda *args: True)
+                self.assertEqual(result.state, expected)
+                self.assertEqual(len(model.requests), 1 if expected == "completed" else 0)
+
+    def test_final_serialized_growth_holds_without_dispatch_or_charging_a_model_step(self):
+        class CountingModel(OpenAIResponsesModel):
+            attempts = 0
+
+            def step(self, **request):
+                self.attempts += 1
+                return super().step(**request)
+
+        adapter = CounterAdapter(self.session.context)
+        self.session = Session(self.session.context, [adapter], authorize=lambda *args: True)
+        self.policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=256)
+        memory = SelectedMemory([("required", "Required body: " + "r" * 500)])
+        sent = []
+        model = CountingModel(CredentialBroker(), transport=lambda *args, **kwargs: sent.append(True))
+        backend = self.backend(model, memory, execution_limits={"max_context_bytes": 1024})
+        result = self.submit(backend)
+        self.assertEqual((result.state, result.reason), ("held", "required_memory_overflow"))
+        self.assertEqual(model.attempts, 1)
+        self.assertEqual(sent, [])
+        journal = backend.inspect(self.call)
+        self.assertEqual(journal["model_steps"], 0)
+        self.assertEqual(journal["steps"][0]["phase"], "not_sent")
+
+    def test_serialized_growth_reselects_optional_memory_before_holding_required_input(self):
+        self.session = Session(self.session.context, [CounterAdapter(self.session.context)],
+                               authorize=lambda *args: True)
+        self.policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=256)
+        memory = SelectedMemory([("required", "Required."), ("optional", "x" * 480)])
+        model = OpenAIResponsesModel(CredentialBroker(), transport=lambda *args, **kwargs: self.fail("No credential"))
+        backend = self.backend(model, memory, execution_limits={"max_context_bytes": 1024})
+        result = self.submit(backend)
+        # The smaller request reaches credential admission. No model effect was
+        # sent, and the optional record remains in the member's full selection.
+        self.assertEqual((result.state, result.reason), ("auth_required", "credential_required"))
+        journal = backend.inspect(self.call)
+        self.assertEqual(journal["model_steps"], 0)
+        self.assertEqual(len(journal["memory"]["manifest"]["selection"]), 2)
+        self.assertEqual([segment["items"][0]["content"] for segment in journal["context_segments"]
+                          if segment["kind"] == "memory"], ["Required."])
+        self.assertEqual(len(journal["steps"]), 2)
+
+    def test_optional_reselection_completes_one_actual_provider_request(self):
+        self.session = Session(self.session.context, [CounterAdapter(self.session.context)],
+                               authorize=lambda *args: True)
+        self.policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=256)
+        memory = SelectedMemory([("required", "Required."), ("optional", "x" * 480)])
+        connection = replace(self.call.connection, auth_method="oauth", credential_ref="oauth", location="remote")
+        self.call = replace(self.call, connection=connection)
+        broker = CredentialBroker()
+        credential = {"access_token": "synthetic-oauth", "refresh_token": "synthetic-refresh", "subject": "fixture",
+                      "expires_ns": time.time_ns() + 3_600_000_000_000}
+        broker.register_oauth("oauth", load=lambda: credential, save=lambda value: None,
+                              refresh=lambda value: self.fail("No refresh"), expected_subject="fixture")
+        sent = []
+
+        def transport(endpoint, body, headers, settings, guard, arguments, **options):
+            self.assertTrue(guard("model_request", arguments))
+            self.assertLessEqual(len(body), 1024)
+            payload = json.loads(body)
+            sent.append(payload)
+            response = {"id": "optional-response", "status": "completed", **final("Done.")}
+            return 200, ("data: " + json.dumps({"type": "response.completed", "response": response})
+                         + "\n\n").encode()
+
+        model = OpenAIResponsesModel(broker, transport=transport)
+        backend = self.backend(model, memory, execution_limits={"max_context_bytes": 1024})
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["input"], [{"role": "user", "content": "Required."},
+            {"role": "user", "content": "Finish the original task."}])
+        journal = backend.inspect(self.call)
+        self.assertEqual(journal["model_steps"], 1)
+        self.assertEqual(len(journal["steps"]), 2)
+        self.assertEqual(journal["steps"][0]["phase"], "not_sent")
+        self.assertEqual(len(journal["memory"]["manifest"]["selection"]), 2)
+
+    def test_serialized_summary_overhead_reduces_batch_without_repeating_effects(self):
+        self.policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=256)
+        adapter = CounterAdapter(self.session.context)
+        self.session = Session(self.session.context, [adapter], authorize=lambda *args: True)
+        self.call = replace(self.call, connection=replace(self.call.connection,
+            auth_method="oauth", credential_ref="oauth", location="remote"))
+        broker = CredentialBroker()
+        credential = {"access_token": "synthetic-oauth", "refresh_token": "synthetic-refresh", "subject": "fixture",
+                      "expires_ns": time.time_ns() + 3_600_000_000_000}
+        broker.register_oauth("oauth", load=lambda: credential, save=lambda value: None,
+                              refresh=lambda value: self.fail("No refresh"), expected_subject="fixture")
+        sent = []
+
+        def transport(endpoint, body, headers, settings, guard, arguments, **options):
+            self.assertTrue(guard("model_request", arguments))
+            self.assertLessEqual(len(body), 4500)
+            payload = json.loads(body)
+            sent.append(payload)
+            inference_count = sum(bool(request.get("tools")) for request in sent)
+            if payload.get("tools") and inference_count <= 2:
+                result = choose("counter.add", {"amount": 1}, call_id="call-%d" % inference_count)(
+                    {"tools": payload["tools"][0]["tools"]})
+                result["output"].append(final("x" * 1200)["output"][0])
+            else:
+                result = final("Complete.")
+            response = {"id": "summary-response", "status": "completed", **result}
+            return 200, ("data: " + json.dumps({"type": "response.completed", "response": response})
+                         + "\n\n").encode()
+
+        memory = SelectedMemory([("required", "Required.")])
+        model = OpenAIResponsesModel(broker, transport=transport)
+        backend = self.backend(model, memory, execution_limits={"max_context_bytes": 4500},
+            compaction_policy=ContextCompactionPolicy(10000, auto_compact_token_limit=800, retained_history_tokens=1))
+        result = self.submit(backend)
+        self.assertEqual((result.state, result.reason), ("completed", None))
+        self.assertEqual(sum(not request.get("tools") for request in sent), 2)
+        self.assertEqual(len(adapter.dispatches), 2)
+        self.assertEqual(adapter.total, 2)
+        journal = backend.inspect(self.call)
+        self.assertEqual(journal["model_steps"], len(sent))
+        self.assertEqual(sum(step["phase"] == "not_sent" for step in journal["steps"]), 1)
+
+    def test_fitting_summary_above_compaction_trigger_is_installed_once(self):
+        self.policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=256)
+        adapter = CounterAdapter(self.session.context)
+        self.session = Session(self.session.context, [adapter], authorize=lambda *args: True)
+        memory = SelectedMemory([("required", "Required body: " + "r" * 1000)])
+
+        def observe(request):
+            result = choose("counter.add", {"amount": 1})(request)
+            result["output"].append(final("History: " + "h" * 4000)["output"][0])
+            return result
+
+        model = GuardedModel(observe, final("Verified summary: " + "s" * 600), final("Done."))
+        compaction = ContextCompactionPolicy(context_window_tokens=10000,
+            auto_compact_token_limit=450, retained_history_tokens=1)
+        backend = self.backend(model, memory, compaction_policy=compaction)
+        result = self.submit(backend)
+        self.assertEqual((result.state, result.reason), ("completed", None))
+        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(model.requests[-1]["input_items"][0]["content"], memory.entries[0][1])
+        self.assertEqual(len(backend.inspect(self.call)["compactions"]), 1)
+
+    def test_required_memory_above_trigger_stays_raw_while_oversize_history_compacts(self):
+        self.policy = InputBudgetPolicy(context_window_tokens=6500, response_allowance_tokens=256)
+        adapter = CounterAdapter(self.session.context)
+        self.session = Session(self.session.context, [adapter], authorize=lambda *args: True)
+        memory = SelectedMemory([("required", "Required body: " + "r" * 2000)])
+
+        def observe(request):
+            result = choose("counter.add", {"amount": 1})(request)
+            result["output"].append(final("History: " + "h" * 4000)["output"][0])
+            return result
+
+        model = GuardedModel(observe, final("One operation completed."), final("Done."))
+        compaction = ContextCompactionPolicy(context_window_tokens=10000,
+            auto_compact_token_limit=100, retained_history_tokens=1)
+        backend = self.backend(model, memory, compaction_policy=compaction)
+        result = self.submit(backend)
+        self.assertEqual((result.state, result.reason), ("completed", None))
+        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(model.requests[1]["tools"], [])
+        self.assertEqual(model.requests[-1]["input_items"][0],
+                         {"role": "user", "content": memory.entries[0][1]})
+        self.assertNotIn("h" * 4000, repr(model.requests[-1]["input_items"]))
+        self.assertEqual(adapter.total, 1)
+        self.assertEqual(len(adapter.dispatches), 1)
+
+    def test_history_retention_target_cannot_block_required_memory_that_fits_with_summary(self):
+        self.policy = InputBudgetPolicy(context_window_tokens=4500, response_allowance_tokens=256)
+        adapter = CounterAdapter(self.session.context)
+        self.session = Session(self.session.context, [adapter], authorize=lambda *args: True)
+        memory = SelectedMemory([("required", "Required body: " + "r" * 3000)])
+
+        def observe(request):
+            result = choose("counter.add", {"amount": 1})(request)
+            result["output"].append(final("History: " + "h" * 1200)["output"][0])
+            return result
+
+        model = GuardedModel(observe, final("One operation completed."), final("Done."))
+        backend = self.backend(model, memory, compaction_policy=ContextCompactionPolicy(
+            context_window_tokens=10000, auto_compact_token_limit=1200, retained_history_tokens=1000))
+        result = self.submit(backend)
+        self.assertEqual((result.state, result.reason), ("completed", None))
+        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(model.requests[-1]["input_items"][0],
+                         {"role": "user", "content": memory.entries[0][1]})
+        self.assertEqual(adapter.total, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -154,13 +154,16 @@ class _MemberModel:
         self._owner, self._context, self._authorize = owner, context, authorize
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
-             timeout_seconds=60, max_response_bytes=1048576, interrupted=lambda: False):
+             timeout_seconds=60, max_response_bytes=1048576, interrupted=lambda: False,
+             max_output_tokens=None):
         owner = self._owner
         if (type(model) is not str or model not in owner._models
                 or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                 or not .05 <= timeout_seconds <= 120
                 or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
                 or type(input_items) is not list or type(tools) is not list
+                or max_output_tokens is not None and (type(max_output_tokens) is not int
+                    or not 1 <= max_output_tokens <= 100000000)
                 or not callable(guard) or not callable(interrupted)):
             raise ModelStepError("core_model_request_rejected")
         try:
@@ -174,6 +177,8 @@ class _MemberModel:
         max_response_bytes = min(max_response_bytes, owner._limits["max_response_bytes"])
         policy_arguments = {"member_id": self._context.principal, "model": model,
                             "timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes}
+        output_options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
+        policy_arguments.update(output_options)
 
         def authorized(action, arguments):
             try:
@@ -192,11 +197,20 @@ class _MemberModel:
 
         requested_model = model
 
-        def for_payload(*, model, endpoint, input_items, tools):
+        def binding(*, model, endpoint, input_items, tools, complete=False,
+                    request_bytes=None, max_output_tokens=None):
             if model != requested_model or endpoint != owner.endpoint:
                 raise ModelStepError("core_model_recipient_rejected")
             actual = json_copy({"input_items": input_items, "tools": tools}, owner._limits["max_context_bytes"])
-            bind = getattr(guard, "for_payload", None)
+            if complete and (type(request_bytes) is not int
+                    or not 1 <= request_bytes <= owner._limits["max_context_bytes"]
+                    or output_options and max_output_tokens != output_options["max_output_tokens"]):
+                raise ModelStepError("core_model_request_rejected")
+            bind = getattr(guard, "for_request", None) if complete else None
+            if bind is not None:
+                actual.update(request_bytes=request_bytes, max_output_tokens=max_output_tokens)
+            else:
+                bind = getattr(guard, "for_payload", None)
             if bind is None:
                 return allowed
             bound = bind(model=model, endpoint=endpoint, **actual)
@@ -210,7 +224,15 @@ class _MemberModel:
                     return False
             return final
 
+        def for_payload(*, model, endpoint, input_items, tools):
+            return binding(model=model, endpoint=endpoint, input_items=input_items, tools=tools)
+
+        def for_request(*, model, endpoint, input_items, tools, request_bytes, max_output_tokens):
+            return binding(model=model, endpoint=endpoint, input_items=input_items, tools=tools,
+                           complete=True, request_bytes=request_bytes, max_output_tokens=max_output_tokens)
+
         allowed.for_payload = for_payload
+        allowed.for_request = for_request
 
         if not allowed("model_request", {"model": model}):
             raise ModelStepError("core_model_not_authorized")
@@ -219,7 +241,7 @@ class _MemberModel:
         try:
             result = owner._model().step(model=model, input_items=copied["input_items"], tools=copied["tools"],
                 credential_ref=owner._credential_ref, guard=allowed, timeout_seconds=timeout_seconds,
-                max_response_bytes=max_response_bytes, interrupted=interrupted)
+                max_response_bytes=max_response_bytes, interrupted=interrupted, **output_options)
             # Only model observations cross this seam. Never return a broker,
             # credential lease, provider transport or arbitrary injected object.
             if type(result) is not dict or set(result) - {"output", "usage", "response_id"}:

@@ -53,6 +53,9 @@ class ControlledProtocol:
         self.calls.append(("submit", call, prompt))
         if self.mode == "unknown":
             raise TimeoutError("Sensitive provider diagnostic secret-value")
+        if self.mode == "held":
+            return BackendResult("held", session_id=call.session_id, turn_id=call.turn_id,
+                                 reason="required_memory_unavailable")
         if self.mode == "permission":
             emit({"kind": "permission", "request_id": "permission-1", "description": "Read a scoped file",
                   "options": [{"option_id": "allow-once", "kind": "allow_once", "label": "Allow once"},
@@ -89,6 +92,12 @@ class ControlledProtocol:
     def validate(self, connection):
         if connection.protocol != "controlled":
             raise ValueError("Unsupported test protocol")
+
+    def repair(self, call, connection, *, guard):
+        if not guard("repair", {}):
+            return False
+        self.calls.append(("repair", call, connection))
+        return True
 
 
 class BrainManagerTests(unittest.TestCase):
@@ -637,6 +646,205 @@ class BrainManagerTests(unittest.TestCase):
             "reef_agent", "1", "reef_loop", "local", model="fixture",
             capabilities=("resume", "interrupt", "usage"))
         return self.open_session()
+
+    def test_preparation_hold_survives_restart_and_only_explicit_resume_continues(self):
+        self.open_brain()
+
+        def hold(call, prompt, emit, guard):
+            self.backend.calls.append(("submit", call, prompt))
+            return BackendResult("held", session_id=call.session_id, turn_id=call.turn_id,
+                                 reason="required_memory_unavailable")
+
+        self.backend.submit = hold
+        command = self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Keep this original task"})
+        submitted = self.session.execute("brains", command)
+        self.wait_state(self.session, {"held"})
+        held = self.session.lookup(submitted["operation"])
+        self.assertFalse(self.session.operation_complete(submitted["operation"], held))
+        self.managers[-1].close()
+        fresh = self.open_session()
+        self.assertEqual(fresh.lookup(submitted["operation"]), held)
+        self.assertEqual(fresh.execute("brains", command), held)
+        self.assertEqual(self.wait_state(fresh, {"held"})["result"]["brain"]["reason"],
+                         "required_memory_unavailable")
+        self.assertEqual(fresh.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "A different task"}))["reason"],
+                         "session_not_ready")
+        self.assertEqual(self.bind(fresh, expected_generation=1)["reason"], "active_brain_unresolved")
+        self.assertEqual([item[0] for item in self.backend.calls], ["open", "submit"])
+        self.backend.resume_state = "completed"
+        resumed = fresh.execute("brains", self.command("resume", {
+            "member_id": self.member_id, "generation": 1}))
+        self.assertEqual(resumed["status"], "known")
+        self.wait_state(fresh, {"completed"})
+        call = self.backend.calls[-1][1]
+        self.assertEqual(call.original_operation_id, command["operation_id"])
+        self.assertEqual(call.turn_id, held["result"]["brain"]["turn_id"])
+        self.assertEqual(fresh.lookup(submitted["operation"])["result"]["operation_state"], "completed")
+
+    def test_held_model_repair_keeps_original_receipt_and_requires_explicit_resume(self):
+        self.open_brain()
+        self.backend.mode = "held"
+        command = self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Keep my objective"})
+        submitted = self.session.execute("brains", command)
+        self.wait_state(self.session, {"held"})
+        original = self.session.lookup(submitted["operation"])
+        replacement = replace(self.connection, connection_id="larger", model="larger-model")
+        session = self.open_session(connections=[self.connection, replacement])
+        repair = self.command("repair", {"member_id": self.member_id, "expected_generation": 1,
+                                          "connection_id": "larger", "revision": 1})
+        repaired = session.execute("brains", repair)
+        self.assertEqual(repaired["status"], "known", repaired)
+        current = repaired["result"]["brain"]
+        self.assertEqual(current["state"], "held")
+        self.assertEqual(current["generation"], 1)
+        self.assertEqual(current["turn_id"], original["result"]["brain"]["turn_id"])
+        self.assertEqual(current["connection"]["connection_id"], "larger")
+        self.assertEqual(repaired["result"]["previous_operation"], submitted["operation"])
+        self.assertEqual(session.lookup(submitted["operation"]), original)
+        self.assertEqual(session.execute("brains", command), original)
+        self.assertEqual([item[0] for item in self.backend.calls], ["open", "submit", "repair"])
+        repair_call = self.backend.calls[-1][1]
+        self.assertEqual(repair_call.original_operation_id, command["operation_id"])
+        self.assertEqual(repair_call.operation_id, repair["operation_id"])
+        self.assertEqual(session.execute("brains", repair), repaired)
+        fresh = self.open_session(connections=[self.connection, replacement])
+        self.assertEqual(self.wait_state(fresh, {"held"})["result"]["brain"], current)
+        self.backend.resume_state = "completed"
+        fresh.execute("brains", self.command("resume", {"member_id": self.member_id, "generation": 1}))
+        self.wait_state(fresh, {"completed"})
+        self.assertEqual(self.backend.calls[-1][1].connection, replacement)
+        self.assertEqual(self.backend.calls[-1][1].original_operation_id, command["operation_id"])
+
+    def test_interrupt_can_confirm_a_persisting_preparation_hold(self):
+        self.open_brain()
+        self.backend.mode = "held"
+        submitted = self.session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Repair can be interrupted"}))
+        self.wait_state(self.session, {"held"})
+
+        def interrupt(call, emit, guard):
+            return BackendResult("held", reason="memory_repair_interrupted", confirms_turn=True)
+
+        self.backend.interrupt = interrupt
+        interrupted = self.session.execute("brains", self.command("interrupt", {
+            "member_id": self.member_id, "generation": 1}))
+        self.managers[-1].close()
+        self.assertEqual(self.session.lookup(interrupted["operation"])["result"]["operation_state"], "held")
+        fresh = self.open_session()
+        held = fresh.lookup(submitted["operation"])
+        self.assertEqual(held["result"]["operation_state"], "held")
+        self.assertEqual(held["result"]["brain"]["reason"], "memory_repair_interrupted")
+        self.assertFalse(fresh.operation_complete(submitted["operation"], held))
+
+    def test_repair_requires_current_operator_authority_and_a_settled_hold(self):
+        self.open_brain()
+        replacement = replace(self.connection, connection_id="larger", model="larger-model")
+        session = self.open_session(connections=[self.connection, replacement])
+        arguments = {"member_id": self.member_id, "expected_generation": 1,
+                     "connection_id": "larger", "revision": 1}
+        self.assertEqual(session.execute("brains", self.command("repair", arguments))["reason"],
+                         "repair_requires_settled_hold")
+        self.backend.mode = "held"
+        submitted = session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Hold under operator control"}))
+        self.wait_state(session, {"held"})
+        original = session.lookup(submitted["operation"])
+        member = self.open_session(Context(self.member_id, self.context.scope, str(uuid4())),
+                                   connections=[self.connection, replacement])
+        self.assertEqual(member.execute("brains", self.command("repair", arguments))["reason"],
+                         "management_required")
+        self.assertEqual(session.execute("brains", self.command("repair", {
+            **arguments, "expected_generation": 2}))["reason"], "stale_generation")
+        self.allowed = False
+        self.assertEqual(session.execute("brains", self.command("repair", arguments))["reason"], "not_authorized")
+        self.assertEqual(session.execute("brains", self.command("resume", {
+            "member_id": self.member_id, "generation": 1}))["reason"], "not_authorized")
+        self.allowed = True
+
+        def revoke_after_prepare(call, connection, *, guard):
+            self.allowed = False
+            return True
+
+        self.backend.repair = revoke_after_prepare
+        self.assertEqual(session.execute("brains", self.command("repair", arguments))["reason"], "not_authorized")
+        self.allowed = True
+        self.assertEqual(session.lookup(submitted["operation"]), original)
+        current = self.wait_state(session, {"held"})["result"]["brain"]
+        self.assertEqual(current["connection"]["connection_id"], "primary")
+        self.assertEqual([item[0] for item in self.backend.calls], ["open", "submit"])
+
+    def test_interrupted_repair_and_old_repair_replay_preserve_the_current_hold(self):
+        self.open_brain()
+        self.backend.mode = "held"
+        submitted = self.session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Repair is separately durable"}))
+        self.wait_state(self.session, {"held"})
+        original = self.session.lookup(submitted["operation"])
+        replacement = replace(self.connection, connection_id="larger", model="larger-model")
+
+        def interrupt_prepared(event):
+            if event == "repair_prepared":
+                raise RuntimeError("Repair caller stopped before binding commit")
+
+        interrupted = self.open_session(connections=[self.connection, replacement], checkpoint=interrupt_prepared)
+        repair = self.command("repair", {"member_id": self.member_id, "expected_generation": 1,
+                                          "connection_id": "larger", "revision": 1})
+        self.assertEqual(interrupted.execute("brains", repair)["status"], "unknown")
+        fresh = self.open_session(connections=[self.connection, replacement])
+        self.assertEqual(self.wait_state(fresh, {"held"})["result"]["brain"]["connection"]["connection_id"],
+                         "primary")
+        self.assertEqual(fresh.lookup(submitted["operation"]), original)
+        repaired = fresh.execute("brains", repair)
+        self.assertEqual(repaired["status"], "known", repaired)
+        restored = fresh.execute("brains", self.command("repair", {
+            "member_id": self.member_id, "expected_generation": 1, "connection_id": "primary", "revision": 1}))
+        self.assertEqual(restored["status"], "known", restored)
+        self.assertEqual(fresh.execute("brains", repair), repaired)
+        self.assertEqual(self.wait_state(fresh, {"held"})["result"]["brain"]["connection"]["connection_id"],
+                         "primary")
+        self.assertEqual(fresh.lookup(submitted["operation"]), original)
+
+    def test_pending_resume_blocks_repair_and_failed_hooks_leave_the_hold_intact(self):
+        self.open_brain()
+        self.backend.mode = "held"
+        submitted = self.session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Coordinate the original turn"}))
+        self.wait_state(self.session, {"held"})
+        replacement = replace(self.connection, connection_id="larger", model="larger-model")
+        entered = threading.Event()
+
+        def pending(event):
+            if event == "dispatch_intent":
+                entered.set()
+                if not self.backend.release.wait(5):
+                    raise RuntimeError("Control barrier expired")
+
+        control = self.open_session(connections=[self.connection, replacement], checkpoint=pending)
+        self.backend.resume_state = "held"
+        resumed = control.execute("brains", self.command("resume", {
+            "member_id": self.member_id, "generation": 1}))
+        self.assertTrue(entered.wait(5))
+        session = self.open_session(connections=[self.connection, replacement])
+        arguments = {"member_id": self.member_id, "expected_generation": 1,
+                     "connection_id": "larger", "revision": 1}
+        try:
+            self.assertEqual(session.execute("brains", self.command("repair", arguments))["reason"],
+                             "control_operation_pending")
+        finally:
+            self.backend.release.set()
+        self.managers[-2].close()
+        self.assertEqual(session.lookup(resumed["operation"])["result"]["operation_state"], "held")
+        for hook, reason in ((None, "runtime_repair_unsupported"),
+                             (lambda *args, **kwargs: 1, "runtime_not_quiescent")):
+            with self.subTest(reason=reason):
+                self.backend.repair = hook
+                self.assertEqual(session.execute("brains", self.command("repair", arguments))["reason"], reason)
+                self.assertEqual(self.wait_state(session, {"held"})["result"]["brain"]["connection"]["connection_id"],
+                                 "primary")
+        self.assertEqual(session.lookup(submitted["operation"])["result"]["operation_state"], "held")
 
     def test_agent_resume_after_login_keeps_original_reef_operation(self):
         class Model:

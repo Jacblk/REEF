@@ -298,7 +298,7 @@ def main():
         result = {"status": "rejected", "reason": "agent_configuration_or_access_unavailable", "result": None}
     print(json.dumps(result, ensure_ascii=True, sort_keys=True), flush=True)
     state = (result.get("result") or {}).get("operation_state", (result.get("result") or {}).get("state"))
-    return 0 if result["status"] == "known" and state not in {"failed", "auth_required", "unknown", "running", "queued"} else 2
+    return 0 if result["status"] == "known" and state not in {"failed", "auth_required", "held", "unknown", "running", "queued"} else 2
 
 
 if __name__ == "__main__":

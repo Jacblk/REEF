@@ -325,7 +325,7 @@ class MemoryContextTests(unittest.TestCase):
 
         backend = self.backend(model, memory_context=self.memory, checkpoint=revoke)
         result = self.submit(backend)
-        self.assertEqual(result.state, "failed")
+        self.assertEqual(result.state, "held")
         self.assertEqual(model.attempts, 1)
         self.assertEqual(model.requests, [])
         self.assertGreaterEqual(len(self.memory.checks), 2)
@@ -333,7 +333,7 @@ class MemoryContextTests(unittest.TestCase):
                          [self.memory.item, {"role": "user", "content": "Use the selected memory."}])
         self.assertEqual(backend.inspect(self.call)["memory"]["manifest"]["recipient"], "fixture")
 
-    def test_required_unavailable_is_a_known_unsent_failure(self):
+    def test_required_unavailable_is_a_known_unsent_hold(self):
         class UnavailableMemory(MemoryContext):
             def prepare(self, call, session):
                 prepared = super().prepare(call, session)
@@ -343,7 +343,7 @@ class MemoryContextTests(unittest.TestCase):
         model = GuardedModel()
         backend = self.backend(model, memory_context=UnavailableMemory())
         result = self.submit(backend)
-        self.assertEqual((result.state, result.reason), ("failed", "required_memory_unavailable"))
+        self.assertEqual((result.state, result.reason), ("held", "required_memory_unavailable"))
         self.assertEqual(model.attempts, 0)
 
     def test_legacy_memory_journal_is_not_promoted_to_trusted_lineage(self):

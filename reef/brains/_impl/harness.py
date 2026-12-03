@@ -19,8 +19,9 @@ from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.compaction import (accept_summary, build_plan, context_tokens, estimate_tokens,
                                          replacement, request_bytes, summary_request)
 from reef.brains._impl import memory_context as lineage
+from reef.brains._impl import input_budget as capacity
 from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, MODEL_REQUEST_MAX_BYTES,
-                                  ModelStepError)
+                                  InputBudgetPolicy, ModelStepError)
 from reef.capabilities import Session
 from reef.capabilities.contracts import json_copy, response
 
@@ -84,7 +85,7 @@ class ReefAgentBackend:
         return root
 
     def __init__(self, root, *, model, sessions, checkpoint=None, clock=time.time,
-                 compaction_policy=None, execution_limits=None, memory_context=None):
+                 compaction_policy=None, execution_limits=None, memory_context=None, input_budget=None):
         if not callable(getattr(model, "step", None)) or not callable(sessions):
             raise ValueError("An injected model and member Session factory are required")
         self.root = safe_directory(root)
@@ -95,6 +96,9 @@ class ReefAgentBackend:
                 or not callable(getattr(memory_context, "dependencies", None))):
             raise ValueError("Memory context requires trusted preparation, lineage and admission")
         self.memory_context = memory_context
+        if input_budget is not None and type(input_budget) is not InputBudgetPolicy:
+            raise ValueError("A trusted input budget is required")
+        self.input_budget = input_budget
         if compaction_policy is not None and type(compaction_policy) is not ContextCompactionPolicy:
             raise ValueError("A trusted context compaction policy is required")
         self.compaction_policy = compaction_policy
@@ -212,7 +216,59 @@ class ReefAgentBackend:
 
     def inspect(self, call):
         """Read a private journal for trusted auditing; never dispatch or renew auth."""
-        return self._read(digest(self._identity(call)))
+        return self._read(self._turn_key(call))
+
+    def _turn_key(self, call):
+        identity = self._identity(call)
+        key = digest(identity)
+        if self._read(key) is not None:
+            return key
+        # A held-only repair retains the original journal and turn identity.
+        # The manager remains the sole route authority; this is a bounded alias
+        # admitted by its repair hook, not an independent member route.
+        with self._db() as db:
+            for row in db.execute("SELECT turn_key,identity,document FROM turns"):
+                prior = json.loads(row[1])
+                if prior[:4] == identity[:4] and prior[-1] == identity[-1]:
+                    document = json.loads(row[2])
+                    if digest(asdict(call.connection)) in {
+                            document["connection_hash"], *(digest(item["connection"])
+                            for item in document.get("repairs", []))}:
+                        return row[0]
+        return key
+
+    def repair(self, call, connection, *, guard):
+        """Prepare an idempotent local route change while the task stays held.
+
+        The manager commits its authoritative binding after this hook. A crash
+        between stores leaves this inert preparation and the original hold.
+        """
+        if not self._allowed(guard, "repair", {}):
+            return False
+        self.validate(connection)
+        key = self._turn_key(call)
+        with self._lock(key) as acquired:
+            if not acquired:
+                return False
+            document = self._read(key)
+            if (document is None or document["state"] != "held"
+                    or digest(asdict(call.connection)) not in {
+                        document["connection_hash"], *(digest(item["connection"])
+                        for item in document.get("repairs", []))}
+                    or document["phase"] not in {"ready", "tools", "compaction_ready"}
+                    or any(item["phase"] == "dispatched" for item in document["calls"])):
+                return False
+            change = {"operation_id": call.operation_id, "connection": json.loads(canonical(asdict(connection)))}
+            previous = next((item for item in document.get("repairs", [])
+                             if item["operation_id"] == call.operation_id), None)
+            if previous is not None:
+                return previous == change
+            if len(document.get("repairs", [])) >= 64 or not self._allowed(guard, "repair", {}):
+                return False
+            document.setdefault("repairs", []).append(change)
+            self._save(key, document)
+            self.checkpoint("memory_repair_prepared")
+            return True
 
     def _initial_context(self, call, identity, limit):
         # Reuse the previous working context. Its uncompacted evidence remains in
@@ -242,10 +298,24 @@ class ReefAgentBackend:
         try:
             prepared = self._prepare_memory(call, session,
                 settings["max_context_bytes"] + settings["max_response_bytes"] + 1048576)
-            lineage.rebuild(document, prepared)
+            budget = self._input_budget(document)
+            def select(segments):
+                tools = _catalog(session)[0]
+                basis = digest([prepared["manifest"], [part for part in segments if part["kind"] != "memory"],
+                                tools, asdict(budget), settings["max_context_bytes"]])
+                packing = document.get("memory_packing", {})
+                if packing.get("basis") != basis:
+                    packing = {"basis": basis, "byte_overhead": 0, "token_overhead": 0}
+                document["memory_packing"] = packing
+                selected, omitted = capacity.select_memory(segments, tools, budget,
+                    settings["max_context_bytes"], byte_overhead=packing["byte_overhead"],
+                    token_overhead=packing["token_overhead"])
+                document["memory_omitted"] = [segment["dependencies"] for segment in omitted]
+                return selected
+            lineage.rebuild(document, prepared, select if budget is not None else None)
             self._save(key, document)
             if prepared["manifest"]["required_unavailable"]:
-                self._stop(key, document, "failed", "required_memory_unavailable")
+                self._hold(key, document, "required_memory_unavailable")
                 return False
             return True
         except Exception:
@@ -258,14 +328,67 @@ class ReefAgentBackend:
         except Exception:
             return False
 
-    def _model_guard(self, call, key, session, guard, payload, manifest):
+    @staticmethod
+    def _input_budget(document):
+        return InputBudgetPolicy(**document["input_budget"]) if "input_budget" in document else None
+
+    def _fits(self, document, payload, settings, *, request_bytes=None):
+        budget = self._input_budget(document)
+        if budget is None:
+            return capacity.envelope_bytes(payload["input_items"], payload["tools"]) <= settings["max_context_bytes"]
+        return capacity.fits(payload["input_items"], payload["tools"], budget,
+                             settings["max_context_bytes"], request_bytes=request_bytes)
+
+    @staticmethod
+    def _increase_reserve(saved, observed):
+        changed = False
+        for name in ("byte_overhead", "token_overhead"):
+            if observed[name] > saved.get(name, 0):
+                saved[name] = observed[name]
+                changed = True
+        return changed
+
+    def _repack_optional(self, document, rejection):
+        """Use known-unsent serializer evidence to retry a smaller projection.
+
+        Each retry increases an observed reserve and removes optional input.
+        No model effect is repeated; a changed context gets a fresh packing basis.
+        """
+        observed = rejection.get("packing")
+        saved = document.get("memory_packing")
+        if (observed is None or saved is None or not any(
+                part["kind"] == "memory" and not part["required"] for part in document["context_segments"])):
+            return False
+        return self._increase_reserve(saved, observed)
+
+    def _model_guard(self, call, key, session, guard, payload, manifest, document, settings):
         """Bind memory admission again after a provider serializes its tools."""
-        def checked(actual):
-            return lambda action, arguments: (not self._interrupted(key)
-                and self._allowed(guard, action, arguments)
-                and (manifest is None or self._memory_allowed(call, session, actual, manifest)))
+        rejection = {}
+        def checked(actual, serialized_bytes=None, output_limit=None):
+            def allowed(action, arguments):
+                if self._interrupted(key) or not self._allowed(guard, action, arguments):
+                    return False
+                budget = self._input_budget(document)
+                if (not self._fits(document, actual, settings, request_bytes=serialized_bytes)
+                        or budget is not None and output_limit is not None
+                        and output_limit != budget.response_allowance_tokens):
+                    rejection["reason"] = "required_memory_overflow" if manifest is not None else "context_budget_exceeded"
+                    if budget is not None:
+                        before = capacity.measure(payload["input_items"], payload["tools"], budget)
+                        after = capacity.measure(actual["input_items"], actual["tools"], budget,
+                                                 request_bytes=serialized_bytes)
+                        rejection["packing"] = {
+                            "byte_overhead": max(0, after["request_bytes"] - before["request_bytes"]),
+                            "token_overhead": max(0, after["input_tokens"] - before["input_tokens"])}
+                    return False
+                if manifest is not None and not self._memory_allowed(call, session, actual, manifest):
+                    rejection["reason"] = "memory_disclosure_denied"
+                    return False
+                return True
+            return allowed
 
         allowed = checked(payload)
+        allowed.rejection = rejection
         if manifest is not None:
             def for_payload(*, model, endpoint, input_items, tools):
                 recipient = manifest["recipient"]
@@ -274,6 +397,19 @@ class ReefAgentBackend:
                 actual = json_copy({"input_items": input_items, "tools": tools}, MODEL_REQUEST_MAX_BYTES)
                 return checked(actual)
             allowed.for_payload = for_payload
+        if self._input_budget(document) is not None:
+            def for_request(*, model, endpoint, input_items, tools, request_bytes, max_output_tokens):
+                if model != call.connection.model:
+                    raise ValueError("Serialized model differs")
+                if manifest is not None and isinstance(manifest["recipient"], dict) and (
+                        endpoint != manifest["recipient"]["endpoint"]):
+                    raise ValueError("Serialized memory endpoint differs")
+                actual = json_copy({"input_items": input_items, "tools": tools}, MODEL_REQUEST_MAX_BYTES)
+                if max_output_tokens != self._input_budget(document).response_allowance_tokens:
+                    rejection["reason"] = "input_budget_unavailable"
+                    return lambda *args: False
+                return checked(actual, request_bytes, max_output_tokens)
+            allowed.for_request = for_request
         return allowed
 
     @contextmanager
@@ -329,7 +465,7 @@ class ReefAgentBackend:
         if type(prompt) is not str or not prompt:
             return BackendResult("failed", reason="invalid_agent_input")
         identity = self._identity(call)
-        key = digest(identity)
+        key = self._turn_key(call)
         with self._lock(key) as acquired:
             if not acquired:
                 return BackendResult("running", reason="original_turn_running")
@@ -340,7 +476,7 @@ class ReefAgentBackend:
                     if self.execution_limits is not None:
                         settings.update(self.execution_limits)
                     limit = settings["max_context_bytes"]
-                    if self.compaction_policy is not None:
+                    if self.compaction_policy is not None or self.memory_context is not None:
                         # A completed output or a tool batch can exceed the next
                         # request's limit. Load bounded history before compacting.
                         limit += settings["max_response_bytes"] + 1048576
@@ -370,7 +506,9 @@ class ReefAgentBackend:
                     document["compaction_policy"] = {"version": 2, **asdict(self.compaction_policy)}
                     document["compactions"] = []
                     document["context_usage"] = context_usage
-                if self.compaction_policy is not None or self.execution_limits is not None:
+                if self.input_budget is not None:
+                    document["input_budget"] = asdict(self.input_budget)
+                if self.compaction_policy is not None or self.execution_limits is not None or prepared is not None or self.input_budget is not None:
                     document["settings"] = settings
                 with self._db(write=True) as db:
                     db.execute("INSERT INTO turns(turn_key,identity,state,document) VALUES (?,?,?,?)",
@@ -378,17 +516,27 @@ class ReefAgentBackend:
                 self.checkpoint("turn_created")
             elif document["prompt_hash"] != digest(prompt):
                 return BackendResult("failed", reason="operation_conflict")
+            if document["state"] == "held":
+                return self._result(call, document)
             return self._run(call, key, document, emit, guard)
 
     def resume(self, call, emit, guard):
         self.validate(call.connection)
-        key = digest(self._identity(call))
+        key = self._turn_key(call)
         with self._lock(key) as acquired:
             if not acquired:
                 return BackendResult("running", reason="original_turn_running", confirms_turn=True)
             document = self._read(key)
             if document is None:
                 return BackendResult("unknown", reason="original_turn_unavailable")
+            if document["state"] == "held":
+                if not self._allowed(guard, "resume", {}):
+                    return self._result(call, document, confirms=True)
+                document.update(state="running", reason=None)
+                with self._db(write=True) as db:
+                    db.execute("DELETE FROM interruptions WHERE turn_key=?", (key,))
+                    db.execute("UPDATE turns SET interrupted=0 WHERE turn_key=?", (key,))
+                self._save(key, document)
             return self._run(call, key, document, emit, guard, confirms=True)
 
     def _emit_final(self, key, document, emit):
@@ -399,8 +547,37 @@ class ReefAgentBackend:
         self.checkpoint("output_emitted")
 
     def _run(self, call, key, document, emit, guard, *, confirms=False):
-        if document["connection_hash"] != digest(asdict(call.connection)):
-            return BackendResult("unknown", reason="connection_configuration_changed")
+        repair = next((item for item in reversed(document.get("repairs", []))
+                       if digest(item["connection"]) == digest(asdict(call.connection))), None)
+        pending_repair = repair is not None and repair["operation_id"] != document.get("applied_repair")
+        if document["connection_hash"] != digest(asdict(call.connection)) or confirms and pending_repair:
+            if (not confirms or repair is None
+                    or not self._allowed(guard, "resume", {})):
+                return BackendResult("unknown", reason="connection_configuration_changed")
+            # Only request capacity and recipient may change. Original task
+            # limits, elapsed origin, effects and usage are never replenished.
+            document["connection_hash"] = digest(asdict(call.connection))
+            if self.memory_context is not None:
+                try:
+                    fresh = self._prepare_memory(call, self._session(call), MODEL_REQUEST_MAX_BYTES)
+                except Exception:
+                    self._hold(key, document, "memory_preparation_unavailable")
+                    return self._result(call, document, confirms=confirms)
+                document["memory"]["manifest"]["recipient"] = fresh["manifest"]["recipient"]
+            if document["phase"] == "compaction_ready":
+                document["compactions"][-1]["state"] = "invalidated"
+                document["phase"] = "ready"
+            if self.compaction_policy is not None:
+                document["compaction_policy"] = {"version": 2, **asdict(self.compaction_policy)}
+                document.setdefault("compactions", [])
+            else:
+                document.pop("compaction_policy", None)
+            if self.execution_limits is not None:
+                document["settings"]["max_context_bytes"] = self.execution_limits.get("max_context_bytes", 262144)
+            if self.input_budget is not None:
+                document["input_budget"] = asdict(self.input_budget)
+            document["applied_repair"] = repair["operation_id"]
+            self._save(key, document)
         policy = document.get("compaction_policy")
         if (policy is not None and policy.get("version") != 2
                 and document["state"] not in {"completed", "failed", "cancelled"}):
@@ -411,6 +588,8 @@ class ReefAgentBackend:
         session = self._session(call)
         settings = document.get("settings") or self._settings(call.connection)
         while True:
+            if document["state"] == "held":
+                return self._result(call, document, confirms=confirms)
             if document["state"] in {"completed", "failed", "cancelled"}:
                 if document["state"] == "completed":
                     self._emit_final(key, document, emit)
@@ -432,8 +611,6 @@ class ReefAgentBackend:
                                                 or "context_segments" not in document)):
                 self._stop(key, document, "failed", "memory_context_required")
                 continue
-            if self.memory_context is not None and not self._refresh_memory(call, key, document, session, settings):
-                continue
             if self._interrupted(key):
                 self._stop(key, document, "cancelled", "interrupted")
                 continue
@@ -445,6 +622,12 @@ class ReefAgentBackend:
                 continue
             if settings["max_total_tokens"] is not None and sum(document["usage"].values()) >= settings["max_total_tokens"]:
                 self._stop(key, document, "failed", "observed_token_budget_exceeded")
+                continue
+            if self.memory_context is not None and self.input_budget is not None and "input_budget" not in document:
+                document.setdefault("settings", settings)
+                self._hold(key, document, "input_budget_unavailable")
+                continue
+            if self.memory_context is not None and not self._refresh_memory(call, key, document, session, settings):
                 continue
             pending = next((item for item in document["calls"] if item["phase"] == "queued"), None)
             if pending is not None:
@@ -458,16 +641,27 @@ class ReefAgentBackend:
                 self._stop(key, document, "failed", "model_step_budget_exceeded")
                 continue
             tools, bindings = _catalog(session)
+            payload = {"input_items": document["context"], "tools": tools}
+            fits = self._fits(document, payload, settings)
             if document.get("compaction_policy") is not None:
                 policy = ContextCompactionPolicy(**{name: value for name, value
                     in document["compaction_policy"].items() if name != "version"})
+                already_compacted = (document.get("compactions")
+                    and document["compactions"][-1].get("state") == "completed"
+                    and document["compactions"][-1].get("context_hash") == digest(document["context"]))
                 if (document["phase"] == "compaction_ready"
-                        or context_tokens(document, tools) >= policy.trigger_tokens):
+                        or not fits or not already_compacted and context_tokens(document, tools) >= policy.trigger_tokens):
                     compacted = self._compact(call, key, document, tools, settings, policy, guard, session)
                     if compacted is False:
                         return self._result(call, document, confirms=confirms)
                     if compacted is True:
                         continue
+            if not fits:
+                if self.memory_context is not None:
+                    self._hold(key, document, "required_memory_overflow")
+                else:
+                    self._stop(key, document, "failed", "context_budget_exceeded")
+                continue
             try:
                 json_copy([document["context"], tools], settings["max_context_bytes"])
             except (ValueError, TypeError, RecursionError):
@@ -479,7 +673,7 @@ class ReefAgentBackend:
             if self.memory_context is not None:
                 manifest = lineage.payload_manifest(document, "inference")
                 if not self._memory_allowed(call, session, payload, manifest):
-                    self._stop(key, document, "failed", "memory_disclosure_denied")
+                    self._hold(key, document, "memory_disclosure_denied")
                     continue
             document.update(state="running", phase="model_pending", reason=None)
             document["model_steps"] += 1
@@ -496,14 +690,17 @@ class ReefAgentBackend:
                 self._stop(key, document, "cancelled", "interrupted")
                 continue
             try:
+                model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings)
+                output_options = ({"max_output_tokens": self._input_budget(document).response_allowance_tokens}
+                                  if self._input_budget(document) is not None else {})
                 result = self.model.step(model=call.connection.model,
                     input_items=payload["input_items"], tools=payload["tools"],
                     credential_ref=call.connection.credential_ref,
-                    guard=self._model_guard(call, key, session, guard, payload, manifest),
+                    guard=model_guard,
                     timeout_seconds=min(settings["timeout_seconds"],
                         max(.01, settings["max_elapsed_seconds"] - (self.clock() - document["created"]))),
                     max_response_bytes=settings["max_response_bytes"],
-                    interrupted=lambda: self._interrupted(key))
+                    interrupted=lambda: self._interrupted(key), **output_options)
             except AuthRequired:
                 document["phase"] = "ready"
                 document["steps"][-1]["phase"] = "not_sent"
@@ -523,6 +720,15 @@ class ReefAgentBackend:
                     document["steps"][-1]["phase"] = "not_sent"
                     document["model_steps"] -= 1
                     self._stop(key, document, "cancelled", "interrupted")
+                    continue
+                if not error.uncertain and model_guard.rejection:
+                    document["phase"] = "ready"
+                    document["steps"][-1]["phase"] = "not_sent"
+                    document["model_steps"] -= 1
+                    if self._repack_optional(document, model_guard.rejection):
+                        self._save(key, document)
+                        continue
+                    self._hold(key, document, model_guard.rejection["reason"])
                     continue
                 document["phase"] = "model_unknown" if error.uncertain else "failed"
                 self._stop(key, document, "unknown" if error.uncertain else "failed", error.reason)
@@ -550,16 +756,23 @@ class ReefAgentBackend:
                                 if segment["kind"] in {"memory", "operation"}],
                                "request_index": max(index for index, segment in enumerate(indexed)
                                                     if segment["kind"] == "input")}
-                plan = build_plan(document["context"], tools, policy, settings["max_context_bytes"], **options)
+                plan = build_plan(document["context"], tools, policy, settings["max_context_bytes"],
+                                  input_budget=self._input_budget(document), **options)
             except ModelStepError as error:
                 if (error.reason in {"compaction_pinned_context_too_large", "compaction_no_reducible_history",
                                      "compaction_input_too_large"}
-                        and request_bytes(document["context"], tools) <= settings["max_context_bytes"]
-                        and context_tokens(document, tools) < policy.usable_tokens):
+                        and self._fits(document, {"input_items": document["context"], "tools": tools}, settings)
+                        and (self._input_budget(document) is not None
+                             or context_tokens(document, tools) < policy.usable_tokens)):
                     # A long new objective or indivisible exchange may still fit
                     # a normal request. Compression must not break that request.
                     return None
-                self._stop(key, document, "failed", error.reason)
+                if self.memory_context is not None and error.reason in {
+                        "compaction_pinned_context_too_large", "compaction_no_reducible_history",
+                        "compaction_input_too_large"}:
+                    self._hold(key, document, "required_memory_overflow")
+                else:
+                    self._stop(key, document, "failed", error.reason)
                 return False
             plan.update(source_context=json_copy(document["context"],
                             settings["max_context_bytes"] + settings["max_response_bytes"] + 1048576),
@@ -586,12 +799,14 @@ class ReefAgentBackend:
                     "dependencies": plan["summary_dependencies"]}] + lineage.projected(source, plan["retained_indices"])
                 manifest = lineage.payload_manifest(document, "summary_install", lineage.dependencies(replacement_segments))
                 if not self._memory_allowed(call, session, {"input_items": compacted, "tools": tools}, manifest):
-                    self._stop(key, document, "failed", "memory_disclosure_denied")
+                    self._hold(key, document, "memory_disclosure_denied")
                     return False
             size = request_bytes(compacted, tools)
             tokens = estimate_tokens(compacted, tools)
             if (digest(document["context"]) != plan["source_hash"]
-                    or size > settings["max_context_bytes"] or tokens >= policy.trigger_tokens
+                    or size > settings["max_context_bytes"]
+                    or (not self._fits(document, {"input_items": compacted, "tools": tools}, settings)
+                        if self._input_budget(document) is not None else tokens >= policy.trigger_tokens)
                     or tokens >= plan["before_tokens"]):
                 self._stop(key, document, "failed", "compaction_replacement_invalid")
                 return False
@@ -607,12 +822,20 @@ class ReefAgentBackend:
             self.checkpoint("compaction_applied")
             return True
         try:
-            inputs, group_count = summary_request(plan, policy, settings["max_context_bytes"])
+            inputs, group_count = summary_request(plan, policy, settings["max_context_bytes"],
+                                                input_budget=self._input_budget(document))
         except ModelStepError as error:
-            self._stop(key, document, "failed", error.reason)
+            if self.memory_context is not None and error.reason == "compaction_input_too_large":
+                self._hold(key, document, "required_memory_overflow")
+            else:
+                self._stop(key, document, "failed", error.reason)
             return False
         manifest = None
         payload = {"input_items": inputs, "tools": []}
+        if not self._fits(document, payload, settings):
+            self._hold(key, document, "required_memory_overflow") if self.memory_context is not None else self._stop(
+                key, document, "failed", "context_budget_exceeded")
+            return False
         if "source_segments" in plan:
             indices = [index for group in plan["group_indices"][plan["next_group"]:plan["next_group"] + group_count]
                        for index in group] + [plan["request_index"]]
@@ -620,7 +843,7 @@ class ReefAgentBackend:
             dependencies = sorted(set(dependencies + plan["summary_dependencies"]))
             manifest = lineage.payload_manifest(document, "compaction", dependencies)
             if not self._memory_allowed(call, session, payload, manifest):
-                self._stop(key, document, "failed", "memory_disclosure_denied")
+                self._hold(key, document, "memory_disclosure_denied")
                 return False
         step = {"index": document["model_steps"] + 1, "kind": "compaction",
                 "input_items": inputs, "tools": [], "phase": "dispatched", "group_count": group_count}
@@ -640,13 +863,16 @@ class ReefAgentBackend:
             self._stop(key, document, "cancelled", "interrupted")
             return False
         try:
+            model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings)
+            output_options = ({"max_output_tokens": self._input_budget(document).response_allowance_tokens}
+                              if self._input_budget(document) is not None else {})
             result = self.model.step(model=call.connection.model, input_items=inputs, tools=[],
                 credential_ref=call.connection.credential_ref,
-                guard=self._model_guard(call, key, session, guard, payload, manifest),
+                guard=model_guard,
                 timeout_seconds=min(settings["timeout_seconds"],
                     max(.01, settings["max_elapsed_seconds"] - (self.clock() - document["created"]))),
                 max_response_bytes=settings["max_response_bytes"],
-                interrupted=lambda: self._interrupted(key))
+                interrupted=lambda: self._interrupted(key), **output_options)
         except (AuthRequired, RefreshUnknown) as error:
             step["phase"] = document["steps"][-1]["phase"] = "not_sent"
             document["model_steps"] -= 1
@@ -661,6 +887,16 @@ class ReefAgentBackend:
                 document["model_steps"] -= 1
                 document["phase"] = "compaction_ready"
                 self._stop(key, document, "cancelled", "interrupted")
+                return False
+            if not error.uncertain and model_guard.rejection:
+                step["phase"] = document["steps"][-1]["phase"] = "not_sent"
+                document["model_steps"] -= 1
+                document["phase"] = "compaction_ready"
+                overhead = model_guard.rejection.get("packing")
+                if overhead is not None and self._increase_reserve(plan.setdefault("request_overhead", {}), overhead):
+                    self._save(key, document)
+                    return True
+                self._hold(key, document, model_guard.rejection["reason"])
                 return False
             document["phase"] = "compaction_unknown" if error.uncertain else "failed"
             plan["state"] = "unknown" if error.uncertain else "failed"
@@ -702,6 +938,12 @@ class ReefAgentBackend:
     def _stop(self, key, document, state, reason):
         document.update(state=state, reason=reason)
         self._save(key, document)
+
+    def _hold(self, key, document, reason):
+        """Known local deferral: preserve the continuation and cumulative work."""
+        document["hold"] = {"reason": reason, "phase": document["phase"]}
+        self._stop(key, document, "held", reason)
+        self.checkpoint("memory_held")
 
     def _interrupted(self, key):
         with self._db() as db:
@@ -860,7 +1102,7 @@ class ReefAgentBackend:
     def interrupt(self, call, emit, guard):
         if not self._allowed(guard, "interrupt", {}):
             return BackendResult("failed", reason="not_authorized")
-        key = digest(self._identity(call))
+        key = self._turn_key(call)
         with self._db(write=True) as db:
             # The control can arrive after manager dispatch but before submit has
             # created its first turn row. Record its intent independently, so a
@@ -873,6 +1115,8 @@ class ReefAgentBackend:
             if not acquired:
                 return BackendResult("running", reason="interruption_requested")
             document = self._read(key)
+            if document["state"] == "held":
+                return self._result(call, document, confirms=True)
             if document["phase"] in {"model_pending", "model_unknown", "compaction_pending", "compaction_unknown"} or any(
                     item["phase"] == "dispatched" for item in document["calls"]):
                 return BackendResult("unknown", reason="original_turn_unresolved")

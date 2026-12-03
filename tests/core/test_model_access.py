@@ -135,6 +135,35 @@ class CoreModelAccessTests(unittest.TestCase):
         self.assertFalse(caught.exception.uncertain)
         self.assertEqual(sent, [])
 
+    def test_request_budget_binding_and_output_allowance_reach_real_serializer(self):
+        seen, sent = [], []
+
+        def transport(endpoint, body, headers, settings, guard, arguments, **options):
+            self.assertTrue(guard("model_request", arguments))
+            sent.append(body)
+            response = {"id": "budget-response", "status": "completed", "output": [],
+                        "usage": {"input_tokens": 1, "output_tokens": 1}}
+            return 200, ("data: " + json.dumps({"type": "response.completed", "response": response})
+                         + "\n\n").encode()
+
+        def allowed(*arguments):
+            return True
+
+        def for_request(**payload):
+            seen.append(payload)
+            return lambda *arguments: True
+
+        allowed.for_request = for_request
+        self.access = self.make_access(model_factory=lambda broker: OpenAIResponsesModel(broker,
+            transport=transport))
+        self.access.begin_login()
+        self.step(guard=allowed, max_output_tokens=128)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(seen[0]["request_bytes"], len(sent[0]))
+        self.assertEqual(seen[0]["max_output_tokens"], 128)
+        self.assertEqual(json.loads(sent[0])["max_output_tokens"], 128)
+        self.assertTrue(all(arguments[3]["max_output_tokens"] == 128 for arguments in self.authorizations))
+
     def test_unregistered_or_foreign_member_cannot_obtain_proxy(self):
         for member_id in ("invented-member", self.context.principal):
             with self.assertRaises(PermissionError):
