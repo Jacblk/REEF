@@ -1,8 +1,4 @@
-"""Atomic immutable records, first adoption, initial selection and receipts.
-
-All ordinary queries are observational. The bounded first milestone refuses
-replacement and withdrawal until context invalidation is implemented with them.
-"""
+"""Immutable retained revisions and atomic current-use changes with original receipts."""
 
 from contextlib import closing, contextmanager
 from dataclasses import asdict
@@ -45,12 +41,12 @@ class MemoryStore:
                 CREATE TABLE collections (member_id TEXT PRIMARY KEY, head INTEGER NOT NULL,
                     current_ref TEXT, initial_refs TEXT NOT NULL);
                 CREATE TABLE records (member_id TEXT NOT NULL, record_id TEXT NOT NULL,
-                    revision TEXT NOT NULL, envelope TEXT NOT NULL,
-                    PRIMARY KEY(member_id, record_id));
+                    revision TEXT NOT NULL, envelope TEXT NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(member_id, record_id, revision));
                 CREATE TABLE operations (member_id TEXT NOT NULL, operation_id TEXT NOT NULL,
                     arguments_hash TEXT NOT NULL, receipt TEXT NOT NULL,
                     PRIMARY KEY(member_id, operation_id));
-                PRAGMA user_version=1;
+                PRAGMA user_version=2;
             """)
             db.execute("INSERT INTO configuration VALUES (1, ?)",
                 (canonical({"format": FORMAT, "scope": scope, "profile": asdict(profile)}),))
@@ -65,7 +61,7 @@ class MemoryStore:
         self.authorize, self.clock = authorize, clock
         self.checkpoint = checkpoint or (lambda event: None)
         with self._connect() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2):
                 raise ValueError("Unknown memory store version")
             self.config = json.loads(db.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
             if self.config.get("format") != FORMAT:
@@ -103,11 +99,89 @@ class MemoryStore:
         except Exception:
             return False
 
-    @staticmethod
-    def _collection(db, member):
+    @classmethod
+    def _collection(cls, db, member):
         row = db.execute("SELECT * FROM collections WHERE member_id=?", (member,)).fetchone()
-        return {"head": row["head"], "current": json.loads(row["current_ref"]),
-                "initial": json.loads(row["initial_refs"])} if row else {"head": 0, "current": None, "initial": []}
+        if row is None:
+            return {"head": 0, "current": None, "selection": []}
+        current, selection = json.loads(row["current_ref"]), json.loads(row["initial_refs"])
+        # Legacy selections follow the old adopted self-description, while
+        # experience and explicit historical references retain their exact version.
+        projected = []
+        for item in selection:
+            if "mode" in item:
+                projected.append(item)
+                continue
+            reference = {name: item[name] for name in ("record_id", "revision")}
+            retained = db.execute("SELECT envelope FROM records WHERE member_id=? AND record_id=? AND revision=?",
+                                 (member, reference["record_id"], reference["revision"])).fetchone()
+            mode = ("current" if reference == current and retained
+                    and json.loads(retained["envelope"])["kind"] == "self_description" else "exact")
+            projected.append({"mode": mode, "requirement": item["requirement"],
+                              **(reference if mode == "exact" else {})})
+        return {"head": row["head"], "current": current, "selection": projected}
+
+    @staticmethod
+    def _records(db, member):
+        legacy = db.execute("PRAGMA user_version").fetchone()[0] == 1
+        rows = db.execute("SELECT record_id, revision, envelope, "
+            + ("0 AS withdrawn" if legacy else "withdrawn") + " FROM records WHERE member_id=?",
+            (member,)).fetchall()
+        return {(row["record_id"], row["revision"]):
+                {"record": json.loads(row["envelope"]), "withdrawn": bool(row["withdrawn"])} for row in rows}
+
+    @staticmethod
+    def _reference(value):
+        if (type(value) is not dict or set(value) != {"record_id", "revision"}
+                or type(value["record_id"]) is not str or ID.fullmatch(value["record_id"]) is None
+                or type(value["revision"]) is not str or HASH.fullmatch(value["revision"]) is None):
+            raise ValueError("An exact memory revision is required")
+        return dict(value)
+
+    @classmethod
+    def _selection(cls, value):
+        result = []
+        seen = set()
+        for entry in value:
+            if (type(entry) is not dict or entry.get("mode") not in ("exact", "current")
+                    or entry.get("requirement") not in ("required", "optional")):
+                raise ValueError("Invalid initial memory selection")
+            fields = {"mode", "requirement"}
+            if entry["mode"] == "exact":
+                fields |= {"record_id", "revision"}
+                cls._reference({name: entry.get(name) for name in ("record_id", "revision")})
+            key = (entry["mode"], entry.get("record_id"), entry.get("revision"))
+            if set(entry) != fields or key in seen:
+                raise ValueError("Invalid or duplicate memory selector")
+            seen.add(key)
+            result.append(dict(entry))
+        return result
+
+    @staticmethod
+    def _resolved(state, records):
+        resolved = []
+        for item in state["selection"]:
+            reference = state["current"] if item["mode"] == "current" else {
+                name: item[name] for name in ("record_id", "revision")}
+            retained = records.get((reference["record_id"], reference["revision"])) if reference else None
+            resolved.append({**item, **(reference or {}), "available": bool(retained and not retained["withdrawn"])})
+        initial = [{name: item[name] for name in ("record_id", "revision", "requirement")}
+                   for item in resolved if item["available"]]
+        return {"initial": initial, "resolved_initial": resolved}
+
+    def _upgrade(self, db):
+        if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+            return
+        # DDL remains in the admitted write transaction. No read or replay
+        # upgrades a store, and rollback also restores the old schema.
+        db.execute("ALTER TABLE records RENAME TO records_v1")
+        db.execute("CREATE TABLE records (member_id TEXT NOT NULL, record_id TEXT NOT NULL, "
+                   "revision TEXT NOT NULL, envelope TEXT NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, "
+                   "PRIMARY KEY(member_id, record_id, revision))")
+        db.execute("INSERT INTO records SELECT member_id, record_id, revision, envelope, 0 FROM records_v1")
+        db.execute("DROP TABLE records_v1")
+        db.execute("PRAGMA user_version=2")
+        self.checkpoint("memory_schema_migrated")
 
     @staticmethod
     def _operation(db, member, operation_id):
@@ -141,7 +215,18 @@ class MemoryStore:
             if action == "commit":
                 if type(operation_id) is not str or ID.fullmatch(operation_id) is None:
                     raise ValueError("An original operation ID is required")
-                record = self._record(arguments["record"], context.principal)
+                record = self._record(arguments["record"], context.principal) if "record" in arguments else None
+                if (not set(arguments) & {"record", "current", "selection", "withdraw"}
+                        or "current" in arguments and "adopt" in arguments
+                        or "selection" in arguments and "initial" in arguments
+                        or record is None and (arguments.get("adopt") or arguments.get("initial", "none") != "none")):
+                    raise ValueError("An explicit unambiguous memory change is required")
+                if arguments.get("current"):
+                    self._reference(arguments["current"])
+                if "selection" in arguments:
+                    self._selection(arguments["selection"])
+                for reference in arguments.get("withdraw", []):
+                    self._reference(reference)
             elif operation_id is not None:
                 raise ValueError("Queries do not accept operation IDs")
         except (ValueError, TypeError, KeyError, AttributeError):
@@ -155,17 +240,26 @@ class MemoryStore:
                 return Outcome("rejected", reason="not_authorized")
             if action == "catalog":
                 state = self._collection(db, context.principal)
-                rows = db.execute("SELECT record_id, revision FROM records WHERE member_id=? ORDER BY record_id",
-                                  (context.principal,)).fetchall()
-                return Outcome("known", {**state, "records": [dict(row) for row in rows]})
-            row = db.execute("SELECT envelope FROM records WHERE member_id=? AND record_id=? AND revision=?",
-                (context.principal, arguments["record_id"], arguments["revision"])).fetchone()
-            return (Outcome("known", {"record": json.loads(row["envelope"])}) if row
+                if arguments.get("expected_head", state["head"]) != state["head"]:
+                    return Outcome("rejected", reason="stale_head")
+                cursor, limit = arguments.get("cursor", 0), arguments.get("limit", 32)
+                records = self._records(db, context.principal)
+                if (cursor and "expected_head" not in arguments) or cursor > len(records):
+                    return Outcome("rejected", reason="invalid_cursor")
+                page = sorted(records)[cursor:cursor + limit]
+                next_cursor = cursor + len(page) if cursor + len(page) < len(records) else None
+                refs = lambda withdrawn: [{"record_id": key[0], "revision": key[1]}
+                                         for key in page if records[key]["withdrawn"] == withdrawn]
+                return Outcome("known", {**state, **self._resolved(state, records),
+                    "records": refs(False), "withdrawn": refs(True),
+                    "next_cursor": next_cursor, "complete": next_cursor is None})
+            retained = self._records(db, context.principal).get((arguments["record_id"], arguments["revision"]))
+            return (Outcome("known", {"record": retained["record"]}) if retained and not retained["withdrawn"]
                     else Outcome("rejected", reason="record_unavailable"))
 
     def _commit(self, context, arguments, operation_id, record):
         member, request_hash = context.principal, digest(arguments)
-        reference = {"record_id": record["record_id"], "revision": record["revision"]}
+        reference = {"record_id": record["record_id"], "revision": record["revision"]} if record else None
         with self._connect(write=True) as db:
             if not self._allowed(context, "commit", arguments, operation_id):
                 return Outcome("rejected", reason="not_authorized")
@@ -176,37 +270,63 @@ class MemoryStore:
             state = self._collection(db, member)
             if arguments["expected_head"] != state["head"]:
                 return Outcome("rejected", reason="stale_head")
-            existing = db.execute("SELECT revision FROM records WHERE member_id=? AND record_id=?",
-                                  (member, record["record_id"])).fetchone()
-            if existing and existing["revision"] != record["revision"]:
-                return Outcome("rejected", reason="revision_replacement_unavailable")
-            if arguments["adopt"] and state["current"] not in (None, reference):
-                return Outcome("rejected", reason="current_replacement_unavailable")
-            current = reference if arguments["adopt"] else state["current"]
-            initial = state["initial"]
-            if arguments["initial"] != "none":
-                if current != reference:
+            records = self._records(db, member)
+            existing = records.get((record["record_id"], record["revision"])) if record else None
+            if record:
+                if existing and existing["withdrawn"]:
+                    return Outcome("rejected", reason="record_withdrawn")
+                records[(record["record_id"], record["revision"])] = {"record": record, "withdrawn": False}
+            adopt_self = arguments.get("adopt", False) and record["kind"] == "self_description"
+            current = (arguments["current"] or None) if "current" in arguments else (
+                reference if adopt_self else state["current"])
+            if current:
+                adopted = records.get((current["record_id"], current["revision"]))
+                if adopted is None or adopted["withdrawn"] and ("current" in arguments or adopt_self):
+                    return Outcome("rejected", reason="record_unavailable")
+                if "current" in arguments and adopted["record"]["kind"] != "self_description":
+                    return Outcome("rejected", reason="current_requires_self_description")
+            selection = arguments.get("selection", state["selection"])
+            if arguments.get("initial", "none") != "none":
+                if current != reference and not (record["kind"] == "experience" and arguments.get("adopt", False)):
                     return Outcome("rejected", reason="initial_requires_adoption")
-                selected = [{**reference, "requirement": arguments["initial"]}]
-                if initial and initial != selected:
-                    return Outcome("rejected", reason="selection_replacement_unavailable")
-                initial = selected
+                selection = [{"mode": "current" if record["kind"] == "self_description" else "exact",
+                              "requirement": arguments["initial"],
+                              **({} if record["kind"] == "self_description" else reference)}]
+            for selected in selection:
+                if selected["mode"] == "exact":
+                    retained = records.get((selected["record_id"], selected["revision"]))
+                    if retained is None:
+                        return Outcome("rejected", reason="record_unavailable")
+                elif current and records[(current["record_id"], current["revision"])]["record"]["kind"] != "self_description":
+                    return Outcome("rejected", reason="current_selection_requires_self_description")
+            for withdrawn in arguments.get("withdraw", []):
+                retained = records.get((withdrawn["record_id"], withdrawn["revision"]))
+                if retained is None:
+                    return Outcome("rejected", reason="record_unavailable")
+                retained["withdrawn"] = True
+            state = {"head": state["head"], "current": current, "selection": selection}
             receipt = {"operation_state": "completed", "committed_head": state["head"] + 1,
-                       "record": reference, "current": current, "initial": initial}
-            encoded_record, encoded_receipt = canonical(record), canonical(receipt)
+                       "record": reference, "current": current, "selection": selection,
+                       "withdrawn": arguments.get("withdraw", []),
+                       **self._resolved(state, records)}
+            encoded_record, encoded_receipt = canonical(record) if record else None, canonical(receipt)
             record_count = db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
             operation_count = db.execute("SELECT COUNT(*) FROM operations").fetchone()[0]
             used = db.execute("SELECT COALESCE(SUM(LENGTH(envelope)),0) FROM records").fetchone()[0]
             used += db.execute("SELECT COALESCE(SUM(LENGTH(receipt)),0) FROM operations").fetchone()[0]
-            added = len(encoded_receipt) + (len(encoded_record) if not existing else 0)
-            if (record_count + (0 if existing else 1) > self.profile.max_records
+            added = len(encoded_receipt) + (len(encoded_record) if record and not existing else 0)
+            if (record_count + (1 if record and not existing else 0) > self.profile.max_records
                     or operation_count + 1 > self.profile.max_operations or used + added > self.profile.max_bytes):
                 return Outcome("rejected", reason="memory_capacity_exhausted")
-            if not existing:
-                db.execute("INSERT INTO records VALUES (?, ?, ?, ?)",
+            self._upgrade(db)
+            if record and not existing:
+                db.execute("INSERT INTO records VALUES (?, ?, ?, ?, 0)",
                            (member, record["record_id"], record["revision"], encoded_record))
+            for withdrawn in arguments.get("withdraw", []):
+                db.execute("UPDATE records SET withdrawn=1 WHERE member_id=? AND record_id=? AND revision=?",
+                           (member, withdrawn["record_id"], withdrawn["revision"]))
             db.execute("INSERT OR REPLACE INTO collections VALUES (?, ?, ?, ?)",
-                       (member, receipt["committed_head"], canonical(current), canonical(initial)))
+                       (member, receipt["committed_head"], canonical(current), canonical(selection)))
             db.execute("INSERT INTO operations VALUES (?, ?, ?, ?)",
                        (member, operation_id, request_hash, encoded_receipt))
             self.checkpoint("memory_before_commit")
@@ -214,6 +334,20 @@ class MemoryStore:
                 raise PermissionError("Memory authority changed before commit")
         self.checkpoint("memory_committed")
         return Outcome("known", receipt)
+
+    def read_retained(self, context, reference):
+        """Trusted audit read under a distinct grant; absent from member tools."""
+        try:
+            reference = self._reference(json_copy(reference))
+        except (ValueError, TypeError, RecursionError):
+            return Outcome("rejected", reason="invalid_arguments")
+        if not self._allowed(context, "read_retained", reference):
+            return Outcome("rejected", reason="not_authorized")
+        with self._connect() as db:
+            if not self._allowed(context, "read_retained", reference):
+                return Outcome("rejected", reason="not_authorized")
+            retained = self._records(db, context.principal).get((reference["record_id"], reference["revision"]))
+            return Outcome("known", retained) if retained else Outcome("rejected", reason="record_unavailable")
 
     def lookup(self, context, operation_id):
         if type(operation_id) is not str or ID.fullmatch(operation_id) is None:

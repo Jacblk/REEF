@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from reef.capabilities import Context, Session
 from reef.memories import MemoriesAdapter, MemoryStore, SyntheticMemoryProfile
+from tests.memories._legacy import legacy_store
 
 
 class MemoryStoreTests(unittest.TestCase):
@@ -55,7 +56,8 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertNotIn("body", str(receipt))
         reopened = self.session()
         catalog = self.execute(reopened, "catalog", {})
-        self.assertEqual(catalog["result"], {"head": 1, "records": [receipt["record"]],
+        self.assertEqual({key: catalog["result"][key] for key in ("head", "records", "current", "initial")},
+                         {"head": 1, "records": [receipt["record"]],
             "current": receipt["record"], "initial": receipt["initial"]})
         observed = self.execute(reopened, "read", receipt["record"])
         self.assertEqual(observed["result"]["record"]["body"], self.record["body"])
@@ -107,7 +109,8 @@ class MemoryStoreTests(unittest.TestCase):
         unknown = self.commit(self.session(checkpoint=checkpoint))
         self.assertEqual(unknown["status"], "unknown")
         reopened = self.session()
-        self.assertEqual(self.execute(reopened, "catalog", {})["result"],
+        catalog = self.execute(reopened, "catalog", {})["result"]
+        self.assertEqual({key: catalog[key] for key in ("head", "records", "current", "initial")},
                          {"head": 0, "records": [], "current": None, "initial": []})
         absent = reopened.lookup(unknown["operation"])
         self.assertEqual(absent["status"], "unknown")
@@ -156,21 +159,28 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual(self.execute(self.session(), "catalog", {})["result"]["head"], 1)
         self.assertEqual(self.session().lookup(first["operation"]), first)
 
-    def test_stale_or_unsupported_replacements_do_not_change_current_memory(self):
+    def test_draft_revision_preserves_current_until_explicit_adoption_and_history_stays_exact(self):
         session = self.session()
         first = self.commit(session)
         self.assertEqual(self.commit(session)["reason"], "stale_head")
-        changed = {**self.record, "body": "A replacement awaits the invalidation milestone."}
-        self.assertEqual(self.commit(session, head=1, record=changed)["reason"],
-                         "revision_replacement_unavailable")
-        another = {**self.record, "record_id": "d" * 32}
-        self.assertEqual(self.commit(session, head=1, record=another)["reason"],
-                         "current_replacement_unavailable")
-        self.assertEqual(self.commit(session, head=1, initial="optional")["reason"],
-                         "selection_replacement_unavailable")
+        changed = {**self.record, "body": "I also check a counterexample before generalizing."}
+        saved = self.commit(session, head=1, record=changed, adopt=False, initial="none")
+        self.assertEqual(saved["status"], "known", saved)
         self.assertEqual(self.execute(session, "catalog", {})["result"]["current"], first["result"]["record"])
+        selected = self.execute(session, "commit", {"expected_head": 2,
+            "selection": [{"mode": "current", "requirement": "required"},
+                          {"mode": "exact", **first["result"]["record"], "requirement": "optional"}]}, uuid4().hex)
+        self.assertEqual(selected["status"], "known", selected)
+        adopted = self.execute(session, "commit", {"expected_head": 3, "current": saved["result"]["record"]}, uuid4().hex)
+        self.assertEqual(adopted["status"], "known", adopted)
+        catalog = self.execute(self.session(), "catalog", {})["result"]
+        self.assertEqual(catalog["initial"], [{**saved["result"]["record"], "requirement": "required"},
+                                             {**first["result"]["record"], "requirement": "optional"}])
+        self.assertEqual(catalog["selection"][0], {"mode": "current", "requirement": "required"})
         self.assertEqual(self.execute(session, "read", first["result"]["record"])["result"]["record"]["body"],
                          self.record["body"])
+        self.assertEqual(session.lookup(first["operation"]), first)
+        self.assertEqual(self.execute(session, "catalog", {})["result"]["head"], 4)
 
     def test_concurrent_expected_head_admits_one_complete_result(self):
         first_session, second_session = self.session(), self.session()
@@ -187,3 +197,188 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual(catalog["records"], [committed["result"]["record"]])
         self.assertEqual(catalog["current"], committed["result"]["record"])
         self.assertEqual(self.session().lookup(committed["operation"]), committed)
+
+    def test_withdrawal_preserves_selected_declaration_and_original_audit_evidence(self):
+        session = self.session()
+        first = self.commit(session)
+        reference = first["result"]["record"]
+        withdrawn = self.execute(session, "commit", {"expected_head": 1, "withdraw": [reference]}, uuid4().hex)
+        self.assertEqual(withdrawn["status"], "known", withdrawn)
+        self.assertEqual(self.execute(session, "read", reference)["reason"], "record_unavailable")
+        catalog = self.execute(self.session(), "catalog", {})["result"]
+        self.assertEqual(catalog["current"], reference)
+        self.assertEqual(catalog["selection"], [{"mode": "current", "requirement": "required"}])
+        self.assertEqual(catalog["resolved_initial"], [{"mode": "current", "requirement": "required",
+                                                      **reference, "available": False}])
+        self.assertEqual(catalog["initial"], [])
+        self.assertEqual(catalog["records"], [])
+        self.assertEqual(catalog["withdrawn"], [reference])
+        self.assertEqual(session.lookup(first["operation"]), first)
+        self.assertEqual(self.commit(session, head=2)["reason"], "record_withdrawn")
+        store = MemoryStore(self.root, authorize=lambda ctx, cap, action, args, op: action == "read_retained")
+        retained = store.read_retained(self.context, reference)
+        self.assertEqual(retained.status, "known")
+        self.assertEqual(retained.result["record"]["body"], self.record["body"])
+        self.assertTrue(retained.result["withdrawn"])
+        denied = MemoryStore(self.root, authorize=lambda *args: False).read_retained(self.context, reference)
+        self.assertEqual(denied.status, "rejected")
+        self.assertNotIn("read_retained", session.describe()[0]["commands"])
+
+    def test_catalog_pages_share_one_head_and_include_withdrawn_revisions(self):
+        session = self.session()
+        first = self.commit(session)
+        second = self.commit(session, head=1, adopt=False, initial="none",
+                             record={**self.record, "body": "Another retained revision."})
+        first_page = self.execute(session, "catalog", {"limit": 1})["result"]
+        self.assertEqual(first_page["head"], 2)
+        self.assertFalse(first_page["complete"])
+        self.assertEqual(first_page["next_cursor"], 1)
+        unbound = self.execute(session, "catalog", {"cursor": 1, "limit": 1})
+        self.assertEqual(unbound["reason"], "invalid_cursor")
+        second_page = self.execute(session, "catalog", {"expected_head": 2, "cursor": 1, "limit": 1})["result"]
+        self.assertTrue(second_page["complete"])
+        self.assertIsNone(second_page["next_cursor"])
+        self.assertCountEqual(first_page["records"] + second_page["records"],
+                              [first["result"]["record"], second["result"]["record"]])
+        self.execute(session, "commit", {"expected_head": 2, "withdraw": [first["result"]["record"]]}, uuid4().hex)
+        stale = self.execute(session, "catalog", {"expected_head": 2, "cursor": 1, "limit": 1})
+        self.assertEqual(stale["reason"], "stale_head")
+        refreshed = self.execute(session, "catalog", {})["result"]
+        self.assertEqual(refreshed["records"], [second["result"]["record"]])
+        self.assertEqual(refreshed["withdrawn"], [first["result"]["record"]])
+
+    def use_legacy_store(self, *, profile=None, record=None):
+        self.root = self.root.parent / "legacy"
+        return legacy_store(self.root, profile=profile or self.profile, context=self.context,
+                            record=record or self.record, operation_id="f" * 32)
+
+    def test_legacy_reads_and_original_replay_do_not_migrate_and_receipt_survives_upgrade(self):
+        first = self.use_legacy_store()
+        original_bytes = (self.root / "memories.sqlite").read_bytes()
+        session = self.session()
+        catalog = self.execute(session, "catalog", {})["result"]
+        self.assertEqual(catalog["selection"], [{"mode": "current", "requirement": "required"}])
+        self.assertEqual(self.execute(session, "read", first["result"]["record"])["result"]["record"]["body"], self.record["body"])
+        self.assertEqual(session.lookup(first["operation"]), first)
+        self.assertEqual(self.commit(session, operation_id="f" * 32), first)
+        self.assertEqual((self.root / "memories.sqlite").read_bytes(), original_bytes)
+        second = self.commit(session, head=1, record={**self.record, "body": "Explicitly adopted second revision."}, initial="none")
+        self.assertEqual(second["status"], "known", second)
+        self.assertEqual(self.execute(self.session(), "catalog", {})["result"]["initial"],
+                         [{**second["result"]["record"], "requirement": "required"}])
+        self.assertEqual(session.lookup(first["operation"]), first)
+        self.assertEqual(self.commit(session, operation_id="f" * 32), first)
+        self.assertEqual(self.execute(self.session(), "catalog", {})["result"]["head"], 2)
+
+    def test_migration_and_new_commit_roll_back_together(self):
+        first = self.use_legacy_store()
+        original_bytes = (self.root / "memories.sqlite").read_bytes()
+        events = []
+        def interrupt(event):
+            events.append(event)
+            if event == "memory_before_commit":
+                raise RuntimeError("Interrupted after migration and tentative mutation")
+        changed = {**self.record, "body": "This new revision must not become visible."}
+        unknown = self.commit(self.session(checkpoint=interrupt), head=1, record=changed)
+        self.assertEqual(unknown["status"], "unknown")
+        self.assertIn("memory_schema_migrated", events)
+        self.assertEqual((self.root / "memories.sqlite").read_bytes(), original_bytes)
+        self.assertEqual(self.session().lookup(first["operation"]), first)
+        self.assertEqual(self.execute(self.session(), "catalog", {})["result"]["head"], 1)
+
+    def test_rejected_stale_or_capacity_changes_do_not_migrate(self):
+        self.use_legacy_store(profile=replace(self.profile, max_operations=1))
+        original_bytes = (self.root / "memories.sqlite").read_bytes()
+        self.assertEqual(self.commit(self.session())["reason"], "stale_head")
+        self.assertEqual(self.commit(self.session(), head=1)["reason"], "memory_capacity_exhausted")
+        self.assertEqual((self.root / "memories.sqlite").read_bytes(), original_bytes)
+
+    def test_legacy_experience_selection_remains_exact_after_new_adoption(self):
+        experience = {**self.record, "kind": "experience"}
+        first = self.use_legacy_store(record=experience)
+        updated = self.commit(self.session(), head=1, record={**experience, "body": "Newly adopted experience."}, initial="none")
+        self.assertEqual(updated["status"], "known", updated)
+        catalog = self.execute(self.session(), "catalog", {})["result"]
+        self.assertEqual(catalog["initial"], first["result"]["initial"])
+        self.assertEqual(catalog["current"], first["result"]["current"])
+        self.assertEqual(catalog["selection"], [{"mode": "exact", **first["result"]["record"], "requirement": "required"}])
+
+    def test_store_rechecks_generation_authority_before_atomic_commit(self):
+        first = self.commit(self.session())
+        permitted = True
+        store = MemoryStore(self.root, authorize=lambda *args: permitted,
+                            checkpoint=lambda event: revoke() if event == "memory_before_commit" else None)
+        def revoke():
+            nonlocal permitted
+            permitted = False
+        # The outer capability grant stays valid; the trusted store binding is
+        # independently fenced, as when Core observes a generation transition.
+        session = Session(self.context, [MemoriesAdapter(self.context, store)], authorize=lambda *args: True)
+        unknown = self.commit(session, head=1, record={**self.record, "body": "A stale generation cannot adopt this."})
+        self.assertEqual(unknown["status"], "unknown")
+        self.assertEqual(self.execute(self.session(), "catalog", {})["result"]["current"], first["result"]["record"])
+        self.assertEqual(self.execute(self.session(), "catalog", {})["result"]["head"], 1)
+        self.assertEqual(self.commit(session, head=1)["reason"], "not_authorized")
+
+    def test_selection_rejects_duplicate_selectors_with_conflicting_requirements(self):
+        self.commit(self.session())
+        rejected = self.execute(self.session(), "commit", {"expected_head": 1,
+            "selection": [{"mode": "current", "requirement": "required"},
+                          {"mode": "current", "requirement": "optional"}]}, uuid4().hex)
+        self.assertEqual(rejected["status"], "rejected", rejected)
+        self.assertEqual(self.execute(self.session(), "catalog", {})["result"]["head"], 1)
+
+    def test_empty_selection_and_current_are_explicit_while_withdrawn_revision_stays_withdrawn(self):
+        session = self.session()
+        first = self.commit(session)
+        cleared = self.execute(session, "commit", {"expected_head": 1, "current": {}, "selection": [],
+                               "withdraw": [first["result"]["record"]]}, uuid4().hex)
+        self.assertEqual(cleared["status"], "known", cleared)
+        replacement = self.commit(session, head=2, record={**self.record, "body": "A new independently adopted revision."})
+        self.assertEqual(replacement["status"], "known", replacement)
+        catalog = self.execute(self.session(), "catalog", {})["result"]
+        self.assertEqual(catalog["current"], replacement["result"]["record"])
+        self.assertEqual(catalog["withdrawn"], [first["result"]["record"]])
+        self.assertEqual(session.lookup(first["operation"]), first)
+        self.assertEqual(self.commit(session, operation_id=first["operation"]["operation_id"]), first)
+        self.assertEqual(self.execute(session, "read", first["result"]["record"])["reason"], "record_unavailable")
+
+    def test_withdrawn_revisions_still_consume_retention_capacity(self):
+        limited_root = self.root.parent / "one-revision"
+        MemoryStore.provision(limited_root, profile=replace(self.profile, max_records=1), scope=self.context.scope)
+        self.root = limited_root
+        session = self.session()
+        first = self.commit(session)
+        withdrawn = self.execute(session, "commit", {"expected_head": 1,
+            "withdraw": [first["result"]["record"]]}, uuid4().hex)
+        self.assertEqual(withdrawn["status"], "known", withdrawn)
+        rejected = self.commit(session, head=2, record={**self.record, "body": "A second retained revision."})
+        self.assertEqual(rejected["reason"], "memory_capacity_exhausted")
+        catalog = self.execute(self.session(), "catalog", {})["result"]
+        self.assertEqual(catalog["head"], 2)
+        self.assertEqual(catalog["records"], [])
+        self.assertEqual(catalog["withdrawn"], [first["result"]["record"]])
+
+    def test_experience_selection_never_replaces_the_current_self_description(self):
+        session = self.session()
+        first = self.commit(session)
+        experience = {**self.record, "record_id": "d" * 32, "kind": "experience",
+                      "body": "An exact historical observation."}
+        selected = self.commit(session, head=1, record=experience, adopt=True, initial="optional")
+        self.assertEqual(selected["status"], "known", selected)
+        catalog = self.execute(self.session(), "catalog", {})["result"]
+        self.assertEqual(catalog["current"], first["result"]["record"])
+        self.assertEqual(catalog["selection"], [{"mode": "exact", **selected["result"]["record"],
+                                                "requirement": "optional"}])
+        rejected = self.execute(session, "commit", {"expected_head": 2,
+            "current": selected["result"]["record"]}, uuid4().hex)
+        self.assertEqual(rejected["reason"], "current_requires_self_description")
+        self.assertEqual(self.execute(session, "catalog", {})["result"]["head"], 2)
+
+    def test_experience_convenience_selection_does_not_create_a_current_self_description(self):
+        experience = {**self.record, "kind": "experience"}
+        selected = self.commit(self.session(), record=experience)
+        self.assertEqual(selected["status"], "known", selected)
+        self.assertIsNone(selected["result"]["current"])
+        self.assertEqual(selected["result"]["initial"],
+                         [{**selected["result"]["record"], "requirement": "required"}])

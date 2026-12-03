@@ -14,7 +14,7 @@ prototype; historical experiments do not establish general autonomy or productio
 - [Codex app-server and OAuth setup](docs/codex-app-server.md)
 - [Reef-owned agent loop and direct OAuth inference](docs/reef-agent.md)
 - [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
-- [Synthetic member-memory milestone](docs/member-memory.md)
+- [Synthetic member-memory milestones](docs/member-memory.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 
 ## Repository layout
@@ -23,7 +23,7 @@ prototype; historical experiments do not establish general autonomy or productio
 | --- | --- |
 | `reef/capabilities/` | Authorized discovery, execution and original-operation lookup |
 | `reef/members/` | Durable registration and one fixed local first activity |
-| `reef/memories/` | Explicit synthetic memory retention, first adoption and original receipts |
+| `reef/memories/` | Synthetic immutable revisions, explicit adoption/selection, withdrawal and original receipts |
 | `reef/brains/` | Member-bound connections, protocol adapters and durable turns |
 | `reef/habitats/` | Independent member QEMU allocations and original-runtime observation |
 | `reef/core/` | OAuth ownership, member orchestration and guest-tool mediation |

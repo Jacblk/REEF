@@ -1,4 +1,4 @@
-"""Bounded, explicitly synthetic admission for the first memory milestone."""
+"""Bounded, explicitly synthetic admission for member memory."""
 
 from dataclasses import dataclass
 
@@ -9,7 +9,8 @@ class SyntheticMemoryProfile:
 
     Expiry stops access and admission. The named owner remains responsible for
     removing the isolated profile; this milestone performs no physical erasure.
-    Limits apply to the whole store. ``max_bytes`` bounds serialized record and
+    Limits apply to the whole store. ``max_records`` counts retained revisions,
+    including withdrawn ones. ``max_bytes`` bounds serialized record and
     receipt payloads; it is not a physical database-file quota. Row counts also
     bound the associated references and database bookkeeping.
     """

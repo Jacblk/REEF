@@ -398,7 +398,8 @@ class CoreRuntimeTests(unittest.TestCase):
         saved = self.core.brain(member_id, "run", operation_id=uuid4().hex,
                                objective="Save the synthetic fixture memory.", wait_seconds=10)
         self.assertEqual(saved["result"]["operation_state"], "completed", saved)
-        receipt = json.loads(self.model_requests[-1]["input_items"][-1]["output"])
+        receipt = json.loads(next(item["output"] for item in self.model_requests[-1]["input_items"]
+                                  if item.get("call_id") == "save-memory" and "output" in item))
         reference = receipt["result"]["record"]
         self.assertNotIn(record["body"], json.dumps(receipt))
         self.core = self.reopen()
@@ -480,15 +481,17 @@ class CoreRuntimeTests(unittest.TestCase):
         self.assertEqual(self.model_requests, [])
         self.assertTrue(self.disclosures)
 
-    def test_memory_compaction_is_rejected_before_model_admission(self):
+    def test_memory_compaction_configuration_preserves_required_selection(self):
         from reef.brains import ContextCompactionPolicy
         self.enable_memories()
         member_id = self.member()
+        self.assertEqual(self.seed_memory(member_id)["status"], "known")
         self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=4096))
-        with self.assertRaisesRegex(ValueError, "compaction is not supported"):
-            self.core.brain(member_id, "run", operation_id=uuid4().hex,
-                            objective="No summary shortcut.", wait_seconds=10)
-        self.assertEqual(self.model_requests, [])
+        self.steps.append(self.final("Preserved the required original."))
+        result = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                objective="Keep required memory intact.", wait_seconds=10)
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        self.assertIn("Synthetic restricted evidence.", json.dumps(self.model_requests[-1]["input_items"]))
 
     def test_harness_recovers_lost_memory_commit_reply_by_original_lookup(self):
         self.enable_memories()
@@ -517,7 +520,8 @@ class CoreRuntimeTests(unittest.TestCase):
         resumed = self.core.brain(member_id, "resume", operation_id=uuid4().hex, wait_seconds=10)
         self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
         self.assertEqual(len(self.model_requests), 3)
-        receipt = json.loads(self.model_requests[-1]["input_items"][-1]["output"])
+        receipt = json.loads(next(item["output"] for item in self.model_requests[-1]["input_items"]
+                                  if item.get("call_id") == "save-memory" and "output" in item))
         self.assertEqual(receipt["result"]["committed_head"], 1)
         self.assertEqual(receipt["result"]["operation_state"], "completed")
         self.assertNotIn(record["body"], json.dumps(receipt))

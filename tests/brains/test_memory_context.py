@@ -1,14 +1,15 @@
 """Memory disclosure boundaries through the public durable harness contract."""
 
 from dataclasses import replace
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from uuid import uuid4
 
-from reef.brains import (BackendCall, BrainConnection, ContextCompactionPolicy,
-                         ModelStepError, ReefAgentBackend)
+from reef.brains import BackendCall, BrainConnection, ModelStepError, ReefAgentBackend
 from reef.capabilities import Context, Session
 from tests.brains.test_harness import CounterAdapter, choose, final
 
@@ -19,18 +20,31 @@ class MemoryContext:
     def __init__(self):
         self.allowed = True
         self.epoch = 1
+        self.revision = 1
+        self.withdrawn = False
+        self.retained_dependencies = []
         self.preparations = []
         self.checks = []
         self.item = {"role": "user", "content": "Selected memory fixture-note@1: the code is cedar."}
 
     def prepare(self, call, session):
         self.preparations.append(call)
-        return {"items": [dict(self.item)], "manifest": {
-            "version": 1, "profile_id": "synthetic-memory-profile",
+        record = "record:fixture-note@%d" % self.revision
+        current = "current:fixture-note@%d" % self.revision
+        dependencies = [record, current]
+        return {"items": [] if self.withdrawn else [dict(self.item)], "manifest": {
+            "version": 2, "profile_id": "synthetic-memory-profile",
             "member_id": call.member_id, "generation": call.generation,
             "recipient": call.connection.connection_id,
             "head": self.epoch,
-            "record_id": "fixture-note", "revision": 1}}
+            "records": [] if self.withdrawn else [{"record_id": "fixture-note", "revision": self.revision}],
+            "selection": [] if self.withdrawn else [{"record_id": "fixture-note", "revision": self.revision,
+                "mode": "current", "requirement": "required", "dependencies": dependencies}],
+            "eligible_dependencies": [] if self.withdrawn else dependencies + self.retained_dependencies,
+            "required_unavailable": []}}
+
+    def dependencies(self, call, session, binding, arguments, outcome):
+        return ["record:fixture-note@%d" % self.revision]
 
     def check(self, call, session, payload, manifest):
         self.checks.append(json.loads(json.dumps({"payload": payload, "manifest": manifest})))
@@ -39,7 +53,7 @@ class MemoryContext:
                 and manifest["generation"] == call.generation
                 and manifest["recipient"] == call.connection.connection_id
                 and manifest["head"] == self.epoch
-                and self.item in payload["input_items"])
+                and set(manifest["dependencies"]) <= set(manifest["eligible_dependencies"]))
 
 
 class GuardedModel:
@@ -96,8 +110,8 @@ class MemoryContextTests(unittest.TestCase):
         self.assertEqual(model.requests[0]["input_items"], [self.memory.item,
             {"role": "user", "content": "Use the selected memory."}])
         document = backend.inspect(call)
-        self.assertEqual(document["memory"]["manifest"]["record_id"], "fixture-note")
-        self.assertEqual(document["steps"][0]["memory_manifest"]["revision"], 1)
+        self.assertEqual(document["memory"]["manifest"]["selection"][0]["record_id"], "fixture-note")
+        self.assertEqual(document["steps"][0]["memory_manifest"]["selection"][0]["revision"], 1)
         self.assertNotIn("Unselected historical secret", json.dumps(document))
 
     def test_new_generation_cannot_reimport_memory_answer_without_policy(self):
@@ -134,7 +148,7 @@ class MemoryContextTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.submit(backend)
         original = backend.inspect(self.call)
-        self.assertEqual(original["memory"]["version"], 1)
+        self.assertEqual(original["memory"]["version"], 2)
         restarted = self.backend(model)
         result = self.resume(restarted)
         self.assertEqual(result.state, "failed")
@@ -213,13 +227,94 @@ class MemoryContextTests(unittest.TestCase):
         self.assertEqual(len(model.requests), 1)
         self.assertEqual(restarted.inspect(self.call)["calls"][0]["phase"], "dispatched")
 
-    def test_memory_context_rejects_unsupported_compaction_configuration(self):
-        model = GuardedModel()
-        with self.assertRaises(ValueError):
-            self.backend(model, memory_context=self.memory,
-                         compaction_policy=ContextCompactionPolicy(context_window_tokens=10000))
-        self.assertEqual(self.memory.preparations, [])
-        self.assertEqual(model.requests, [])
+    def test_current_revision_rebuilds_context_and_cancels_unsent_stale_tool(self):
+        adapter = CounterAdapter(self.member_context)
+        self.session = Session(self.member_context, [adapter], authorize=lambda *args: True)
+
+        def adopt(event):
+            if event == "model_saved" and self.memory.revision == 1:
+                self.memory.revision = self.memory.epoch = 2
+                self.memory.retained_dependencies = ["record:fixture-note@1"]
+                self.memory.item = {"role": "user", "content": "Selected memory fixture-note@2: the code is maple."}
+
+        model = GuardedModel(choose("counter.add", {"amount": 7}), final("Use maple."))
+        backend = self.backend(model, memory_context=self.memory, checkpoint=adopt)
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(adapter.dispatches, [])
+        self.assertEqual(len(model.requests), 2)
+        self.assertIn(self.memory.item, model.requests[-1]["input_items"])
+        self.assertIn({"role": "user", "content": "Use the selected memory."}, model.requests[-1]["input_items"])
+        self.assertNotIn("cedar", json.dumps(model.requests[-1]["input_items"]))
+        self.assertFalse(any(item.get("type") == "function_call" for item in model.requests[-1]["input_items"]))
+        self.assertIn("cedar", json.dumps(backend.inspect(self.call)))
+
+    def test_recovered_effect_survives_withdrawal_without_reusing_its_observation(self):
+        adapter = CounterAdapter(self.member_context)
+        adapter.uncertain = True
+        self.session = Session(self.member_context, [adapter], authorize=lambda *args: True)
+        model = GuardedModel(choose("counter.add", {"amount": 7}), final("Continue with verified status."))
+        backend = self.backend(model, memory_context=self.memory)
+        self.assertEqual(self.submit(backend).state, "unknown")
+        operation = backend.inspect(self.call)["calls"][0]["operation_id"]
+        self.memory.withdrawn = True
+        self.memory.epoch = 2
+        restarted = self.backend(model, memory_context=self.memory)
+        self.assertEqual(self.resume(restarted).state, "completed")
+        self.assertEqual(adapter.dispatches, [operation])
+        self.assertEqual(adapter.lookups, [operation])
+        sent = json.dumps(model.requests[-1]["input_items"])
+        self.assertIn(operation, sent)
+        self.assertIn("original_operation_status", sent)
+        self.assertNotIn("cedar", sent)
+        self.assertNotIn("function_call", sent)
+        self.assertNotIn('"amount"', sent)
+        self.assertEqual(restarted.inspect(self.call)["calls"][0]["result"]["result"], {"total": 7})
+
+    def test_tool_observation_dependencies_cannot_be_erased_by_model_text(self):
+        class ObservationMemory(MemoryContext):
+            def dependencies(self, call, session, binding, arguments, outcome):
+                return ["record:observation@1"]
+
+        self.memory = ObservationMemory()
+        self.memory.retained_dependencies = ["record:observation@1"]
+        adapter = CounterAdapter(self.member_context)
+        self.session = Session(self.member_context, [adapter], authorize=lambda *args: True)
+
+        def withdraw_observation(event):
+            if event == "tool_saved":
+                self.memory.retained_dependencies = []
+                self.memory.epoch = 2
+
+        model = GuardedModel(choose("counter.add", {"amount": 7}), final("No stale observation."))
+        backend = self.backend(model, memory_context=self.memory, checkpoint=withdraw_observation)
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(adapter.total, 7)
+        self.assertIn(self.memory.item, model.requests[-1]["input_items"])
+        self.assertFalse(any(item.get("type") in {"function_call", "function_call_output"}
+                             for item in model.requests[-1]["input_items"]))
+        self.assertEqual(backend.inspect(self.call)["calls"][0]["observation_dependencies"], ["record:observation@1"])
+
+    def test_multiple_tool_results_do_not_rewrite_model_output_or_archived_context(self):
+        adapter = CounterAdapter(self.member_context)
+        self.session = Session(self.member_context, [adapter], authorize=lambda *args: True)
+
+        def two_tools(request):
+            result = choose("counter.add", {"amount": 2}, "first")(request)
+            result["output"].extend(choose("counter.add", {"amount": 3}, "second")(request)["output"])
+            return result
+
+        model = GuardedModel(two_tools, final("Both operations completed."))
+        backend = self.backend(model, memory_context=self.memory)
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(adapter.total, 5)
+        journal = backend.inspect(self.call)
+        self.assertEqual([item["type"] for item in journal["steps"][0]["output"]],
+                         ["function_call", "function_call"])
+        first_snapshot = next(snapshot for snapshot in journal["context_archive"]
+                              if any(segment["kind"] == "model" for segment in snapshot["segments"]))
+        archived = [item for segment in first_snapshot["segments"] for item in segment["items"]
+                    if item.get("type") == "function_call_output"]
+        self.assertEqual([item["call_id"] for item in archived], ["first"])
 
     def test_final_transport_guard_rechecks_disclosure_after_durable_intent(self):
         model = GuardedModel(final("Unexpected disclosure"))
@@ -237,6 +332,42 @@ class MemoryContextTests(unittest.TestCase):
         self.assertEqual(self.memory.checks[-1]["payload"]["input_items"],
                          [self.memory.item, {"role": "user", "content": "Use the selected memory."}])
         self.assertEqual(backend.inspect(self.call)["memory"]["manifest"]["recipient"], "fixture")
+
+    def test_required_unavailable_is_a_known_unsent_failure(self):
+        class UnavailableMemory(MemoryContext):
+            def prepare(self, call, session):
+                prepared = super().prepare(call, session)
+                prepared["manifest"]["required_unavailable"] = [{"record_id": "fixture-note", "revision": 1}]
+                return prepared
+
+        model = GuardedModel()
+        backend = self.backend(model, memory_context=UnavailableMemory())
+        result = self.submit(backend)
+        self.assertEqual((result.state, result.reason), ("failed", "required_memory_unavailable"))
+        self.assertEqual(model.attempts, 0)
+
+    def test_legacy_memory_journal_is_not_promoted_to_trusted_lineage(self):
+        def crash(event):
+            if event == "turn_created":
+                raise SystemExit("Create an unsent journal fixture")
+
+        model = GuardedModel()
+        backend = self.backend(model, memory_context=self.memory, checkpoint=crash)
+        with self.assertRaises(SystemExit):
+            self.submit(backend)
+        legacy = backend.inspect(self.call)
+        legacy["memory"]["version"] = 1
+        legacy.pop("context_segments")
+        # Model a retained checkpoint written by the previous harness version.
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as database:
+            database.execute("UPDATE turns SET document=?", (json.dumps(legacy),))
+            database.commit()
+        restarted = self.backend(model, memory_context=self.memory)
+        self.assertEqual(self.resume(restarted).state, "failed")
+        self.assertEqual(model.attempts, 0)
+        retained = restarted.inspect(self.call)
+        self.assertEqual(retained["memory"], legacy["memory"])
+        self.assertNotIn("context_segments", retained)
 
 
 if __name__ == "__main__":

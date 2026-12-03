@@ -10,13 +10,20 @@ REFERENCE = {"record_id": Field(str, pattern="[0-9a-f]{32}"),
 class MemoriesAdapter:
     name, version = "memories", 1
     commands = {
-        "catalog": CommandSpec("List this member's bounded memory references and explicit selections.", {},
+        "catalog": CommandSpec("Page through one collection head and its explicit selections.",
+            {"expected_head": Field(int, required=False, minimum=0),
+             "cursor": Field(int, required=False, minimum=0),
+             "limit": Field(int, required=False, minimum=1, maximum=32)},
             effects=("memory_metadata_read",)),
         "read": CommandSpec("Read one exact retained memory revision belonging to this member.", REFERENCE,
             effects=("memory_content_read",)),
-        "commit": CommandSpec("Explicitly retain a synthetic record, optionally adopt and select it.",
-            {"expected_head": Field(int, minimum=0), "record": Field(dict, max_length=4),
-             "adopt": Field(bool), "initial": Field(str, choices=("none", "required", "optional"))},
+        "commit": CommandSpec("Atomically retain revisions, adopt current memory, select entries or withdraw use.",
+            {"expected_head": Field(int, minimum=0), "record": Field(dict, required=False, max_length=4),
+             "adopt": Field(bool, required=False),
+             "initial": Field(str, required=False, choices=("none", "required", "optional")),
+             "current": Field(dict, required=False, max_length=2),
+             "selection": Field(list, required=False, max_length=32),
+             "withdraw": Field(list, required=False, max_length=32)},
             mutating=True, effects=("memory_retention", "memory_adoption", "initial_memory_selection")),
     }
     lookup_effects = ("original_memory_receipt_read",)

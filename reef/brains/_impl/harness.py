@@ -18,6 +18,7 @@ from reef._foundation import canonical, digest, safe_directory
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.compaction import (accept_summary, build_plan, context_tokens, estimate_tokens,
                                          replacement, request_bytes, summary_request)
+from reef.brains._impl import memory_context as lineage
 from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, MODEL_REQUEST_MAX_BYTES,
                                   ModelStepError)
 from reef.capabilities import Session
@@ -90,8 +91,9 @@ class ReefAgentBackend:
         self.path = self.root / "harness.sqlite"
         self.model, self.sessions = model, sessions
         if memory_context is not None and (not callable(getattr(memory_context, "prepare", None))
-                or not callable(getattr(memory_context, "check", None)) or compaction_policy is not None):
-            raise ValueError("Memory context requires preparation and admission without compaction")
+                or not callable(getattr(memory_context, "check", None))
+                or not callable(getattr(memory_context, "dependencies", None))):
+            raise ValueError("Memory context requires trusted preparation, lineage and admission")
         self.memory_context = memory_context
         if compaction_policy is not None and type(compaction_policy) is not ContextCompactionPolicy:
             raise ValueError("A trusted context compaction policy is required")
@@ -234,11 +236,21 @@ class ReefAgentBackend:
 
     def _prepare_memory(self, call, session, limit):
         prepared = json_copy(self.memory_context.prepare(call, session), limit)
-        if (type(prepared) is not dict or set(prepared) != {"items", "manifest"}
-                or type(prepared["items"]) is not list or type(prepared["manifest"]) is not dict
-                or prepared["manifest"].get("version") != 1):
-            raise ValueError("Unsupported memory projection")
-        return prepared
+        return lineage.validate(prepared)
+
+    def _refresh_memory(self, call, key, document, session, settings):
+        try:
+            prepared = self._prepare_memory(call, session,
+                settings["max_context_bytes"] + settings["max_response_bytes"] + 1048576)
+            lineage.rebuild(document, prepared)
+            self._save(key, document)
+            if prepared["manifest"]["required_unavailable"]:
+                self._stop(key, document, "failed", "required_memory_unavailable")
+                return False
+            return True
+        except Exception:
+            self._stop(key, document, "failed", "memory_preparation_unavailable")
+            return False
 
     def _memory_allowed(self, call, session, payload, manifest):
         try:
@@ -333,7 +345,9 @@ class ReefAgentBackend:
                     "usage": {"input_tokens": 0, "output_tokens": 0}, "created": self.clock(),
                     "final": "", "reason": None}
                 if prepared is not None:
-                    document["memory"] = {"version": 1, "manifest": prepared["manifest"]}
+                    document["memory"] = {"version": 2, "manifest": prepared["manifest"]}
+                    document["context_segments"] = lineage.selected_segments(prepared) + [
+                        {"kind": "input", "items": [{"role": "user", "content": prompt}], "dependencies": []}]
                 if self.compaction_policy is not None:
                     document["compaction_policy"] = {"version": 2, **asdict(self.compaction_policy)}
                     document["compactions"] = []
@@ -392,13 +406,15 @@ class ReefAgentBackend:
             # Resolve outstanding side effects before honouring interruption or a budget.
             unresolved = next((item for item in document["calls"] if item["phase"] == "dispatched"), None)
             if unresolved is not None:
-                if not self._reconcile(key, document, unresolved, session):
+                if not self._reconcile(call, key, document, unresolved, session):
                     return self._result(call, document, confirms=confirms)
                 continue
             if (("memory" in document) != (self.memory_context is not None)
-                    or "memory" in document and (document["memory"].get("version") != 1
-                                                or document.get("compaction_policy") is not None)):
+                    or "memory" in document and (document["memory"].get("version") != 2
+                                                or "context_segments" not in document)):
                 self._stop(key, document, "failed", "memory_context_required")
+                continue
+            if self.memory_context is not None and not self._refresh_memory(call, key, document, session, settings):
                 continue
             if self._interrupted(key):
                 self._stop(key, document, "cancelled", "interrupted")
@@ -429,7 +445,7 @@ class ReefAgentBackend:
                     in document["compaction_policy"].items() if name != "version"})
                 if (document["phase"] == "compaction_ready"
                         or context_tokens(document, tools) >= policy.trigger_tokens):
-                    compacted = self._compact(call, key, document, tools, settings, policy, guard)
+                    compacted = self._compact(call, key, document, tools, settings, policy, guard, session)
                     if compacted is False:
                         return self._result(call, document, confirms=confirms)
                     if compacted is True:
@@ -443,25 +459,16 @@ class ReefAgentBackend:
                        "tools": json_copy(tools, settings["max_context_bytes"])}
             manifest = None
             if self.memory_context is not None:
-                try:
-                    manifest = self._prepare_memory(call, session, settings["max_context_bytes"])["manifest"]
-                    previous = document["memory"]["manifest"]
-                    if ({name: value for name, value in manifest.items() if name not in {"head", "records"}}
-                            != {name: value for name, value in previous.items() if name not in {"head", "records"}}
-                            or any(record not in manifest.get("records", []) for record in previous.get("records", []))):
-                        raise ValueError("Original memory binding or dependency changed")
-                except Exception:
-                    self._stop(key, document, "failed", "memory_preparation_unavailable")
-                    continue
+                manifest = lineage.payload_manifest(document, "inference")
                 if not self._memory_allowed(call, session, payload, manifest):
                     self._stop(key, document, "failed", "memory_disclosure_denied")
                     continue
-                document["memory"]["manifest"] = manifest
             document.update(state="running", phase="model_pending", reason=None)
             document["model_steps"] += 1
             document["steps"].append({"index": document["model_steps"], "tools": tools, "phase": "dispatched"})
             if manifest is not None:
-                document["steps"][-1].update(memory_manifest=manifest, payload_hash=digest(payload))
+                document["steps"][-1].update(memory_manifest=manifest, payload_hash=digest(payload),
+                                             input_items=payload["input_items"])
             self._save(key, document)
             self.checkpoint("model_intent")
             if self._interrupted(key):
@@ -515,12 +522,19 @@ class ReefAgentBackend:
             self._save(key, document)
             self.checkpoint("model_saved")
 
-    def _compact(self, call, key, document, tools, settings, policy, guard):
+    def _compact(self, call, key, document, tools, settings, policy, guard, session):
         """One journaled summary step, or the atomic installation of its result."""
         records = document["compactions"]
         if document["phase"] != "compaction_ready":
             try:
-                plan = build_plan(document["context"], tools, policy, settings["max_context_bytes"])
+                options = {}
+                if "context_segments" in document:
+                    indexed = lineage.positions(document["context_segments"])
+                    options = {"pinned_indices": [index for index, segment in enumerate(indexed)
+                                if segment["kind"] in {"memory", "operation"}],
+                               "request_index": max(index for index, segment in enumerate(indexed)
+                                                    if segment["kind"] == "input")}
+                plan = build_plan(document["context"], tools, policy, settings["max_context_bytes"], **options)
             except ModelStepError as error:
                 if (error.reason in {"compaction_pinned_context_too_large", "compaction_no_reducible_history",
                                      "compaction_input_too_large"}
@@ -536,13 +550,28 @@ class ReefAgentBackend:
                         source_hash=digest(document["context"]),
                         before_bytes=request_bytes(document["context"], tools),
                         before_tokens=context_tokens(document, tools), steps=[])
+            if "context_segments" in document:
+                plan.update(source_segments=json_copy(document["context_segments"],
+                    settings["max_context_bytes"] + settings["max_response_bytes"] + 1048576), summary_dependencies=[])
             records.append(plan)
             document["phase"] = "compaction_ready"
             self._save(key, document)
             self.checkpoint("compaction_planned")
+            return True
         plan = records[-1]
         if plan["next_group"] == len(plan["groups"]):
             compacted = replacement(plan, plan["summary"])
+            replacement_segments = None
+            if "source_segments" in plan:
+                source = plan["source_segments"]
+                prefix = lineage.projected(source, plan["instruction_indices"] + plan["pinned_indices"])
+                summary_item = compacted[len(plan["instruction_indices"]) + len(plan["pinned_indices"])]
+                replacement_segments = prefix + [{"kind": "summary", "items": [summary_item],
+                    "dependencies": plan["summary_dependencies"]}] + lineage.projected(source, plan["retained_indices"])
+                manifest = lineage.payload_manifest(document, "summary_install", lineage.dependencies(replacement_segments))
+                if not self._memory_allowed(call, session, {"input_items": compacted, "tools": tools}, manifest):
+                    self._stop(key, document, "failed", "memory_disclosure_denied")
+                    return False
             size = request_bytes(compacted, tools)
             tokens = estimate_tokens(compacted, tools)
             if (digest(document["context"]) != plan["source_hash"]
@@ -553,6 +582,8 @@ class ReefAgentBackend:
             # One SQLite commit saves the source snapshot, result and new working
             # context. A restart can never observe a half-installed replacement.
             document["context"] = compacted
+            if replacement_segments is not None:
+                document["context_segments"] = replacement_segments
             document["context_usage"] = None
             plan.update(state="completed", after_bytes=size, after_tokens=tokens, context_hash=digest(compacted))
             document.update(state="running", phase="ready", reason=None)
@@ -564,8 +595,21 @@ class ReefAgentBackend:
         except ModelStepError as error:
             self._stop(key, document, "failed", error.reason)
             return False
+        manifest = None
+        payload = {"input_items": inputs, "tools": []}
+        if "source_segments" in plan:
+            indices = [index for group in plan["group_indices"][plan["next_group"]:plan["next_group"] + group_count]
+                       for index in group] + [plan["request_index"]]
+            dependencies = lineage.dependencies(lineage.projected(plan["source_segments"], indices))
+            dependencies = sorted(set(dependencies + plan["summary_dependencies"]))
+            manifest = lineage.payload_manifest(document, "compaction", dependencies)
+            if not self._memory_allowed(call, session, payload, manifest):
+                self._stop(key, document, "failed", "memory_disclosure_denied")
+                return False
         step = {"index": document["model_steps"] + 1, "kind": "compaction",
                 "input_items": inputs, "tools": [], "phase": "dispatched", "group_count": group_count}
+        if manifest is not None:
+            step.update(memory_manifest=manifest, payload_hash=digest(payload))
         plan["steps"].append(step)
         # Keep a separate copy in the general step audit, as with business steps.
         document["steps"].append(dict(step))
@@ -583,7 +627,8 @@ class ReefAgentBackend:
             result = self.model.step(model=call.connection.model, input_items=inputs, tools=[],
                 credential_ref=call.connection.credential_ref,
                 guard=lambda action, arguments: not self._interrupted(key)
-                    and self._allowed(guard, action, arguments),
+                    and self._allowed(guard, action, arguments)
+                    and (manifest is None or self._memory_allowed(call, session, payload, manifest)),
                 timeout_seconds=min(settings["timeout_seconds"],
                     max(.01, settings["max_elapsed_seconds"] - (self.clock() - document["created"]))),
                 max_response_bytes=settings["max_response_bytes"],
@@ -631,6 +676,8 @@ class ReefAgentBackend:
             self._stop(key, document, "failed", "invalid_compaction_output")
             return False
         plan["chunks"].append(inputs)
+        if manifest is not None:
+            plan["summary_dependencies"] = manifest["dependencies"]
         plan.update(summary=summary, next_chunk=plan["next_chunk"] + 1,
                     next_group=plan["next_group"] + group_count)
         document.update(state="running", phase="compaction_ready", reason=None)
@@ -655,6 +702,8 @@ class ReefAgentBackend:
             raise ValueError("Missing model output")
         calls, texts = [], []
         identifiers = {item["call_id"] for item in document["calls"]}
+        dependencies = (document["steps"][-1]["memory_manifest"]["dependencies"]
+                        if "context_segments" in document else None)
         for item in output:
             if type(item) is not dict:
                 raise ValueError("Invalid output item")
@@ -680,6 +729,8 @@ class ReefAgentBackend:
                 calls.append({"call_id": call_id, "name": item["name"], "arguments": item["arguments"],
                     "binding": binding, "operation_id": operation_id, "reference": reference,
                     "phase": "queued", "result": None})
+                if dependencies is not None:
+                    calls[-1].update(dependencies=dependencies, context_step=document["model_steps"])
             elif kind == "message":
                 if item.get("role") != "assistant" or type(item.get("content")) is not list:
                     raise ValueError("Invalid assistant message")
@@ -701,6 +752,9 @@ class ReefAgentBackend:
         for name, count in usage.items():
             document["usage"][name] += count
         document["context"].extend(output)
+        if dependencies is not None:
+            document["context_segments"].append({"kind": "model", "step": document["model_steps"],
+                "items": json_copy(output, settings["max_response_bytes"]), "dependencies": dependencies})
         if document.get("compaction_policy") and "input_tokens" in usage and "output_tokens" in usage:
             document["context_usage"] = {"tokens": usage["input_tokens"] + usage["output_tokens"],
                 "item_count": len(document["context"]),
@@ -715,10 +769,26 @@ class ReefAgentBackend:
         else:
             raise ValueError("No final output or tool call")
 
-    def _record_tool(self, key, document, item, outcome):
+    def _record_tool(self, key, document, item, outcome, call, session):
         item.update(phase="complete", result=outcome)
-        document["context"].append({"type": "function_call_output", "call_id": item["call_id"],
-                                    "output": canonical(outcome)})
+        result = {"type": "function_call_output", "call_id": item["call_id"], "output": canonical(outcome)}
+        if "context_segments" in document:
+            try:
+                extra = lineage.tokens(self.memory_context.dependencies(call, session, item["binding"],
+                    _arguments(item["arguments"]), outcome))
+            except Exception:
+                # The original operation is already resolved. Keep its evidence,
+                # but an unclassified result must never become model context.
+                extra = ["unavailable:" + item["call_id"]]
+            segment = next((part for part in document["context_segments"]
+                            if part.get("step") == item["context_step"]), None)
+            if segment is not None:
+                segment["items"].append(result)
+                segment["dependencies"] = sorted(set(segment["dependencies"] + extra))
+            item["observation_dependencies"] = extra
+            document["context"] = lineage.flatten(document["context_segments"])
+        else:
+            document["context"].append(result)
         document.update(state="running", phase="ready", reason=None)
         self._save(key, document)
         self.checkpoint("tool_saved")
@@ -728,15 +798,15 @@ class ReefAgentBackend:
         try:
             arguments = _arguments(item["arguments"])
         except (ValueError, TypeError, RecursionError):
-            self._record_tool(key, document, item, response("rejected", "invalid_arguments"))
+            self._record_tool(key, document, item, response("rejected", "invalid_arguments"), call, session)
             return True
         if binding is None:
-            self._record_tool(key, document, item, response("rejected", "tool_unavailable"))
+            self._record_tool(key, document, item, response("rejected", "tool_unavailable"), call, session)
             return True
         guard_arguments = {"capability": binding["capability"], "action": binding["action"],
                            "arguments": arguments, "operation_id": item["operation_id"]}
         if not self._allowed(guard, "tool", guard_arguments):
-            self._record_tool(key, document, item, response("rejected", "not_authorized"))
+            self._record_tool(key, document, item, response("rejected", "not_authorized"), call, session)
             return True
         item["phase"] = "dispatched"
         document["tool_calls"] += 1
@@ -748,7 +818,7 @@ class ReefAgentBackend:
         if self._interrupted(key) or not self._allowed(guard, "tool", guard_arguments):
             # This runner still knows dispatch has not happened; recovery cannot
             # infer that fact from an intent left by a dead process.
-            self._record_tool(key, document, item, response("rejected", "dispatch_cancelled"))
+            self._record_tool(key, document, item, response("rejected", "dispatch_cancelled"), call, session)
             return True
         outcome = session.execute(binding["capability"], command)
         self.checkpoint("tool_returned")
@@ -758,10 +828,10 @@ class ReefAgentBackend:
             item["result"] = outcome
             self._stop(key, document, "unknown", "tool_outcome_unknown")
             return False
-        self._record_tool(key, document, item, outcome)
+        self._record_tool(key, document, item, outcome, call, session)
         return True
 
-    def _reconcile(self, key, document, item, session):
+    def _reconcile(self, call, key, document, item, session):
         if item["reference"] is None:
             self._stop(key, document, "unknown", "tool_outcome_unavailable")
             return False
@@ -770,7 +840,7 @@ class ReefAgentBackend:
             item["lookup_result"] = outcome
             self._stop(key, document, "unknown", "tool_outcome_unknown")
             return False
-        self._record_tool(key, document, item, outcome)
+        self._record_tool(key, document, item, outcome, call, session)
         return True
 
     def interrupt(self, call, emit, guard):

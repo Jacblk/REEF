@@ -40,11 +40,17 @@ not established by that run.
 
 ## Evidence availability
 
-The [synthetic member-memory milestone](member-memory.md#local-acceptance) records
-the new module and Core/Harness test scope separately from historical counts.
+The [synthetic member-memory milestones](member-memory.md#local-acceptance) record
+the module and Core/Harness test scope separately from historical counts.
 It exercises actual public capabilities and actual fixture model inputs, with
-provider and QEMU execution substituted. It does not establish live inference,
-complete continuity, automatic erasure or host-loss durability.
+provider and QEMU execution substituted. The second milestone adds revision,
+selection, withdrawal, catalog pagination, transactional legacy-store migration,
+and dependency invalidation across ordinary context and saved summaries. Its
+fault tests preserve original-operation evidence and do not resend unknown
+requests. Listed commands and test coverage are not a new full-suite result.
+They do not establish live inference, complete continuity, automatic erasure or
+host-loss durability; source eligibility, recoverable memory holds and normal
+cross-provider rebind remain later acceptance work.
 
 - **Current local checks:** repository structure/provenance and tests run against this working tree. They establish only their actual platform and fixture scope.
 - **Archived in design:** original reports, source manifests and included experiment evidence remain in the pinned design commit at their original paths. A source-link check validates identity and availability in Git, not the experiment's conclusion.

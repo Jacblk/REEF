@@ -563,7 +563,7 @@ class Core:
     def lookup(self, reference):
         return self._operator.lookup(reference)
 
-    def workspace(self, member_id, *, discover=True):
+    def workspace(self, member_id, *, discover=True, memory_generation=None):
         """Bind all file/process tools to the verified, assigned guest only."""
         if not self._member_available(member_id):
             raise PermissionError("Member unavailable")
@@ -575,28 +575,44 @@ class Core:
         bound = channel.hello()
         if bound.principal != member_id or bound.scope != self.context.scope:
             raise PermissionError("Assigned guest identity differs")
+        if self.memories is not None and memory_generation is None:
+            observed = self._read_brain(member_id)
+            if observed["status"] != "known":
+                raise PermissionError("Member memory generation is unavailable")
+            memory_generation = observed["result"]["brain"]["generation"]
+
+        def memory_authority(ctx, capability, action, arguments, operation_id):
+            return self._memory_authority(ctx, capability, action, arguments, operation_id,
+                                          generation=memory_generation)
 
         def authorize(ctx, capability, action, arguments, operation_id):
             return (ctx == bound and self._member_available(member_id)
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
                      or capability == "workspace" and action in {"list", "read", "write", "run", "lookup"}
                      or capability == "memories" and self.memories is not None
-                        and action in {"catalog", "read", "commit", "lookup"}))
+                        and memory_authority(ctx, capability, action, arguments, operation_id)))
 
         def available():
             self._current()
             adapters = [GuestWorkspaceAdapter(bound, channel)]
             if self.memories is not None:
-                adapters.append(MemoriesAdapter(bound, self.memories))
+                store = MemoryStore(self.root / "memories", authorize=memory_authority,
+                                    checkpoint=self.memories.checkpoint)
+                adapters.append(MemoriesAdapter(bound, store))
             return adapters
 
         return Session(bound, [] if discover else available(), authorize=authorize,
                        discover=available if discover else None)
 
-    def _memory_authority(self, context, capability, action, arguments, operation_id):
-        return (self.memories is not None and context.scope == self.context.scope
+    def _memory_authority(self, context, capability, action, arguments, operation_id, *, generation=None):
+        allowed = (self.memories is not None and context.scope == self.context.scope
                 and capability == "memories" and action in {"catalog", "read", "commit", "lookup"}
                 and self._member_available(context.principal))
+        if allowed and action == "commit" and generation is not None:
+            current = self._read_brain(context.principal)
+            return (current["status"] == "known"
+                    and current["result"]["brain"]["generation"] == generation)
+        return allowed
 
     def _brain_authority(self, member_id):
         def authority(ctx, capability, action, arguments, op):
@@ -653,13 +669,11 @@ class Core:
         def sessions(call):
             if call.member_id != member_id or call.context != self.context:
                 raise PermissionError("Member execution binding differs")
-            return self.workspace(member_id)
+            return self.workspace(member_id, memory_generation=call.generation)
 
         model = self.connection(connection_id)["model"]
         selected = self._compaction_policies(fresh=True).get(model)
         policy = selected[0] if selected else None
-        if policy is not None and self._memory_context is not None:
-            raise ValueError("Synthetic memory compaction is not supported in this milestone")
         execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
                                            "max_total_tokens": None}} if policy else {}
         backend = ReefAgentBackend(self.root / "harness",

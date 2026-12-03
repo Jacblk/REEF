@@ -62,11 +62,15 @@ remains a proposal beyond the scoped implementation.
 
 `reef.memories` exposes `MemoryStore`, `MemoriesAdapter` and the explicit finite
 `SyntheticMemoryProfile`. The member-bound `memories` capability offers bounded
-`catalog`, exact-revision `read` and atomic `commit`; Session `lookup` returns
+`catalog` pagination, exact-revision `read` and atomic `commit`; Session `lookup` returns
 the original body-free receipt. Ownership comes from trusted Context, not a
 command field. Draft retention, adoption and initial selection are separate.
-The first milestone accepts immutable records and first adoption/selection;
-revision replacement, withdrawal and changing an existing selection are refused.
+Multiple immutable revisions coexist. Only explicit self-description adoption
+changes the current self-description; adopting an experience does not replace it.
+Initial selectors either follow that current choice or name an exact historical
+revision. Withdrawal prevents further ordinary reads and dependent context use
+while preserving original evidence. Catalog pages bind one collection head.
+Legacy stores upgrade only inside a newly admitted commit, preserving old receipts.
 
 Core enables this path only when provisioning an isolated synthetic profile and
 reopening with an explicit content-disclosure policy. The normal configuration
@@ -74,10 +78,16 @@ remains disabled. Every enabled turn starts from the selected exact memory and
 its new objective, with a durable policy marker. It does not inherit old dialogue.
 The Harness checks the complete payload at admission and the model send guard;
 permission to invoke the model does not grant permission to disclose memory.
-Compaction is explicitly unsupported in this profile. Missing policy cannot
-silently restore marked context through the ordinary history fallback.
+The version-2 preparation/dependency/admission interface propagates trusted
+dependencies through model output, complete tool exchanges and summaries.
+Current-selection dependencies change on adoption; catalog observations expire
+when their collection head changes. Compaction preserves selected original memory
+and revalidates saved summaries before installation. Invalid dependent material
+is filtered before another request; unknown model or tool effects are never
+redispatched. Missing policy or a legacy journal without lineage cannot silently
+restore marked context through the ordinary history fallback.
 
-This milestone does not implement recoverable memory holds, revised source
+These milestones do not implement recoverable memory holds, revised source
 eligibility, normal cross-provider switching or content cleanup. Its explicit
 refusals must not be presented as the later hold/repair contract. See the
 [memory contract and acceptance scope](member-memory.md).
@@ -160,7 +170,8 @@ tool calls paired with their outputs. It accepts only a completed assistant text
 summary; that summary does not grant authority. Original unresolved effects must
 be reconciled before compaction. Intent, confirmed result and installation are
 durable: an unconfirmed summary remains `unknown` without replay, while a saved
-result can be installed without another model request. A failed summary leaves
+result can be installed without another model request after applicable memory
+dependency and disclosure checks. A failed summary leaves
 the original context intact. A replacement must shrink the source and fall below
 the trigger; lack of progress fails explicitly rather than looping. Summary calls
 consume normal model-step and time budgets and add to cumulative usage, and
