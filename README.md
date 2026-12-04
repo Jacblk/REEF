@@ -2,8 +2,6 @@
 
 What runs today is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Nothing stays running.
 
-The product path under development is `python -m reef.brains.agent` in `reef/brains`. `reef/habitats`, `reef/memories`, QEMU guest work, and the 17/29 task experiment are frozen except for bug and security fixes.
-
 ## Run the member registry
 
 From the repository root, with Python 3.11 or later. `--root` is `.reef-members-local/registry`. That directory must not exist yet. Its parent must exist. `.reef-members-local/` is gitignored.

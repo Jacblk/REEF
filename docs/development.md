@@ -1,9 +1,5 @@
 # Development and branch workflow
 
-## Current scope
-
-No new milestones, acceptance scopes, proof packages, receipts, or provenance layers. Work is simplification and fixes only. The only product path to extend is `python -m reef.brains.agent` (`reef/brains`). `reef/habitats`, `reef/memories`, QEMU guest work, and the 17/29 task experiment are frozen: bug and security fixes only.
-
 Commands below run from the repository root with Python 3.11 or later. The local
 implementation uses the standard library. Native Linux/KVM experiments and real
 provider runs have separate dependencies, environment bindings and authorization;

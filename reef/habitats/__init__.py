@@ -1,7 +1,4 @@
-"""Core-owned, member-bound QEMU habitats with original-operation recovery.
-
-Frozen: bug and security fixes only. ``reef.brains.agent`` is the product path being extended.
-"""
+"""Core-owned, member-bound QEMU habitats with original-operation recovery."""
 
 from .contracts import QemuAllocation
 from ._impl.manager import QemuManager

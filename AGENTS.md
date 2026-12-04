@@ -2,10 +2,6 @@
 
 REEF on `main` is a research prototype: member registration, capability sessions, memories, brains, habitats, and core, with D01–D10 design history kept on `design`.
 
-## Current scope
-
-No new milestones, acceptance scopes, proof packages, receipts, or provenance layers. Work is simplification and fixes only. The only product path to extend is `python -m reef.brains.agent` (`reef/brains`). `reef/habitats`, `reef/memories`, QEMU guest work, and the 17/29 task experiment are frozen: bug and security fixes only.
-
 ## Layout
 
 | Path | Role |
