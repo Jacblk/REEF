@@ -95,6 +95,10 @@ python -I -B tools/verify_repository.py
 python -B tools/run_tests.py --report <OUTPUT_PATH>
 ```
 
+GitHub Actions also runs the repository checker and the full test runner on
+pull requests and pushes to `main`. See
+[development](development.md#current-commands).
+
 Use a task-owned report path. Discovery proves inclusion, not passing behavior.
 Focused checks are part of the full suite and must not be added to its totals.
 

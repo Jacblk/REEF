@@ -12,6 +12,18 @@ python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 ```
 
+GitHub Actions runs both commands on every pull request and on every push to
+`main`. The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+It uses Python 3.11, the oldest version these commands require, and Python 3.14,
+the version family named in the current validation notes. The runner is an
+unprivileged Linux account. It fetches the `design` branch so the repository
+checker can read pinned source objects, and it installs BusyBox because the
+guest-shell tests call that executable. It does not install QEMU, KVM, or the
+optional CPU inference packages in `tools/laya-cpu.requirements.txt`. Tests that
+already require root, Windows, or a missing tool skip themselves; the workflow
+does not add a second skip list. A green check means both commands passed on
+both Python versions.
+
 The offline runner also supports `--suite core`, `experiments`, `verification`,
 or `repository`; `all` is the default. `--list` lists discovered test IDs without
 running them. `--report <OUTPUT_PATH>` writes a JSON result to a task-owned output

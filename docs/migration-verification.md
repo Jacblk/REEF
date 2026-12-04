@@ -50,6 +50,11 @@ python -I -B tools/verify_repository.py
 python -B tools/run_tests.py --report <OUTPUT_PATH>
 ```
 
+GitHub Actions also runs the repository checker and the full test runner on
+pull requests and pushes to `main`. That automated run is separate from the
+migration results recorded above. See
+[development](development.md#current-commands).
+
 Use a task-owned output location. The final full suite includes the targeted
 checks above; their counts must not be added together as independent coverage.
 The 34 skips explicitly preserve platform requirements such as Linux identities,
