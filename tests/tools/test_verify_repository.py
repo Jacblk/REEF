@@ -225,6 +225,34 @@ class RepositoryChecks(unittest.TestCase):
         self.write("REEF_Design_Documents/reintroduced.md", "# Unexpected archive\n")
         self.assertTrue(any(row["path"] == "REEF_Design_Documents" for row in self.check("layout").failures))
 
+    def test_default_run_skips_design_provenance_and_source_seal(self):
+        self.git("update-ref", "-d", "refs/heads/design")
+        check = MODULE.Verification(self.root)
+        check.run()
+        checks = {row["check"] for row in check.failures}
+        self.assertNotIn("provenance", checks)
+        self.assertNotIn("source-layout", checks)
+        self.assertNotIn("verified_source_blobs", check.stats)
+        self.assertNotIn("sealed_source_files", check.stats)
+
+    def test_provenance_run_still_requires_design_and_the_source_seal(self):
+        self.git("update-ref", "-d", "refs/heads/design")
+        check = MODULE.Verification(self.root)
+        check.run(provenance=True)
+        checks = {row["check"] for row in check.failures}
+        self.assertIn("provenance", checks)
+        self.assertIn("source-layout", checks)
+
+    def test_moving_blob_reference_fails_before_provenance_loads(self):
+        self.write("README.md", "[source](https://github.com/Jacblk/REEF/blob/design/original.md)\n")
+        check = self.check("markdown_links")
+        self.assertTrue(any(row["check"] == "source-link" for row in check.failures))
+
+    def test_pinned_blob_link_is_not_hashed_until_provenance_runs(self):
+        self.write("README.md", "[source](https://github.com/Jacblk/REEF/blob/" + self.commit + "/missing.md)\n")
+        check = self.check("markdown_links")
+        self.assertFalse(any(row["check"] == "source-link" for row in check.failures))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,7 @@
-"""Explicit member-owned memory and original-operation evidence."""
+"""Explicit member-owned memory and original-operation evidence.
+
+Frozen: bug and security fixes only. ``reef.brains.agent`` is the product path being extended.
+"""
 
 from .contracts import SyntheticMemoryProfile
 from ._impl.capability import MemoriesAdapter

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Verify the implementation tree without running experiments or historical code."""
+"""Verify the implementation tree without running experiments or historical code.
+
+The default run checks layout, Markdown links, and import direction. It does not
+read the design branch. ``--provenance`` hashes pinned design blobs and runs the
+experiment source-layout seal. That seal stays off the default path, so editing
+reef or tests does not require rewriting experiments/source-layout.json.
+"""
 
 import argparse
 import ast
@@ -81,6 +87,7 @@ class Verification:
         self.stats = {}
         self.sources = {}
         self._trees = {}
+        self._provenance_loaded = False
 
     def fail(self, check, path, message, line=None):
         item = {"check": check, "path": str(path), "message": message}
@@ -160,6 +167,7 @@ class Verification:
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             self.fail("provenance", REGISTRY, str(error))
             return
+        self._provenance_loaded = True
         verified = 0
         for record in entries:
             path = record.get("source_path", "<missing>") if isinstance(record, dict) else "<invalid>"
@@ -206,6 +214,33 @@ class Verification:
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.fail("migration", MIGRATION, str(error))
 
+    def source_layout(self):
+        """Inventory the recorded source-layout marker in a child process.
+
+        The marker file is left unchanged. Product edits are not required to
+        refresh it; callers opt in through ``--provenance``.
+        """
+        script = "\n".join((
+            "import sys",
+            "sys.path.insert(0, sys.argv[1])",
+            "from experiments.task_lifecycle.task_evidence import source_inventory",
+            "print(len(source_inventory(sys.argv[1])))",
+        ))
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", script, str(self.root)],
+                capture_output=True, timeout=180, cwd=str(self.root))
+            if result.returncode:
+                detail = (result.stderr or result.stdout).decode("utf-8", "replace").strip()
+                valued = [line for line in detail.splitlines() if line.startswith("ValueError:")]
+                raise ValueError(valued[-1] if valued else detail[-500:])
+            count = int(result.stdout.decode().strip())
+            if count < 1:
+                raise ValueError("Source layout seal produced an empty inventory")
+            self.stats["sealed_source_files"] = count
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.fail("source-layout", "experiments/source-layout.json", str(error))
+
     def markdown_links(self):
         documents = list(self.root.glob("*.md"))
         for name in DOCUMENT_ROOTS:
@@ -225,7 +260,10 @@ class Verification:
                     if target.startswith(prefix):
                         source = urlsplit(target).path.split("/blob/", 1)[1]
                         commit, separator, path = source.partition("/")
-                        if not separator or (commit, path) not in self.sources:
+                        if not separator or not HEX40.fullmatch(commit):
+                            self.fail("source-link", relative,
+                                      "Use a pinned commit, not a moving blob reference: " + target, line)
+                        elif self._provenance_loaded and (commit, path) not in self.sources:
                             self.fail("source-link", relative, "Link lacks verified pinned provenance: " + target, line)
                         continue
                     if target.startswith(SOURCE_REPOSITORY + "/tree/"):
@@ -319,9 +357,11 @@ class Verification:
                             self.fail("runtime-path", file.relative_to(self.root), "Retired path in runtime script", number)
         self.stats["python_files_checked"] = checked
 
-    def run(self):
+    def run(self, *, provenance=False):
         self.layout()
-        self.provenance()
+        if provenance:
+            self.provenance()
+            self.source_layout()
         self.markdown_links()
         self.architecture()
         # De-duplicate ImportFrom module/attribute observations while preserving order.
@@ -334,8 +374,11 @@ class Verification:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--provenance", action="store_true",
+                        help="Hash pinned design blobs and seal experiments/source-layout.json. "
+                             "Requires the fetched design branch.")
     args = parser.parse_args()
-    result = Verification(args.root).run()
+    result = Verification(args.root).run(provenance=args.provenance)
     print(json.dumps(result, indent=2))
     return 0 if result["status"] == "PASS" else 1
 

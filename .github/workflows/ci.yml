@@ -1,5 +1,6 @@
-# Runs the same local quality gates on a clean GitHub-hosted machine.
-# A green run means the repository checker and the full test suite both passed.
+# Pull requests and pushes to main run the structural checker and the product
+# test suite. Design-blob provenance and the full suite, including legacy
+# experiments, task lifecycle, and auditors, run weekly and on demand.
 # Optional CPU inference packages in tools/laya-cpu.requirements.txt are not installed.
 # QEMU and KVM are not installed; habitat tests use the suite's own stand-ins.
 
@@ -10,20 +11,26 @@ on:
     branches:
       - main
   pull_request:
+  schedule:
+    # Monday 07:00 UTC. The archive job is the full former default gate.
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to the same branch or pull request replaces a run that is still going.
+# A newer push or pull request replaces a run of the same event that is still going.
+# A scheduled archive run does not cancel a pull-request run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   quality:
+    if: github.event_name != 'schedule'
     name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -38,10 +45,40 @@ jobs:
         with:
           fetch-depth: 1
 
-      # The repository checker reads pinned blobs from the design branch and
-      # requires that branch to contain the preservation baseline. A checkout
-      # of main does not include it. This is the fetch described in
-      # docs/development.md.
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Show Python version
+        run: python -V
+
+      - name: Repository checker
+        run: python -I -B tools/verify_repository.py
+
+      - name: Product test suite
+        run: python -B tools/run_tests.py
+
+  archive:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Archive Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+          - "3.11"
+          - "3.14"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      # Provenance reads pinned blobs from the design branch and requires that
+      # branch to contain the preservation baseline. A checkout of main does
+      # not include it.
       - name: Fetch the design preservation branch
         run: git fetch --no-tags origin refs/heads/design:refs/remotes/origin/design
 
@@ -53,10 +90,10 @@ jobs:
       - name: Show Python version
         run: python -V
 
-      # Guest-shell tests call BusyBox applets (sha256sum, base64, awk) and
-      # some scripts use /bin/busybox. The Ubuntu package provides both.
-      # Tests that require root, Windows, or another missing tool still skip
-      # themselves; this step does not turn those skips off.
+      # Guest-shell tests in the archive suite call BusyBox applets
+      # (sha256sum, base64, awk) and some scripts use /bin/busybox.
+      # The Ubuntu package provides both. Tests that require root, Windows,
+      # or another missing tool still skip themselves.
       - name: Install BusyBox for guest-shell tests
         run: |
           sudo apt-get update
@@ -64,8 +101,8 @@ jobs:
           command -v busybox
           test -x /bin/busybox
 
-      - name: Repository checker
-        run: python -I -B tools/verify_repository.py
+      - name: Repository checker with provenance
+        run: python -I -B tools/verify_repository.py --provenance
 
-      - name: Test suite
-        run: python -B tools/run_tests.py
+      - name: Full test suite
+        run: python -B tools/run_tests.py --suite all

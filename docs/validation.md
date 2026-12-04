@@ -75,7 +75,7 @@ separates the complete fixture flow, real subprocess-exit cases, discovery,
 static validation and full regression results. Ordinary member activation,
 real-source verification and real provider calls remain outside that evidence.
 
-- **Current local checks:** repository structure/provenance and tests run against this working tree. They establish only their actual platform and fixture scope.
+- **Current local checks:** the default checker (required files, retired trees, Markdown links, and import direction) and the product test suite run against this working tree. They establish only their actual platform and fixture scope. Design-blob provenance and the full suite are opt-in: `python -I -B tools/verify_repository.py --provenance` and `python -B tools/run_tests.py --suite all` (or `--suite archive` for legacy experiments, task lifecycle, and auditors). A product edit does not rewrite `experiments/source-layout.json` or require a fetch of `design`. The Monday archive job runs that full gate.
 - **Archived in design:** original reports, source manifests and included experiment evidence remain in the pinned design commit at their original paths. A source-link check validates identity and availability in Git, not the experiment's conclusion.
 - **External and unavailable:** artifacts listed in the [external evidence index](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/Evidence_Access.md) were not in the baseline repository. This migration does not obtain or independently re-audit them.
 
