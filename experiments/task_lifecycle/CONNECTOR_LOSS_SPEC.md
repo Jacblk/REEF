@@ -5,6 +5,7 @@
 > Its commands, source digests, test counts, execution bindings and outcomes describe that source,
 > not validation of the reorganized code. Only navigation links and this notice were updated.
 > Use [current development instructions](../../docs/development.md) for the active layout.
+> Do not run `prototypes.*` from this tree. Current registry command: `python -B -m reef.members`. The path under development is `python -m reef.brains.agent`.
 
 The supervisor, its original run and the outer boot survive. A connector dies while B is waiting for the answer to an original request. The replacement has the original absolute deadline and current authority. The historical [supervisor recovery experiment](RECOVERY_SPEC.md) retains its surviving-connector assumption.
 

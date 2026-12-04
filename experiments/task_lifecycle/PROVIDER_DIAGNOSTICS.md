@@ -5,6 +5,7 @@
 > Its commands, source digests, test counts, execution bindings and outcomes describe that source,
 > not validation of the reorganized code. Only navigation links and this notice were updated.
 > Use [current development instructions](../../docs/development.md) for the active layout.
+> Do not run `prototypes.*` from this tree. Current registry command: `python -B -m reef.members`. The path under development is `python -m reef.brains.agent`.
 
 The shared provider sender records network-phase diagnostics for both current
 profiles, OpenAI and DeepSeek. The change adds no provider profile, model

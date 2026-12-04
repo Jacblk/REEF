@@ -3,8 +3,9 @@
 > **Historical reference, migrated for navigation.** This document records the
 > [pre-restructure source](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/prototypes/members/README.md) at `3f675ba3b66ee49dee3c00269505ad67c2400ca8`.
 > Its commands, source digests, test counts, execution bindings and outcomes describe that source,
-> not validation of the reorganized code. Only navigation links and this notice were updated.
+> not validation of the reorganized code. Navigation links, this notice, and the local operator commands were updated.
 > Use [current development instructions](../../docs/development.md) for the active layout.
+> Do not run `prototypes.*` from this tree. Current registry command: `python -B -m reef.members`. The path under development is `python -m reef.brains.agent`. See the repository [README](../../README.md).
 
 This implementation adds `members.create`, `members.read` and
 `members.activate` to the existing capability interface. It registers new
@@ -100,9 +101,7 @@ Requires Python 3.11 or later on Windows or Linux, with no third-party packages.
 Run commands from the project root. `.reef-members-local/` is ignored by Git.
 The parent directory must already exist; `init` requires a fresh target.
 
-```sh
-python -B -m prototypes.members --root .reef-members-local init
-```
+The current commands are in the repository [README](../../README.md): `python -B -m reef.members --root <dir> ...`. Do not run `prototypes.members`.
 
 Save this example as `.reef-members-local/request.json`:
 
@@ -120,13 +119,7 @@ one creation and its first activation; preserve them when recovering these
 operations. Use fresh IDs for distinct requests. Replace `<MEMBER_ID>` with the
 ID returned by `create`.
 
-```sh
-python -B -m prototypes.members --root .reef-members-local create --operation-id 11111111111111111111111111111111 --request .reef-members-local/request.json
-python -B -m prototypes.members --root .reef-members-local lookup --operation-id 11111111111111111111111111111111
-python -B -m prototypes.members --root .reef-members-local read --member-id "<MEMBER_ID>"
-python -B -m prototypes.members --root .reef-members-local activate --operation-id 22222222222222222222222222222222 --member-id "<MEMBER_ID>"
-python -B -m prototypes.members --root .reef-members-local lookup --operation-id 22222222222222222222222222222222
-```
+Run that sequence from the repository [README](../../README.md). Do not run `prototypes.members`.
 
 Activation is asynchronous. Query the original operation until it reports
 completion or an unresolved state. The CLI exits with 0 for a known observation,

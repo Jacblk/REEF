@@ -1,9 +1,53 @@
 # REEF
 
-REEF explores autonomous members, controlled execution habitats, capability access,
-resource limits and recovery. The active Python implementation separates
-**core** orchestration from **capabilities**, **members**, **memories**, **brains** and **habitats**. It remains a bounded
-prototype; historical experiments do not establish general autonomy or production readiness.
+What runs today is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Nothing stays running.
+
+The product path under development is `python -m reef.brains.agent` in `reef/brains`. `reef/habitats`, `reef/memories`, QEMU guest work, and the 17/29 task experiment are frozen except for bug and security fixes.
+
+## Run the member registry
+
+From the repository root, with Python 3.11 or later. `--root` is `.reef-members-local/registry`. That directory must not exist yet. Its parent must exist. `.reef-members-local/` is gitignored.
+
+```sh
+mkdir -p .reef-members-local
+python -B -m reef.members --root .reef-members-local/registry init
+```
+
+Save this as `.reef-members-local/request.json`. `name` is text, at most 80 characters. `initial_note` is text, at most 4096 characters. `storage_bytes` is an integer from 1048576 to 1073741824. `retention_seconds` is an integer from 60 to 86400 on a default registry.
+
+```json
+{
+  "name": "Fern",
+  "initial_note": "An empty personal history with an invitation to explore.",
+  "storage_bytes": 1048576,
+  "retention_seconds": 3600
+}
+```
+
+Each new operation needs its own 32-character lowercase hex id. These two ids work once on a new registry. Copy `result.member.member_id` from the `create` JSON into `<MEMBER_ID>`. The note is stored privately and is not printed.
+
+```sh
+python -B -m reef.members --root .reef-members-local/registry create --operation-id 11111111111111111111111111111111 --request .reef-members-local/request.json
+python -B -m reef.members --root .reef-members-local/registry lookup --operation-id 11111111111111111111111111111111
+python -B -m reef.members --root .reef-members-local/registry activate --operation-id 22222222222222222222222222222222 --member-id <MEMBER_ID>
+python -B -m reef.members --root .reef-members-local/registry lookup --operation-id 22222222222222222222222222222222
+```
+
+`activate` returns while `activity_state` is still `pending`. Repeat the last `lookup` until `activity_state` is `completed`. Exit status is 0 for known, 2 for rejected, and 3 for unknown.
+
+A metadata read does not show the note:
+
+```sh
+python -B -m reef.members --root .reef-members-local/registry read --member-id <MEMBER_ID>
+```
+
+## Under development
+
+```sh
+python -B -m reef.brains.agent --help
+```
+
+Setup for that loop is in [the agent guide](docs/reef-agent.md).
 
 ## Start here
 
@@ -63,9 +107,9 @@ limits of recorded evidence and the migration verification record.
 
 ## Design and historical evidence
 
-The long-lived `design` branch maintains the complete D01-D10 design discussions,
-original manifests and retained evidence. Implementation work uses accepted
-contracts in this branch; cross-branch source references pin an exact commit.
+The `design` branch is a read-only archive of the D01-D10 design discussions,
+original manifests, and retained evidence. It is never merged into `main`.
+Cross-branch source references pin an exact commit.
 
 The [design guide](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/00_Design_Guide.md) and
 [decision register](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/02_Decision_Register.md)
