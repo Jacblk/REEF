@@ -73,6 +73,43 @@ and model execution to core and tool execution to independent member QEMU guests
 The earlier local operators remain supported profiles; they do not silently gain
 VM isolation when the core modules are installed.
 
+## Installing the reef package
+
+[`pyproject.toml`](../pyproject.toml) at the repository root is the install
+description for the `reef` package. It records the project name, version
+`0.1.0`, a short description, and `requires-python` of 3.11 or later. The only
+packages included are those under `reef/`. There are no required runtime
+dependencies. Experiments, verification, tests, tools, and docs stay in the
+checkout and are not installed with the package.
+
+```sh
+python -m venv .venv
+.venv/bin/python -m pip install .
+```
+
+An editable install, `.venv/bin/python -m pip install -e .`, uses the same
+metadata and leaves imports pointed at this checkout. Either install is
+optional. The commands in [Current commands](#current-commands) run from the
+checkout and do not require the package to be installed.
+
+The optional CPU inference lock in `tools/laya-cpu.requirements.txt` is not a
+package extra. That file is a hash-locked deployment for CPython 3.14 on Linux
+x86_64, including a platform-specific torch wheel, and it is installed with
+`pip install --require-hashes`. A package extra cannot carry those hashes or
+that wheel, and other Python versions and platforms need their own lock. The
+architecture also keeps those third-party packages outside the `reef` runtime.
+Install the lock into its own environment as described in
+[local decisions](local-decisions.md).
+
+The repository checker requires named files and rejects the retired
+`prototypes` and `REEF_Design_Documents` trees. It does not keep an exclusive
+list of root files, so `pyproject.toml` does not need a checker change. The
+provenance register and the migration map pin historical design sources. This
+file is new packaging metadata, not a migrated source, so those registers stay
+unchanged. The experiment source seal in
+[`experiments/source-layout.json`](../experiments/source-layout.json) covers
+`reef`, `experiments`, `verification`, and `tests` only.
+
 ## Source objects and preservation checks
 
 `docs/provenance/design-sources.json` pins every referenced source to a complete
