@@ -1,15 +1,21 @@
 """OAuth uses Reef's own registration and verified identities, never Codex files."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
 import os
 import socket
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 from urllib.error import HTTPError
@@ -86,6 +92,165 @@ class OAuthTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
         return attempt, parameters
 
+    @contextmanager
+    def refreshing(self, *, failure=False, same_instance=False):
+        entered, release = threading.Event(), threading.Event()
+
+        def request(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Synthetic refresh was not released")
+            if failure:
+                raise OSError("Synthetic exchange reply lost")
+            return self.request(*args, **kwargs)
+
+        refresher = OpenAIPlanOAuth(self.temporary.name, request=request, clock=lambda: self.now)
+        if same_instance:
+            self.profile = refresher
+        self.now += 3300 * 1_000_000_000
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(refresher.refresh, refresh_window_seconds=300)
+            try:
+                self.assertTrue(entered.wait(2), "Refresh did not reach its exchange")
+                yield future, release
+            finally:
+                release.set()
+                future.result(timeout=3)
+
+    def test_binding_during_explicit_refresh_waits_for_current_credentials(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        broker = CredentialBroker(clock=lambda: self.now)
+
+        def lease():
+            reference = self.profile.bind(broker)
+            return broker.acquire(reference, "oauth")
+
+        with ThreadPoolExecutor(max_workers=1) as pool, self.refreshing() as (refresh, release):
+            pending = pool.submit(lease)
+            with self.assertRaises(TimeoutError):
+                pending.result(timeout=.05)
+            release.set()
+            self.assertEqual(refresh.result(timeout=2)["state"], "ready")
+            self.assertEqual(pending.result(timeout=2).access_token, "refreshed-access")
+
+    def test_bound_lease_during_explicit_refresh_waits_for_current_credentials(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        broker = CredentialBroker(clock=lambda: self.now)
+        reference = self.profile.bind(broker)
+        with ThreadPoolExecutor(max_workers=1) as pool, self.refreshing() as (refresh, release):
+            pending = pool.submit(broker.acquire, reference, "oauth")
+            with self.assertRaises(TimeoutError):
+                pending.result(timeout=.05)
+            release.set()
+            self.assertEqual(refresh.result(timeout=2)["state"], "ready")
+            self.assertEqual(pending.result(timeout=2).access_token, "refreshed-access")
+
+    def test_profile_construction_waits_for_explicit_refresh(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        with ThreadPoolExecutor(max_workers=1) as pool, self.refreshing() as (refresh, release):
+            pending = pool.submit(OpenAIPlanOAuth, self.temporary.name, request=self.request, clock=lambda: self.now)
+            with self.assertRaises(TimeoutError):
+                pending.result(timeout=.05)
+            release.set()
+            self.assertEqual(refresh.result(timeout=2)["state"], "ready")
+            self.assertEqual(pending.result(timeout=2).status()["state"], "ready")
+
+    def test_waiting_lease_preserves_uncertain_refresh_without_another_exchange(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        broker = CredentialBroker(clock=lambda: self.now)
+        reference = self.profile.bind(broker)
+        with ThreadPoolExecutor(max_workers=1) as pool, self.refreshing(failure=True) as (refresh, release):
+            pending = pool.submit(broker.acquire, reference, "oauth")
+            with self.assertRaises(TimeoutError):
+                pending.result(timeout=.05)
+            release.set()
+            self.assertEqual(refresh.result(timeout=2)["state"], "unknown")
+            with self.assertRaisesRegex(RefreshUnknown, "credential_exchange_unconfirmed"):
+                pending.result(timeout=2)
+        before = len(self.calls)
+        reopened = OpenAIPlanOAuth(self.temporary.name, request=self.request, clock=lambda: self.now)
+        self.assertEqual(reopened.refresh(refresh_window_seconds=300)["state"], "unknown")
+        self.assertEqual(len(self.calls), before)
+
+    def test_maintenance_wait_is_bounded_and_releases_waiter_resources(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        for same_instance in (False, True):
+            with self.subTest(same_instance=same_instance), self.refreshing(same_instance=same_instance) as (refresh, release):
+                started = time.monotonic()
+                with patch("reef.brains._impl.openai_oauth._MAINTENANCE_WAIT_SECONDS", .05):
+                    with self.assertRaisesRegex(RefreshUnknown, "oauth_profile_busy"):
+                        self.profile.status()
+                self.assertLess(time.monotonic() - started, 1)
+                release.set()
+                self.assertEqual(refresh.result(timeout=2)["state"], "ready")
+            self.assertEqual(self.profile.status()["state"], "ready")
+
+    def test_interactive_login_keeps_normal_profile_operations_fail_fast(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        broker = CredentialBroker(clock=lambda: self.now)
+        reference = self.profile.bind(broker)
+        pending = self.profile.begin_login()
+        self.addCleanup(pending.close)
+        started = time.monotonic()
+        for operation in (self.profile.status, self.profile.refresh,
+                          lambda: self.profile.bind(CredentialBroker()),
+                          lambda: OpenAIPlanOAuth(self.temporary.name, request=self.request)):
+            with self.assertRaisesRegex(RefreshUnknown, "oauth_profile_busy"):
+                operation()
+        with self.assertRaises(RefreshUnknown):
+            broker.acquire(reference, "oauth")
+        self.assertLess(time.monotonic() - started, 1)
+        pending.close()
+        self.assertEqual(broker.acquire(reference, "oauth").access_token, "secret-access")
+
+    def test_bound_lease_in_another_process_waits_for_refresh(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        program = """
+import sys
+from reef.brains import CredentialBroker
+from reef.brains._impl.openai_oauth import OpenAIPlanOAuth
+def no_network(*args, **kwargs):
+    raise AssertionError('Credential lease must not exchange tokens')
+clock = lambda: int(sys.argv[2])
+profile = OpenAIPlanOAuth(sys.argv[1], request=no_network, clock=clock)
+broker = CredentialBroker(clock=clock)
+reference = profile.bind(broker)
+print('bound', flush=True)
+sys.stdin.readline()
+lease = broker.acquire(reference, 'oauth')
+assert lease.access_token == 'refreshed-access'
+print('leased', flush=True)
+"""
+        with subprocess.Popen([sys.executable, "-B", "-c", program, self.temporary.name, str(self.now)],
+                cwd=Path(__file__).resolve().parents[2], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True) as child:
+            pool = ThreadPoolExecutor(max_workers=1)
+            try:
+                self.assertEqual(pool.submit(child.stdout.readline).result(timeout=3).strip(), "bound")
+                with self.refreshing() as (refresh, release):
+                    child.stdin.write("acquire\n")
+                    child.stdin.flush()
+                    completed = pool.submit(child.communicate, timeout=3)
+                    with self.assertRaises(TimeoutError):
+                        completed.result(timeout=.05)
+                    release.set()
+                    self.assertEqual(refresh.result(timeout=2)["state"], "ready")
+                    output, error = completed.result(timeout=3)
+                self.assertEqual(child.returncode, 0, error)
+                self.assertEqual(output.strip(), "leased")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=3)
+                pool.shutdown(wait=True)
+
     def test_login_uses_reachable_callback_verified_identity_and_protected_storage(self):
         attempt, parameters = self.login()
         self.assertEqual(parameters["agent_name_hint"], ["Reef"])
@@ -153,8 +318,72 @@ class OAuthTests(unittest.TestCase):
         self.assertNotIn("secret-refresh", json.dumps(result))
         self.profile = OpenAIPlanOAuth(self.temporary.name, request=self.request, clock=lambda: self.now)
         before = len(self.calls)
-        self.assertEqual(self.profile.refresh()["state"], "unknown")
+        for window in (30, 300):
+            self.assertEqual(self.profile.refresh(refresh_window_seconds=window)["state"], "unknown")
         self.assertEqual(len(self.calls), before)
+
+    def test_explicit_refresh_window_renews_at_boundary_and_skips_earlier_calls(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        before = len(self.calls)
+        self.now += 3299 * 1_000_000_000
+        self.assertEqual(self.profile.refresh(refresh_window_seconds=300)["state"], "ready")
+        self.assertEqual(len(self.calls), before)
+        self.now += 1_000_000_000
+        self.assertEqual(self.profile.refresh(refresh_window_seconds=300)["state"], "ready")
+        self.assertEqual(len(self.calls), before + 1)
+
+    def test_default_refresh_window_remains_thirty_seconds(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        before = len(self.calls)
+        self.now += 3569 * 1_000_000_000
+        self.assertEqual(self.profile.refresh()["state"], "ready")
+        self.assertEqual(len(self.calls), before)
+        self.now += 1_000_000_000
+        self.assertEqual(self.profile.refresh()["state"], "ready")
+        self.assertEqual(len(self.calls), before + 1)
+
+    def test_invalid_refresh_window_is_rejected_before_profile_access(self):
+        with patch("builtins.open", side_effect=AssertionError("Profile lock opened")) as opened, \
+                patch.object(Path, "read_bytes", side_effect=AssertionError("Profile read")) as read, \
+                patch("os.open", side_effect=AssertionError("Profile write")) as written:
+            for window in (True, False, -1, 301, 30.0, "30", None):
+                with self.subTest(window=window), self.assertRaisesRegex(ValueError, "Invalid credential broker configuration"):
+                    self.profile.refresh(refresh_window_seconds=window)
+            opened.assert_not_called()
+            read.assert_not_called()
+            written.assert_not_called()
+        self.assertEqual(self.calls, [])
+
+    def test_shared_profile_concurrent_refresh_rotates_only_once(self):
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        self.now += 3300 * 1_000_000_000
+        entered, release = threading.Event(), threading.Event()
+
+        def blocked_request(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Fixture refresh was not released")
+            return self.request(*args, **kwargs)
+
+        first = OpenAIPlanOAuth(self.temporary.name, request=blocked_request, clock=lambda: self.now)
+        second = OpenAIPlanOAuth(self.temporary.name, request=self.request, clock=lambda: self.now)
+        before = len(self.calls)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = pool.submit(first.refresh, refresh_window_seconds=300)
+            try:
+                self.assertTrue(entered.wait(2), "First refresh did not reach the exchange")
+                waiting = pool.submit(second.refresh, refresh_window_seconds=300)
+                with self.assertRaises(TimeoutError):
+                    waiting.result(timeout=.05)
+            finally:
+                release.set()
+            self.assertEqual(pending.result(timeout=2)["state"], "ready")
+            self.assertEqual(waiting.result(timeout=2)["state"], "ready")
+        self.assertEqual(second.refresh(refresh_window_seconds=300)["state"], "ready")
+        self.assertEqual(len(self.calls), before + 1)
 
     def test_state_mismatch_does_not_exchange_code_and_profile_is_exclusive(self):
         attempt = self.profile.begin_login()
@@ -218,7 +447,8 @@ class OAuthTests(unittest.TestCase):
         self.assertEqual(result["reason"], "oauth_invalid_grant")
         self.assertEqual(self.profile.status()["client_id"], "oaiapp_test")
         before = len(self.calls)
-        self.assertEqual(self.profile.refresh()["state"], "auth_required")
+        for window in (30, 300):
+            self.assertEqual(self.profile.refresh(refresh_window_seconds=window)["state"], "auth_required")
         self.assertEqual(len(self.calls), before)
         pending = self.profile.begin_login()
         self.addCleanup(pending.close)

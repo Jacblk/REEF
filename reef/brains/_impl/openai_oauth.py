@@ -9,6 +9,7 @@ existing CredentialBroker, under a profile-wide process lock.
 import base64
 from contextlib import contextmanager
 import ctypes
+import errno
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,6 +38,7 @@ _REQUIRED = {"openid", "offline_access", "resource.invoke", "chatgpt.tokens.use.
 _TOKEN_ERRORS = {"invalid_grant", "invalid_client", "invalid_refresh_token", "token_expired",
                  "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused",
                  "access_denied", "invalid_scope", "invalid_request", "unauthorized_client"}
+_MAINTENANCE_WAIT_SECONDS = 120
 
 
 def _json(data):
@@ -159,25 +161,33 @@ class _ProfileLock:
     def __init__(self, path):
         self.path, self.file = path, None
 
-    def acquire(self):
+    def acquire(self, *, wait_seconds=0):
         if self.path.is_symlink():
             raise ValueError("Redirected credential lock")
         self.file = open(self.path, "a+b")
-        if self.file.tell() == 0:
-            self.file.write(b"0")
-            self.file.flush()
-        self.file.seek(0)
         try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            self.file.close()
-            self.file = None
-            raise RefreshUnknown("oauth_profile_busy") from None
+            if self.file.tell() == 0:
+                self.file.write(b"0")
+                self.file.flush()
+            self.file.seek(0)
+            deadline = time.monotonic() + wait_seconds
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except OSError as error:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or error.errno not in {errno.EACCES, errno.EAGAIN}:
+                        raise RefreshUnknown("oauth_profile_busy") from None
+                    time.sleep(min(.025, remaining))
+        except BaseException:
+            self.release()
+            raise
 
     def release(self):
         if self.file is not None:
@@ -201,6 +211,7 @@ class OpenAIPlanOAuth:
         self._request, self.clock = request, clock
         self._path = path / "oauth.protected"
         self._thread_lock = threading.RLock()
+        self._active_lock = None
         with self.locked():
             value = self._read()
             if value is None:
@@ -208,13 +219,28 @@ class OpenAIPlanOAuth:
 
     @contextmanager
     def locked(self):
-        with self._thread_lock:
+        deadline = time.monotonic() + _MAINTENANCE_WAIT_SECONDS
+        if not self._thread_lock.acquire(timeout=_MAINTENANCE_WAIT_SECONDS):
+            raise RefreshUnknown("oauth_profile_busy")
+        try:
+            if self._active_lock is not None:
+                yield
+                return
+            # Normal reads and explicit refresh wait for each other. Login holds
+            # only oauth.lock, so an interactive ceremony still fails fast here.
+            maintenance = _ProfileLock(self.directory / "oauth-maintenance.lock")
             lock = _ProfileLock(self.directory / "oauth.lock")
-            lock.acquire()
             try:
+                maintenance.acquire(wait_seconds=max(0, deadline - time.monotonic()))
+                lock.acquire()
+                self._active_lock = lock
                 yield
             finally:
+                self._active_lock = None
                 lock.release()
+                maintenance.release()
+        finally:
+            self._thread_lock.release()
 
     def _read(self):
         if self._path.is_symlink():
@@ -251,8 +277,9 @@ class OpenAIPlanOAuth:
             temporary.unlink(missing_ok=True)
 
     def _load(self):
-        value = self._read()
-        return value if value and value.get("access_token") else None
+        with self.locked():
+            value = self._read()
+            return value if value and value.get("access_token") else None
 
     def status(self):
         with self.locked():
@@ -282,12 +309,12 @@ class OpenAIPlanOAuth:
                                   refresh_lock=self.locked)
         return credential_ref
 
-    def refresh(self):
+    def refresh(self, *, refresh_window_seconds=30):
+        broker = CredentialBroker(clock=self.clock, refresh_window_seconds=refresh_window_seconds)
         with self.locked():
             record = self._read()
             if not record.get("subject"):
                 return {"state": "auth_required", "reason": "credential_missing"}
-            broker = CredentialBroker(clock=self.clock)
             broker.register_oauth("profile", load=self._load, save=self._write,
                                   refresh=self._refresh_record, expected_subject=record["subject"])
             result = broker.refresh("profile")

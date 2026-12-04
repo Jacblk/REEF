@@ -27,8 +27,11 @@ def parser():
     login = commands.add_parser("login")
     login.add_argument("--port", type=int, default=0, help="Core loopback callback port; forward the same port over SSH")
     login.add_argument("--wait-seconds", type=float, default=900)
-    for action in ("status", "refresh", "models"):
+    for action in ("status", "models"):
         commands.add_parser(action)
+    refresh = commands.add_parser("refresh", help="Explicitly renew the core's ChatGPT OAuth session near expiry")
+    refresh.add_argument("--refresh-window-seconds", type=int, default=30, metavar="SECONDS",
+                         help="Renew when at most this many seconds remain (0-300; default: 30)")
     commands.add_parser("compaction-status", help="Read the context policy without model or credential access")
     compaction = commands.add_parser("configure-compaction", help="Discover model token windows for new turns")
     compaction.add_argument("--disable", action="store_true")
@@ -95,6 +98,8 @@ def parser():
 
 
 def run(options):
+    if options.action == "refresh" and not 0 <= options.refresh_window_seconds <= 300:
+        raise ValueError("Invalid OAuth refresh window")
     if options.action == "init":
         Core.provision(options.root, kernel=options.kernel, model=options.model,
             max_members=options.max_members, memory_mb=options.memory_mb, vcpus=options.vcpus,
@@ -162,7 +167,10 @@ def run(options):
             return {"status": "known", "result": attempt.finish(timeout_seconds=options.wait_seconds)}
         finally:
             attempt.close()
-    if options.action in {"status", "refresh", "models"}:
+    if options.action == "refresh":
+        return {"status": "known", "result": core.models.refresh(
+            refresh_window_seconds=options.refresh_window_seconds)}
+    if options.action in {"status", "models"}:
         method = "catalog" if options.action == "models" else options.action
         return {"status": "known", "result": getattr(core.models, method)()}
     if options.action == "create":

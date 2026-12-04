@@ -126,9 +126,9 @@ class CoreModelAccess(_MemberModelPolicy):
         """Prepare a core-local callback listener before presenting its public URL."""
         return self._oauth.begin_login(port=port)
 
-    def refresh(self):
+    def refresh(self, *, refresh_window_seconds=30):
         """Explicit operator renewal, serialized by the existing OAuth profile."""
-        return self._oauth.refresh()
+        return self._oauth.refresh(refresh_window_seconds=refresh_window_seconds)
 
     def catalog(self):
         """Operator-only account choices, filtered by the core's model policy."""

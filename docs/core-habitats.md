@@ -92,7 +92,9 @@ the directory after deleting a rollback journal; `FULL` alone does not provide
 that power-loss guarantee in DELETE mode. See the
 [SQLite synchronization documentation](https://www.sqlite.org/pragma.html#pragma_synchronous).
 
-OAuth refresh remains explicit and serialized around the rotating-token exchange.
+OAuth refresh remains explicit and serialized around the rotating-token exchange;
+an operator can authorize the [maintenance timer](#scheduled-oauth-maintenance)
+to invoke that action periodically.
 Lost model responses retain the same limitations as the stateless Responses
 route: absence of local completion evidence is not permission to replay inference.
 
@@ -144,7 +146,8 @@ ssh -N -L "${CALLBACK_PORT}:${CORE_CALLBACK_HOST}:${CALLBACK_PORT}" "$CORE_SSH_H
 
 Login and refresh belong to the core profile. Do not copy another application's
 credentials or a platform-protected profile from another machine. Use `refresh`
-explicitly when renewal is needed. A model catalog is not an inference test.
+when renewal is needed, manually or through an installed maintenance timer.
+A model catalog is not an inference test.
 When rebuilding a core configuration on the same host, `init --oauth-profile`
 can reference an existing private Reef-owned OAuth directory without copying its
 credentials. That directory must remain outside guest images and shared paths.
@@ -192,6 +195,92 @@ operation and produces a new guest boot identity. The same applies after a host
 reboot is observed as `stopped`: a new authorized `start` reuses the original
 persistent disk and still checks member eligibility, including retention. It
 does not replay an unfinished guest or model operation or restore VM memory.
+
+## Scheduled OAuth maintenance
+
+An operator-installed systemd user timer can maintain the existing core-owned
+ChatGPT OAuth registration. Each invocation uses the ordinary `refresh` action
+with a five-minute advance window:
+
+```sh
+python -B -m reef.core --root "$CORE_ROOT" refresh --refresh-window-seconds 300
+```
+
+The advance window is bounded to 0 through 300 seconds; omitting the option keeps
+the existing 30-second default. A credential outside the selected window causes
+no token exchange. The timer checks every minute so renewal can begin before
+expiry. This is scheduled authority to refresh, not implicit renewal by reads:
+`status`, member `read`, and `events` retain their existing read behavior. The
+maintenance action neither starts a VM nor runs or resumes a member task.
+OpenAI's [refresh guidance](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions#refreshing-tokens)
+calls for renewal near expiry and serialized exchanges for a rotating session.
+The 300-second advance window is Reef's maintenance configuration.
+
+The [service example](../tools/reef-oauth-refresh.service.example) uses
+`Type=oneshot`, a 120-second start timeout, a private umask, and no immediate
+restart policy. The [timer example](../tools/reef-oauth-refresh.timer.example)
+combines a calendar check every minute with `OnStartupSec=30s`,
+`Persistent=true`, and `AccuracySec=1s`. A missed calendar check is caught up once
+when the timer becomes active again. The startup trigger also runs after the
+user manager starts; enabling it after the startup deadline triggers it
+immediately. These settings do not promise that network connectivity is ready.
+See the [systemd timer reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html).
+
+Install as the same non-root OS account that owns the existing core profile.
+Run the following copy commands from the project root:
+
+```sh
+install -d -m 700 "$HOME/.config/systemd/user"
+install -m 600 tools/reef-oauth-refresh.service.example "$HOME/.config/systemd/user/reef-oauth-refresh.service"
+install -m 600 tools/reef-oauth-refresh.timer.example "$HOME/.config/systemd/user/reef-oauth-refresh.timer"
+```
+
+Before enabling the timer, edit the installed service's `WorkingDirectory` and
+`ExecStart` to use the existing source checkout, Python executable, and private
+`CORE_ROOT`. The example's `%h/.local/share/reef/source` and
+`%h/.local/share/reef/core` are deployment placeholders, not instructions to move
+or copy credential files. The selected core profile continues to own its
+configured OAuth registration.
+
+User lingering must be enabled if maintenance should start at boot without an
+interactive login and continue after logout. Check it first, and run
+`loginctl enable-linger "$USER"` if needed and authorized by the host's policy.
+This behavior is documented by
+[loginctl](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html).
+Then verify the installed units and enable the timer:
+
+```sh
+loginctl show-user "$USER" -p Linger
+systemd-analyze --user verify "$HOME/.config/systemd/user/reef-oauth-refresh.service" "$HOME/.config/systemd/user/reef-oauth-refresh.timer"
+systemctl --user daemon-reload
+systemctl --user enable --now reef-oauth-refresh.timer
+systemctl --user list-timers --all reef-oauth-refresh.timer
+systemctl --user status reef-oauth-refresh.service reef-oauth-refresh.timer
+journalctl --user -u reef-oauth-refresh.service -n 20 --no-pager
+```
+
+Credential readers wait up to 120 seconds for an active maintenance exchange to
+settle before inspecting the saved state. This wait does not initiate refresh;
+exceeding it leaves credential access unavailable. A pending marker left by an interrupted
+exchange remains `unknown` after the lock is released.
+
+Refresh still uses the profile lock and the durable pending marker around the
+rotating-token exchange. If login holds the lock, this invocation reports
+`oauth_profile_busy` without exchanging tokens; the next scheduled check tries
+again. A lost or interrupted exchange remains `unknown` with its pending marker.
+Later timer invocations do not resend that uncertain exchange. A confirmed
+invalid grant, revoked token, or missing credential reports `auth_required` and
+requires operator sign-in. These outcomes remain visible in the service journal;
+the timer neither clears pending state nor starts an interactive login.
+
+To stop future scheduled checks:
+
+```sh
+systemctl --user disable --now reef-oauth-refresh.timer
+```
+
+Disabling the timer does not interrupt an already-running refresh. Allow that
+bounded invocation to settle before maintenance of the credential profile.
 
 ## Add an API-key member
 

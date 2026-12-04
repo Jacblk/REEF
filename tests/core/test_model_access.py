@@ -40,8 +40,9 @@ class OAuthFixture:
     def fail_refresh(self):
         raise AssertionError("A member must never refresh implicitly")
 
-    def refresh(self):
+    def refresh(self, *, refresh_window_seconds=30):
         self.calls.append("refresh")
+        self.refresh_window_seconds = refresh_window_seconds
         self.record["access_token"] = "core-private-renewed"
         self.record["expires_ns"] = self.now + 7_200_000_000_000
         return {"state": "ready"}
@@ -213,6 +214,9 @@ class CoreModelAccessTests(unittest.TestCase):
         self.assertEqual(self.access.begin_login(port=1455), {"callback_ready": True})
         self.step(proxy)
         self.assertEqual(self.access.refresh(), {"state": "ready"})
+        self.assertEqual(self.oauth.refresh_window_seconds, 30)
+        self.assertEqual(self.access.refresh(refresh_window_seconds=300), {"state": "ready"})
+        self.assertEqual(self.oauth.refresh_window_seconds, 300)
         self.step(proxy)
         self.assertEqual(self.requests[-1]["secret_used_by_core"], "core-private-renewed")
         self.assertEqual(self.access.catalog(), [{"slug": "allowed-model", "display_name": "Allowed"}])
