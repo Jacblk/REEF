@@ -1,5 +1,6 @@
 """Core-to-habitat lifecycle behavior, without launching a native hypervisor."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 import tempfile
@@ -18,6 +19,8 @@ class Driver:
     def __init__(self):
         self.processes, self.launches, self.stops = {}, [], []
         self.disks = []
+        self.host_boot = "fixture-boot"
+        self.missing_runtime_observer = None
 
     def create_disk(self, path, disk_bytes):
         path.write_bytes(b"fixture-volume")
@@ -28,11 +31,13 @@ class Driver:
             raise PermissionError("revoked")
         self.launches.append(allocation)
         result = {"state": "running", "pid": 1000 + len(self.launches),
-                  "process_start": str(len(self.launches)), "host_boot": "fixture-boot"}
+                  "process_start": str(len(self.launches)), "host_boot": self.host_boot}
         self.processes[allocation.start_id] = result
         return {key: result[key] for key in ("pid", "process_start", "host_boot")}
 
     def observe(self, allocation):
+        if allocation.start_id not in self.processes and self.missing_runtime_observer is not None:
+            return self.missing_runtime_observer.observe(allocation)
         result = self.processes.get(allocation.start_id, {"state": "unknown"})
         if allocation.pid is not None and result.get("state") == "running" and result["pid"] != allocation.pid:
             return {"state": "unknown"}
@@ -96,6 +101,24 @@ class HabitatTests(unittest.TestCase):
         result = self.session.execute("habitats", self.command("start", member))
         self.assertEqual(result["result"]["operation_state"], "completed", result)
         return result
+
+    @contextmanager
+    def linux_proc(self, boot, *, pid=None, process_start=None):
+        read_text = Path.read_text
+
+        def read_proc(path, *args, **kwargs):
+            if path == Path("/proc/sys/kernel/random/boot_id"):
+                if boot is None:
+                    raise FileNotFoundError("Boot identity unavailable")
+                return boot + "\n"
+            if path.parent.parent == Path("/proc") and path.name == "stat":
+                if path.parent.name != str(pid) or process_start is None:
+                    raise FileNotFoundError("Original process absent")
+                return str(pid) + " (qemu-system-x86_64) S " + "0 " * 18 + process_start + " 0\n"
+            return read_text(path, *args, **kwargs)
+
+        with patch("sys.platform", "linux"), patch.object(Path, "read_text", autospec=True, side_effect=read_proc):
+            yield
 
     def test_two_members_get_independent_disks_processes_and_control_paths(self):
         other = self.create_member()
@@ -197,6 +220,118 @@ class HabitatTests(unittest.TestCase):
         self.assertEqual(self.session.lookup(started["operation"])["result"]["habitat"]["vm_uuid"], one.vm_uuid)
         self.assertEqual(self.session.lookup(stopped["operation"])["result"]["habitat"]["state"], "stopped")
         self.assertEqual(restarted["result"]["habitat"]["state"], "running")
+
+    def test_host_reboot_observes_original_habitat_as_stopped_without_launching(self):
+        self.driver.host_boot = "12345678-1234-4234-8234-123456789abc"
+        self.allocate()
+        started = self.start()
+        original = self.manager.allocation(self.context, self.member)
+        native = self.make_session(self.make_manager(driver=LinuxQemuDriver()))
+        with self.linux_proc("87654321-4321-4321-8321-cba987654321"):
+            observed = native.execute("habitats", self.command("read"))
+            self.assertEqual(observed["result"]["habitat"]["state"], "stopped", observed)
+            historical = native.lookup(started["operation"])
+            self.assertEqual(historical["result"]["habitat"]["start_id"], original.start_id)
+        self.assertEqual(len(self.driver.launches), 1)
+        self.assertEqual(original.disk_path.read_bytes(), b"fixture-volume")
+
+    def test_missing_or_invalid_boot_identity_does_not_confirm_stop(self):
+        native = self.make_session(self.make_manager(driver=LinuxQemuDriver()))
+        valid = "12345678-1234-4234-8234-123456789abc"
+        cases = ((None, None), ("", ""), ("invalid-boot-id", "invalid-boot-id"),
+                 ("00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000"),
+                 (valid, None), (valid, "invalid-boot-id"), (None, valid))
+        for recorded, current in cases:
+            with self.subTest(recorded=recorded, current=current):
+                self.driver.host_boot = recorded
+                member = self.create_member()
+                self.allocate(member)
+                self.start(member)
+                with self.linux_proc(current):
+                    observed = native.execute("habitats", self.command("read", member))
+                    self.assertEqual(observed["result"]["habitat"]["state"], "unknown", observed)
+
+    def test_same_boot_live_process_with_unavailable_qmp_stays_unknown(self):
+        self.driver.host_boot = "12345678-1234-4234-8234-123456789abc"
+        self.allocate()
+        self.start()
+        original = self.manager.allocation(self.context, self.member)
+        native = self.make_session(self.make_manager(driver=LinuxQemuDriver()))
+        with self.linux_proc(original.host_boot, pid=original.pid, process_start=original.process_start):
+            observed = native.execute("habitats", self.command("read"))
+            self.assertEqual(observed["result"]["habitat"]["state"], "unknown", observed)
+            rejected = native.execute("habitats", self.command("start"))
+            self.assertEqual(rejected["reason"], "original_habitat_unresolved", rejected)
+
+    def test_same_boot_missing_original_process_confirms_stop(self):
+        self.driver.host_boot = "12345678-1234-4234-8234-123456789abc"
+        self.allocate()
+        self.start()
+        original = self.manager.allocation(self.context, self.member)
+        native = self.make_session(self.make_manager(driver=LinuxQemuDriver()))
+        with self.linux_proc(original.host_boot):
+            observed = native.execute("habitats", self.command("read"))
+            self.assertEqual(observed["result"]["habitat"]["state"], "stopped", observed)
+
+    def test_host_reboot_with_reused_pid_does_not_terminate_current_process(self):
+        self.driver.host_boot = "12345678-1234-4234-8234-123456789abc"
+        self.allocate()
+        self.start()
+        original = self.manager.allocation(self.context, self.member)
+        native = self.make_session(self.make_manager(driver=LinuxQemuDriver()))
+        current_boot = "87654321-4321-4321-8321-cba987654321"
+        with self.linux_proc(current_boot, pid=original.pid, process_start=original.process_start), \
+                patch("os.kill", side_effect=AssertionError("Unrelated process must not be signalled")) as kill, \
+                patch("socket.socket", side_effect=AssertionError("Old QMP must not receive a quit request")) as socket:
+            stopped = native.execute("habitats", self.command("stop"))
+            self.assertEqual(stopped["result"]["operation_state"], "completed", stopped)
+            self.assertEqual(stopped["result"]["habitat"]["state"], "stopped", stopped)
+            kill.assert_not_called()
+            socket.assert_not_called()
+
+    def test_host_reboot_without_launch_receipt_stays_unknown(self):
+        self.driver.host_boot = "12345678-1234-4234-8234-123456789abc"
+        self.allocate()
+
+        def crash(event):
+            if event == "qemu_dispatched":
+                raise RuntimeError("Lost launch receipt before it was recorded")
+
+        interrupted = self.make_session(self.make_manager(checkpoint=crash))
+        start = self.command("start")
+        result = interrupted.execute("habitats", start)
+        self.assertEqual(result["status"], "unknown", result)
+        native = self.make_session(self.make_manager(driver=LinuxQemuDriver()))
+        with self.linux_proc("87654321-4321-4321-8321-cba987654321"):
+            observed = native.execute("habitats", self.command("read"))
+            self.assertEqual(observed["result"]["habitat"]["state"], "unknown", observed)
+            replay = native.execute("habitats", start)
+            self.assertEqual(replay["result"]["operation_state"], "unknown", replay)
+            rejected = native.execute("habitats", self.command("start"))
+            self.assertEqual(rejected["reason"], "original_habitat_unresolved", rejected)
+        self.assertEqual(len(self.driver.launches), 1)
+
+    def test_explicit_start_after_host_reboot_preserves_disk_and_original_receipt(self):
+        self.driver.host_boot = "12345678-1234-4234-8234-123456789abc"
+        self.allocate()
+        started = self.start()
+        original = self.manager.allocation(self.context, self.member)
+        self.driver.processes.clear()
+        self.driver.missing_runtime_observer = LinuxQemuDriver()
+        self.driver.host_boot = "87654321-4321-4321-8321-cba987654321"
+        with self.linux_proc(self.driver.host_boot):
+            observed = self.session.execute("habitats", self.command("read"))
+            self.assertEqual(observed["result"]["habitat"]["state"], "stopped", observed)
+            restarted = self.start()
+            current = self.manager.allocation(self.context, self.member)
+            self.assertEqual(self.session.lookup(started["operation"]), started)
+        self.assertEqual(restarted["result"]["habitat"]["state"], "running", restarted)
+        self.assertNotEqual(current.start_id, original.start_id)
+        self.assertNotEqual(current.vm_uuid, original.vm_uuid)
+        self.assertEqual(current.disk_path, original.disk_path)
+        self.assertEqual(current.disk_path.read_bytes(), b"fixture-volume")
+        self.assertEqual(len(self.driver.disks), 1)
+        self.assertEqual(len(self.driver.launches), 2)
 
     def test_lost_stop_reply_reconciles_without_reissuing_quit(self):
         self.allocate()

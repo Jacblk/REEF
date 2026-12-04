@@ -60,7 +60,24 @@ Member creation, habitat allocation/start/stop, brain turns and tool calls retai
 their existing operation contracts. Core records intent before external effects.
 QEMU observations bind the original allocation and runtime identity; process IDs
 alone are insufficient evidence. An uncertain launch remains unresolved until
-the original runtime can be established.
+the original runtime can be established or confirmed to have ended.
+
+On the original trusted core host, observation can confirm that a recorded QEMU
+process ended across a host reboot. If QMP cannot confirm the original runtime,
+the driver compares its recorded host boot ID with the current kernel boot ID.
+Both IDs must be canonical, nonzero UUIDs, and the original PID must be recorded.
+Different IDs establish `stopped`: the original process belonged to a kernel
+instance that ended. Linux exposes this ID through `/proc/sys/kernel/random/boot_id`;
+it changes between boots, as described in the
+[systemd boot-ID reference](https://www.freedesktop.org/software/systemd/man/latest/sd_id128_get_boot.html).
+
+Missing launch evidence or an unreadable or malformed boot ID cannot establish
+that a reboot ended the process. Such cases remain `unknown` unless other
+original-runtime evidence establishes the outcome. Within the same boot, a lost
+QMP connection while the original process still exists also remains `unknown`.
+Observation never launches a replacement, signals a reused PID, or establishes
+completion of guest or model operations. Original start receipts remain unchanged;
+use `habitat --member` to observe the current execution state.
 
 The guest channel uses bounded frames and request correlation. A lost response
 does not authorize a replacement tool operation: core looks up the original
@@ -84,8 +101,12 @@ route: absence of local completion evidence is not permission to replay inferenc
 The implemented isolation profile excludes host filesystem sharing and guest
 networking. It still trusts the core OS account, installed QEMU/KVM and the guest
 kernel. It does not establish protection from host compromise, hypervisor escape,
-or every concurrent/combined failure. Host reboot recovery and continuous service
-operation need their own evidence.
+or every concurrent/combined failure. Reboot observation assumes the state remains
+on the original trusted host. It does not support copied or migrated core stores,
+host snapshot rollback, or fencing execution on another machine. Automatic VM
+startup, VM memory restoration, and unattended continuous service are outside
+this recovery behavior. Full power-loss durability and recovery need separate
+live evidence; a boot-ID comparison establishes only that the old process ended.
 
 The offline `core` test group includes the core and habitats suites in addition
 to existing capability, member and brain tests. Repository checks reject imports
@@ -167,7 +188,10 @@ ID while retaining the original turn's identity. They do not replay an uncertain
 model response or guest mutation. A bounded operator wait interrupts active
 work before returning its settled durable observation. Stopping QEMU preserves
 the member disk and journals; starting it again requires an explicit new start
-operation and produces a new guest boot identity.
+operation and produces a new guest boot identity. The same applies after a host
+reboot is observed as `stopped`: a new authorized `start` reuses the original
+persistent disk and still checks member eligibility, including retention. It
+does not replay an unfinished guest or model operation or restore VM memory.
 
 ## Add an API-key member
 

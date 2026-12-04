@@ -12,9 +12,18 @@ import struct
 import subprocess
 import sys
 import time
+from uuid import UUID
 
 
 _CHILDREN = {}
+
+
+def _valid_boot_id(value):
+    try:
+        parsed = UUID(value)
+        return parsed.int != 0 and str(parsed) == value
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 def asset(path):
@@ -210,10 +219,15 @@ class LinuxQemuDriver:
                     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
                 except OSError:
                     boot = None
-                if boot == allocation.host_boot and process_identity(allocation.pid) != {
-                        "pid": allocation.pid, "process_start": allocation.process_start,
-                        "host_boot": allocation.host_boot}:
-                    return {"state": "stopped"}
+                if _valid_boot_id(boot) and _valid_boot_id(allocation.host_boot):
+                    if boot != allocation.host_boot:
+                        # The recorded process belonged to a kernel boot that ended.
+                        # This says nothing about completion of its guest operations.
+                        return {"state": "stopped"}
+                    if process_identity(allocation.pid) != {
+                            "pid": allocation.pid, "process_start": allocation.process_start,
+                            "host_boot": allocation.host_boot}:
+                        return {"state": "stopped"}
             return {"state": "unknown", "reason": "original_qemu_unconfirmed"}
 
     def stop(self, allocation, *, authorize):
