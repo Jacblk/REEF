@@ -1,4 +1,10 @@
-"""Run local REEF tests without starting live or remote acceptance runs."""
+"""Run local REEF tests without starting live or remote acceptance runs.
+
+The default suite is ``product``: tests for the reef packages and the repository
+checker. ``--suite archive`` runs legacy experiments, task-lifecycle captures,
+and independent auditors. ``--suite all`` runs every test. The names ``core``,
+``experiments``, ``verification``, and ``repository`` still select those trees.
+"""
 
 import argparse
 import json
@@ -10,11 +16,16 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 GROUPS = {
-    "all": ("tests",),
+    "product": (
+        "tests/capabilities", "tests/members", "tests/memories", "tests/brains",
+        "tests/habitats", "tests/core", "tests/tools",
+    ),
     "core": ("tests/capabilities", "tests/members", "tests/memories", "tests/brains", "tests/habitats", "tests/core"),
     "experiments": ("tests/experiments",),
     "verification": ("tests/verification",),
     "repository": ("tests/tools",),
+    "archive": ("tests/experiments/legacy", "tests/experiments/task_lifecycle", "tests/verification"),
+    "all": ("tests",),
 }
 
 
@@ -28,7 +39,7 @@ def test_ids(suite):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=GROUPS, default="all")
+    parser.add_argument("--suite", choices=GROUPS, default="product")
     parser.add_argument("--report", type=Path, help="Write a JSON result to this path.")
     parser.add_argument("--list", action="store_true", help="List test IDs without running them.")
     parser.add_argument("--verbose", action="store_true")

@@ -36,28 +36,40 @@ Python >= 3.11 (`requires-python` in `pyproject.toml`). CI runs 3.11 and 3.14. `
 
 BusyBox and QEMU are optional system tools, not Python dependencies:
 
-- CI installs `busybox-static` because guest-shell tests call `sha256sum`, `base64`, and `awk`, and some scripts use `/bin/busybox`. Those tests do not skip when BusyBox is missing; they fail. `tests/experiments/task_lifecycle/test_connector_transport.py` and `tests/verification/task_lifecycle/test_verify_connector_loss.py` skip only when `REEF_INDEX_BUSYBOX`, `bash`, and `sh` are all absent.
+- Pull-request and `main` CI do not install BusyBox. Guest-shell tests live in the archive suite. They call `sha256sum`, `base64`, and `awk`, and some scripts use `/bin/busybox`. Those tests do not skip when BusyBox is missing; they fail. The weekly archive job installs `busybox-static`. `tests/experiments/task_lifecycle/test_connector_transport.py` and `tests/verification/task_lifecycle/test_verify_connector_loss.py` skip only when `REEF_INDEX_BUSYBOX`, `bash`, and `sh` are all absent.
 - CI does not install QEMU or KVM. `tests/habitats/` substitutes a driver and does not launch a VM. `LinuxQemuDriver.launch` raises `ValueError` unless the caller is non-root on Linux with `/dev/kvm` and `qemu-system-x86_64` (`mkfs.ext4` formats disks). That is a runtime refusal, not a unittest skip.
 - Cases that need root, Windows, or another missing tool skip themselves. CI does not add a second skip list. A green run still leaves those cases unexercised.
 
-The checker reads pinned blobs from `design` and fails if they are missing. Shallow clones need:
+The default checker does not read `design`. A shallow clone of `main` can run it as written in [Verify](#verify). Design-blob hashing is the `--provenance` flag. That run needs the preservation branch:
 
 ```sh
 git fetch origin refs/heads/design:refs/remotes/origin/design
+python -I -B tools/verify_repository.py --provenance
 ```
 
-Do not point a `docs/provenance/design-sources.json` entry at a newer design commit just to make the check pass. Baseline `3f675ba3b66ee49dee3c00269505ad67c2400ca8` must stay an ancestor of `design`.
+`--provenance` also runs the experiment source-layout seal. `experiments/source-layout.json` stays as recorded. A product edit under `reef/` or `tests/` does not rewrite that marker. Do not point a `docs/provenance/design-sources.json` entry at a newer design commit just to make the provenance check pass. Baseline `3f675ba3b66ee49dee3c00269505ad67c2400ca8` must stay an ancestor of `design`.
 
 ## Verify
 
-From the repository root, exactly as `.github/workflows/ci.yml`:
+From the repository root, the pull-request and `main` jobs in `.github/workflows/ci.yml` run:
 
 ```sh
 python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 ```
 
-`tools/run_tests.py` takes no test-file argument. `--suite` is `all` (default), `core`, `experiments`, `verification`, or `repository`. `--list` prints ids, `--verbose` raises runner verbosity, and `--report PATH` writes JSON. One module, from the same root:
+The checker default is structural: required files, retired trees, Markdown links, and import direction. It does not hash design blobs.
+
+`tools/run_tests.py` takes no test-file argument. The default suite is `product` (tests for the `reef` packages plus `tests/tools`). `--suite archive` runs `tests/experiments/legacy`, `tests/experiments/task_lifecycle`, and `tests/verification`. `--suite all` runs every test. Existing names still select their trees: `core`, `experiments`, `verification`, and `repository`. `--list` prints ids, `--verbose` raises runner verbosity, and `--report PATH` writes JSON.
+
+The Monday 07:00 UTC archive job, and a manual `workflow_dispatch`, run the full gate:
+
+```sh
+python -I -B tools/verify_repository.py --provenance
+python -B tools/run_tests.py --suite all
+```
+
+One module, from the same root:
 
 ```sh
 python -B -m unittest tests.core.test_runtime
