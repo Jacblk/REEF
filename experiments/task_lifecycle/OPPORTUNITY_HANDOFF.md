@@ -5,6 +5,7 @@
 > Its commands, source digests, test counts, execution bindings and outcomes describe that source,
 > not validation of the reorganized code. Only navigation links and this notice were updated.
 > Use [current development instructions](../../docs/development.md) for the active layout.
+> Do not run `prototypes.*` from this tree. Current registry command: `python -B -m reef.members`. The path under development is `python -m reef.brains.agent`.
 
 This experiment extends the [stopped-Habitat opportunity contract](OPPORTUNITY_SPEC.md). B adopts one finite wake policy and exits. A submits one non-binding request. After the message and its receipt reference are durable, an external observer checks the stores for the original receipt and the absence of any claim or launch. It kills the receiving coordinator, waits for its process to exit and then starts a new coordinator in the same outer boot. The successor looks up the original receipt and checks current authority before dispatch.
 

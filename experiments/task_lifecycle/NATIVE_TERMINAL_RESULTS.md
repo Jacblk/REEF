@@ -5,6 +5,7 @@
 > Its commands, source digests, test counts, execution bindings and outcomes describe that source,
 > not validation of the reorganized code. Only navigation links and this notice were updated.
 > Use [current development instructions](../../docs/development.md) for the active layout.
+> Do not run `prototypes.*` from this tree. Current registry command: `python -B -m reef.members`. The path under development is `python -m reef.brains.agent`.
 
 Status: a separately authorized fresh native matrix **passed both defer and
 decline, with all eight independent gates passing for each case**. Each used

@@ -5,6 +5,7 @@
 > Its commands, source digests, test counts, execution bindings and outcomes describe that source,
 > not validation of the reorganized code. Only navigation links and this notice were updated.
 > Use [current development instructions](../../docs/development.md) for the active layout.
+> Do not run `prototypes.*` from this tree. Current registry command: `python -B -m reef.members`. The path under development is `python -m reef.brains.agent`.
 
 **Status: one frozen, bounded three-visit lifecycle passed live acceptance.**
 The successful OpenAI run completed through three actual B Habitat visits, two

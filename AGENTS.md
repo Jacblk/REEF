@@ -1,6 +1,10 @@
 # REEF
 
-REEF is a bounded research prototype of autonomous members, controlled execution habitats, capability access, resource limits, and recovery. `main` holds the runnable Python tree: core orchestration plus capabilities, members, memories, brains, and habitats. Historical experiments and a green local suite do not establish general autonomy, live provider support, or a production deployment. D01–D10 design history stays on `design`; this tree implements accepted contracts only.
+REEF on `main` is a research prototype: member registration, capability sessions, memories, brains, habitats, and core, with D01–D10 design history kept on `design`.
+
+## Current scope
+
+No new milestones, acceptance scopes, proof packages, receipts, or provenance layers. Work is simplification and fixes only. The only product path to extend is `python -m reef.brains.agent` (`reef/brains`). `reef/habitats`, `reef/memories`, QEMU guest work, and the 17/29 task experiment are frozen: bug and security fixes only.
 
 ## Layout
 
@@ -64,9 +68,11 @@ python -B -m unittest discover -s tests/capabilities -t .
 
 ## Branches
 
-`main` is the integration branch. `design` is the D01–D10 archive (discussions, manifests, historical evidence). Never merge or rebase `design` onto `main` or onto an implementation branch, and do not merge main's archive removal into `design`. The checker rejects a restored `REEF_Design_Documents/` or `prototypes/` tree. Move one accepted conclusion onto a small branch from current `main`, and record the exact design commit. Send findings back on a branch from `design` that links a fixed main commit.
+`main` is the integration branch. `design` is a read-only archive of the D01–D10 discussions and historical evidence. Never merge `design` into `main`.
 
-`capabilities`, `members`, `brains`, `experiments`, and `verification` are ownership branches of the full tree, not partial checkouts. Documented rule: sync them with `main` before new work, integrate with ancestry-preserving merges, then merge `main` back. Do not squash or repeatedly cherry-pick between these long-lived branches. When this file was added, `capabilities`, `members`, `brains`, and `verification` all pointed at `7bab2d5` (`main` before `pyproject.toml`) and had no commits `main` lacked. `experiments` was that base plus `experiments/subscription_allowance/PLAN.md` (`b261469`) and a merge of the previous `main`. Resync before using one of those tips as a base.
+Every change is a short-lived branch from `main`, a pull request, and a merge after CI is green on Python 3.11 and 3.14. Do not push directly to `main`. Do not force-push.
+
+The branches `capabilities`, `members`, `brains`, `verification`, and `experiments` are deleted. Their tips are the annotated tags `archive/capabilities`, `archive/members`, `archive/brains`, `archive/verification`, and `archive/experiments`. `experiments/subscription_allowance/PLAN.md` lives at tag `archive/experiments`.
 
 ## Workflow
 
