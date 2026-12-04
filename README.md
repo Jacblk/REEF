@@ -48,6 +48,11 @@ python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 ```
 
+GitHub Actions runs these same two commands on every pull request and on every
+push to `main`, on Python 3.11 and Python 3.14. The
+[development commands](docs/development.md#current-commands) describe that run,
+including the BusyBox package it installs and the tests that still skip.
+
 The repository checker needs the pinned Git source objects described in
 [development](docs/development.md). Local checks do not launch native Habitat
 experiments or establish live provider support. See the validation page for the

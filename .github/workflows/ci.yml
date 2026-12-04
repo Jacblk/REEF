@@ -1,0 +1,71 @@
+# Runs the same local quality gates on a clean GitHub-hosted machine.
+# A green run means the repository checker and the full test suite both passed.
+# Optional CPU inference packages in tools/laya-cpu.requirements.txt are not installed.
+# QEMU and KVM are not installed; habitat tests use the suite's own stand-ins.
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request replaces a run that is still going.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is the oldest version the project documents.
+        # 3.14 is the version family named in the current validation notes.
+        python-version:
+          - "3.11"
+          - "3.14"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      # The repository checker reads pinned blobs from the design branch and
+      # requires that branch to contain the preservation baseline. A checkout
+      # of main does not include it. This is the fetch described in
+      # docs/development.md.
+      - name: Fetch the design preservation branch
+        run: git fetch --no-tags origin refs/heads/design:refs/remotes/origin/design
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Show Python version
+        run: python -V
+
+      # Guest-shell tests call BusyBox applets (sha256sum, base64, awk) and
+      # some scripts use /bin/busybox. The Ubuntu package provides both.
+      # Tests that require root, Windows, or another missing tool still skip
+      # themselves; this step does not turn those skips off.
+      - name: Install BusyBox for guest-shell tests
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y busybox-static
+          command -v busybox
+          test -x /bin/busybox
+
+      - name: Repository checker
+        run: python -I -B tools/verify_repository.py
+
+      - name: Test suite
+        run: python -B tools/run_tests.py

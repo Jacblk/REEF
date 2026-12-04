@@ -450,6 +450,10 @@ python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 ```
 
+GitHub Actions also runs the repository checker and the full test runner on
+pull requests and pushes to `main`. See
+[development](development.md#current-commands).
+
 The public-interface tests cover atomic retained state and receipts, reopening,
 lost commit replies, precommit rollback, changed operation payloads, concurrent
 expected heads, draft adoption, foreign-member/scope isolation, body-free terminal
