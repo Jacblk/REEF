@@ -311,6 +311,17 @@ operation journal. These controls do not establish immunity to a guest-kernel or
 hypervisor vulnerability, host-account compromise, or arbitrary host-loss recovery.
 See [core ownership and habitat limits](core-habitats.md).
 
+## Core local judgments
+
+Core accepts an explicit `decision_model` dependency and exposes read-only
+`evaluate_decision`. The standard-library `LocalDecisionAdapter` sends only the
+operator-supplied projection and candidates to a numeric loopback service. Exact
+request bindings, model identity, response size and an absolute deadline are
+checked before returning a suggestion. Core checks its current profile before
+and after evaluation. Unavailable, malformed or late service responses abstain.
+No member identity, resource grant or brain dispatch is created by this path.
+See [local decision contracts and deployment](local-decisions.md).
+
 ## Experimental lifecycle
 
 Task experiments preserve independent policy adoption, finite resource custody,

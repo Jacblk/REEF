@@ -14,7 +14,7 @@ full design history maintained on `design`.
 | Memories | `MemoryStore`, `MemoriesAdapter`, `SyntheticMemoryProfile` | Retain immutable synthetic revisions and original receipts; order adoption, withdrawal, trusted source observations and disclosure admission |
 | Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
 | Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Reserve and operate an independent QEMU runtime and private disk for a registered member |
-| Core | Core orchestration and `CoreModelAccess` | Own OAuth profiles, authorize member model access, allocate habitats and connect the harness to guest tools |
+| Core | Core orchestration, `CoreModelAccess`, `LocalDecisionAdapter` | Own OAuth profiles, authorize member model access, allocate habitats, connect the harness to guest tools and request bounded local judgments |
 
 The brains module exposes reusable `ReefAgentBackend`, `OpenAIPlanOAuth` and
 `OpenAIResponsesModel` implementations. In the core-managed mode, core owns their
@@ -29,6 +29,12 @@ and [Reef-owned execution](reef-agent.md).
 `reef._foundation` is an internal shared module for canonical encoding, hashing
 and safe-directory handling. It contains no member lifecycle or brain state
 machine. Only `reef` implementation and its focused tests may import it.
+
+The optional Core decision adapter calls a separately deployed local model using
+only standard-library HTTP. Its read-only interface accepts operator-authorized
+projections and permitted candidates. It does not use a member model connection
+or grant execution authority. Third-party inference dependencies remain outside
+the `reef` runtime. See [local decisions](local-decisions.md).
 
 ## Dependency direction
 

@@ -135,7 +135,10 @@ class Core:
     def __init__(self, root, *, principal=None, host_boot=None,
                  model_access_factory=CoreModelAccess, habitat_factory=QemuManager,
                  image_builder=build_guest_image, channel_factory=GuestChannel,
-                 api_model_access_factory=None, memory_disclosure=None):
+                 api_model_access_factory=None, memory_disclosure=None, decision_model=None):
+        if decision_model is not None and not callable(getattr(decision_model, "evaluate", None)):
+            raise ValueError("A trusted decision model adapter is required")
+        self._decision_model = decision_model
         if principal is None or host_boot is None:
             actual_principal, actual_boot = linux_identity()
             principal = principal or actual_principal
@@ -178,6 +181,21 @@ class Core:
             vcpus=self.profile["vcpus"], disk_mb=self.profile["disk_mb"], max_habitats=self.profile["max_members"])
         self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
             HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
+
+    def evaluate_decision(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+        """Evaluate an operator-supplied projection without changing resources.
+
+        The trusted operator owns disclosure of the supplied data. Neither
+        this method nor the adapter discovers member content, grants a selected
+        plan or changes the profile. Decisions stay outside member tool catalogs.
+        """
+        self._current(exact=True)
+        if self._decision_model is None:
+            raise RuntimeError("Core decision model is not configured")
+        result = self._decision_model.evaluate(projection, candidates, purpose=purpose,
+            snapshot_revision=snapshot_revision, policy_revision=policy_revision)
+        self._current(exact=True)
+        return result
 
     def _current(self, *, exact=False):
         current = _profile(self.root)

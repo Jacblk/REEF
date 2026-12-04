@@ -1,0 +1,266 @@
+"""The optional local service preserves decision bindings over real HTTP."""
+
+from contextlib import contextmanager
+import hashlib
+import http.client
+import json
+import re
+import socket
+import threading
+import time
+import unittest
+
+from tools.laya_service import MODEL, create_server
+from reef.core import LocalDecisionAdapter
+
+
+class Tokenizer:
+    mask_token = "[MASK]"
+
+    def encode(self, text, *, add_special_tokens=False):
+        return re.findall(r"\w+|[^\w\s]", text)
+
+
+class Engine:
+    ready, device, threads = True, "cpu", 2
+    tokenizer = Tokenizer()
+
+    def __init__(self):
+        self.calls = []
+
+    def predict(self, state, questions, **kwargs):
+        self.calls.append((state, questions, kwargs))
+        return {"answers": {"allocation_plan": {"type": "choice", "choice": "run_a",
+                    "probabilities": {"run_a": 0.75, "hold": 0.25}}},
+                "usage": {"input_tokens": 40, "output_tokens": 0,
+                          "truncated": False, "state_tokens_dropped": 0}}
+
+
+def request_body(**overrides):
+    candidates = [{"id": "run_a", "description": "Run task A."},
+                  {"id": "hold", "description": "Keep the slot idle."}]
+    digest = hashlib.sha256(json.dumps(candidates, ensure_ascii=True, sort_keys=True,
+                                       separators=(",", ":")).encode()).hexdigest()
+    result = {"format": "reef-decision-v1", "binding": {
+        "request_id": "a" * 32, "purpose": "Allocate one slot.",
+        "snapshot_revision": "snapshot-1", "policy_revision": "policy-1",
+        "candidate_digest": digest}, "projection": {"available_slots": 1},
+        "candidates": candidates, "timeout_seconds": 2}
+    result.update(overrides)
+    return result
+
+
+@contextmanager
+def service(engine=None):
+    server = create_server(engine=engine or Engine())
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def send(server, body=None, *, path="/v1/decision", raw=None):
+    connection = http.client.HTTPConnection(*server.server_address, timeout=3)
+    try:
+        if body is None and raw is None:
+            connection.request("GET", path)
+        else:
+            payload = raw if raw is not None else json.dumps(body).encode()
+            connection.request("POST", path, body=payload, headers={"Content-Type": "application/json"})
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        connection.close()
+
+
+class LayaServiceTests(unittest.TestCase):
+    def test_http_selection_preserves_binding_and_fixed_model(self):
+        engine = Engine()
+        body = request_body()
+        with service(engine) as server:
+            status, answer = send(server, body)
+            self.assertEqual(status, 200)
+            self.assertEqual(answer["status"], "selected")
+            self.assertEqual(answer["candidate_id"], "run_a")
+            self.assertEqual(answer["binding"], body["binding"])
+            self.assertEqual(answer["model"], MODEL)
+            self.assertEqual(answer["reason"], "model_selection")
+            self.assertEqual(len(engine.calls), 1)
+            self.assertEqual(engine.calls[0][2], {"max_len": 1024, "head_max_len": 256})
+            status, health = send(server, path="/health")
+            self.assertEqual(status, 200)
+            self.assertTrue(health["ready"])
+            self.assertEqual(health["device"], "cpu")
+            self.assertEqual(health["model"], MODEL)
+
+    def test_invalid_binding_and_noncanonical_json_never_reach_engine(self):
+        engine = Engine()
+        bad_digest = request_body()
+        bad_digest["binding"]["candidate_digest"] = "0" * 64
+        bad_candidate = request_body()
+        bad_candidate["candidates"][0]["id"] = "../run"
+        bad_controls = request_body()
+        bad_controls["binding"]["purpose"] = "a\nb"
+        with service(engine) as server:
+            for body in (bad_digest, bad_candidate, bad_controls,
+                         request_body(timeout_seconds=True), request_body(timeout_seconds=121),
+                         request_body(projection={"number": float("nan")})):
+                with self.subTest(body=body):
+                    self.assertEqual(send(server, body)[0], 422)
+            raw = json.dumps(request_body()).replace('"format":', '"format":"duplicate","format":')
+            self.assertEqual(send(server, raw=raw.encode())[0], 422)
+            self.assertEqual(send(server, raw=b"x" * (16 * 1024 + 1))[0], 413)
+        self.assertEqual(engine.calls, [])
+
+    def test_token_budgets_abstain_before_any_model_forward(self):
+        engine = Engine()
+        long_option = request_body()
+        long_option["candidates"][0]["description"] = "." * 60
+        long_option["binding"]["candidate_digest"] = hashlib.sha256(json.dumps(
+            long_option["candidates"], ensure_ascii=True, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        with service(engine) as server:
+            for body in (request_body(projection={"details": "x " * 1100}), long_option):
+                with self.subTest(body=body):
+                    status, result = send(server, body)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(result["status"], "abstained")
+                    self.assertEqual(result["reason"], "token_budget_exceeded")
+                    self.assertIsNone(result["candidate_id"])
+        self.assertEqual(engine.calls, [])
+
+    def test_model_truncation_or_invalid_selection_never_becomes_selected(self):
+        class BrokenEngine(Engine):
+            def predict(self, *args, **kwargs):
+                result = super().predict(*args, **kwargs)
+                result["usage"]["truncated"] = True
+                return result
+
+        with service(BrokenEngine()) as server:
+            status, result = send(server, request_body())
+            self.assertEqual(status, 200)
+            self.assertEqual(result["status"], "abstained")
+            self.assertIsNone(result["candidate_id"])
+
+    def test_expired_forward_holds_singleflight_until_it_finishes(self):
+        started, release = threading.Event(), threading.Event()
+
+        class SlowEngine(Engine):
+            def predict(self, *args, **kwargs):
+                started.set()
+                release.wait(2)
+                return super().predict(*args, **kwargs)
+
+        with service(SlowEngine()) as server:
+            try:
+                before = time.monotonic()
+                status, result = send(server, request_body(timeout_seconds=0.1))
+                self.assertEqual(status, 200)
+                self.assertLess(time.monotonic() - before, 1)
+                self.assertTrue(started.is_set())
+                self.assertEqual(result["reason"], "deadline_exceeded")
+                self.assertIsNone(result["candidate_id"])
+                self.assertEqual(send(server, request_body())[0], 503)
+                status, health = send(server, path="/health")
+                self.assertEqual(status, 200)
+                self.assertTrue(health["ready"])
+                self.assertFalse(health["warmed_up"])
+            finally:
+                release.set()
+            for _ in range(100):
+                if send(server, path="/health")[1]["warmed_up"]:
+                    break
+                time.sleep(0.005)
+            self.assertTrue(send(server, path="/health")[1]["warmed_up"])
+
+    def test_unready_engine_does_not_accept_work(self):
+        engine = Engine()
+        engine.ready = False
+        with service(engine) as server:
+            self.assertFalse(send(server, path="/health")[1]["ready"])
+            self.assertEqual(send(server, request_body())[0], 503)
+        self.assertEqual(engine.calls, [])
+
+    def test_core_adapter_can_use_the_public_service_without_translation(self):
+        body = request_body()
+        with service() as server:
+            adapter = LocalDecisionAdapter("http://127.0.0.1:%d" % server.server_address[1])
+            result = adapter.evaluate(body["projection"], body["candidates"],
+                purpose=body["binding"]["purpose"],
+                snapshot_revision=body["binding"]["snapshot_revision"],
+                policy_revision=body["binding"]["policy_revision"])
+            self.assertEqual(result["status"], "selected")
+            self.assertEqual(result["candidate_id"], "run_a")
+
+    def test_head_budget_and_indistinguishable_options_are_refused(self):
+        class CollidingTokenizer(Tokenizer):
+            def encode(self, text, **kwargs):
+                if text.startswith((" run_a:", " hold:")):
+                    return ["identical"]
+                return super().encode(text, **kwargs)
+
+        collision = Engine()
+        collision.tokenizer = CollidingTokenizer()
+        with service(collision) as server:
+            status, result = send(server, request_body())
+            self.assertEqual(status, 200)
+            self.assertEqual(result["reason"], "option_collision")
+        self.assertEqual(collision.calls, [])
+        body = request_body(candidates=[{"id": "p%d" % i, "description": "." * 28} for i in range(8)])
+        body["binding"]["candidate_digest"] = hashlib.sha256(json.dumps(body["candidates"],
+            ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        engine = Engine()
+        with service(engine) as server:
+            self.assertEqual(send(server, body)[1]["reason"], "token_budget_exceeded")
+        self.assertEqual(engine.calls, [])
+
+    def test_out_of_set_and_nonfinite_results_abstain(self):
+        class InvalidEngine(Engine):
+            def __init__(self, change):
+                super().__init__()
+                self.change = change
+
+            def predict(self, *args, **kwargs):
+                result = super().predict(*args, **kwargs)
+                self.change(result)
+                return result
+
+        for change in (
+            lambda r: r["answers"]["allocation_plan"].update(choice="unknown"),
+            lambda r: r["answers"]["allocation_plan"]["probabilities"].update(run_a=float("nan")),
+            lambda r: r["usage"].update(diagnostics={"truncated": True}),
+        ):
+            with self.subTest(change=change), service(InvalidEngine(change)) as server:
+                status, result = send(server, request_body())
+                self.assertEqual(status, 200)
+                self.assertEqual(result["status"], "abstained")
+                self.assertIsNone(result["candidate_id"])
+
+    def test_bind_address_must_be_numeric_loopback(self):
+        for host in ("0.0.0.0", "192.0.2.1", "localhost"):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                create_server(engine=Engine(), host=host)
+
+    def test_slow_body_cannot_hold_the_inference_slot_indefinitely(self):
+        with service() as server:
+            connection = socket.create_connection(server.server_address, timeout=5)
+            try:
+                connection.sendall(b"POST /v1/decision HTTP/1.1\r\nHost: local\r\n"
+                    b"Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+                time.sleep(2)
+                connection.sendall(b" ")
+                started = time.monotonic()
+                response = connection.recv(4096)
+                if response:
+                    self.assertIn(b"408", response.split(b"\r\n", 1)[0])
+                self.assertLess(time.monotonic() - started, 2)
+            finally:
+                connection.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
