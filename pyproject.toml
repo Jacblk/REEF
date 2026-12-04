@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reef"
+# First declared package version. The tree had no version field before this
+# file. The number labels the installable package; it is not a behavior release.
+version = "0.1.0"
+description = "Bounded prototype of autonomous members, controlled execution habitats, capability access, resource limits, and recovery."
+readme = "README.md"
+requires-python = ">=3.11"
+# The core uses the standard library. Do not add runtime dependencies here.
+dependencies = []
+
+# Only packages under reef/ are installed. experiments, verification, tests,
+# tools, and docs stay in the checkout.
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["reef*"]
+namespaces = false
+
+# tools/laya-cpu.requirements.txt is not an optional extra. It is a hash-locked
+# CPython 3.14 / Linux x86_64 deployment, installed with pip --require-hashes,
+# and it pins a platform-specific torch wheel. Package extras cannot carry that
+# lock. Other Python versions and platforms need their own lock. See
+# docs/local-decisions.md.

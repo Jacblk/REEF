@@ -105,6 +105,12 @@ deployment, install the complete hash-locked CPU environment:
   --require-hashes -r tools/laya-cpu.requirements.txt
 ```
 
+This lock stays separate from the `reef` package. It is not an optional extra in
+[`pyproject.toml`](../pyproject.toml). An extra cannot apply `--require-hashes`,
+and this file pins one CPython 3.14 Linux x86_64 torch wheel. Installing `reef`
+itself stays standard-library only. See
+[installing the reef package](development.md#installing-the-reef-package).
+
 Other Python versions and platforms need their own compatible lock and runtime
 verification. Obtain only the pinned files with the installed Hugging Face client:
 

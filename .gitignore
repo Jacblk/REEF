@@ -7,6 +7,11 @@ __pycache__/
 .venv/
 venv/
 
+# Packaging artifacts from pyproject.toml
+*.egg-info/
+dist/
+build/
+
 # Machine-local credentials and editor state
 .env
 .env.*

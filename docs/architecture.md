@@ -34,7 +34,8 @@ The optional Core decision adapter calls a separately deployed local model using
 only standard-library HTTP. Its read-only interface accepts operator-authorized
 projections and permitted candidates. It does not use a member model connection
 or grant execution authority. Third-party inference dependencies remain outside
-the `reef` runtime. See [local decisions](local-decisions.md).
+the `reef` runtime. The root `pyproject.toml` installs only `reef` and declares
+no runtime dependencies and no extra for those packages. See [local decisions](local-decisions.md).
 
 ## Dependency direction
 

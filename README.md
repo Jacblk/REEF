@@ -34,10 +34,13 @@ prototype; historical experiments do not establish general autonomy or productio
 | `verification/task_lifecycle/` | Independent, read-only proof auditors |
 | `tests/` | Local module, experiment, auditor and repository checks |
 | `docs/provenance/` | Migration mapping and immutable historical source references |
+| `pyproject.toml` | Install name, version `0.1.0`, Python 3.11+ requirement, and the `reef` package |
 
 Public imports use `reef.capabilities`, `reef.members`, `reef.memories`, `reef.brains`, `reef.habitats`, `reef.core` and their
 `contracts` modules. `_impl` and `_foundation` are private. The former `prototypes`
-import paths are retired; there is no compatibility package.
+import paths are retired; there is no compatibility package. `pyproject.toml`
+describes how to install that `reef` package and adds no runtime dependencies.
+See [development](docs/development.md#installing-the-reef-package).
 
 ## Local checks
 
