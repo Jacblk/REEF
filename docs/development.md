@@ -12,6 +12,18 @@ python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 ```
 
+GitHub Actions runs both commands on every pull request and on every push to
+`main`. The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+It uses Python 3.11, the oldest version these commands require, and Python 3.14,
+the version family named in the current validation notes. The runner is an
+unprivileged Linux account. It fetches the `design` branch so the repository
+checker can read pinned source objects, and it installs BusyBox because the
+guest-shell tests call that executable. It does not install QEMU, KVM, or the
+optional CPU inference packages in `tools/laya-cpu.requirements.txt`. Tests that
+already require root, Windows, or a missing tool skip themselves; the workflow
+does not add a second skip list. A green check means both commands passed on
+both Python versions.
+
 The offline runner also supports `--suite core`, `experiments`, `verification`,
 or `repository`; `all` is the default. `--list` lists discovered test IDs without
 running them. `--report <OUTPUT_PATH>` writes a JSON result to a task-owned output
@@ -22,12 +34,19 @@ python -B tools/run_tests.py --suite core
 python -B tools/run_tests.py --suite repository
 ```
 
+The `core` test group includes capabilities, members, memories, brains, habitats and core
+orchestration. It is an offline runtime test group, not permission to boot a real
+VM, contact a model provider or use a remote host.
+
 Focused discovery commands use the same root:
 
 ```sh
 python -B -m unittest discover -s tests/capabilities -t .
 python -B -m unittest discover -s tests/members -t .
+python -B -m unittest discover -s tests/memories -t .
 python -B -m unittest discover -s tests/brains -t .
+python -B -m unittest discover -s tests/habitats -t .
+python -B -m unittest discover -s tests/core -t .
 python -B -m unittest discover -s tests/experiments/task_lifecycle -t .
 python -B -m unittest discover -s tests/verification/task_lifecycle -t .
 python -B -m unittest discover -s tests/tools -t .
@@ -38,6 +57,21 @@ bounded member lifecycle. Real initialization, creation and activation require
 an explicit task-owned store and valid operation IDs. The old `prototypes` module
 paths are removed. Historical documents keep their original commands for provenance;
 use this page and the current module interfaces when working on this tree.
+
+The Codex brain operator CLI is `python -B -m reef.brains --help`. It initializes
+an isolated runtime profile, guides explicit OAuth login, and executes existing
+brain capability commands against an authorized member registry. Follow the
+[Codex app-server guide](codex-app-server.md) for setup and evidence limits.
+
+The Reef-owned loop has a separate operator CLI,
+`python -B -m reef.brains.agent --help`. It uses Reef's direct OAuth registration,
+member capability sessions and a durable local harness. See the
+[agent guide](reef-agent.md) for configuration, delegated tools and recovery.
+
+The [core/habitat architecture](core-habitats.md) assigns authentication ownership
+and model execution to core and tool execution to independent member QEMU guests.
+The earlier local operators remain supported profiles; they do not silently gain
+VM isolation when the core modules are installed.
 
 ## Source objects and preservation checks
 
@@ -109,6 +143,8 @@ protected original evidence.
 ## Local hygiene
 
 Keep credentials, private stores, machine configuration and caches ignored.
+`.reef-core-local/` is reserved for ignored core profiles and task-owned live
+evidence; protected authentication material must not enter guest build inputs.
 Generated evidence belongs in an explicitly selected run directory, not in the
 source tree by accident. Before integrating a change, review the diff, remove
 only task-created temporary files and report actual checks plus platform skips.

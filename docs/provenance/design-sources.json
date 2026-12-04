@@ -2471,6 +2471,13 @@
       "bytes": 18352,
       "sha256": "8c4ea924c02f97b3fb270cdc3126fa0982d1c191e5cdf335893e063c4f56b60f",
       "current_path": "experiments/legacy/rest_preference/verify.py"
+    },
+    {
+      "source_commit": "7ada2fc15d03d27bf1fa986904cf6dd09d3732f3",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H5.md",
+      "git_blob": "5a3d0d7d4b319567eb64600f9cca5ac0c16c3375",
+      "bytes": 26896,
+      "sha256": "84b3aad23537d63d779a24b4b2192bd619fd00fcdc306fcb3a476e05802544eb"
     }
   ]
 }

@@ -11,7 +11,9 @@ B/P/Q/R questions into confirmations or confer operating authority.
 Import `Context` and `Session` from `reef.capabilities`. A trusted embedding
 application supplies an authenticated principal, stable scope, guest identity,
 explicit adapters and an authorization callback. Constructing a `Context` is not
-an authentication mechanism. There is no implicit adapter discovery or plugin import.
+an authentication mechanism. An optional trusted supplier enables runtime
+`tools.discover` / `tools.connect`; it can return only adapters in the same Context.
+There is no model-selected plugin import or authority escalation.
 
 `describe()` lists currently permitted commands and their schemas. `execute()`
 validates the command version, action, arguments and current permission before
@@ -26,13 +28,20 @@ domain state. An exception after dispatch may conceal a committed effect;
 cross a bounded JSON interface. Protocol version and durable operation identity
 remain unchanged by the source-tree migration.
 
+`Session.operation_complete()` classifies an existing observation using the
+adapter's trusted terminal-evidence hook. It does not dispatch, perform lookup,
+or grant authority. Absent or nonterminal evidence is false. The Reef-owned
+harness requires affirmative evidence before continuing past a mutating tool.
+
 ## Members
 
 Import `MemberRegistry`, `MembersAdapter` and `LocalRuntime` from `reef.members`.
-The version 1 capability supports `create`, `read` and `activate`:
+The version 1 capability supports `create`, `read`, `rename`, `remove` and `activate`:
 
 - `create` reserves finite capacity, initializes immutable private material and commits one identity under the original operation.
 - `read` observes permitted metadata without launching work or returning private notes.
+- `rename` changes operator-managed display metadata under an original operation. The member ID, immutable initialization, its digests and runtime bindings stay unchanged. Replaying an older rename does not restore an obsolete name.
+- `remove` permanently tombstones an identity. New activity is refused, including replays that could otherwise finish preparing the member. Definitions, original operations, private material and reservations remain for audit; removal does not itself stop an already running external process. Core requires a confirmed stopped habitat before removal.
 - `activate` records and runs one fixed local first activity. Exact replay retains the original activation; an uncertain dispatch cannot become a replacement worker.
 
 Private initialization precedes registration. Current authority is rechecked at
@@ -40,12 +49,100 @@ admission, registration and process dispatch. Expiry blocks new activity; it doe
 not terminate identity or delete data. Pending creation and unknown activation
 retain their reservations. Read and lookup do not advance business state.
 
-The local profile relies on the trusted OS account. Separate private stores do
-not establish per-member OS isolation. The bootstrap performs no model request
+The local member profile relies on the trusted OS account. Separate private stores
+alone do not establish per-member OS isolation. The core-managed mode adds an
+independent QEMU guest through the habitats module; it preserves this same member
+identity instead of creating another registry. The bootstrap performs no model request
 and does not create continuing autonomous activity. The
 [historical member reference](../reef/members/README.md) records the original
 state and recovery cases; the [D01 proposal](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H2.md)
 remains a proposal beyond the scoped implementation.
+
+## Synthetic member memory
+
+`reef.memories` exposes `MemoryStore`, `MemoriesAdapter` and the explicit finite
+`SyntheticMemoryProfile`. The member-bound `memories` capability offers bounded
+`catalog` pagination, exact-revision `read` and atomic `commit`; Session `lookup` returns
+the original body-free receipt. Ownership comes from trusted Context, not a
+command field. Draft retention, adoption and initial selection are separate.
+Multiple immutable revisions coexist. Only explicit self-description adoption
+changes the current self-description; adopting an experience does not replace it.
+Initial selectors either follow that current choice or name an exact historical
+revision. Withdrawal prevents further ordinary reads and dependent context use
+while preserving original evidence. Catalog pages bind one collection head and
+source epoch. Legacy reads and receipt replay do not migrate storage; an admitted
+memory commit or trusted source update upgrades only the schema it requires,
+preserving old receipts. Missing source observations never imply permission.
+
+The trusted `Core.update_memory_source` route records bounded synthetic source
+observations with an expected epoch. An exact source revision and digest must
+match, and current/readable/use flags must permit use. Model disclosure also
+requires an exact recipient grant from `Core.memory_recipient`, including the
+effective transport endpoint. Unknown or restricted support withholds the
+judgment without deleting it or changing adoption. Exact authorized recovery
+restores eligibility; corrected evidence never silently replaces the record's
+historical support. These observations are trusted fixture declarations, not
+external-source discovery or independent verification of source bytes.
+
+Core enables this path only when provisioning an isolated synthetic profile and
+reopening with an explicit content-disclosure policy. The normal configuration
+remains disabled. Every enabled turn starts from the selected exact memory and
+its new objective, with a durable policy marker. It does not inherit old dialogue.
+The Harness checks the complete payload at admission and the model send guard;
+permission to invoke the model does not grant permission to disclose memory.
+The final guard binds the provider's serialized input and normalized tools,
+including namespace wrapping, to the effective endpoint, model and trusted
+manifest. Preparation checks remain over the canonical Harness payload; the
+manifest is never added to the provider request.
+Source changes, recipient grants, memory commits and the final disclosure check
+share a SQLite writer lock. A successful final check defines local admission;
+later changes do not promise cancellation of that request. The explicit
+disclosure callback is a bounded, side-effect-free additional veto, not a
+replacement for the versioned source grants.
+The version-2 preparation/dependency/admission interface propagates trusted
+dependencies through model output, complete tool exchanges and summaries.
+Current-selection dependencies change on adoption; catalog observations expire
+when their collection head or source epoch changes. Source epochs also invalidate
+derived context even if a source changes away and back between checks. A catalog
+exchange containing held metadata is omitted from model context as a complete
+call/result pair. Compaction preserves admitted selected original memory
+and revalidates saved summaries before installation. Invalid dependent material
+is filtered before another request; unknown model or tool effects are never
+redispatched. Missing policy or a legacy journal without lineage cannot silently
+restore marked context through the ordinary history fallback. Resuming older
+memory lineage without the source-policy marker is refused; a new turn may
+assemble a fresh, authorized projection.
+
+Required memory reserves capacity before optional selections are tried in order.
+Omission changes only the request projection, not the retained selection.
+Known-unsent serialized-size rejection can reselect optional memory using the
+observed framing cost before reporting required overflow, without repeating an
+effect or reducing required content.
+Required unavailability, irreducible input overflow and denied disclosure can
+produce a durable nonterminal `held` task. Dispatched effects must first be
+reconciled under their original identities; truly unknown effects remain unknown.
+Core's operator-only `memory_maintenance` returns a memories-only Session without
+requiring a guest or model. `repair_memory_model` can select a configured
+connection for a settled hold, retaining its generation and original task.
+Repair never resumes work implicitly. Explicit resume retains the original
+objective, usage, model/tool counts and elapsed-time origin; it does not replenish
+exhausted task budgets. Interrupted repairs remain recoverable through their
+original receipts, and unauthorized repairs are rejected.
+
+`Core.rebind_model` supports normal completed-turn switching through the existing
+public brain binding operation. A new generation/session starts from permitted
+member memory; provider-private session state and reasoning are not transferred.
+Required recipient or capacity failures retain the hold/repair contract. Ordinary
+memory rollout and automatic content cleanup remain outside these milestones.
+The [combined local acceptance](member-memory-acceptance.md) checks this contract
+across real subprocess exits as well as ordinary reopen. A caller's missing reply
+does not imply rollback: original lookup and exact replay recover committed
+evidence, while absent original proof remains unknown. Current heads and bindings
+are observed separately. A saved summary must
+be revalidated after restart; retained journals cannot restore ineligible context.
+These checks cover local process loss, not host loss or external provider effects.
+See the
+[memory contract and acceptance scope](member-memory.md).
 
 ## Brains
 
@@ -55,11 +152,38 @@ authentication, protocol/version, execution kind, location and capabilities.
 Provider labels do not select business logic. The operator explicitly registers
 protocol adapters and protected credential callbacks.
 
-The `brains` capability supports `bind`, `open`, `submit`, `read`, `events`,
+The `brains` capability supports `bind`, `rotate`, `repair`, `open`, `submit`, `read`, `events`,
 `interrupt`, `respond` and `resume`, subject to the selected protocol and current
 permission. Binding advances a generation; stale callbacks and approvals cannot
 mutate a new generation. At most one original turn is active per member. Member
 creation and fixed bootstrap remain independent of brain binding and turns.
+
+Ordinary `bind` cannot replace an unresolved turn or a pending control operation.
+`Core.rebind_model(member_id, connection_id, expected_generation, operation_id)`
+and the `rebind-model` CLI expose this operation for an already configured
+connection. The generation transition and original receipt commit atomically;
+replay recovers that receipt without restoring a superseded route. The next
+explicit run opens a new session. Member identity, Habitat ownership and retained
+memory stay unchanged. The brain journal remains the sole current-route authority;
+initial profile assignments are not rewritten during rebind.
+
+The separate operator `rotate`
+command can establish a fresh generation only after the registered backend
+fences the settled unknown turn and proves no local worker or unfinished guest
+tool effect remains. Rotation does not cancel or complete the original provider
+request: its unknown snapshot, operation identity and events remain available.
+The new generation starts a new session, while member identity and habitat stay
+unchanged. Unsupported fencing and pending control operations block rotation.
+
+The separate operator `repair` command requires a settled `held` original turn,
+an expected generation and a configured target supported by the same backend.
+Its local preparation must not invoke a model, acquire credentials or resume the
+task. The manager atomically commits the authoritative binding and repair receipt;
+an inert backend preparation alone grants no route authority. The original
+generation, session and task remain. Replaying a completed repair returns its
+original receipt, and a later explicit resume rechecks the selected recipient.
+`held` is an observable nonterminal state; a successful maintenance operation does
+not establish that the original task completed.
 
 Reads and lookup never dispatch a runtime or refresh credentials. Interrupting
 or resuming a task requires explicit commands; cancellation request acceptance
@@ -67,7 +191,7 @@ alone is not completion evidence. Uncertain dispatch and token rotation remain
 unknown until the original outcome is established. Authentication does not grant
 member, filesystem, outbound or tool authority.
 
-The HTTP adapter supports bounded Chat Completions text exchanges; it does not
+The Chat Completions adapter supports bounded text exchanges; it does not
 advertise model tools, streaming, remote cancellation or uncertain-call recovery.
 The ACP adapter uses an operator-supplied subprocess and negotiated capabilities;
 loading a session is not proof that an interrupted turn completed. Native runtime
@@ -75,6 +199,128 @@ tools still need a separately supplied sandbox. Live vendor authentication,
 subscription entitlement, protected credential storage and native Habitat
 support are outside the fixture-based acceptance record. See the
 [historical brain reference](../reef/brains/README.md).
+
+`ReefAgentBackend` registers `reef_agent/1/reef_loop` and owns the complete
+model/tool loop through injected model access and member-bound capability
+sessions. It persists full context, tool bindings, call IDs, stable child
+operations and results. Uncertain child effects are looked up under the original
+reference and require terminal evidence; unknown model responses remain unknown.
+Stable output IDs make recovered emissions idempotent in BrainManager. Budgets
+and interruption stop new work without claiming in-flight effects were cancelled.
+
+An optional trusted `ContextCompactionPolicy` reduces the context sent to the
+model while retaining original context snapshots, model steps, tool records and
+operation identities for audit. It requires the selected model's context window
+in tokens. The default trigger is 90 percent of that window and the usable input
+window is 95 percent; explicit thresholds and separate provider input limits can
+lower these values. Recent history has a 20,000-token retention budget, reduced
+for small windows. There is no fixed byte target or compaction-count cap. Active
+context usage combines the latest confirmed provider count with an estimate of
+new context, separately from cumulative inference usage. It is not an exact
+tokenizer. A new turn snapshots the policy; existing turns
+without a snapshot retain their behavior, and resume uses the original snapshot.
+Core resolves and records each model's catalog limits separately from immutable
+connection options. Explicit per-model window overrides are stored independently
+and persist across catalog refresh and disable/re-enable. Each refresh validates
+the selected window against current provider maxima, preserving catalog metadata
+alongside operator provenance. A newly incompatible maximum rejects the refresh
+without altering saved configuration; it does not silently reset an override.
+Setting or clearing one model's override preserves other saved overrides while
+refreshing catalog-derived policies for all registered models. Active turns
+retain their existing snapshots. Without an override, the current
+catalog window remains the default rather than its advertised maximum.
+For newly configured turns, trusted execution limits replace
+the legacy context-byte and cumulative-token caps with an independent 32 MiB
+transport cap. Existing turns without these snapshots keep their prior behavior;
+the model-step, tool-call and time budgets remain independent task limits.
+Synthetic memory turns additionally retain the configured cumulative-token
+limit, including when compaction is enabled.
+
+`InputBudgetPolicy` separately supplies a context window, response allowance,
+optional input cap and protocol reserve. It charges the complete local input and
+tool envelope conservatively as UTF-8 bytes plus per-item framing and the reserve;
+it is not a provider tokenizer. The usable input is bounded by both the input cap
+and the window minus the output allowance. Core supplies an explicit finite
+synthetic fallback when no model capacity metadata is configured, without
+claiming that fallback proves provider capacity. The Responses transports write
+the reserved `max_output_tokens` and bind final admission to normalized input,
+tools, output cap and actual serialized body size via `guard.for_request`.
+Known-unsent budget rejection cannot consume a model step or become an uncertain
+effect. A compaction trigger is a compression preference, not a request limit.
+
+Compaction uses the same provider, model, reasoning effort, credentials and
+authorization as ordinary inference, with `tools=[]`. It preserves the latest
+user message and trusted system/developer messages verbatim, and keeps retained
+tool calls paired with their outputs. It accepts only a completed assistant text
+summary; that summary does not grant authority. Original unresolved effects must
+be reconciled before compaction. Intent, confirmed result and installation are
+durable: an unconfirmed summary remains `unknown` without replay, while a saved
+result can be installed without another model request after applicable memory
+dependency and disclosure checks. A failed summary leaves
+the original context intact. A replacement must shrink the source and satisfy
+request admission. Legacy turns without an input-budget policy still require a
+replacement below their original trigger; budgeted turns can use a fitting
+replacement above it without repeatedly compacting that same snapshot. Summary calls
+consume normal model-step and time budgets and add to cumulative usage, and
+oversized indivisible inputs fail explicitly or enter a recoverable memory hold
+rather than being silently dropped.
+See [context compaction](reef-agent.md#context-compaction) for limits and sources.
+
+`OpenAIPlanOAuth` supplies a separate Reef application identity and protected
+direct ChatGPT-plan credentials through the existing CredentialBroker.
+`OpenAIResponsesModel` implements one supported public Responses request with
+namespaced tools and validated streaming completion. Login and refresh remain
+explicit. The [agent guide](reef-agent.md) records configuration, account-route
+restrictions, dynamic capabilities, runner isolation responsibilities and checks.
+
+In the core-managed mode, `CoreModelAccess` owns these authentication instances
+and protected credentials. Its member-bound proxy validates the existing registry
+identity and retention, configured models, per-request budgets, current member
+authorization and the harness's operation guard. Only model observations return
+to the caller. Login, account status, catalog access and refresh remain trusted
+core operator actions; guest tools cannot select or acquire a credential.
+
+The `CodexAppServerBackend` adapter registers `codex_app_server/2/external_runtime`
+for an explicitly configured local Codex process. Codex manages OAuth in its
+dedicated home; this path does not acquire or refresh tokens through REEF's
+credential broker. Operator login is explicit and separate from member commands.
+The initial profile requests read-only sandboxing, denies approval escalation,
+and preserves REEF operation identity independently of native turn IDs. Only
+matching terminal turn evidence establishes completion; uncertain dispatch is
+never replayed. Explicit session resume does not resolve an unknown turn after
+process loss. See the [Codex operator guide](codex-app-server.md).
+
+## Core and habitats
+
+Core composes the public member, brain, capability and habitat interfaces. It
+keeps the agent loop, model HTTP requests and durable harness journal on the core
+host, while each member receives an independent QEMU VM and private writable disk.
+Guest tool requests retain the member's Context, capability version and original
+operation reference. The guest validates them through the existing Session
+contract; transport correlation is not a replacement business operation.
+
+Habitat start and stop use their original durable operations. Process observation
+checks the QEMU runtime identity; an uncertain start or lost tool reply does not
+authorize another launch or a repeated side effect. Guest-tool outcomes and
+terminal-operation evidence are distinct, as for other capabilities.
+
+The current QEMU profile has no guest network adapter or host filesystem share.
+The core-only OAuth profile must stay outside guest artifacts. Guest processes
+run under the member's guest UID, while the guest dispatcher protects its own
+operation journal. These controls do not establish immunity to a guest-kernel or
+hypervisor vulnerability, host-account compromise, or arbitrary host-loss recovery.
+See [core ownership and habitat limits](core-habitats.md).
+
+## Core local judgments
+
+Core accepts an explicit `decision_model` dependency and exposes read-only
+`evaluate_decision`. The standard-library `LocalDecisionAdapter` sends only the
+operator-supplied projection and candidates to a numeric loopback service. Exact
+request bindings, model identity, response size and an absolute deadline are
+checked before returning a suggestion. Core checks its current profile before
+and after evaluation. Unavailable, malformed or late service responses abstain.
+No member identity, resource grant or brain dispatch is created by this path.
+See [local decision contracts and deployment](local-decisions.md).
 
 ## Experimental lifecycle
 

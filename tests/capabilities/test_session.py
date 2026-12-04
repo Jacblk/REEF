@@ -192,6 +192,37 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(observed["status"], "unknown")
         self.assertIsNone(observed["result"])
 
+    def test_known_observation_requires_explicit_original_operation_completion_evidence(self):
+        class Activity:
+            name, version = "activity", 1
+            commands = {"start": CommandSpec("Start one activity.", {}, mutating=True)}
+
+            def __init__(self, context):
+                self.context = context
+                self.state = "running"
+
+            def execute(self, action, arguments, operation_id):
+                return Outcome("known", {"state": self.state})
+
+            def lookup(self, operation_id):
+                return Outcome("known", {"state": self.state})
+
+        adapter = Activity(self.context)
+        session = Session(self.context, [adapter], authorize=lambda *args: True)
+        result = session.execute("activity", {"version": 1, "action": "start",
+            "arguments": {}, "operation_id": "ab" * 16})
+        self.assertEqual(result["status"], "known")
+        self.assertFalse(session.operation_complete(result["operation"], result))
+        adapter.operation_complete = lambda operation_id, observation: observation["result"]["state"] == "finished"
+        self.assertFalse(session.operation_complete(result["operation"], result))
+        adapter.state = "finished"
+        completed = session.lookup(result["operation"])
+        self.assertTrue(session.operation_complete(completed["operation"], completed))
+        self.assertFalse(session.operation_complete({**completed["operation"], "principal": "foreign"}, completed))
+        self.assertFalse(session.operation_complete(completed["operation"], {**completed, "status": "unknown"}))
+        adapter.operation_complete = lambda *args: 1
+        self.assertFalse(session.operation_complete(completed["operation"], completed))
+
 
 if __name__ == "__main__":
     unittest.main()

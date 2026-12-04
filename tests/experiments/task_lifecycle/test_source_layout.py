@@ -106,7 +106,8 @@ class SourceLayoutTests(unittest.TestCase):
             root = Path(folder) / "proof"
             Evidence(root).freeze(inventory)
             state = Path(folder) / "state"
-            state.mkdir()
+            # 0o700 survives a 0o022 umask. The default mode would be group-readable.
+            state.mkdir(mode=0o700)
             script = "\n".join((
                 "import sys,time,json; from pathlib import Path; from uuid import uuid4",
                 "sys.path.insert(0,sys.argv[1])",

@@ -1,0 +1,550 @@
+"""Core integration uses real journals and policies with external I/O fixtures."""
+
+from collections import deque
+from dataclasses import asdict
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from uuid import uuid4
+
+from reef.brains import ModelStepError, RefreshUnknown
+from reef.capabilities import Context
+from reef.core import Core, CoreModelAccess
+from reef.core._impl.guest_runtime import GuestService
+from reef.habitats import QemuManager
+
+
+class QemuIO:
+    """Replace only disk formatting and QEMU process I/O, not habitat state."""
+
+    def __init__(self):
+        self.runtimes, self.launches = {}, []
+
+    def create_disk(self, path, disk_bytes):
+        path.write_bytes(b"fixture-disk")
+        path.chmod(0o600)
+
+    def launch(self, allocation, *, authorize):
+        if authorize() is not True:
+            raise PermissionError("Habitat authority revoked")
+        self.launches.append(allocation)
+        identity = {"pid": 2000 + len(self.launches), "process_start": str(len(self.launches)),
+                    "host_boot": "fixture-host-boot"}
+        self.runtimes[allocation.start_id] = {"state": "running", **identity}
+        return identity
+
+    def observe(self, allocation):
+        return self.runtimes.get(allocation.start_id, {"state": "unknown"})
+
+    def stop(self, allocation, *, authorize):
+        if authorize() is not True:
+            raise PermissionError("Habitat authority revoked")
+        self.runtimes[allocation.start_id] = {"state": "stopped"}
+
+
+class CoreRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="reef-core-runtime-")
+        self.addCleanup(self.temporary.cleanup)
+        self.folder = Path(self.temporary.name)
+        self.root = self.folder / "core"
+        kernel = self.folder / "vmlinuz"
+        kernel.write_bytes(b"trusted-test-kernel")
+        kernel.chmod(0o600)
+        self.principal, self.host_boot = "core-operator", str(uuid4())
+        Core.provision(self.root, kernel=kernel, model="fixture-model", max_members=2, principal=self.principal)
+        self.driver = QemuIO()
+        self.services, self.images, self.channels, self.executions = {}, [], [], []
+        self.model_requests, self.model_constructions, self.credential_binds = [], [], []
+        self.oauth_constructions, self.oauth_busy = [], False
+        self.steps = deque()
+        self.route_override = {}
+        self.after_model = lambda request: None
+        self.before_model = lambda request: None
+        owner = self
+
+        class OAuthIO:
+            def __init__(self, root):
+                owner.oauth_constructions.append(root)
+                if owner.oauth_busy:
+                    raise RefreshUnknown("oauth_profile_busy")
+                self.root = root
+
+            def bind(self, broker, reference):
+                owner.credential_binds.append(reference)
+                record = {"subject": "core-account", "access_token": "private-core-credential",
+                    "refresh_token": "private-core-refresh", "expires_ns": time.time_ns() + 3_600_000_000_000}
+                broker.register_oauth(reference, load=lambda: record, save=lambda value: None,
+                    refresh=lambda value: owner.fail("Unexpected refresh"), expected_subject="core-account")
+
+        class ModelIO:
+            def __init__(self, broker, *, reasoning_effort=None):
+                owner.model_constructions.append(True)
+                self.broker = broker
+
+            def step(self, **request):
+                owner.before_model(request)
+                if request["guard"]("model_request", {"model": request["model"]}) is not True:
+                    raise ModelStepError("model_permission_revoked")
+                self.broker.acquire(request["credential_ref"], "oauth")
+                owner.model_requests.append(request)
+                if not owner.steps:
+                    raise AssertionError("Unexpected model iteration")
+                selected = owner.steps.popleft()
+                result = selected(request) if callable(selected) else selected
+                owner.after_model(request)
+                return result
+
+        def models(root, **configuration):
+            return CoreModelAccess(root, **configuration, oauth_factory=OAuthIO, model_factory=ModelIO)
+
+        def habitats(root, **configuration):
+            return QemuManager(root, **configuration, driver=self.driver)
+
+        def image(output, *, principal, scope):
+            self.images.append({"principal": principal, "scope": scope, "path": output})
+            output.write_bytes(json.dumps({"principal": principal, "scope": scope}).encode("ascii"))
+            output.chmod(0o400)
+            home = self.folder / ("guest-" + principal)
+            home.mkdir(mode=0o700)
+            workspace, journal = home / "workspace", home / "journal"
+            workspace.mkdir(mode=0o700)
+            journal.mkdir(mode=0o700)
+            context = Context(principal, scope, str(uuid4()))
+
+            def runner(command, *, cwd, timeout_seconds):
+                self.executions.append({"member": principal, "command": command, "cwd": cwd})
+                # The only process fixture is this test-created script. This
+                # executes no VM or arbitrary provider-selected host command.
+                if command != ["/usr/bin/python3", "calculate.py"]:
+                    raise ValueError("Unexpected process fixture")
+                result = subprocess.run([sys.executable, "-I", "-B", "calculate.py"], cwd=cwd,
+                    timeout=timeout_seconds, capture_output=True, text=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                return {"exit_code": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
+
+            self.services[principal] = GuestService(context, workspace, journal, runner=runner)
+            return output
+
+        def channel(path, *, principal, scope, peer_pid, verify):
+            allocation = next(value for value in self.driver.launches if value.control_path == path)
+            service = self.services[self.route_override.get(principal, allocation.member_id)]
+            record = {"principal": principal, "scope": scope, "peer_pid": peer_pid,
+                      "path": path, "methods": []}
+            self.channels.append(record)
+
+            class ChannelIO:
+                def __init__(self):
+                    self.principal, self.scope = principal, scope
+
+                def hello(self):
+                    if verify() is not True:
+                        raise PermissionError("Original VM binding unavailable")
+                    record["methods"].append("hello")
+                    return service.context
+
+                def request(self, method, *, context, **arguments):
+                    if verify() is not True:
+                        raise PermissionError("Original VM binding unavailable")
+                    record["methods"].append(method)
+                    return service.handle({"request_id": uuid4().hex, "method": method,
+                        "context": asdict(context), **arguments})
+
+            return ChannelIO()
+
+        self.factories = {"model_access_factory": models, "habitat_factory": habitats,
+                          "image_builder": image, "channel_factory": channel}
+        self.core = self.reopen()
+
+    def reopen(self):
+        return Core(self.root, principal=self.principal, host_boot=self.host_boot, **self.factories)
+
+    def member(self, name="Fern", *, start=True):
+        created = self.core.execute("members", "create", {"name": name, "initial_note": "Private member note",
+            "storage_bytes": 1048576, "retention_seconds": 3600}, uuid4().hex)
+        self.assertEqual(created["status"], "known", created)
+        member_id = created["result"]["member"]["member_id"]
+        if start:
+            for action in ("allocate", "start"):
+                result = self.core.execute("habitats", action, {"member_id": member_id}, uuid4().hex)
+                self.assertEqual(result["status"], "known", result)
+                self.assertEqual(result["result"]["operation_state"], "completed", result)
+        return member_id
+
+    def discover(self, session):
+        discovered = session.execute("tools", {"version": 1, "action": "discover", "arguments": {}})
+        self.assertEqual([item["name"] for item in discovered["result"]["capabilities"]], ["workspace"])
+        connected = session.execute("tools", {"version": 1, "action": "connect",
+                                               "arguments": {"capability": "workspace"}})
+        self.assertEqual(connected["status"], "known")
+
+    @staticmethod
+    def choose(action, arguments, call_id):
+        def selected(request):
+            definition = next(item for item in request["tools"] if item["description"].startswith(action + ":"))
+            return {"output": [{"type": "function_call", "namespace": "reef", "name": definition["name"],
+                "call_id": call_id, "arguments": json.dumps(arguments)}],
+                "usage": {"input_tokens": 4, "output_tokens": 2}}
+        return selected
+
+    @staticmethod
+    def final(text):
+        return {"output": [{"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": text}]}], "usage": {"input_tokens": 4, "output_tokens": 2}}
+
+    def revoke(self):
+        path = self.root / "core.json"
+        value = json.loads(path.read_text(encoding="ascii"))
+        value["enabled"] = False
+        path.write_text(json.dumps(value), encoding="ascii")
+
+    def test_two_members_have_distinct_guest_routes_workspaces_and_no_core_tools(self):
+        first, second = self.member("First"), self.member("Second")
+        for member_id, content in ((first, "first-private"), (second, "second-private")):
+            session = self.core.workspace(member_id)
+            self.assertEqual([item["name"] for item in session.describe()], ["tools"])
+            self.discover(session)
+            self.assertEqual({item["name"] for item in session.describe()}, {"tools", "workspace"})
+            result = session.execute("workspace", {"version": 1, "action": "write",
+                "arguments": {"path": "private.txt", "content": content}, "operation_id": uuid4().hex})
+            self.assertEqual(result["status"], "known", result)
+            self.assertTrue(session.operation_complete(result["operation"], result))
+            for capability in ("habitats", "oauth", "models", "brains"):
+                denied = session.execute(capability, {"version": 1, "action": "read", "arguments": {}})
+                self.assertEqual(denied["status"], "rejected")
+        self.assertNotEqual(self.channels[0]["path"], self.channels[1]["path"])
+        self.assertNotEqual(self.channels[0]["peer_pid"], self.channels[1]["peer_pid"])
+        self.assertEqual((self.services[first].workspace / "private.txt").read_text(), "first-private")
+        self.assertEqual((self.services[second].workspace / "private.txt").read_text(), "second-private")
+        self.assertEqual(self.model_requests, [])
+        self.assertEqual(self.credential_binds, [])
+        for image in self.images:
+            self.assertNotIn(b"credential", image["path"].read_bytes())
+
+    def test_profile_revocation_blocks_existing_guest_session_and_new_brain_work(self):
+        member_id = self.member()
+        session = self.core.workspace(member_id)
+        self.discover(session)
+        methods = list(self.channels[-1]["methods"])
+        self.revoke()
+        result = session.execute("workspace", {"version": 1, "action": "write",
+            "arguments": {"path": "forbidden.txt", "content": "not delegated"}, "operation_id": uuid4().hex})
+        self.assertEqual(result["reason"], "not_authorized")
+        self.assertEqual(self.channels[-1]["methods"], methods)
+        self.assertFalse((self.services[member_id].workspace / "forbidden.txt").exists())
+        with self.assertRaises(PermissionError):
+            self.core.brain(member_id, "run", operation_id=uuid4().hex, objective="No authority")
+        self.assertEqual(self.model_requests, [])
+        with self.assertRaises(PermissionError):
+            self.reopen()
+
+    def test_foreign_member_channel_is_rejected_before_any_tool_dispatch(self):
+        first, second = self.member("First"), self.member("Second")
+        self.route_override[first] = second
+        with self.assertRaisesRegex(PermissionError, "Assigned guest identity differs"):
+            self.core.workspace(first)
+        self.assertEqual(self.channels[-1]["methods"], ["hello"])
+        self.assertEqual(self.executions, [])
+        self.assertEqual(list(self.services[first].workspace.iterdir()), [])
+        self.assertEqual(list(self.services[second].workspace.iterdir()), [])
+
+    def test_read_and_events_need_neither_model_access_nor_guest_connection(self):
+        member_id = self.member(start=False)
+        result = self.core.brain(member_id, "read")
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["brain"]["state"], "unbound")
+        events = self.core.brain(member_id, "events")
+        self.assertEqual(events["status"], "rejected", events)
+        self.assertEqual(events["reason"], "brain_unbound")
+        self.assertEqual(self.images, [])
+        self.assertEqual(self.channels, [])
+        self.assertEqual(self.model_requests, [])
+        self.assertEqual(self.model_constructions, [])
+        self.assertEqual(self.credential_binds, [])
+        self.assertEqual(self.driver.launches, [])
+
+    def test_member_model_context_never_inherits_another_members_turn(self):
+        first, second = self.member("First"), self.member("Second")
+        self.steps.extend((self.final("First confidential answer"), self.final("Second independent answer")))
+        for member_id, objective in ((first, "First confidential objective"), (second, "Second independent objective")):
+            result = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                     objective=objective, wait_seconds=10)
+            self.assertEqual(result["result"]["operation_state"], "completed", result)
+        second_input = json.dumps(self.model_requests[1]["input_items"])
+        self.assertIn("Second independent objective", second_input)
+        self.assertNotIn("First confidential", second_input)
+
+    def test_busy_oauth_login_cannot_block_core_reads_or_assigned_guest_tools(self):
+        self.oauth_busy = True
+        self.core = self.reopen()
+        member_id = self.member()
+        observed = self.core.brain(member_id, "read")
+        self.assertEqual(observed["status"], "known", observed)
+        session = self.core.workspace(member_id)
+        self.discover(session)
+        result = session.execute("workspace", {"version": 1, "action": "write",
+            "arguments": {"path": "while-login.txt", "content": "No OAuth lock needed"},
+            "operation_id": uuid4().hex})
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(self.oauth_constructions, [])
+        self.assertEqual(self.credential_binds, [])
+        with self.assertRaisesRegex(RefreshUnknown, "oauth_profile_busy"):
+            self.core.models.status()
+
+    def test_private_oauth_profile_reuse_stays_in_core_factory(self):
+        oauth_root = self.folder / "existing-core-oauth"
+        oauth_root.mkdir(mode=0o700)
+        (oauth_root / "private-fixture").write_text("credential-fixture", encoding="ascii")
+        self.root = self.folder / "reused-core"
+        Core.provision(self.root, kernel=self.folder / "vmlinuz", model="fixture-model",
+                       max_members=2, principal=self.principal, oauth_profile=oauth_root)
+        factory, received = self.factories["model_access_factory"], []
+
+        def record_profile(root, **configuration):
+            received.append(Path(root))
+            return factory(root, **configuration)
+
+        self.factories["model_access_factory"] = record_profile
+        self.core = self.reopen()
+        self.assertEqual(received, [oauth_root])
+        self.assertFalse((self.root / "oauth").exists())
+        member_id = self.member()
+        self.discover(self.core.workspace(member_id))
+        self.assertEqual(self.oauth_constructions, [])
+        self.assertEqual(self.credential_binds, [])
+        self.assertEqual(json.loads(self.images[-1]["path"].read_text(encoding="ascii")),
+                         {"principal": member_id, "scope": self.core.context.scope})
+        self.assertNotIn(str(oauth_root), json.dumps(self.channels, default=str))
+        self.assertEqual((oauth_root / "private-fixture").read_text(encoding="ascii"), "credential-fixture")
+
+    def test_model_discovers_connects_creates_and_runs_script_through_real_harness(self):
+        member_id = self.member()
+        script = "from pathlib import Path\nassert 19 + 23 == 42\nPath('result.txt').write_text(str(19 + 23))\nprint(42)\n"
+        self.steps.extend((self.choose("tools.discover", {}, "discover"),
+            self.choose("tools.connect", {"capability": "workspace"}, "connect"),
+            self.choose("workspace.write", {"path": "calculate.py", "content": script}, "write"),
+            self.choose("workspace.run", {"command": ["/usr/bin/python3", "calculate.py"],
+                                           "timeout_seconds": 5}, "run"),
+            self.final("Created and checked the result: 42.")))
+        operation_id = uuid4().hex
+        objective = "Create a sum tool, test it and save the result."
+        result = self.core.brain(member_id, "run", operation_id=operation_id, objective=objective, wait_seconds=10)
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        self.assertEqual((self.services[member_id].workspace / "result.txt").read_text(), "42")
+        self.assertEqual(len(self.executions), 1)
+        self.assertEqual(self.executions[0]["member"], member_id)
+        self.assertEqual(self.executions[0]["cwd"], self.services[member_id].workspace)
+        self.assertEqual(len(self.model_requests), 5)
+        self.assertFalse(any(tool["description"].startswith("workspace.") for tool in self.model_requests[0]["tools"]))
+        self.assertTrue(any(tool["description"].startswith("workspace.run:") for tool in self.model_requests[2]["tools"]))
+        for request in self.model_requests:
+            self.assertFalse(any(tool["description"].startswith(("habitats.", "oauth.")) for tool in request["tools"]))
+        observed = self.core.brain(member_id, "events")
+        self.assertEqual([item["text"] for item in observed["result"]["events"]],
+                         ["Created and checked the result: 42."])
+        self.core = self.reopen()
+        replay = self.core.brain(member_id, "run", operation_id=operation_id, objective=objective, wait_seconds=10)
+        self.assertEqual(replay["result"]["operation_state"], "completed")
+        self.assertEqual(len(self.model_requests), 5)
+        self.assertEqual(len(self.executions), 1)
+
+    def test_revocation_after_model_reply_prevents_queued_guest_effect(self):
+        member_id = self.member()
+        self.steps.extend((self.choose("tools.discover", {}, "discover"),
+            self.choose("tools.connect", {"capability": "workspace"}, "connect"),
+            self.choose("workspace.write", {"path": "forbidden.txt", "content": "revoked"}, "write")))
+        self.after_model = lambda request: self.revoke() if len(self.model_requests) == 3 else None
+        result = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                 objective="Observe revocation before a write.", wait_seconds=10)
+        self.assertFalse((self.services[member_id].workspace / "forbidden.txt").exists())
+        self.assertNotEqual((result.get("result") or {}).get("operation_state"), "completed")
+        self.assertEqual(self.executions, [])
+
+    def enable_memories(self):
+        from reef.memories import SyntheticMemoryProfile
+        self.root = self.folder / "memory-core"
+        Core.provision(self.root, kernel=self.folder / "vmlinuz", model="fixture-model",
+            max_members=2, principal=self.principal,
+            memory_profile=SyntheticMemoryProfile(expires_ns=time.time_ns() + 3_600_000_000_000,
+                                                   cleanup_owner="test-runtime-fixture"))
+        self.disclosures = []
+        self.disclosure_allowed = True
+
+        def disclose(context, recipient, payload, manifest):
+            self.disclosures.append({"context": context, "recipient": recipient,
+                                     "payload": payload, "manifest": manifest})
+            return self.disclosure_allowed
+
+        self.factories["memory_disclosure"] = disclose
+        self.core = self.reopen()
+
+    def allow_source(self, member_id, source, **overrides):
+        context = Context(member_id, self.core.context.scope, self.core.context.guest_boot)
+        snapshot = self.core.memories.source_snapshot(context, [])
+        self.assertEqual(snapshot.status, "known", snapshot)
+        observation = {"revision": source["revision"], "content_sha256": source["content_sha256"],
+                       "readable": True, "use_allowed": True, "current": True,
+                       "recipients": [self.core.memory_recipient()], **overrides}
+        result = self.core.update_memory_source(member_id, source["source_id"], observation,
+                                              expected_epoch=snapshot.result["epoch"])
+        self.assertEqual(result.status, "known", result)
+        return result
+
+    def test_memory_saved_through_harness_is_loaded_independently_after_restart(self):
+        self.enable_memories()
+        member_id = self.member()
+        record = {"record_id": "1" * 32, "kind": "self_description",
+                  "body": "Synthetic member prefers explicit evidence.",
+                  "source": {"source_id": "synthetic:fixture-observation", "revision": "v1",
+                             "content_sha256": "a" * 64}}
+        self.allow_source(member_id, record["source"])
+        self.steps.extend((self.choose("tools.connect", {"capability": "memories"}, "connect-memory"),
+            self.choose("memories.commit", {"expected_head": 0, "record": record,
+                                           "adopt": True, "initial": "required"}, "save-memory"),
+            self.final("Saved explicitly.")))
+        saved = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                               objective="Save the synthetic fixture memory.", wait_seconds=10)
+        self.assertEqual(saved["result"]["operation_state"], "completed", saved)
+        receipt = json.loads(next(item["output"] for item in self.model_requests[-1]["input_items"]
+                                  if item.get("call_id") == "save-memory" and "output" in item))
+        reference = receipt["result"]["record"]
+        self.assertNotIn(record["body"], json.dumps(receipt))
+        self.core = self.reopen()
+        session = self.core.workspace(member_id)
+        read = session.execute("memories", {"version": 1, "action": "read", "arguments": reference})
+        self.assertEqual(read["result"]["record"]["body"], record["body"])
+        self.steps.append(self.final("Continued from retained memory."))
+        continued = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                   objective="Continue with a fresh request.", wait_seconds=10)
+        self.assertEqual(continued["result"]["operation_state"], "completed", continued)
+        inputs = self.model_requests[-1]["input_items"]
+        self.assertEqual(len(inputs), 2)
+        self.assertEqual(inputs[0]["role"], "user")
+        block = json.loads(inputs[0]["content"])
+        self.assertEqual(block["type"], "member_memory")
+        self.assertEqual(block["record"]["revision"], reference["revision"])
+        self.assertEqual(block["record"]["body"], record["body"])
+        self.assertEqual(block["record"]["member_id"], member_id)
+        self.assertNotIn("Saved explicitly.", json.dumps(inputs))
+        gate = self.disclosures[-1]
+        self.assertEqual(gate["payload"]["input_items"], inputs)
+        self.assertEqual(gate["recipient"]["connection_id"], "reef-core")
+        self.assertEqual(gate["manifest"]["records"][0]["revision"], reference["revision"])
+
+    def seed_memory(self, member_id, *, adopt=True, initial="required"):
+        self.allow_source(member_id, {"source_id": "synthetic:evidence", "revision": "v1",
+                                      "content_sha256": "b" * 64})
+        return self.core.workspace(member_id).execute("memories", {
+            "version": 1, "action": "commit", "operation_id": uuid4().hex,
+            "arguments": {"expected_head": 0, "adopt": adopt, "initial": initial,
+                "record": {"record_id": "2" * 32, "kind": "experience", "body": "Synthetic restricted evidence.",
+                    "source": {"source_id": "synthetic:evidence", "revision": "v1", "content_sha256": "b" * 64}}}})
+
+    def test_model_authority_does_not_grant_memory_disclosure(self):
+        self.enable_memories()
+        member_id = self.member()
+        saved = self.seed_memory(member_id)
+        self.assertEqual(saved["status"], "known", saved)
+        self.disclosure_allowed = False
+        denied = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                objective="Read the selected evidence.", wait_seconds=10)
+        self.assertEqual(denied["result"]["brain"]["reason"], "memory_disclosure_denied", denied)
+        self.assertEqual(self.model_requests, [])
+        self.assertEqual(self.credential_binds, [])
+        read = self.core.workspace(member_id).execute("memories", {
+            "version": 1, "action": "read", "arguments": saved["result"]["record"]})
+        self.assertEqual(read["result"]["record"]["body"], "Synthetic restricted evidence.")
+
+    def test_memory_foreign_member_isolation_and_turn_does_not_adopt_draft(self):
+        self.enable_memories()
+        first, second = self.member("First"), self.member("Second")
+        draft = self.seed_memory(first, adopt=False, initial="none")
+        self.assertEqual(draft["status"], "known", draft)
+        foreign = self.core.workspace(second).execute("memories", {
+            "version": 1, "action": "read", "arguments": draft["result"]["record"]})
+        self.assertNotEqual(foreign["status"], "known", foreign)
+        self.assertNotIn("Synthetic restricted evidence.", json.dumps(foreign))
+        self.steps.append(self.final("Ordinary output is not an adopted memory."))
+        self.core.brain(first, "run", operation_id=uuid4().hex, objective="Complete a turn.", wait_seconds=10)
+        self.assertEqual(self.model_requests[-1]["input_items"], [{"role": "user", "content": "Complete a turn."}])
+        self.core = self.reopen()
+        catalog = self.core.workspace(first).execute("memories", {"version": 1, "action": "catalog", "arguments": {}})
+        self.assertEqual(catalog["result"]["head"], 1)
+        self.assertIsNone(catalog["result"]["current"])
+        self.assertEqual(catalog["result"]["initial"], [])
+
+    def test_memory_profile_needs_disclosure_policy_on_reopen(self):
+        self.enable_memories()
+        del self.factories["memory_disclosure"]
+        with self.assertRaisesRegex(ValueError, "disclosure policy"):
+            self.reopen()
+
+    def test_memory_disclosure_is_checked_again_at_the_provider_send_guard(self):
+        self.enable_memories()
+        member_id = self.member()
+        self.assertEqual(self.seed_memory(member_id)["status"], "known")
+        self.before_model = lambda request: setattr(self, "disclosure_allowed", False)
+        result = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                objective="Check authority at final send.", wait_seconds=10)
+        self.assertNotEqual(result["result"]["operation_state"], "completed")
+        self.assertEqual(self.model_requests, [])
+        self.assertTrue(self.disclosures)
+
+    def test_memory_compaction_configuration_preserves_required_selection(self):
+        from reef.brains import ContextCompactionPolicy
+        self.enable_memories()
+        member_id = self.member()
+        self.assertEqual(self.seed_memory(member_id)["status"], "known")
+        self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=4096))
+        self.steps.append(self.final("Preserved the required original."))
+        result = self.core.brain(member_id, "run", operation_id=uuid4().hex,
+                                objective="Keep required memory intact.", wait_seconds=10)
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        self.assertIn("Synthetic restricted evidence.", json.dumps(self.model_requests[-1]["input_items"]))
+
+    def test_harness_recovers_lost_memory_commit_reply_by_original_lookup(self):
+        self.enable_memories()
+        member_id = self.member()
+        record = {"record_id": "3" * 32, "kind": "experience", "body": "Synthetic committed-once fact.",
+                  "source": {"source_id": "synthetic:lost-reply", "revision": "v1", "content_sha256": "c" * 64}}
+        self.allow_source(member_id, record["source"])
+        self.steps.extend((self.choose("tools.connect", {"capability": "memories"}, "connect-memory"),
+            self.choose("memories.commit", {"expected_head": 0, "record": record,
+                                           "adopt": True, "initial": "required"}, "save-memory"),
+            self.final("Recovered the original commit.")))
+        committed = []
+
+        def lose_reply(event):
+            if event == "memory_committed":
+                committed.append(event)
+                raise TimeoutError("Injected loss after the durable memory commit")
+
+        self.core.memories.checkpoint = lose_reply
+        original = uuid4().hex
+        result = self.core.brain(member_id, "run", operation_id=original,
+                                objective="Save once despite a lost reply.", wait_seconds=10)
+        self.assertEqual(result["result"]["operation_state"], "unknown", result)
+        self.assertEqual(len(self.model_requests), 2)
+        self.assertEqual(committed, ["memory_committed"])
+        self.core = self.reopen()
+        resumed = self.core.brain(member_id, "resume", operation_id=uuid4().hex, wait_seconds=10)
+        self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
+        self.assertEqual(len(self.model_requests), 3)
+        receipt = json.loads(next(item["output"] for item in self.model_requests[-1]["input_items"]
+                                  if item.get("call_id") == "save-memory" and "output" in item))
+        self.assertEqual(receipt["result"]["committed_head"], 1)
+        self.assertEqual(receipt["result"]["operation_state"], "completed")
+        self.assertNotIn(record["body"], json.dumps(receipt))
+        catalog = self.core.workspace(member_id).execute("memories", {"version": 1, "action": "catalog", "arguments": {}})
+        self.assertEqual(catalog["result"]["head"], 1)
+        self.assertEqual(catalog["result"]["records"], [receipt["result"]["record"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

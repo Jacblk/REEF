@@ -1,0 +1,15 @@
+[Unit]
+Description=REEF Core ChatGPT OAuth maintenance
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/reef/source
+ExecStart=/usr/bin/python3 -B -m reef.core --root %h/.local/share/reef/core refresh --refresh-window-seconds 300
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=no
+TimeoutStartSec=120s
+TimeoutStopSec=10s

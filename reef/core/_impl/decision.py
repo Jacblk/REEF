@@ -1,0 +1,234 @@
+"""Bounded local judgments with no member identity or allocation authority."""
+
+import http.client
+import ipaddress
+import json
+import math
+import re
+import socket
+import threading
+import time
+import unicodedata
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from reef._foundation import digest
+from reef.capabilities.contracts import json_copy
+
+
+FORMAT = "reef-decision-v1"
+MODEL = {"id": "convaiinnovations/laya-multilingual",
+         "revision": "e4e9ddf21a7b1903b7acffd8814ad4307bf63a67",
+         "runtime": "laya", "runtime_version": "0.5.12"}
+MAX_REQUEST_BYTES = 16384
+MAX_RESPONSE_BYTES = 32768
+
+
+class _Fault(Exception):
+    pass
+
+
+def _text(value, maximum):
+    return type(value) is str and 0 < len(value) <= maximum and value.isprintable() and bool(value.strip())
+
+
+def _projection(value, depth=0):
+    """Enforce the service's projection limits before disclosing any request."""
+    if depth > 8:
+        raise ValueError("Projection depth limit")
+    if type(value) is dict:
+        if len(value) > 128 or any(not 0 < len(key) <= 128 or not key.strip()
+                or any(unicodedata.category(char) in {"Cc", "Cs"} for char in key) for key in value):
+            raise ValueError("Projection object limit")
+        for item in value.values():
+            _projection(item, depth + 1)
+    elif type(value) is list:
+        if len(value) > 128:
+            raise ValueError("Projection array limit")
+        for item in value:
+            _projection(item, depth + 1)
+    elif type(value) is str and (len(value) > 4096
+            or any(unicodedata.category(char) in {"Cc", "Cs"} for char in value)):
+        raise ValueError("Projection string limit")
+
+
+def _object(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("Duplicate response field")
+        result[name] = value
+    return result
+
+
+def _invalid_number(value):
+    raise ValueError("Nonfinite response number")
+
+
+def _truncated(value):
+    if type(value) is dict:
+        for key, item in value.items():
+            if ((key.startswith("truncated") or key.endswith("_truncated")
+                    or key == "state_tokens_dropped") and item not in (False, None, 0, [])):
+                return True
+            if _truncated(item):
+                return True
+    elif type(value) is list:
+        return any(_truncated(item) for item in value)
+    return False
+
+
+class LocalDecisionAdapter:
+    """One judgment request to an explicit numeric loopback endpoint.
+
+    The caller supplies an already authorized projection. This adapter neither
+    discovers member data nor executes the selected candidate. There are no
+    redirects, proxies, credentials, model downloads or automatic retries.
+    """
+
+    def __init__(self, endpoint, *, timeout_seconds=30, expected_model=None):
+        try:
+            if (type(endpoint) is not str or not endpoint.isascii() or len(endpoint) > 256
+                    or any(ord(char) <= 32 or ord(char) == 127 for char in endpoint)):
+                raise ValueError()
+            parsed = urlsplit(endpoint)
+            address = ipaddress.ip_address(parsed.hostname or "")
+            if (parsed.scheme != "http" or not address.is_loopback
+                    or parsed.username is not None or parsed.password is not None
+                    or parsed.query or parsed.fragment or parsed.path not in ("", "/", "/v1/decision")
+                    or parsed.port is not None and not 1 <= parsed.port <= 65535):
+                raise ValueError()
+            if (type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
+                    or not .1 <= timeout_seconds <= 120):
+                raise ValueError()
+            model = json_copy(MODEL if expected_model is None else expected_model, 4096)
+            if type(model) is not dict or set(model) != set(MODEL) or any(
+                    not _text(value, 200) for value in model.values()):
+                raise ValueError()
+        except (ValueError, TypeError, RecursionError, UnicodeError):
+            raise ValueError("Invalid local decision configuration") from None
+        self._address, self._port = address, parsed.port or 80
+        self.timeout_seconds, self.expected_model = timeout_seconds, model
+
+    def _request(self, projection, candidates, purpose, snapshot_revision, policy_revision):
+        try:
+            projection = json_copy(projection, MAX_REQUEST_BYTES)
+            candidates = json_copy(candidates, MAX_REQUEST_BYTES)
+            if (type(projection) is not dict or type(candidates) is not list or not 2 <= len(candidates) <= 8
+                    or not _text(purpose, 160) or not _text(snapshot_revision, 128)
+                    or not _text(policy_revision, 128)):
+                raise ValueError()
+            _projection(projection)
+            identifiers = set()
+            for candidate in candidates:
+                if (type(candidate) is not dict or set(candidate) != {"id", "description"}
+                        or type(candidate["id"]) is not str
+                        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", candidate["id"]) is None
+                        or candidate["id"] in identifiers or not _text(candidate["description"], 160)):
+                    raise ValueError()
+                identifiers.add(candidate["id"])
+            request = {"format": FORMAT, "binding": {"request_id": uuid4().hex, "purpose": purpose,
+                "snapshot_revision": snapshot_revision, "policy_revision": policy_revision,
+                "candidate_digest": digest(candidates)}, "projection": projection,
+                "candidates": candidates, "timeout_seconds": self.timeout_seconds}
+            body = json.dumps(request, ensure_ascii=True, sort_keys=True, separators=(",", ":"),
+                              allow_nan=False).encode("ascii")
+            if len(body) > MAX_REQUEST_BYTES:
+                raise ValueError()
+            return request, body
+        except (ValueError, TypeError, RecursionError, UnicodeError, OverflowError):
+            raise ValueError("Invalid or oversized decision request") from None
+
+    def _exchange(self, body, deadline):
+        family = socket.AF_INET6 if self._address.version == 6 else socket.AF_INET
+        transport = socket.socket(family, socket.SOCK_STREAM)
+        connection = http.client.HTTPConnection(str(self._address), self._port)
+        response = None
+
+        def expire():
+            try:
+                transport.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            transport.close()
+
+        watchdog = threading.Timer(max(.001, deadline - time.monotonic()), expire)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            transport.settimeout(max(.001, deadline - time.monotonic()))
+            transport.connect((str(self._address), self._port))
+            connection.sock = transport
+            connection.request("POST", "/v1/decision", body=body,
+                               headers={"Content-Type": "application/json", "Accept": "application/json"})
+            response = connection.getresponse()
+            if response.status != 200:
+                raise _Fault("local_service_http_error")
+            lengths = response.headers.get_all("Content-Length", [])
+            if (len(lengths) > 1 or lengths and (not lengths[0].isdigit()
+                    or int(lengths[0]) > MAX_RESPONSE_BYTES)
+                    or response.getheader("Content-Encoding", "identity") != "identity"
+                    or response.getheader("Content-Type", "").split(";", 1)[0].strip() != "application/json"):
+                raise _Fault("local_response_invalid")
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES or lengths and len(raw) != int(lengths[0]):
+                raise _Fault("local_response_invalid")
+            return raw
+        finally:
+            watchdog.cancel()
+            if response is not None:
+                response.close()
+            connection.close()
+            transport.close()
+
+    def _result(self, raw, request):
+        try:
+            result = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_number)
+            result = json_copy(result, MAX_RESPONSE_BYTES)
+            if (type(result) is not dict or set(result) != {"format", "binding", "status", "candidate_id",
+                    "reason", "model", "usage", "elapsed_seconds"} or result["format"] != FORMAT
+                    or result["status"] not in {"selected", "abstained"}
+                    or type(result["reason"]) is not str
+                    or re.fullmatch(r"[a-z][a-z0-9_]{0,99}", result["reason"]) is None
+                    or type(result["usage"]) is not dict
+                    or type(result["elapsed_seconds"]) not in (int, float)
+                    or not math.isfinite(result["elapsed_seconds"]) or result["elapsed_seconds"] < 0):
+                raise ValueError()
+            json_copy(result["usage"], 4096)
+            if result["binding"] != request["binding"]:
+                raise _Fault("local_response_binding_mismatch")
+            if result["model"] != self.expected_model:
+                raise _Fault("local_model_mismatch")
+            if result["status"] == "selected":
+                if (type(result["candidate_id"]) is not str
+                        or result["candidate_id"] not in {item["id"] for item in request["candidates"]}):
+                    raise ValueError()
+                if _truncated(result["usage"]):
+                    raise _Fault("local_input_truncated")
+            elif result["candidate_id"] is not None:
+                raise ValueError()
+            return result
+        except (ValueError, TypeError, KeyError, RecursionError, UnicodeError, OverflowError):
+            raise _Fault("local_response_invalid") from None
+
+    def evaluate(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+        """Return a validated suggestion or abstention; never allocate resources."""
+        request, body = self._request(projection, candidates, purpose, snapshot_revision, policy_revision)
+        started = time.monotonic()
+        deadline = started + self.timeout_seconds
+        try:
+            result = self._result(self._exchange(body, deadline), request)
+            if time.monotonic() >= deadline:
+                raise _Fault("local_service_timeout")
+            return result
+        except _Fault as error:
+            reason = str(error)
+        except (TimeoutError, socket.timeout):
+            reason = "local_service_timeout"
+        except (OSError, http.client.HTTPException):
+            reason = "local_service_unavailable"
+        if time.monotonic() >= deadline:
+            reason = "local_service_timeout"
+        return {"format": FORMAT, "binding": request["binding"], "status": "abstained", "candidate_id": None,
+                "reason": reason, "model": dict(self.expected_model), "usage": {},
+                "elapsed_seconds": max(0, time.monotonic() - started)}

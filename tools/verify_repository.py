@@ -19,7 +19,7 @@ SOURCE_REPOSITORY = "https://github.com/Jacblk/REEF"
 CODE_ROOTS = ("reef", "experiments", "verification", "tests")
 DOCUMENT_ROOTS = (*CODE_ROOTS, "docs", "tools")
 RETIRED = ("prototypes", "REEF_Design_Documents")
-PUBLIC_MODULES = {"capabilities", "members", "brains"}
+PUBLIC_MODULES = {"capabilities", "members", "memories", "brains", "habitats", "core"}
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 INLINE_LINK = re.compile(
@@ -125,7 +125,9 @@ class Verification:
         required = ("README.md", "PUBLICATION_NOTES.md", "docs/architecture.md", "docs/contracts.md",
                     "docs/development.md", "docs/validation.md", REGISTRY, MIGRATION,
                     "reef/capabilities/__init__.py", "reef/capabilities/contracts.py",
-                    "reef/members/__init__.py", "reef/brains/__init__.py", "reef/brains/contracts.py")
+                    "reef/members/__init__.py", "reef/memories/__init__.py", "reef/memories/contracts.py",
+                    "reef/brains/__init__.py", "reef/brains/contracts.py",
+                    "reef/habitats/__init__.py", "reef/core/__init__.py")
         for name in required:
             try:
                 self.file(name)
@@ -285,6 +287,9 @@ class Verification:
                             elif (folder == "reef" and owner == "members"
                                   and imported[:2] == ["reef", "brains"]):
                                 violation = "Member lifecycle must not depend on brain execution"
+                            elif (folder == "reef" and owner != "core"
+                                  and imported[:2] == ["reef", "core"]):
+                                violation = "Lower-level modules must not depend on core orchestration"
                             elif folder == "verification" and dependency in {"reef", "experiments", "tests"}:
                                 violation = "Independent auditors must not import runtime business logic or test fixtures"
                             elif (folder == "verification" and dependency not in sys.stdlib_module_names | {"verification"}

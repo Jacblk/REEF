@@ -1,0 +1,919 @@
+"""Compose existing identities, model access, durable brains and assigned QEMU."""
+
+import hashlib
+from contextlib import contextmanager
+from dataclasses import asdict, replace
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from uuid import uuid4
+
+from reef._foundation import canonical, digest, safe_directory
+from reef.brains import (BrainConnection, BrainManager, BrainsAdapter,
+                        ContextCompactionPolicy, InputBudgetPolicy, ProtocolRegistry, ReefAgentBackend)
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
+from reef.capabilities import Context, Session
+from reef.capabilities.contracts import json_copy
+from reef.habitats import HabitatsAdapter, QemuManager
+from reef.members import MemberRegistry, MembersAdapter
+from reef.memories import MemoryStore, MemoriesAdapter, SyntheticMemoryProfile
+from .guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
+from .model_access import CoreModelAccess
+from .memory_context import SyntheticMemoryContext
+
+
+FORMAT = "reef-core-v1"
+_AUTO_COMPACTION = object()
+
+
+def linux_identity():
+    if not sys.platform.startswith("linux") or os.geteuid() == 0:
+        raise PermissionError("Core requires a non-root Linux operator")
+    return "uid:" + str(os.getuid()), Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def _profile(root):
+    safe_directory(root)
+    path = root / "core.json"
+    if path.is_symlink() or path.resolve() != path or path.stat().st_size > 65536:
+        raise ValueError("Invalid core profile")
+    if os.name == "posix":
+        for item in (root, path):
+            if item.stat().st_uid != os.geteuid() or item.stat().st_mode & 0o077:
+                raise PermissionError("Core state must be private to its operator")
+    return json.loads(path.read_text(encoding="ascii"))
+
+
+@contextmanager
+def _configuration_lock(root):
+    path = root / "configuration.lock"
+    if path.is_symlink() or path.exists() and path.stat().st_nlink != 1:
+        raise PermissionError("Invalid core configuration lock")
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            if os.fstat(descriptor).st_size == 0:
+                os.write(descriptor, b"\0")
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+class Core:
+    """Trusted operator facade. No instance or operator Session enters a guest.
+
+    Factories and identity overrides are trusted embedding/test dependencies,
+    never member-controlled input. Each model step and tool dispatch checks the
+    current profile and registered member; QEMU is allocated only by the core.
+    """
+
+    @classmethod
+    def provision(cls, root, *, kernel, model, max_members=8, memory_mb=512,
+                  vcpus=1, disk_mb=128, timeout_seconds=90, max_elapsed_seconds=600,
+                  max_model_steps=16, max_tool_calls=32, max_total_tokens=32768,
+                  principal=None, oauth_profile=None, memory_profile=None):
+        if memory_profile is not None and type(memory_profile) is not SyntheticMemoryProfile:
+            raise ValueError("An explicit finite synthetic memory profile is required")
+        if principal is None:
+            principal, _ = linux_identity()
+        Context(principal, "core-provision", str(uuid4()))
+        if (type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
+                or type(max_members) is not int or not 1 <= max_members <= 128):
+            raise ValueError("Invalid core model or member limit")
+        for value, low, high in ((memory_mb, 128, 16384), (vcpus, 1, 16), (disk_mb, 32, 1048576),
+                (max_model_steps, 1, 1000), (max_tool_calls, 1, 10000), (max_total_tokens, 1, 10000000)):
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError("Invalid core resource budget")
+        for value, maximum in ((timeout_seconds, 120), (max_elapsed_seconds, 3600)):
+            if type(value) not in (float, int) or not math.isfinite(value) or not .1 <= value <= maximum:
+                raise ValueError("Invalid core time budget")
+        kernel = Path(kernel).absolute()
+        if not kernel.is_file() or kernel.resolve() != kernel:
+            raise ValueError("A canonical trusted Linux kernel is required")
+        root = Path(root).absolute()
+        safe_directory(root.parent)
+        oauth_root = safe_directory(oauth_profile) if oauth_profile is not None else root / "oauth"
+        if oauth_profile is not None and os.name == "posix":
+            if oauth_root.stat().st_uid != os.geteuid() or oauth_root.stat().st_mode & 0o077:
+                raise PermissionError("Reused OAuth must belong to the private core account")
+        root.mkdir(mode=0o700)
+        profile = {"format": FORMAT, "principal": principal, "enabled": True,
+            "profile_id": uuid4().hex, "kernel": str(kernel), "model": model,
+            "oauth_profile": str(oauth_root),
+            "max_members": max_members, "memory_mb": memory_mb, "vcpus": vcpus, "disk_mb": disk_mb,
+            "budgets": {"timeout_seconds": timeout_seconds, "max_elapsed_seconds": max_elapsed_seconds,
+                "max_model_steps": max_model_steps, "max_tool_calls": max_tool_calls,
+                "max_total_tokens": max_total_tokens}}
+        MemberRegistry.provision(root / "members", max_members=max_members, max_active=max_members,
+                                 capacity_bytes=max_members * 1048576, max_retention_seconds=2678400)
+        if memory_profile is not None:
+            member_profile = MemberRegistry(root / "members", authorize=lambda *args: False).config
+            MemoryStore.provision(root / "memories", profile=memory_profile,
+                                  scope="members:" + member_profile["registry_id"])
+            profile["synthetic_memory"] = {"version": 1, **asdict(memory_profile)}
+        BrainManager.provision(root / "brains")
+        ReefAgentBackend.provision(root / "harness")
+        QemuManager.provision(root / "h")
+        (root / "images").mkdir(mode=0o700)
+        with (root / "core.json").open("x", encoding="ascii", newline="\n") as stream:
+            os.chmod(stream.name, 0o600)
+            stream.write(canonical(profile) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        return root
+
+    def __init__(self, root, *, principal=None, host_boot=None,
+                 model_access_factory=CoreModelAccess, habitat_factory=QemuManager,
+                 image_builder=build_guest_image, channel_factory=GuestChannel,
+                 api_model_access_factory=None, memory_disclosure=None, decision_model=None):
+        if decision_model is not None and not callable(getattr(decision_model, "evaluate", None)):
+            raise ValueError("A trusted decision model adapter is required")
+        self._decision_model = decision_model
+        if principal is None or host_boot is None:
+            actual_principal, actual_boot = linux_identity()
+            principal = principal or actual_principal
+            host_boot = host_boot or actual_boot
+        self.root = safe_directory(root)
+        self.profile = _profile(self.root)
+        if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
+                or self.profile.get("principal") != principal):
+            raise PermissionError("Core operator or profile unavailable")
+        self._compaction_policies()
+        self._compaction_overrides()
+        self._principal, self._image_builder, self._channel_factory = principal, image_builder, channel_factory
+        if api_model_access_factory is None:
+            from .api_keys import CoreApiKeyAccess
+            api_model_access_factory = CoreApiKeyAccess
+        self._api_model_access_factory = api_model_access_factory
+        self._model_access_factory = model_access_factory
+        self.members = MemberRegistry(self.root / "members", authorize=self._operator_authority)
+        self.context = Context(principal, "members:" + self.members.config["registry_id"], host_boot)
+        memory_profile = self.profile.get("synthetic_memory")
+        self.memories = None
+        self._memory_context = None
+        if memory_profile is not None:
+            if (type(memory_profile) is not dict or memory_profile.get("version") != 1
+                    or not callable(memory_disclosure)):
+                raise ValueError("Synthetic memory requires its explicit disclosure policy")
+            SyntheticMemoryProfile(**{key: value for key, value in memory_profile.items() if key != "version"})
+            self.memories = MemoryStore(self.root / "memories", authorize=self._memory_authority)
+            if (asdict(self.memories.profile) != {key: value for key, value in memory_profile.items() if key != "version"}
+                    or self.memories.config["scope"] != self.context.scope):
+                raise ValueError("Synthetic memory profile differs from its original store")
+            self._memory_context = SyntheticMemoryContext(self, memory_disclosure)
+        elif (self.root / "memories").exists():
+            raise ValueError("A memory store cannot lose its synthetic profile")
+        self.models = model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
+            members=self.members, context=self.context,
+            models=(self.profile["model"],), timeout_seconds=self.profile["budgets"]["timeout_seconds"])
+        self.habitats = habitat_factory(self.root / "h", members=self.members, authorize=self._operator_authority,
+            kernel=self.profile["kernel"], initrd=self._image, memory_mb=self.profile["memory_mb"],
+            vcpus=self.profile["vcpus"], disk_mb=self.profile["disk_mb"], max_habitats=self.profile["max_members"])
+        self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
+            HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
+
+    def evaluate_decision(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+        """Evaluate an operator-supplied projection without changing resources.
+
+        The trusted operator owns disclosure of the supplied data. Neither
+        this method nor the adapter discovers member content, grants a selected
+        plan or changes the profile. Decisions stay outside member tool catalogs.
+        """
+        self._current(exact=True)
+        if self._decision_model is None:
+            raise RuntimeError("Core decision model is not configured")
+        result = self._decision_model.evaluate(projection, candidates, purpose=purpose,
+            snapshot_revision=snapshot_revision, policy_revision=policy_revision)
+        self._current(exact=True)
+        return result
+
+    def _current(self, *, exact=False):
+        current = _profile(self.root)
+        if exact and current != self.profile:
+            raise PermissionError("Core configuration changed")
+        # Context policy is pinned by each new turn; changing it does not revoke
+        # already delegated model or tool work. Every other profile field still
+        # participates in the original execution authority check.
+        policy_keys = {"context_compaction", "context_compaction_overrides"}
+        if ({key: value for key, value in current.items() if key not in policy_keys}
+                != {key: value for key, value in self.profile.items() if key not in policy_keys}):
+            raise PermissionError("Core delegation changed")
+        return current
+
+    def _operator_authority(self, context, capability, action, arguments, operation_id):
+        self._current()
+        return context == self.context and (
+            capability == "members" and action in {"create", "read", "rename", "remove", "lookup", "expand_capacity", "capacity"}
+            or capability == "habitats" and action in {"allocate", "start", "read", "stop", "lookup"})
+
+    def _save_profile(self, updated):
+        """Caller holds the configuration lock; never overwrite another edit."""
+        self._current(exact=True)
+        encoded = (canonical(updated) + "\n").encode("ascii")
+        if len(encoded) > 65536:
+            raise ValueError("Core configuration exceeds its budget")
+        temporary = self.root / (".configuration-" + uuid4().hex)
+        try:
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.root / "core.json")
+            if os.name == "posix":
+                descriptor = os.open(self.root, os.O_RDONLY)
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
+            self.profile = json.loads(encoded)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _compaction_overrides(self, *, profile=None):
+        profile = self.profile if profile is None else profile
+        overrides = profile.get("context_compaction_overrides", {})
+        if type(overrides) is not dict or len(overrides) > 129:
+            raise ValueError("Invalid context window overrides")
+        registered = [profile.get("model"), *(connection.get("model")
+            for connection in profile.get("connections", {}).values() if type(connection) is dict)]
+        for model, window in overrides.items():
+            if (type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
+                    or model not in registered):
+                raise ValueError("A context window override requires a registered model")
+            ContextCompactionPolicy(context_window_tokens=window)
+        return dict(overrides)
+
+    def _compaction_policies(self, *, fresh=False, profile=None):
+        profile = (self._current() if fresh else self.profile) if profile is None else profile
+        configured = profile.get("context_compaction")
+        if configured is None:
+            return {}
+        if (type(configured) is not dict or set(configured) != {"version", "models"}
+                or type(configured["version"]) is not int or configured["version"] != 2
+                or type(configured["models"]) is not dict
+                or not 1 <= len(configured["models"]) <= 129):
+            raise ValueError("Invalid core context compaction configuration")
+        policies = {}
+        for model, entry in configured["models"].items():
+            if (type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
+                    or type(entry) is not dict or set(entry) != {"policy", "metadata"}
+                    or type(entry["policy"]) is not dict or type(entry["metadata"]) is not dict
+                    or type(entry["metadata"].get("source")) is not str
+                    or not entry["metadata"]["source"]):
+                raise ValueError("Invalid model context policy")
+            policies[model] = (ContextCompactionPolicy(**entry["policy"]), json_copy(entry["metadata"]))
+        return policies
+
+    def compaction_status(self):
+        """Read trusted context policy without opening credentials or a guest."""
+        profile = self._current()
+        policies = self._compaction_policies(profile=profile)
+        overrides = self._compaction_overrides(profile=profile)
+        saved = {"context_window_overrides": overrides} if overrides else {}
+        if not policies:
+            return {"enabled": False, **saved}
+        return {"enabled": True, "version": 2, **saved, "models": {
+            model: {**asdict(policy), "trigger_tokens": policy.trigger_tokens,
+                "usable_tokens": policy.usable_tokens, "metadata": metadata}
+            for model, (policy, metadata) in policies.items()}}
+
+    def configure_compaction(self, *, policy=_AUTO_COMPACTION, context_window_overrides=None):
+        """Refresh policies while retaining explicit per-model window choices.
+
+        The optional override mapping patches saved choices; None values remove
+        only the named choices. Disabling compaction does not erase them.
+        """
+        if policy is not _AUTO_COMPACTION and policy is not None and type(policy) is not ContextCompactionPolicy:
+            raise ValueError("A trusted context compaction policy is required")
+        original = self._current(exact=True)
+        overrides = self._compaction_overrides(profile=original)
+        if context_window_overrides is not None:
+            if type(context_window_overrides) is not dict or len(context_window_overrides) > 129:
+                raise ValueError("A context window override patch must be a mapping")
+            registered = {self.connection(connection_id)["model"]
+                          for connection_id in ("reef-core", *original.get("connections", {}))}
+            for model, window in context_window_overrides.items():
+                if type(model) is not str or model not in registered:
+                    raise ValueError("A context window override requires a registered model")
+                if window is None:
+                    overrides.pop(model, None)
+                else:
+                    ContextCompactionPolicy(context_window_tokens=window)
+                    overrides[model] = window
+        configured = None
+        if policy is not None:
+            models = {}
+            fields = {"context_window_tokens", "auto_compact_token_limit", "effective_context_window_percent",
+                      "max_input_tokens", "retained_history_tokens"}
+            for connection_id in ("reef-core", *original.get("connections", {})):
+                model = self.connection(connection_id)["model"]
+                if model in models:
+                    continue
+                if policy is _AUTO_COMPACTION:
+                    metadata = json_copy(self.model_access(connection_id).context_limits(model))
+                    if type(metadata) is not dict or type(metadata.get("source")) is not str or not metadata["source"]:
+                        raise ValueError("Model context metadata is unavailable")
+                    selected = ContextCompactionPolicy(**{name: value for name, value in metadata.items()
+                                                          if name in fields})
+                else:
+                    selected = policy
+                    metadata = {"source": "trusted_operator", **asdict(policy)}
+                if model in overrides:
+                    window = overrides[model]
+                    if policy is _AUTO_COMPACTION:
+                        maximum = metadata.get("max_context_window_tokens", selected.context_window_tokens)
+                        if type(maximum) is not int or window > maximum:
+                            raise ValueError("The context window override exceeds the model catalog maximum")
+                    selected = replace(selected, context_window_tokens=window,
+                        max_input_tokens=min(selected.max_input_tokens, window)
+                            if selected.max_input_tokens is not None else None,
+                        auto_compact_token_limit=min(selected.auto_compact_token_limit, window)
+                            if selected.auto_compact_token_limit is not None else None)
+                    metadata = {"source": "trusted_operator", "catalog": metadata,
+                                "selected_context_window_tokens": window}
+                models[model] = {"policy": asdict(selected), "metadata": metadata}
+            configured = {"version": 2, "models": models}
+        with _configuration_lock(self.root):
+            # A concurrent call can also replace this instance's self.profile.
+            # Compare against this call's immutable read, not the mutable facade.
+            if self._current(exact=True) != original:
+                raise PermissionError("Core configuration changed during context discovery")
+            updated = {**original, "context_compaction": configured}
+            if overrides:
+                updated["context_compaction_overrides"] = overrides
+            else:
+                updated.pop("context_compaction_overrides", None)
+            self._save_profile(updated)
+        return self.compaction_status()
+
+    def expand_capacity(self, max_members, operation_id):
+        """Increase the existing registry and QEMU quota without replacing state."""
+        if type(max_members) is not int or not 1 <= max_members <= 128:
+            raise ValueError("Invalid core capacity")
+        with _configuration_lock(self.root):
+            # The registry expands durably before the profile is saved. Reject a
+            # stale writer, including a policy-only change, before that effect.
+            self._current(exact=True)
+            observed = self.members.inspect_capacity(self.context)
+            if observed.status != "known":
+                return {"status": observed.status, "reason": observed.reason, "result": observed.result}
+            outcome = self.members.expand_capacity(self.context, max_members=max_members,
+                capacity_bytes=max_members * 1048576, max_active=max_members, operation_id=operation_id)
+            if outcome.status == "known":
+                current = self.members.inspect_capacity(self.context)
+                if current.status != "known":
+                    return {"status": "unknown", "reason": "capacity_reconciliation_required", "result": None}
+                updated = {**self.profile, "max_members": max(self.profile["max_members"],
+                    current.result["capacity"]["max_members"])}
+                self._save_profile(updated)
+                self.habitats.max_habitats = updated["max_members"]
+            return {"status": outcome.status, "reason": outcome.reason, "result": outcome.result}
+
+    def register_deepseek(self, connection_id="deepseek-flash", *, reasoning_effort="max"):
+        """Register the official API route without reading or requiring a key."""
+        if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
+                or connection_id == "reef-core" or reasoning_effort not in {"none", "low", "high", "max"}):
+            raise ValueError("Invalid core provider configuration")
+        configured = {"provider": "DeepSeek", "auth_method": "api_credentials", "model": "deepseek-flash",
+            "endpoint": "https://api.deepseek.com/responses", "reasoning_effort": reasoning_effort}
+        with _configuration_lock(self.root):
+            self._current()
+            connections = dict(self.profile.get("connections", {}))
+            if connection_id in connections and connections[connection_id] != configured:
+                raise PermissionError("An existing provider configuration cannot be replaced")
+            connections[connection_id] = configured
+            self._save_profile({**self.profile, "connections": connections})
+        return {"connection_id": connection_id, **configured}
+
+    def connection(self, connection_id="reef-core"):
+        self._current()
+        if connection_id == "reef-core":
+            return {"connection_id": connection_id, "provider": "OpenAI", "auth_method": "oauth",
+                    "model": self.profile["model"], "endpoint": ""}
+        configured = self.profile.get("connections", {}).get(connection_id)
+        if (not isinstance(configured, dict)
+                or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None):
+            raise PermissionError("Registered model connection unavailable")
+        deepseek = (configured.get("provider") == "DeepSeek"
+            and configured.get("auth_method") == "api_credentials" and configured.get("model") == "deepseek-flash"
+            and configured.get("endpoint") == "https://api.deepseek.com/responses"
+            and configured.get("reasoning_effort") in {"none", "low", "high", "max"})
+        openai = (configured.get("provider") == "OpenAI" and configured.get("auth_method") == "oauth"
+            and configured.get("endpoint") == "" and type(configured.get("model")) is str
+            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", configured["model"]) is not None
+            and configured.get("reasoning_effort") in {"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+        if not (deepseek or openai):
+            raise PermissionError("Registered model connection unavailable")
+        return {"connection_id": connection_id, **configured}
+
+    def register_openai(self, connection_id, *, model, reasoning_effort):
+        """Register an immutable OAuth profile; account availability is separate."""
+        if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
+                or connection_id == "reef-core" or type(model) is not str
+                or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
+                or type(reasoning_effort) is not str
+                or reasoning_effort not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}):
+            raise ValueError("Invalid OAuth model configuration")
+        configured = {"provider": "OpenAI", "auth_method": "oauth", "model": model,
+            "endpoint": "", "reasoning_effort": reasoning_effort}
+        with _configuration_lock(self.root):
+            self._current()
+            connections = dict(self.profile.get("connections", {}))
+            if connection_id in connections and connections[connection_id] != configured:
+                raise PermissionError("An existing provider configuration cannot be replaced")
+            connections[connection_id] = configured
+            self._save_profile({**self.profile, "connections": connections})
+        return {"connection_id": connection_id, **configured}
+
+    def model_access(self, connection_id="reef-core"):
+        configured = self.connection(connection_id)
+        if connection_id == "reef-core":
+            return self.models
+        if configured["auth_method"] == "oauth":
+            return self._model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
+                members=self.members, context=self.context, models=(configured["model"],),
+                timeout_seconds=self.profile["budgets"]["timeout_seconds"],
+                reasoning_effort=configured["reasoning_effort"])
+        return self._api_model_access_factory(self.root / "credentials" / connection_id,
+            members=self.members, context=self.context, models=(configured["model"],),
+            timeout_seconds=self.profile["budgets"]["timeout_seconds"],
+            reasoning_effort=configured["reasoning_effort"])
+
+    def rename_member(self, member_id, name, operation_id):
+        """Change display metadata without changing identity or initial material."""
+        return self.execute("members", "rename", {"member_id": member_id, "name": name}, operation_id)
+
+    def remove_member(self, member_id, operation_id):
+        """Permanently remove a stopped member while retaining its audit records."""
+        with _configuration_lock(self.root):
+            self._current()
+            observed = self.execute("members", "read", {"member_id": member_id})
+            if observed["status"] != "known":
+                return observed
+            if observed["result"]["member"]["identity_state"] != "removed":
+                if observed["result"]["member"]["activity_state"] not in {"not_started", "completed"}:
+                    return {"status": "rejected", "reason": "member_activity_unresolved", "operation": None, "result": None}
+                habitat = self.execute("habitats", "read", {"member_id": member_id})
+                if (habitat["status"] != "known"
+                        or habitat["result"]["habitat"]["state"] != "stopped"):
+                    return {"status": "rejected", "reason": "member_habitat_not_stopped", "operation": None, "result": None}
+            return self._operator.execute("members", {"version": 1, "action": "remove",
+                "arguments": {"member_id": member_id}, "operation_id": operation_id})
+
+    def _creation_connection(self, member_id):
+        # Resolve through the original registry receipt, so a crash after
+        # registration cannot temporarily route a new API-key member to OAuth.
+        for operation_id, intent in self.profile.get("creation_intents", {}).items():
+            observed = self.members.lookup(self.context, operation_id)
+            if (observed.status == "known"
+                    and observed.result.get("member", {}).get("member_id") == member_id):
+                return intent["connection_id"]
+        return None
+
+    def _member_connection(self, member_id):
+        intended = self._creation_connection(member_id)
+        assigned = self.profile.get("member_connections", {}).get(member_id)
+        if assigned is not None and intended is not None and assigned != intended:
+            raise PermissionError("Member connection differs from its original creation")
+        return assigned or intended or "reef-core"
+
+    def bind_model(self, member_id, connection_id):
+        """Assign a connection only before this member's first brain binding."""
+        with _configuration_lock(self.root):
+            configured = self.connection(connection_id)
+            if not self._member_available(member_id):
+                raise PermissionError("Registered member unavailable")
+            intended = self._creation_connection(member_id)
+            if intended is not None and intended != connection_id:
+                raise PermissionError("Original member creation selected another connection")
+            routes = dict(self.profile.get("member_connections", {}))
+            if member_id in routes:
+                if routes[member_id] != connection_id:
+                    raise PermissionError("Member model assignment is immutable")
+                return {"member_id": member_id, **configured}
+            observed = self.brain(member_id, "read")
+            if observed["status"] != "known" or observed["result"]["brain"]["state"] != "unbound":
+                if (intended == connection_id and observed["status"] == "known"
+                        and observed["result"]["brain"].get("connection", {}).get("connection_id") == connection_id):
+                    return {"member_id": member_id, **configured}
+                raise PermissionError("An existing brain cannot change model assignment")
+            routes[member_id] = connection_id
+            self._save_profile({**self.profile, "member_connections": routes})
+        return {"member_id": member_id, **configured}
+
+    def create_member(self, name, note, operation_id, *, connection_id="reef-core"):
+        arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576, "retention_seconds": 2678400}
+        MembersAdapter.commands["create"].validate(arguments)
+        if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
+            raise ValueError("An original creation operation ID is required")
+        requested = {"connection_id": connection_id, "arguments_hash": digest(arguments)}
+        with _configuration_lock(self.root):
+            self.connection(connection_id)
+            intents = dict(self.profile.get("creation_intents", {}))
+            original = self.members.lookup(self.context, operation_id)
+            known_member = (original.result or {}).get("member", {}) if original.status == "known" else {}
+            prior_route = self._member_connection(known_member["member_id"]) if known_member else None
+            if (operation_id in intents and intents[operation_id] != requested
+                    or known_member and prior_route != connection_id):
+                return {"status": "rejected", "reason": "operation_conflict", "operation": None, "result": None}
+            if operation_id not in intents and not known_member:
+                intents[operation_id] = requested
+                # The provider selection belongs to the original registry
+                # operation, including a crash before registration or binding.
+                self._save_profile({**self.profile, "creation_intents": intents})
+        created = self.execute("members", "create", arguments, operation_id)
+        if created["status"] == "known":
+            if created["result"]["member"]["identity_state"] == "removed":
+                return created
+            member_id = created["result"]["member"]["member_id"]
+            if known_member and member_id not in self.profile.get("member_connections", {}):
+                observed = self.brain(member_id, "read")
+                if (observed["status"] == "known" and observed["result"]["brain"]["state"] != "unbound"
+                        and observed["result"]["brain"].get("connection", {}).get("connection_id") == connection_id):
+                    created["result"]["model_connection"] = {"member_id": member_id, **self.connection(connection_id)}
+                    return created
+            created["result"]["model_connection"] = self.bind_model(member_id, connection_id)
+        return created
+
+    def _member_available(self, member_id):
+        self._current()
+        observed = self.members.execute(self.context, "read", {"member_id": member_id}, None)
+        if observed.status != "known":
+            return False
+        member = observed.result["member"]
+        return member["identity_state"] == "registered" and time.time_ns() < member["retention_until_ns"]
+
+    def _image(self, context, member_id):
+        if context != self.context or not self._member_available(member_id):
+            raise PermissionError("Member image binding unavailable")
+        # A failed allocation must retain its original journal identity. The
+        # habitat manager never invokes this factory twice for an uncertain op.
+        return self._image_builder(self.root / "images" / (member_id + ".cpio"),
+                                   principal=member_id, scope=context.scope)
+
+    def execute(self, capability, action, arguments, operation_id=None):
+        if capability == "members" and action == "remove":
+            try:
+                MembersAdapter.commands["remove"].validate(arguments)
+            except (ValueError, TypeError):
+                return {"status": "rejected", "reason": "invalid_arguments", "operation": None, "result": None}
+            return self.remove_member(arguments["member_id"], operation_id)
+        command = {"version": 1, "action": action, "arguments": arguments}
+        if operation_id is not None:
+            command["operation_id"] = operation_id
+        if capability == "habitats" and action in {"allocate", "start", "stop"}:
+            with _configuration_lock(self.root):
+                self._current()
+                return self._operator.execute(capability, command)
+        return self._operator.execute(capability, command)
+
+    def lookup(self, reference):
+        return self._operator.lookup(reference)
+
+    def workspace(self, member_id, *, discover=True, memory_generation=None):
+        """Bind all file/process tools to the verified, assigned guest only."""
+        if not self._member_available(member_id):
+            raise PermissionError("Member unavailable")
+        allocation = self.habitats.allocation(self.context, member_id)
+        if allocation.state != "running":
+            raise PermissionError("Member habitat is not running")
+        channel = self._channel_factory(allocation.control_path, principal=member_id, scope=self.context.scope,
+            peer_pid=allocation.pid, verify=lambda: self.habitats.verify(allocation))
+        bound = channel.hello()
+        if bound.principal != member_id or bound.scope != self.context.scope:
+            raise PermissionError("Assigned guest identity differs")
+        if self.memories is not None and memory_generation is None:
+            observed = self._read_brain(member_id)
+            if observed["status"] != "known":
+                raise PermissionError("Member memory generation is unavailable")
+            memory_generation = observed["result"]["brain"]["generation"]
+
+        def memory_authority(ctx, capability, action, arguments, operation_id):
+            return self._memory_authority(ctx, capability, action, arguments, operation_id,
+                                          generation=memory_generation)
+
+        def authorize(ctx, capability, action, arguments, operation_id):
+            return (ctx == bound and self._member_available(member_id)
+                and (capability == "tools" and action in {"discover", "connect", "lookup"}
+                     or capability == "workspace" and action in {"list", "read", "write", "run", "lookup"}
+                     or capability == "memories" and self.memories is not None
+                        and memory_authority(ctx, capability, action, arguments, operation_id)))
+
+        def available():
+            self._current()
+            adapters = [GuestWorkspaceAdapter(bound, channel)]
+            if self.memories is not None:
+                store = MemoryStore(self.root / "memories", authorize=memory_authority,
+                                    checkpoint=self.memories.checkpoint)
+                adapters.append(MemoriesAdapter(bound, store))
+            return adapters
+
+        return Session(bound, [] if discover else available(), authorize=authorize,
+                       discover=available if discover else None)
+
+    def _memory_authority(self, context, capability, action, arguments, operation_id, *, generation=None):
+        allowed = (self.memories is not None and context.scope == self.context.scope
+                and capability == "memories" and action in {
+                    "catalog", "read", "commit", "lookup", "source_snapshot", "admission"}
+                and self._member_available(context.principal))
+        if allowed and action == "commit" and generation is not None:
+            current = self._read_brain(context.principal)
+            return (current["status"] == "known"
+                    and current["result"]["brain"]["generation"] == generation)
+        return allowed
+
+    def update_memory_source(self, member_id, source_id, observation, *, expected_epoch):
+        """Record a trusted synthetic source observation, never a member tool.
+
+        This operator-only route orders source readability and recipient grants
+        with memory changes and final disclosure admission in the same store.
+        It does not fetch or establish authority over any real external source.
+        """
+        self._current()
+        if self.memories is None or not self._member_available(member_id):
+            raise PermissionError("Member synthetic memory is unavailable")
+        context = Context(member_id, self.context.scope, self.context.guest_boot)
+
+        def authority(ctx, capability, action, arguments, operation_id):
+            self._current()
+            return (ctx == context and capability == "memories" and action == "update_source"
+                    and self._member_available(member_id))
+
+        store = MemoryStore(self.root / "memories", authorize=authority)
+        return store.update_source(context, source_id, observation, expected_epoch=expected_epoch)
+
+    def memory_maintenance(self, member_id):
+        """Operator-authorized memory repair without constructing a guest or model.
+
+        The ordinary memory contract supplies atomic changes and original receipts.
+        A captured generation fences delayed writes after a route generation changes.
+        """
+        self._current()
+        if self.memories is None or not self._member_available(member_id):
+            raise PermissionError("Member synthetic memory is unavailable")
+        observed = self._read_brain(member_id)
+        if observed["status"] != "known":
+            raise PermissionError("Member brain state is unavailable")
+        generation = observed["result"]["brain"]["generation"]
+        context = Context(member_id, self.context.scope, self.context.guest_boot)
+
+        def authority(ctx, capability, action, arguments, operation_id):
+            self._current()
+            return (ctx == context and capability == "memories"
+                and action in {"catalog", "read", "commit", "lookup"}
+                and self._memory_authority(ctx, capability, action, arguments, operation_id,
+                                          generation=generation))
+
+        store = MemoryStore(self.root / "memories", authorize=authority, checkpoint=self.memories.checkpoint)
+        return Session(context, [MemoriesAdapter(context, store)], authorize=authority)
+
+    def memory_recipient(self, connection_id="reef-core"):
+        """Describe the concrete destination required by a source grant."""
+        self._current()
+        connection = self._brain_connection(connection_id)
+        return {"connection_id": connection.connection_id, "revision": connection.revision,
+                "provider": connection.provider, "model": connection.model,
+                "endpoint": self.model_access(connection_id).endpoint}
+
+    def _brain_authority(self, member_id):
+        def authority(ctx, capability, action, arguments, op):
+            self._current()
+            return (ctx == self.context and capability == "brains"
+                and (arguments is None or action == "lookup" or arguments.get("member_id") == member_id))
+        return authority
+
+    @contextmanager
+    def _brain_reader(self, member_id):
+        """Audit current and removed members without a model or guest binding."""
+        authority = self._brain_authority(member_id)
+        manager = BrainManager(self.root / "brains", members=self.members, connections=[],
+            protocols=ProtocolRegistry(), authorize=authority)
+        try:
+            session = Session(self.context, [BrainsAdapter(self.context, manager)], authorize=authority)
+            yield session
+        finally:
+            manager.close()
+
+    def _read_brain(self, member_id):
+        with self._brain_reader(member_id) as session:
+            return session.execute("brains", {"version": 1, "action": "read", "arguments": {"member_id": member_id}})
+
+    def _brain_lookup(self, session, member_id, operation_id):
+        result = session.lookup({"principal": self.context.principal, "scope": self.context.scope,
+            "capability": "brains", "version": 1, "operation_id": operation_id})
+        if (result["status"] == "known"
+                and (result.get("result") or {}).get("brain", {}).get("member_id") != member_id):
+            return {"status": "rejected", "reason": "member_operation_mismatch", "operation": None, "result": None}
+        return result
+
+    def _brain_connection(self, connection_id):
+        configured = self.connection(connection_id)
+        options = dict(self.profile["budgets"])
+        # Existing OAuth and DeepSeek bindings retain their exact old fingerprint.
+        if configured["provider"] == "OpenAI" and "reasoning_effort" in configured:
+            options["reasoning_effort"] = configured["reasoning_effort"]
+        return BrainConnection(connection_id, 1, configured["provider"], configured["auth_method"], "core-owned",
+            "reef_agent", "1", "reef_loop", "remote", model=configured["model"], endpoint=configured["endpoint"],
+            options=options, capabilities=("interrupt", "resume", "usage"))
+
+    @contextmanager
+    def _brain_session(self, member_id, observed, pending=None):
+        authority = self._brain_authority(member_id)
+        brain = observed["result"]["brain"]
+        connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
+                         else self._member_connection(member_id))
+
+        def model_authority(ctx, capability, action, arguments, op):
+            return (ctx.principal == member_id and ctx.scope == self.context.scope
+                and capability == "brains" and action == "model_request" and self._member_available(member_id))
+
+        def sessions(call):
+            if call.member_id != member_id or call.context != self.context:
+                raise PermissionError("Member execution binding differs")
+            return self.workspace(member_id, memory_generation=call.generation)
+
+        model = self.connection(connection_id)["model"]
+        selected = self._compaction_policies(fresh=True).get(model)
+        policy = selected[0] if selected else None
+        execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
+                                           "max_total_tokens": None}} if policy else {}
+        if self._memory_context is not None:
+            # This isolated profile has an explicit finite local ceiling even
+            # without provider metadata. It does not certify a provider window.
+            budget = InputBudgetPolicy(32768, 4096)
+            if selected:
+                reserve = selected[1].get("max_output_tokens", min(4096, policy.context_window_tokens // 4))
+                budget = InputBudgetPolicy(policy.context_window_tokens, reserve,
+                    max_input_tokens=policy.max_input_tokens)
+                # Request capacity is distinct from the original task allowance.
+                execution["execution_limits"]["max_total_tokens"] = self.profile["budgets"]["max_total_tokens"]
+            execution["input_budget"] = budget
+        backend = ReefAgentBackend(self.root / "harness",
+            model=self.model_access(connection_id).for_member(member_id, model_authority), sessions=sessions,
+            compaction_policy=policy, memory_context=self._memory_context, **execution)
+        protocols = ProtocolRegistry()
+        protocols.register("reef_agent", "1", "reef_loop", backend)
+        connections = [self._brain_connection(name) for name in ("reef-core", *self.profile.get("connections", {}))]
+        manager = BrainManager(self.root / "brains", members=self.members, connections=connections,
+                               protocols=protocols, authorize=authority)
+        session = Session(self.context, [BrainsAdapter(self.context, manager)], authorize=authority)
+        try:
+            yield session, connection_id
+        finally:
+            manager.close()
+            for outcome in pending or ():
+                latest = session.lookup(outcome["operation"])
+                outcome.clear()
+                outcome.update(latest)
+
+    def rebind_model(self, member_id, connection_id, expected_generation, operation_id):
+        """Bind a fresh generation after ordinary work has settled."""
+        return self._change_brain_binding("bind", member_id, connection_id, expected_generation, operation_id)
+
+    def rotate_model(self, member_id, connection_id, expected_generation, operation_id):
+        """Fence an uncertain old turn and bind a fresh, separately auditable generation."""
+        return self._change_brain_binding("rotate", member_id, connection_id, expected_generation, operation_id)
+
+    def repair_memory_model(self, member_id, connection_id, expected_generation, operation_id):
+        """Select a configured recipient for a held task; explicit resume is separate."""
+        self._current()
+        if self.memories is None or not self._member_available(member_id):
+            raise PermissionError("Member synthetic memory is unavailable")
+        return self._change_brain_binding("repair", member_id, connection_id, expected_generation, operation_id)
+
+    @contextmanager
+    def _memory_binding_admission(self, member_id):
+        """Order local generation changes with writes under their captured generation."""
+        if self.memories is None:
+            yield
+        else:
+            context = Context(member_id, self.context.scope, self.context.guest_boot)
+            # Memory writers validate the generation while holding this same
+            # writer lock. Keep memory-before-brains ordering through commit.
+            with self.memories.admission(context):
+                yield
+
+    def _change_brain_binding(self, action, member_id, connection_id, expected_generation, operation_id):
+        if not self._member_available(member_id):
+            raise PermissionError("Member unavailable")
+        arguments = {"member_id": member_id, "connection_id": connection_id,
+                     "revision": 1, "expected_generation": expected_generation}
+        BrainsAdapter.commands[action].validate(arguments)
+        with _configuration_lock(self.root):
+            self.connection(connection_id)
+            observed = self._read_brain(member_id)
+            if observed["status"] != "known":
+                return observed
+            with self._brain_session(member_id, observed) as (session, _):
+                # The brain journal is the sole current-route authority. No
+                # profile rewrite follows its atomic binding transition.
+                command = {"version": 1, "action": action,
+                    "arguments": arguments, "operation_id": operation_id}
+                if action == "bind":
+                    with self._memory_binding_admission(member_id):
+                        return session.execute("brains", command)
+                return session.execute("brains", command)
+
+    def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
+              generation=None, wait_seconds=660):
+        """Operate the current generation, preserving original-operation lookup.
+
+        Reads never boot a guest or call a model. Historical events accept their
+        explicit generation; original turn IDs retain their original arguments.
+        """
+        if not self._member_available(member_id):
+            member = self.execute("members", "read", {"member_id": member_id})
+            if (action not in {"read", "events", "lookup"} or member["status"] != "known"
+                    or member["result"]["member"]["identity_state"] != "removed"):
+                raise PermissionError("Member unavailable")
+        if (action not in {"run", "read", "events", "resume", "interrupt", "lookup"}
+                or type(wait_seconds) not in (float, int) or not math.isfinite(wait_seconds)
+                or not .1 <= wait_seconds <= 3600
+                or generation is not None and (action != "events" or type(generation) is not int or generation < 1)):
+            raise ValueError("Invalid core brain request")
+        if action in {"run", "resume", "interrupt", "lookup"} and (
+                type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None):
+            raise ValueError("An original operation ID is required")
+        if action == "run":
+            BrainsAdapter.commands["submit"].validate({"member_id": member_id, "generation": 1, "prompt": objective})
+        observed = self._read_brain(member_id)
+        if observed["status"] != "known" or action == "read":
+            return observed
+        if action in {"lookup", "events"}:
+            with self._brain_reader(member_id) as session:
+                if action == "lookup":
+                    return self._brain_lookup(session, member_id, operation_id)
+                selected_generation = generation or max(1, observed["result"]["brain"]["generation"])
+                return session.execute("brains", {"version": 1, "action": "events", "arguments": {
+                    "member_id": member_id, "generation": selected_generation, "cursor": cursor, "limit": 32}})
+        timed_out = []
+        with self._brain_session(member_id, observed, timed_out) as (session, connection_id):
+            brain = observed["result"]["brain"]
+            active_generation = max(1, brain["generation"])
+
+            def command(name, arguments, op=None):
+                value = {"version": 1, "action": name, "arguments": {"member_id": member_id, **arguments}}
+                if op is not None:
+                    value["operation_id"] = op
+                return value
+
+            def lookup(op):
+                return self._brain_lookup(session, member_id, op)
+
+            def interrupt():
+                return session.execute("brains", command("interrupt", {"generation": active_generation}, uuid4().hex))
+
+            def wait(value):
+                observed = session.execute("brains", value)
+                deadline = time.monotonic() + wait_seconds
+                while (observed.get("result") or {}).get("operation_state") in {"queued", "running"}:
+                    if time.monotonic() >= deadline:
+                        interrupt()
+                        timed_out.append(observed)
+                        break
+                    time.sleep(.03)
+                    observed = session.lookup(observed["operation"])
+                return observed
+
+            try:
+                if action in {"resume", "interrupt"}:
+                    return wait(command(action, {"generation": active_generation}, operation_id))
+                original = lookup(operation_id)
+                if original["status"] == "known":
+                    original_generation = original["result"]["brain"]["generation"]
+                    return wait(command("submit", {"generation": original_generation, "prompt": objective}, operation_id))
+                if original.get("reason") != "operation_not_found":
+                    return original
+                stable = lambda name: hashlib.sha256((self.profile["profile_id"] + member_id + name).encode()).hexdigest()[:32]
+                if brain["state"] == "unbound":
+                    with _configuration_lock(self.root):
+                        self._current()
+                        if self._member_connection(member_id) != connection_id:
+                            raise PermissionError("Member model assignment changed before binding")
+                        with self._memory_binding_admission(member_id):
+                            observed = session.execute("brains", command("bind", {"connection_id": connection_id,
+                                "revision": 1, "expected_generation": 0}, stable("bind")))
+                    if observed["status"] != "known":
+                        return observed
+                    brain = observed["result"]["brain"]
+                    active_generation = brain["generation"]
+                if brain["session_id"] is None:
+                    open_id = stable("open" if active_generation == 1 else "open:" + str(active_generation))
+                    observed = wait(command("open", {"generation": active_generation}, open_id))
+                    if (observed.get("result") or {}).get("operation_state") != "ready":
+                        return observed
+                return wait(command("submit", {"generation": active_generation, "prompt": objective}, operation_id))
+            except KeyboardInterrupt:
+                interrupt()
+                raise

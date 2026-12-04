@@ -8,11 +8,90 @@ from dataclasses import dataclass, field
 import re
 
 from reef.capabilities.contracts import json_copy
+from reef.capabilities import Context
 
 
 CAPABILITIES = frozenset({"resume", "interrupt", "permissions", "usage", "streaming"})
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
-STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", "unknown"}
+STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", "held", "unknown"}
+MODEL_REQUEST_MAX_BYTES = 32 * 1024 * 1024
+
+
+class ModelStepError(Exception):
+    """Sanitized model failure, distinguishing rejection from uncertain dispatch."""
+
+    def __init__(self, reason, *, uncertain=False):
+        if type(reason) is not str or re.fullmatch(r"[a-z0-9_]{1,100}", reason) is None:
+            raise ValueError("Model failure reasons must be safe codes")
+        if type(uncertain) is not bool:
+            raise ValueError("Invalid model uncertainty")
+        super().__init__(reason)
+        self.reason, self.uncertain = reason, uncertain
+
+
+@dataclass(frozen=True)
+class InputBudgetPolicy:
+    """Trusted request admission, separate from the compaction trigger.
+
+    Local counting conservatively charges UTF-8 bytes and explicit protocol
+    framing; it is not a provider tokenizer. The output allowance must also be
+    enforced by the selected transport. Unknown provider capacity is never
+    established by this operator-supplied policy.
+    """
+
+    context_window_tokens: int
+    response_allowance_tokens: int
+    max_input_tokens: int | None = None
+    protocol_overhead_tokens: int = 256
+
+    def __post_init__(self):
+        if (type(self.context_window_tokens) is not int
+                or not 512 <= self.context_window_tokens <= 100000000
+                or type(self.response_allowance_tokens) is not int
+                or not 1 <= self.response_allowance_tokens < self.context_window_tokens
+                or type(self.protocol_overhead_tokens) is not int
+                or not 0 <= self.protocol_overhead_tokens <= self.context_window_tokens
+                or self.max_input_tokens is not None and (type(self.max_input_tokens) is not int
+                    or not 1 <= self.max_input_tokens <= self.context_window_tokens)):
+            raise ValueError("Invalid trusted input budget")
+
+    @property
+    def usable_tokens(self):
+        return min(self.max_input_tokens or self.context_window_tokens,
+                   self.context_window_tokens - self.response_allowance_tokens)
+
+
+@dataclass(frozen=True)
+class ContextCompactionPolicy:
+    """Trusted model token window, separate from transport and task budgets."""
+
+    context_window_tokens: int
+    auto_compact_token_limit: int | None = None
+    effective_context_window_percent: int = 95
+    max_input_tokens: int | None = None
+    retained_history_tokens: int = 20000
+
+    def __post_init__(self):
+        if (type(self.context_window_tokens) is not int or not 512 <= self.context_window_tokens <= 100000000
+                or type(self.effective_context_window_percent) is not int
+                or not 50 <= self.effective_context_window_percent <= 100
+                or type(self.retained_history_tokens) is not int
+                or not 1 <= self.retained_history_tokens <= 100000000):
+            raise ValueError("Invalid context compaction policy")
+        for value in (self.auto_compact_token_limit, self.max_input_tokens):
+            if value is not None and (type(value) is not int or not 1 <= value <= self.context_window_tokens):
+                raise ValueError("Invalid model context token limit")
+
+    @property
+    def usable_tokens(self):
+        return min(self.context_window_tokens * self.effective_context_window_percent // 100,
+                   self.max_input_tokens or self.context_window_tokens)
+
+    @property
+    def trigger_tokens(self):
+        return min(self.context_window_tokens * 9 // 10, self.usable_tokens,
+                   self.auto_compact_token_limit or self.context_window_tokens,
+                   self.max_input_tokens * 95 // 100 if self.max_input_tokens else self.context_window_tokens)
 
 
 @dataclass(frozen=True)
@@ -53,11 +132,14 @@ class BrainConnection:
         object.__setattr__(self, "options", json_copy(self.options, 8192))
 
     def public(self):
-        return {"connection_id": self.connection_id, "revision": self.revision,
+        result = {"connection_id": self.connection_id, "revision": self.revision,
                 "provider": self.provider, "auth_method": self.auth_method,
                 "protocol": self.protocol, "protocol_version": self.protocol_version,
                 "execution_kind": self.execution_kind, "location": self.location,
                 "model": self.model, "capabilities": list(self.capabilities)}
+        if "reasoning_effort" in self.options:
+            result["reasoning_effort"] = self.options["reasoning_effort"]
+        return result
 
 
 @dataclass(frozen=True)
@@ -69,6 +151,10 @@ class BackendCall:
     turn_id: str | None
     operation_id: str
     history: tuple = ()
+    # Trusted caller context supplied by BrainManager, never parsed from model text.
+    context: Context | None = None
+    # Stable Reef identity remains available when a runtime has no native turn ID.
+    original_operation_id: str | None = None
 
 
 @dataclass(frozen=True)

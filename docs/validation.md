@@ -22,7 +22,58 @@ The [pinned decision register](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee
 is the historical evidence index, including connector-loss and coordinator-handoff
 scope. A report's PASS never silently broadens its original fault model.
 
+The newer [Codex app-server verification](codex-app-server.md#observed-verification)
+records the current adapter and operator CLI checks separately. Its real
+handshake and completed OAuth round-trip establish local connectivity and saved
+ChatGPT sign-in. A subsequently authorized member run completed one real text
+inference, with an exact response check and independent-process lookup of the
+same durable operation. Continuing member activity and broader recovery remain
+outside that evidence.
+
+The [Reef-owned harness record](reef-agent.md#verification) separately covers
+direct Reef OAuth inference, dynamic capability discovery and a completed
+multi-step member task whose file output was independently calculated. A prior
+unconfirmed model response remains unknown. Deterministic tests cover script
+creation/use, revocation, interruption and process-loss recovery; production
+isolation, live script/network/installation autonomy and host-loss recovery are
+not established by that run.
+
 ## Evidence availability
+
+The [synthetic member-memory milestones](member-memory.md#local-acceptance) record
+the module and Core/Harness test scope separately from historical counts.
+It exercises actual public capabilities and actual fixture model inputs, with
+provider and QEMU execution substituted. The second milestone adds revision,
+selection, withdrawal, catalog pagination, transactional legacy-store migration,
+and dependency invalidation across ordinary context and saved summaries. The
+third milestone adds persistent source observations, exact source recovery,
+recipient grants, source-epoch pagination and ordered final disclosure. Tests
+inspect actual serialized Responses requests through a substituted transport,
+exercise changes before and after admission, and check compaction and recovery.
+The fourth milestone adds conservative input accounting, ordered optional
+omission, output reservation, serialized-request admission and recoverable
+required-memory holds. Public Core tests exercise guest-independent maintenance,
+explicit adoption and resume, lost repair replies, configured-model repair,
+repeated repair before resume, original-effect reconciliation and cumulative
+token exhaustion. Backend tests cover repair interruption, unauthorized repair
+and original-turn lifecycle behavior. Actual provider request fixtures verify
+the enforced output cap and no-send admission failures.
+The fifth milestone adds normal completed-turn rebind through Core and the
+existing public brain binding contract. Two provider transport fixtures inspect
+the new generation's initial selected memory and on-demand reads. They cover
+explicit adoption, withheld missing-source judgments, required recipient denial
+and smaller-window holds with independent repair. Lifecycle checks cover pending
+work, old-generation fencing and replay of the original rebind receipt without
+repeating or undoing a later transition. Member identity and Habitat ownership
+remain observable across switching and reopen.
+Fault tests preserve original-operation evidence and do not resend unknown
+requests. Listed commands and test coverage are not a new full-suite result.
+They do not establish live inference, real-source verification, complete
+information-flow tracking, automatic erasure or host-loss durability. The sixth
+milestone's [combined local acceptance record](member-memory-acceptance.md)
+separates the complete fixture flow, real subprocess-exit cases, discovery,
+static validation and full regression results. Ordinary member activation,
+real-source verification and real provider calls remain outside that evidence.
 
 - **Current local checks:** repository structure/provenance and tests run against this working tree. They establish only their actual platform and fixture scope.
 - **Archived in design:** original reports, source manifests and included experiment evidence remain in the pinned design commit at their original paths. A source-link check validates identity and availability in Git, not the experiment's conclusion.

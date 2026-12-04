@@ -20,6 +20,12 @@ class MembersAdapter:
             result_fields=RESULT),
         "read": CommandSpec("Read authorized member metadata without exposing private contents.",
             {"member_id": MEMBER_ID}, effects=("member_metadata_read",), result_fields=RESULT),
+        "rename": CommandSpec("Change a member's display name without changing its immutable identity or initialization.",
+            {"member_id": MEMBER_ID, "name": Field(str, max_length=80)}, mutating=True,
+            effects=("member_display_name_update",), result_fields=RESULT),
+        "remove": CommandSpec("Permanently retire a member identity while preserving its original operation history.",
+            {"member_id": MEMBER_ID}, mutating=True,
+            effects=("member_identity_removal",), result_fields=RESULT),
         "activate": CommandSpec("Request the original bounded local first activity once.",
             {"member_id": MEMBER_ID}, mutating=True,
             effects=("first_activity_reservation", "local_process_start"), result_fields=RESULT),
@@ -35,3 +41,8 @@ class MembersAdapter:
 
     def lookup(self, operation_id):
         return self.registry.lookup(self.context, operation_id)
+
+    def operation_complete(self, operation_id, outcome):
+        # Member mutations and the bounded first activity use the same terminal
+        # marker; pending/running/unknown observations do not establish it.
+        return outcome["result"].get("operation_state") == "completed"

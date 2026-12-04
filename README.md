@@ -1,8 +1,8 @@
 # REEF
 
 REEF explores autonomous members, controlled execution habitats, capability access,
-resource limits and recovery. The active Python implementation is organized around
-three modules: **capabilities**, **members** and **brains**. It remains a bounded
+resource limits and recovery. The active Python implementation separates
+**core** orchestration from **capabilities**, **members**, **memories**, **brains** and **habitats**. It remains a bounded
 prototype; historical experiments do not establish general autonomy or production readiness.
 
 ## Start here
@@ -11,6 +11,11 @@ prototype; historical experiments do not establish general autonomy or productio
 - [Current interface and behavior contracts](docs/contracts.md)
 - [Validation scope and historical evidence](docs/validation.md)
 - [Development and branch workflow](docs/development.md)
+- [Codex app-server and OAuth setup](docs/codex-app-server.md)
+- [Reef-owned agent loop and direct OAuth inference](docs/reef-agent.md)
+- [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
+- [Core local decision adapter and CPU inference](docs/local-decisions.md)
+- [Synthetic member-memory milestones](docs/member-memory.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 
 ## Repository layout
@@ -19,7 +24,10 @@ prototype; historical experiments do not establish general autonomy or productio
 | --- | --- |
 | `reef/capabilities/` | Authorized discovery, execution and original-operation lookup |
 | `reef/members/` | Durable registration and one fixed local first activity |
-| `reef/brains/` | Member-bound connections, protocol adapters and durable turns |
+| `reef/memories/` | Synthetic immutable revisions, explicit adoption/selection, source eligibility, ordered disclosure and original receipts |
+| `reef/brains/` | Member-bound connections, durable turns, input budgets and recoverable preparation holds |
+| `reef/habitats/` | Independent member QEMU allocations and original-runtime observation |
+| `reef/core/` | OAuth ownership, member orchestration, guest-tool mediation, model switching and authorized memory repair |
 | `experiments/task_lifecycle/` | Integrated task, Habitat, messaging and recovery experiments |
 | `experiments/legacy/` | Earlier experiments still needed for reproduction or explicit adapters |
 | `experiments/support/` | Active copies of required image and Habitat helpers |
@@ -27,7 +35,7 @@ prototype; historical experiments do not establish general autonomy or productio
 | `tests/` | Local module, experiment, auditor and repository checks |
 | `docs/provenance/` | Migration mapping and immutable historical source references |
 
-Public imports use `reef.capabilities`, `reef.members`, `reef.brains` and their
+Public imports use `reef.capabilities`, `reef.members`, `reef.memories`, `reef.brains`, `reef.habitats`, `reef.core` and their
 `contracts` modules. `_impl` and `_foundation` are private. The former `prototypes`
 import paths are retired; there is no compatibility package.
 
@@ -39,6 +47,11 @@ With Python 3.11 or later, run from the project root:
 python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 ```
+
+GitHub Actions runs these same two commands on every pull request and on every
+push to `main`, on Python 3.11 and Python 3.14. The
+[development commands](docs/development.md#current-commands) describe that run,
+including the BusyBox package it installs and the tests that still skip.
 
 The repository checker needs the pinned Git source objects described in
 [development](docs/development.md). Local checks do not launch native Habitat

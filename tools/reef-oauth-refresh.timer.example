@@ -1,0 +1,12 @@
+[Unit]
+Description=Check REEF Core ChatGPT OAuth credentials every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+OnStartupSec=30s
+Persistent=true
+AccuracySec=1s
+Unit=reef-oauth-refresh.service
+
+[Install]
+WantedBy=timers.target

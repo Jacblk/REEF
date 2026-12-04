@@ -1,6 +1,7 @@
 # Architecture
 
-The active system has three flat peer modules under `reef/`. Each module exposes
+The active system has six modules under `reef/`. Core composes the lower-level
+capability, member, memory, brain and habitat modules. Each module exposes
 its supported imports through `__init__.py` and, where present, `contracts.py`.
 Implementation files live under `_impl/`. A caller must not import another
 module's private files. This layout separates ongoing implementation from the
@@ -10,18 +11,65 @@ full design history maintained on `design`.
 | --- | --- | --- |
 | Capabilities | `Context`, `Session`, `response`; command, field and outcome contracts | Validate registered commands, apply current authorization and return bounded observations |
 | Members | `MemberRegistry`, `MembersAdapter`, `LocalRuntime`; local operator CLI | Reserve finite resources, initialize private state, register identities and recover the original first activity |
+| Memories | `MemoryStore`, `MemoriesAdapter`, `SyntheticMemoryProfile` | Retain immutable synthetic revisions and original receipts; order adoption, withdrawal, trusted source observations and disclosure admission |
 | Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
+| Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Reserve and operate an independent QEMU runtime and private disk for a registered member |
+| Core | Core orchestration, `CoreModelAccess`, `LocalDecisionAdapter` | Own OAuth profiles, authorize member model access, allocate habitats, connect the harness to guest tools and request bounded local judgments |
+
+The brains module exposes reusable `ReefAgentBackend`, `OpenAIPlanOAuth` and
+`OpenAIResponsesModel` implementations. In the core-managed mode, core owns their
+instances and the OAuth credential profile. The harness and model transport run
+in core; tools execute inside the selected member's QEMU guest. Credentials never
+enter the guest image, disk or tool channel. This ownership does not require
+moving provider protocol code or introducing another member identity system.
+Capability discovery and original-operation completion evidence remain owned by
+the capabilities contracts and adapters. See [core and habitats](core-habitats.md)
+and [Reef-owned execution](reef-agent.md).
 
 `reef._foundation` is an internal shared module for canonical encoding, hashing
 and safe-directory handling. It contains no member lifecycle or brain state
 machine. Only `reef` implementation and its focused tests may import it.
 
+The optional Core decision adapter calls a separately deployed local model using
+only standard-library HTTP. Its read-only interface accepts operator-authorized
+projections and permitted candidates. It does not use a member model connection
+or grant execution authority. Third-party inference dependencies remain outside
+the `reef` runtime. See [local decisions](local-decisions.md).
+
 ## Dependency direction
 
 - Capabilities use only the standard library and their own implementation and contracts.
 - Members and brains may use the public capabilities contracts and internal foundation.
+- Memories uses the public capabilities contracts and internal foundation. Core assembles complete catalog pages and exact public observations under the store's admission interface; brains receives a preparation/dependency/admission interface and never reads the memory store.
 - Brains receive the member registry through their constructor; they do not reach into members' `_impl` files.
+- Core composes public interfaces from the lower-level modules. Those modules and `reef._foundation` must not import core, including through relative imports.
+- Habitats owns QEMU allocation and process observation. Core supplies existing member identities and current authorization; it does not bypass habitat operation lookup.
+- Every module's `_impl` remains private to that module and its focused tests. Core orchestration does not grant access to another module's implementation files.
 - `reef` never imports `experiments`, `verification` or `tests`.
+
+The opt-in synthetic memory path keeps storage and context lineage separate.
+Core binds exact record, current-selection, collection-head and source-epoch
+dependencies to trusted observations. Source identity, observed revision/digest,
+readability, permitted use and exact recipient grants govern eligibility. Core's
+operator-only source update and the final disclosure check use the same memory
+store writer lock as commits and withdrawals. The Harness propagates dependencies
+through ordinary inference, complete tool exchanges and compaction, rebuilding
+eligible context before another request. Historical journals retain the original
+evidence; withdrawal or source restriction changes use eligibility rather than
+erasing that evidence. Request capacity reserves required memory and output space
+before trying optional selections. An unavailable required input becomes a
+durable `held` task. Core supplies guest-independent memory maintenance and a
+held-only model repair route; explicit resume preserves the task's cumulative
+budgets. BrainManager's committed binding authorizes a repaired recipient, while
+the Harness retains its original journal and rechecks disclosure and capacity.
+Normal completed-turn switching uses Core's public rebind route and the existing
+brain `bind` operation. The same authoritative journal atomically advances the
+generation and records its original operation; no second routing profile is
+introduced. The next run opens a fresh session and assembles admitted member
+memory, preserving member identity and Habitat ownership while excluding prior
+provider-private state. Pending turns and controls prevent normal rebind.
+This path does not enable ordinary member rollout or fetch
+real external sources. See [member memory](member-memory.md).
 - Experiments compose public `reef` interfaces with their own legacy adapters and image helpers.
 - Independent task proof auditors depend only on the standard library and other auditors. They do not import the runtime's business-state implementations to decide whether its evidence passes.
 - Tests may inspect the implementation of the module they test. Integration fixtures may compose public modules and experimental code.
