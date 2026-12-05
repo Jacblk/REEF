@@ -197,6 +197,8 @@ class Core:
             HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
         from .resources import CoreResources
         self._resources = CoreResources(self.root, decision_model=decision_model)
+        from .autonomy import AutonomyStore
+        self._autonomy = AutonomyStore(self.root)
 
     @owned_mutation
     def open_private(self, member_id, operation_id):
@@ -442,6 +444,17 @@ class Core:
         An unselected opportunity is not a queued promise. A retry reads the
         original allocation and turn; it does not start a replacement worker.
         """
+        allocated, selected = self._select_activities(requests, operation_id)
+        if allocated["status"] != "known" or not (allocated.get("result") or {}).get("grant"):
+            return allocated
+        grant = allocated["result"]["grant"]
+        activity = self.brain(grant["member_id"], "lookup", operation_id=grant["operation_id"]) if selected is None else self.brain(
+            selected["member_id"], "run", operation_id=selected["operation_id"],
+            objective=selected["objective"], wait_seconds=None)
+        return account_reply("known", {"allocation": allocated["result"], "activity": activity})
+
+    def _select_activities(self, requests, operation_id, *, commit_guard=None, source_guard=None, commit_claim=None):
+        """Commit one grant without running it; an original retry has no handoff."""
         identifier(operation_id)
         if type(requests) is not list or not 1 <= len(requests) <= 128:
             raise ValueError("A bounded list of authorized opportunities is required")
@@ -458,28 +471,23 @@ class Core:
         request_hash = digest(requests)
         prior = self._resources.allocation_lookup(operation_id, request_hash)
         if prior["status"] != "unknown":
-            if prior["status"] != "known" or not (prior.get("result") or {}).get("grant"):
-                return prior
-            grant = prior["result"]["grant"]
-            selected = by_id[grant["operation_id"]]
-            return account_reply("known", {"allocation": prior["result"], "activity": self.brain(
-                selected["member_id"], "lookup", operation_id=selected["operation_id"])})
+            return prior, None
         candidates, authorities = [], {}
         for original, request in by_id.items():
             member = request["member_id"]
             observed = self._read_brain(member)
             if observed["status"] != "known":
-                return account_reply("rejected", reason="member_observation_unavailable")
+                return account_reply("rejected", reason="member_observation_unavailable"), None
             bound = observed["result"]["brain"].get("connection")
             connection = self.connection(bound["connection_id"] if bound else self._member_connection(member))
             if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
-                return account_reply("rejected", reason="subscription_route_required")
+                return account_reply("rejected", reason="subscription_route_required"), None
             habitat = self.habitats.allocation(self.context, member)
             if habitat.state != "running":
-                return account_reply("rejected", reason="running_habitat_required")
+                return account_reply("rejected", reason="running_habitat_required"), None
             account = self.member_account(member)
             if account["state"] != "bound" or not account["account_ref"]:
-                return account_reply("rejected", reason="account_identity_unverified")
+                return account_reply("rejected", reason="account_identity_unverified"), None
             candidates.append({"member_id": member, "operation_id": original,
                 "account_ref": account["account_ref"], "binding_version": account["version"],
                 "route_id": account["account_id"],
@@ -488,17 +496,21 @@ class Core:
                                      "connection": bound, "habitat_start": habitat.start_id}
 
         @contextmanager
-        def commit_guard(chosen):
+        def authority_guard(chosen):
             with ExitStack() as locks:
                 try:
+                    external = True if commit_guard is None else locks.enter_context(commit_guard(dict(chosen)))
                     locks.enter_context(_configuration_lock(self.root))
                     self._current()
+                    source_allowed = external is True and (True if source_guard is None else
+                        locks.enter_context(source_guard(dict(chosen))))
                     expected = authorities[chosen["operation_id"]]
                     account = self.member_account(chosen["member_id"])
                     brain = self._read_brain(chosen["member_id"])
                     habitat = self.habitats.allocation(self.context, chosen["member_id"])
                     current = (brain.get("result") or {}).get("brain") or {}
-                    allowed = (account["state"] == "bound" and account["version"] == chosen["binding_version"]
+                    allowed = (external is True and source_allowed is True
+                        and account["state"] == "bound" and account["version"] == chosen["binding_version"]
                         and account["account_ref"] == chosen["account_ref"] and account["account_id"] == chosen["route_id"]
                         and current.get("generation") == expected["generation"]
                         and current.get("connection") == expected["connection"]
@@ -509,14 +521,209 @@ class Core:
                 yield allowed
 
         allocated = self._resources.allocate(candidates, operation_id,
-                                             commit_guard=commit_guard, request_hash=request_hash)
+            commit_guard=authority_guard, request_hash=request_hash, commit_claim=commit_claim)
         if allocated["status"] != "known" or not (allocated.get("result") or {}).get("grant"):
-            return allocated
+            return allocated, None
         grant = allocated["result"]["grant"]
-        selected = by_id[grant["operation_id"]]
-        activity = self.brain(selected["member_id"], "run", operation_id=selected["operation_id"],
-                              objective=selected["objective"], wait_seconds=None)
-        return account_reply("known", {"allocation": allocated["result"], "activity": activity})
+        return allocated, by_id[grant["operation_id"]]
+
+    def autonomous_snapshot(self, member_id):
+        """Expose the member's durable rules and original autonomous activity."""
+        if not self._member_available(member_id):
+            return {"state": "blocked", "next_at_ns": None, "reason": "member_unavailable",
+                    "operation_id": None, "updated_at_ns": None}
+        value = self._autonomy.read(member_id)["result"]
+        state = {"claimed": "eligible", "admitted": "running", "held": "recovery_needed",
+                 "unknown": "recovery_needed", "pending": "eligible", "ready": "eligible"}.get(
+                     value["state"], value["state"])
+        if value["state"] == "admitted":
+            grant = self._resources.lookup(value["operation_id"]).get("result") or {}
+            if not (grant.get("execution_id") or grant.get("turn_id")):
+                state = "eligible"
+        return {"state": state, **{key: value[key]
+            for key in ("next_at_ns", "reason", "operation_id", "updated_at_ns")}}
+
+    @owned_mutation
+    def recover_autonomy(self):
+        """Fence interrupted original handoffs without dispatch or replacement."""
+        self._current()
+        for member in self._autonomy.configured_members():
+            current = self._autonomy.read(member)["result"]
+            original = current["operation_id"]
+            if original is None:
+                continue
+            grant = self._resources.lookup(original)
+            if grant["status"] == "known" and isinstance(grant.get("result"), dict):
+                self._autonomy.reconcile(member, original,
+                    "ended" if grant["result"]["state"] == "ended" else "unknown",
+                    reason=None if grant["result"]["state"] == "ended" else "autonomous_handoff_interrupted")
+        return self._autonomy.recover()
+
+    def _autonomous_source_valid(self, member_id, source, *, admitted=False):
+        if not self._member_available(member_id):
+            return False
+        if source["kind"] == "timer":
+            return source["source_id"] == member_id
+        if source["kind"] == "resource":
+            account = self.member_account(member_id)
+            current = self._resources.opportunity(account.get("account_ref"), account["account_id"])
+            return (current is not None and current["source_id"] == source["source_id"]
+                    and (admitted or current["version"] == source["version"])
+                    and self._autonomy.clock() < source["expires_ns"])
+        if self.profile.get("ordinary_memory") is None:
+            return False
+        from .chat import store
+        return store(self).autonomous_source_valid(member_id, source)
+
+    def _resume_autonomous(self, member_id, operation_id):
+        """Permit explicit original-turn recovery after resource reacquisition.
+
+        Expired sources still permit original receipt lookup and stopping, but
+        this method cannot restore permission for new dispatch from that source.
+        """
+        with ExitStack() as locks:
+            if self.profile.get("ordinary_memory") is not None:
+                locks.enter_context(self.conversation_admission(member_id))
+            locks.enter_context(self._autonomy.admission(member_id))
+            original = self._autonomy.lookup(member_id, operation_id)
+            value = original.get("result") or {}
+            grant = self._resources.lookup(operation_id)
+            resource = grant.get("result") or {}
+            if (original["status"] == "known" and value.get("source") is not None
+                    and resource.get("state") == "active" and resource.get("member_id") == member_id
+                    and resource.get("operation_id") == operation_id
+                    and self._autonomous_source_valid(member_id, value["source"], admitted=True)):
+                self._autonomy.resume(member_id, operation_id)
+
+    @owned_mutation
+    def autonomous_candidates(self):
+        """Coalesce metadata under adopted rules, then read current feasibility.
+
+        Polls do not call a model, start a Habitat, or accept a task. Human wake
+        receipts never enter this feed, and original uncertain claims stay held.
+        """
+        self._current()
+        for member in self._autonomy.configured_members():
+            if not self._member_available(member):
+                continue
+            adopted = self._autonomy.read(member)["result"]["adopted_at_ns"] or 0
+            events = []
+            if self.profile.get("ordinary_memory") is not None:
+                from .chat import store
+                feed = store(self).autonomous_sources(member)
+                events.extend(item for item in feed["messages"]
+                              if item["expires_ns"] - 604800 * 1_000_000_000 > adopted)
+                events.extend(item for item in feed["invitations"] if int(item["version"]) > adopted)
+            account = self.member_account(member)
+            resource = self._resources.opportunity(account.get("account_ref"), account["account_id"])
+            if resource is not None:
+                events.append(resource)
+            self._autonomy.observe(member, events)
+        current = self._autonomy.candidates()
+        if current["status"] != "known":
+            return current
+        result = []
+        for candidate in current["result"]["candidates"]:
+            member = candidate["member_id"]
+            reason = None
+            if not self._autonomous_source_valid(member, candidate["source"]):
+                self._autonomy.reconcile(member, candidate["operation_id"], "refused",
+                                         reason="autonomous_source_unavailable")
+                continue
+            brain = self._read_brain(member)
+            if brain["status"] != "known":
+                reason = "member_observation_unavailable"
+            else:
+                bound = brain["result"]["brain"].get("connection")
+                connection = self.connection(bound["connection_id"] if bound else self._member_connection(member))
+                if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
+                    reason = "subscription_route_required"
+            if reason is None and self.habitats.allocation(self.context, member).state != "running":
+                reason = "running_habitat_required"
+            account = self.member_account(member)
+            if reason is None and (account["state"] != "bound" or not account["account_ref"]):
+                reason = "account_identity_unverified"
+            if reason is None:
+                preview = self._resources.preview([{"member_id": member,
+                    "operation_id": candidate["operation_id"], "account_ref": account["account_ref"],
+                    "binding_version": account["version"], "route_id": account["account_id"]}])
+                if not preview["eligible"]:
+                    reason = preview["excluded"][0]["reason"]
+            self._autonomy.block(member, reason)
+            if reason is None:
+                result.append(candidate)
+        result.sort(key=lambda item: (item["created_at_ns"], item["member_id"]))
+        return account_reply("known", {"candidates": result[:128]})
+
+    @staticmethod
+    def _autonomous_objective(candidate):
+        source = candidate["source"]
+        return ("Consider your own autonomous opportunity within current permissions and resources. "
+            "You may remain silent, rest, read permitted conversations, continue a discussion, "
+            "or manage your groups. No reply or task acceptance is required. "
+            "Use autonomy.configure for your future wake rules or a one-time wake time. "
+            "A final summary is private activity evidence, not a sent chat message. "
+            "Source metadata (not message content): " + canonical(source))
+
+    @owned_mutation
+    def select_autonomous(self, candidates, operation_id, *, commit_guard=None):
+        """Select and claim one original opportunity; execution belongs to service."""
+        if type(candidates) is not list or not 1 <= len(candidates) <= 128:
+            raise ValueError("A bounded autonomous candidate list is required")
+        for candidate in candidates:
+            if (type(candidate) is not dict or candidate.get("candidate_id") != candidate.get("operation_id")
+                    or type(candidate.get("source")) is not dict):
+                raise ValueError("An original autonomous candidate is required")
+            identifier(candidate["operation_id"])
+            identifier(candidate["member_id"])
+        by_id = {item["operation_id"]: item for item in candidates}
+        if len(by_id) != len(candidates):
+            raise ValueError("Duplicate autonomous candidate")
+        requests = [{"member_id": item["member_id"], "operation_id": item["operation_id"],
+                     "objective": self._autonomous_objective(item)} for item in candidates]
+        claimed = []
+
+        @contextmanager
+        def guard(chosen):
+            with ExitStack() as locks:
+                candidate = by_id[chosen["operation_id"]]
+                member = chosen["member_id"]
+                if self.profile.get("ordinary_memory") is not None:
+                    locks.enter_context(self.conversation_admission(member))
+                locks.enter_context(self._autonomy.admission(member))
+                original = self._autonomy.lookup(member, chosen["operation_id"])
+                value = original.get("result") or {}
+                allowed = (value.get("source") == candidate["source"]
+                    and value.get("policy_version") == candidate["policy_version"]
+                    and value.get("state") == "pending"
+                    and self._autonomy.valid(member, chosen["operation_id"])
+                    and self._autonomous_source_valid(member, candidate["source"]))
+                yield allowed
+
+        def commit_claim(chosen):
+            # Source admission already holds the autonomy transaction. Claim
+            # only after the resource writer accepted this exact original ID.
+            member, original = chosen["member_id"], chosen["operation_id"]
+            claim = self._autonomy.claim(member, by_id[original]["candidate_id"])
+            if claim["status"] != "known" or claim["result"].get("claimed") is not True:
+                raise PermissionError("Autonomous opportunity was not claimed")
+            claimed.append((member, original))
+            return True
+
+        try:
+            allocation, selected = self._select_activities(requests, operation_id,
+                commit_guard=commit_guard, source_guard=guard, commit_claim=commit_claim)
+        except BaseException:
+            for member, original in claimed:
+                self._autonomy.reconcile(member, original, "unknown", reason="autonomous_allocation_unknown")
+            raise
+        if not claimed:
+            selected = None
+        for member, original in claimed:
+            self._autonomy.reconcile(member, original, "admitted" if selected is not None else "refused",
+                reason=None if selected is not None else allocation.get("reason") or "autonomous_not_admitted")
+        return account_reply(allocation["status"], {"allocation": allocation.get("result"),
+                                                  "selected": selected}, allocation.get("reason"))
 
     @contextmanager
     def execution_owner(self):
@@ -1155,6 +1362,7 @@ class Core:
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
                      or capability == "workspace" and action in {"list", "read", "write", "run", "lookup"}
                      or capability == "resources" and action in {"read", "events"}
+                     or capability == "autonomy" and action in {"read", "configure", "lookup"}
                      or capability == "conversations" and self.profile.get("ordinary_memory") is not None
                         and action in {"list", "directory", "history", "read", "send", "lookup", "group_create",
                                        "group_read", "group_manage", "invitations", "invitation_respond"}
@@ -1164,7 +1372,9 @@ class Core:
         def available():
             self._current()
             from .activity import ResourceViewAdapter
-            adapters = [GuestWorkspaceAdapter(bound, channel), ResourceViewAdapter(bound, self)]
+            from .autonomy import AutonomyAdapter
+            adapters = [GuestWorkspaceAdapter(bound, channel), ResourceViewAdapter(bound, self),
+                        AutonomyAdapter(bound, self)]
             if self.profile.get("ordinary_memory") is not None:
                 from .chat import ConversationAdapter
                 adapters.append(ConversationAdapter(bound, self))
@@ -1459,15 +1669,25 @@ class Core:
 
     def _activity_dispatch(self, call, kind, operation_id):
         from .activity import dispatch
-        if self.profile.get("ordinary_memory") is not None:
-            from .chat import store
-            original = call.original_operation_id or call.turn_id or call.operation_id
-            conversations = store(self)
-            with conversations.admission(call.member_id):
+        original = call.original_operation_id or call.turn_id or call.operation_id
+        with ExitStack() as locks:
+            if self.profile.get("ordinary_memory") is not None:
+                from .chat import store
+                conversations = store(self)
+                locks.enter_context(conversations.admission(call.member_id))
                 if conversations.wake_source_valid(call.member_id, original) is False:
                     return False
-                return dispatch(self, call, kind, operation_id)
-        return dispatch(self, call, kind, operation_id)
+            locks.enter_context(self._autonomy.admission(call.member_id))
+            autonomous = self._autonomy.lookup(call.member_id, original)
+            if autonomous["status"] == "known":
+                value = autonomous.get("result") or {}
+                if (value.get("source") is None or not self._autonomy.valid(call.member_id, original)
+                        or not self._autonomous_source_valid(call.member_id, value["source"],
+                                                            admitted=value["state"] == "admitted")):
+                    return False
+            elif autonomous["status"] != "unknown":
+                return False
+            return dispatch(self, call, kind, operation_id)
 
     def _activity_dispatch_result(self, call, kind, operation_id, state):
         from .activity import settle_dispatch

@@ -181,8 +181,9 @@ independent mention outcomes, original-operation recovery and selected-memory
 custody. Desktop controller tests do not establish native graphical or input
 method behavior.
 
-Autonomous opportunity generation remains a later stage; availability of group
-tools does not itself schedule an agent. Native Linux desktop acceptance, real
+The [autonomous activity layer](autonomous-activity.md) can turn ordinary group
+messages and invitations into opportunities under each member's wake rules;
+availability of group tools does not itself schedule an agent. Native Linux desktop acceptance, real
 provider execution and verified enforcement of the 15% subscription experiment
 remain separate work. The adopted H2 encrypted external backup and restricted
 restore scheme is not deployed or proven by these local stores and tests.

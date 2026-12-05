@@ -8,8 +8,9 @@ separate conversations and access checks.
 
 This is Stage 4 of the accepted desktop design. Stage 5 adds
 [mixed groups, invitations, owner/admin management and directed mentions](group-chat.md)
-on the same history and memory custody. Autonomous opportunity generation and
-integrated native Linux acceptance remain later work.
+on the same history and memory custody. Stage 6 adds
+[member-authorized opportunities](autonomous-activity.md); integrated native
+Linux acceptance remains separate work.
 
 ## Desktop and local interface
 

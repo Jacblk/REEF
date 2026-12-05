@@ -1039,6 +1039,73 @@ class ConversationStore:
                 (wake["message_id"], member_id, self.clock())).fetchone()
             return row is not None and self._message_visible(db, member_id, row, activity=True) is not None
 
+    @staticmethod
+    def _autonomous_message(row):
+        return {"kind": "message", "source_id": row["message_id"],
+            "version": row["membership_id"], "sequence": row["sequence"],
+            "expires_ns": row["expires_ns"], "conversation_id": row["conversation_id"],
+            "membership_id": row["membership_id"]}
+
+    @staticmethod
+    def _autonomous_invitation(row):
+        return {"kind": "invitation", "source_id": row["invitation_id"],
+            "version": str(row["created_ns"]), "sequence": row["source_sequence"],
+            "expires_ns": row["expires_ns"], "conversation_id": row["conversation_id"]}
+
+    def autonomous_sources(self, member_id):
+        """Read bounded current source identities, never message or invite text.
+
+        A direct human wake, including a refused wake, cannot become autonomous
+        work for the same recipient. Unmentioned members can independently
+        consider an ordinary group message under their adopted wake rules.
+        """
+        if member_id == self.human_id or not self._actor(member_id):
+            return {"messages": [], "invitations": []}
+        with self._database() as db:
+            self._prune(db)
+            messages = db.execute("""SELECT m.message_id,m.conversation_id,m.sequence,m.expires_ns,
+                gm.membership_id FROM messages m JOIN retention r ON r.message_id=m.message_id
+                JOIN groups g ON g.conversation_id=m.conversation_id
+                JOIN group_members gm ON gm.conversation_id=g.conversation_id AND gm.member_id=r.member_id
+                WHERE r.member_id=? AND m.author_id!=? AND gm.left_ns IS NULL AND g.state='open'
+                AND m.sequence>gm.joined_sequence AND m.expires_ns>?
+                AND NOT EXISTS (SELECT 1 FROM wakes w WHERE w.message_id=m.message_id AND w.target_id=?)
+                ORDER BY m.sequence DESC LIMIT 1""", (member_id, member_id, self.clock(), member_id)).fetchall()
+            invitations = db.execute("""SELECT i.rowid AS source_sequence,i.invitation_id,
+                i.conversation_id,i.created_ns,i.expires_ns FROM group_invitations i
+                JOIN groups g ON g.conversation_id=i.conversation_id
+                JOIN group_members gm ON gm.conversation_id=i.conversation_id AND gm.member_id=i.inviter_id
+                WHERE i.recipient_id=? AND i.state='pending' AND i.expires_ns>? AND g.state='open'
+                AND gm.left_ns IS NULL AND gm.role IN ('owner','admin')
+                ORDER BY i.rowid DESC LIMIT 1""", (member_id, self.clock())).fetchall()
+            return {"messages": [self._autonomous_message(row) for row in messages],
+                    "invitations": [self._autonomous_invitation(row) for row in invitations]}
+
+    def autonomous_source_valid(self, member_id, source):
+        """Recheck the exact source interval at each activity dispatch boundary."""
+        if (member_id == self.human_id or not self._actor(member_id) or type(source) is not dict
+                or source.get("kind") not in {"message", "invitation"}):
+            return False
+        with self._database() as db:
+            self._prune(db)
+            if source["kind"] == "message":
+                row = db.execute("""SELECT m.message_id,m.conversation_id,m.sequence,m.expires_ns,
+                    gm.membership_id FROM messages m JOIN retention r ON r.message_id=m.message_id
+                    JOIN groups g ON g.conversation_id=m.conversation_id
+                    JOIN group_members gm ON gm.conversation_id=g.conversation_id AND gm.member_id=r.member_id
+                    WHERE r.member_id=? AND m.message_id=? AND m.author_id!=? AND gm.left_ns IS NULL
+                    AND g.state='open' AND m.sequence>gm.joined_sequence AND m.expires_ns>?
+                    AND NOT EXISTS (SELECT 1 FROM wakes w WHERE w.message_id=m.message_id AND w.target_id=?)""",
+                    (member_id, source.get("source_id"), member_id, self.clock(), member_id)).fetchone()
+                return row is not None and self._autonomous_message(row) == source
+            row = db.execute("""SELECT i.rowid AS source_sequence,i.invitation_id,
+                i.conversation_id,i.created_ns,i.expires_ns FROM group_invitations i
+                JOIN groups g ON g.conversation_id=i.conversation_id
+                WHERE i.recipient_id=? AND i.invitation_id=? AND i.expires_ns>? AND g.state='open'
+                AND i.state IN ('pending','accepted','declined')""",
+                (member_id, source.get("source_id"), self.clock())).fetchone()
+            return row is not None and self._autonomous_invitation(row) == source
+
     def maintenance(self):
         """Reclaim expired bodies without creating activity or altering wake facts."""
         with self._database() as db:

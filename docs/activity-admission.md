@@ -6,9 +6,10 @@ can stop a selected original activity. Closing the desktop does not release an
 account, stop a turn, or refresh provider information.
 
 This is the first active allocation slice for work in an already running Habitat.
-It does not implement live RAM/vCPU resizing, automatic Habitat creation, or a
-background source of autonomous opportunities. Ordinary-memory custody and chat
-storage are provided by the separate conversation slice.
+It does not implement live RAM/vCPU resizing or automatic Habitat creation.
+The [autonomous activity layer](autonomous-activity.md) now provides a background
+source of member-authorized opportunities using this same admission path.
+Ordinary-memory custody and chat storage are provided by the conversation slice.
 The [private conversation implementation](private-chat.md) and
 [mixed groups](group-chat.md) share the selected 1 GiB per member and seven-day
 chat policy separately from activity accounting.
