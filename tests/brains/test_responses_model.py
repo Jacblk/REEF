@@ -199,6 +199,82 @@ class ResponsesModelTests(unittest.TestCase):
         self.assertEqual(caught.exception.http_status, 403)
         self.assertNotIn("oauth-secret", str(caught.exception))
 
+    def test_stream_usage_restriction_preserves_safe_observation_without_partial_output(self):
+        self.data = (b'data: {"type":"response.output_text.delta","delta":"partial"}\n\n'
+                     b'data: {"type":"response.failed","response":{"error":'
+                     b'{"code":"subscription_sharing_usage_limit_exceeded","message":"oauth-secret"}}}\n\n')
+        with self.assertRaises(ModelStepError) as caught:
+            self.step()
+        self.assertEqual(caught.exception.reason, "subscription_sharing_usage_limit_exceeded")
+        self.assertEqual(caught.exception.provider_observation, {
+            "source": "provider_response", "phase": "stream_terminal", "http_status": 200,
+            "code": "subscription_sharing_usage_limit_exceeded", "availability": "limited",
+            "request_id": None})
+        self.assertNotIn("oauth-secret", repr(vars(caught.exception)))
+
+    def test_usage_unavailable_is_unknown_and_generic_rate_limit_is_not_no_allowance(self):
+        cases = ((503, "subscription_sharing_usage_unavailable", "unknown"),
+                 (429, "subscription_sharing_usage_limit_exceeded", "limited"),
+                 (429, "not_a_documented_code", "rate_limited"))
+        for status, code, availability in cases:
+            with self.subTest(code=code):
+                self.status = status
+                self.data = json.dumps({"error": {"code": code, "message": "oauth-secret"}}).encode()
+                with self.assertRaises(ModelStepError) as caught:
+                    self.step()
+                observation = caught.exception.provider_observation
+                self.assertEqual(observation["availability"], availability)
+                self.assertEqual(observation["http_status"], status)
+                self.assertNotIn("oauth-secret", repr(observation))
+                self.assertNotIn("remaining", observation)
+                self.assertNotIn("reset_at", observation)
+
+    def test_required_output_limit_is_rejected_before_unsupported_route_dispatch(self):
+        with self.assertRaisesRegex(ModelStepError, "subscription_output_limit_unsupported"):
+            self.step(max_output_tokens=100)
+        self.assertEqual(self.requests, [])
+
+    def test_stream_unknown_and_auth_restrictions_keep_distinct_states(self):
+        for code, availability in (("subscription_sharing_usage_unavailable", "unknown"),
+                ("subscription_sharing_invalid_user", "authorization_required"),
+                ("subscription_sharing_user_not_eligible", "restricted"),
+                ("some_arbitrary_provider_code", "unknown")):
+            with self.subTest(code=code):
+                self.data = ("data: " + json.dumps({"type": "error", "code": code,
+                    "message": "oauth-secret"}) + "\n\n").encode()
+                with self.assertRaises(ModelStepError) as caught:
+                    self.step()
+                observation = caught.exception.provider_observation
+                self.assertEqual(observation["availability"], availability)
+                self.assertEqual(observation["phase"], "stream_terminal")
+                self.assertNotIn("oauth-secret", repr(vars(caught.exception)))
+                if code == "some_arbitrary_provider_code":
+                    self.assertEqual(caught.exception.reason, "model_response_failed")
+
+    def test_response_request_id_is_bounded_and_never_echoes_the_credential(self):
+        self.status = 429
+        self.data = b'{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}'
+        for request_id, expected in (("req_known", "req_known"), ("oauth-secret", None),
+                                     ("bad\nheader", None), ("x" * 201, None)):
+            with self.subTest(request_id=request_id):
+                def transport(*args, **kwargs):
+                    kwargs["response_info"]["request_id"] = request_id
+                    return self.transport(*args, **kwargs)
+                self.model = OpenAIResponsesModel(self.broker, transport=transport)
+                with self.assertRaises(ModelStepError) as caught:
+                    self.step()
+                self.assertEqual(caught.exception.provider_observation["request_id"], expected)
+                self.assertEqual(caught.exception.request_id, expected)
+                self.assertNotIn("oauth-secret", repr(vars(caught.exception)))
+
+    def test_http_authorization_observation_is_not_an_allowance_denial(self):
+        self.status, self.data = 401, b'{"detail":"oauth-secret"}'
+        with self.assertRaises(AuthRequired) as caught:
+            self.step()
+        self.assertEqual(caught.exception.provider_observation["availability"], "authorization_required")
+        self.assertEqual(caught.exception.provider_observation["code"], "model_credential_rejected")
+        self.assertNotIn("oauth-secret", repr(vars(caught.exception)))
+
     def test_completed_sse_returns_before_http_connection_closes(self):
         release = threading.Event()
         completed = stream(self.response).replace(b"\n", b"\r\n")

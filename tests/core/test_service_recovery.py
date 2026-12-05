@@ -21,6 +21,31 @@ class CoreServiceRecoveryTests(unittest.TestCase):
     member = fixtures.CoreRuntimeTests.member
     final = staticmethod(fixtures.CoreRuntimeTests.final)
 
+    def test_stop_receipt_settles_while_original_request_is_still_unwinding(self):
+        member, original, stop_id = self.member(), uuid4().hex, uuid4().hex
+        entered, release = threading.Event(), threading.Event()
+
+        def before_send(request):
+            entered.set()
+            self.assertTrue(release.wait(5))
+
+        self.before_model = before_send
+        with CoreService(self.core) as service:
+            try:
+                service.request("run", member_id=member, operation_id=original, objective="Stop before send")
+                self.assertTrue(entered.wait(5))
+                requested = service.request("activity_stop", member_id=member, operation_id=stop_id,
+                                            target_operation_id=original)
+                self.assertEqual(requested["status"], "known", requested)
+                receipt = self.wait_receipt(service, stop_id, "settled")
+                self.assertEqual(receipt["outcome"]["target_operation_id"], original)
+                self.assertEqual(receipt["outcome"]["activity"]["stop_state"], "stopping")
+            finally:
+                release.set()
+            ended = self.wait_receipt(service, original, "settled")
+            self.assertEqual(ended["outcome"]["operation_state"], "cancelled", ended)
+        self.assertEqual(self.model_requests, [])
+
     def wait_receipt(self, service, operation_id, state):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -109,13 +134,18 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             self.assertEqual(conflict["reason"], "operation_conflict")
         with CoreService(self.reopen()) as service:
             self.assertEqual(service.request("lookup", operation_id=operation_id)["result"]["state"], "unknown")
-            for action in ("run", "resume", "allocate", "start"):
+            for action in ("run", "allocate", "start"):
                 values = {"member_id": member_id, "operation_id": uuid4().hex}
                 if action == "run":
                     values["objective"] = "A replacement must not be dispatched"
                 with self.subTest(action=action):
                     result = service.request(action, **values)
                     self.assertEqual(result["reason"], "original_operation_unresolved", result)
+            recovery_id = uuid4().hex
+            resumed = service.request("resume", member_id=member_id, operation_id=recovery_id)
+            self.assertEqual(resumed["status"], "known", resumed)
+            recovered = self.wait_receipt(service, recovery_id, "unknown")
+            self.assertEqual(recovered["outcome"]["operation_state"], "unknown")
         self.assertEqual(len(self.model_requests), 1)
 
     def test_stale_interrupt_cannot_stop_a_newer_activity(self):

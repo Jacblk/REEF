@@ -3,15 +3,16 @@
 The desktop provides one background execution owner and a private local control
 interface. Conversations is the home screen with an explicit unavailable state.
 Members and Core status show scoped metadata. The second slice adds
-[system-browser account sign-in and binding](browser-signin.md). Chat sending,
-group management, account-wide admission, ordinary memory and backup deployment
-remain later slices.
+[system-browser account sign-in and binding](browser-signin.md). The third adds
+[resource observations, account ownership and activity stopping](activity-admission.md).
+Chat sending, group management, ordinary memory and backup deployment remain
+later slices.
 
 The `reef` package still uses only the Python standard library. The Tk desktop
 and console launcher live in `tools/`; they are not installed with `reef` and do
 not add package runtime dependencies. Commands below run from the project root.
 
-The execution service implements Stage 1 of the accepted
+The execution service began with Stage 1 of the accepted
 [Core browser and chat design](https://chatgpt.com/space/page_4a30168d5ef88191a8dbb26728c9f085).
 Its implementation baseline is source commit
 `4f2d038c5f9081acb6bc55fcbbe3d75123fd6b7d`; that commit identifies the existing
@@ -66,25 +67,31 @@ window close or lost reply does not interrupt the worker. Query the original
 operation ID after reconnecting instead of inventing a replacement ID.
 
 The service calls `Core.brain(..., wait_seconds=None)` while holding execution
-ownership. This separates foreground waiting from cancellation; it does not
-change existing per-task harness budgets. Service run/resume rejects metered
-API-key connections and accepts only the existing OpenAI OAuth route; this
-does not establish provider-side included-credit or experiment enforcement.
-The accepted no-total-turn-deadline
-and account-wide admission policies still need their Stage 3 integration. The
-older direct foreground CLI retains its bounded-wait behavior when no service
-owns the profile. While the service owns it, use the `service` command route.
+ownership. This separates foreground waiting from cancellation. New Core turns
+snapshot an explicit absence of total elapsed-time and model-step ceilings;
+existing durable turns keep their original policy. Individual request timeouts
+and evidence/storage safeguards remain. Service run/resume rejects metered
+API-key connections and accepts only the OpenAI OAuth route. That route still
+requires current trusted evidence of included-only coverage and any selected
+experiment enforcement; OAuth alone does not satisfy those gates. Direct
+foreground calls wait for the original result and do not implicitly interrupt
+when a legacy wait duration passes. Use the `service` command route for a bounded
+client wait with a durable receipt, and whenever the service owns the profile.
 
 ```sh
-python -B -m reef.core --root "$REEF_CORE_ROOT" service interrupt \
+python -B -m reef.core --root "$REEF_CORE_ROOT" service activity_stop \
   --member "$MEMBER_ID" --operation-id "$STOP_OPERATION_ID" \
   --target-operation-id "$RUN_OPERATION_ID"
 ```
 
-An interrupt names the original active service request. A delayed request for an
+An activity stop names the original active service request. A delayed request for an
 older activity cannot target a newly admitted one. Acceptance of an interrupt is
 separate from its completion and from the original task's outcome. The service
 does not infer remote cancellation or free account occupancy from a local reply.
+Its ledger orders stopping against further normal, compaction and tool dispatch.
+Held-task repair and resume cannot bypass an effective stop. The desktop's
+Members page offers this control for the displayed original activity and recovers
+uncertain acknowledgements through `lookup`, without resending the mutation.
 
 Receipts contain identifiers, request hashes and bounded state summaries, not
 prompts, model responses, private memory or credentials. The service receipt
@@ -102,10 +109,15 @@ reconciliation; this slice does not provide a general recovery resolution UI.
 Existing Habitat observations distinguish a confirmed host reboot from missing
 runtime evidence, but do not prove that a previous model or guest effect ended.
 
-Snapshot responses carry an instance epoch and event cursor. Events report
-service receipt changes only; current member status is reread through snapshots.
-An old instance or expired cursor requires a fresh snapshot. Neither the read
-path nor reconnect initiates model requests or credential refresh.
+Snapshot responses carry an instance epoch and event cursor. Service events
+report receipt changes; resource changes have a separate versioned
+`resource_events` cursor. `resources` returns detailed current accounting, and
+accepts an optional member filter. An old instance or expired cursor requires a
+fresh snapshot. Neither the read path nor reconnect initiates model requests or
+credential refresh. Accounts and resources separates provider accounts from local
+resource evidence; unknown allowance and unverified experiment enforcement remain
+visible. The panel does not claim hardware reservation or implemented chat/memory
+quotas.
 
 ## Boot startup
 

@@ -1,0 +1,218 @@
+"""Connect original brain operations to durable account and execution grants."""
+
+from reef.capabilities.contracts import CommandSpec, Field, Outcome
+from reef._foundation import digest
+from reef.brains import BrainsAdapter
+
+from .accounts import identifier, reply
+
+
+def _subscription(connection):
+    return connection["provider"] == "OpenAI" and connection["auth_method"] == "oauth"
+
+
+def _connection(core, member_id, observed):
+    brain = (observed.get("result") or {}).get("brain") or {}
+    bound = brain.get("connection")
+    return core.connection(bound["connection_id"] if bound else core._member_connection(member_id))
+
+
+def _settle(core, original_id, outcome, *, worker_quiescent=False):
+    result = outcome.get("result") or {}
+    state = result.get("operation_state")
+    reason = outcome.get("reason") or (result.get("brain") or {}).get("reason")
+    if outcome["status"] == "unknown" or state == "unknown":
+        core._resources.finish(original_id, "unknown", reason=reason, worker_quiescent=worker_quiescent)
+    elif state in {"completed", "failed", "cancelled"} or outcome["status"] == "rejected":
+        core._resources.finish(original_id, "ended", reason=reason, worker_quiescent=worker_quiescent)
+    elif state in {"held", "auth_required", "waiting_permission"}:
+        core._resources.finish(original_id, "held", reason=reason, worker_quiescent=worker_quiescent)
+
+
+def operate(core, member_id, action, **options):
+    """Keep control, lookup and new dispatch on the same original identities."""
+    operation_id = options.get("operation_id")
+    if action not in {"run", "resume", "interrupt"}:
+        return core._operate_brain(member_id, action, **options)
+    identifier(operation_id)
+    core._current()
+    if action == "run":
+        BrainsAdapter.commands["submit"].validate({"member_id": member_id, "generation": 1,
+                                                   "prompt": options.get("objective")})
+    observed = core._read_brain(member_id)
+    if observed["status"] != "known":
+        return observed
+    owner = core._resources.owner(member_id)
+    subscription = _subscription(_connection(core, member_id, observed))
+    target = options.get("target_operation_id")
+    target_grant = core._resources.lookup(target) if action == "interrupt" and target is not None else {}
+    managed_target = (target_grant.get("result") or {}).get("member_id") == member_id
+    if not subscription and owner is None and not managed_target:
+        # Existing trusted API-key experiments retain their explicit route.
+        # The desktop service separately refuses all non-subscription routes.
+        return core._operate_brain(member_id, action, **options)
+    if not subscription and action != "interrupt":
+        return reply("rejected", reason="original_activity_unresolved")
+    if action == "interrupt":
+        target = options.get("target_operation_id")
+        if target is None:
+            target = owner["operation_id"] if owner else None
+        if target is None:
+            return reply("rejected", reason="target_activity_not_active")
+        stopped = core._resources.stop(operation_id, target, member_id)
+        if stopped["status"] != "known":
+            return stopped
+        if stopped["result"]["state"] == "ended":
+            return reply("known", {"activity": stopped["result"], "operation_state": "ended"})
+        options["target_operation_id"] = target
+        result = core._operate_brain(member_id, action, **options)
+        original = core._operate_brain(member_id, "lookup", operation_id=target)
+        _settle(core, target, original)
+        return result
+    if action == "resume":
+        if owner is None:
+            # A trusted, known-held pre-ledger/API turn may have been explicitly
+            # repaired onto OAuth. Its first subscription use still needs all
+            # current account and provider checks, under the original identity.
+            brain = observed["result"]["brain"]
+            if brain.get("state") != "held" or not brain.get("turn_id"):
+                return reply("rejected", reason="original_activity_unavailable")
+            original_id = identifier(brain["turn_id"])
+            admitted, _ = reserve(core, member_id, original_id, None)
+            if admitted["status"] == "known":
+                core._resources.attach_turn(original_id, original_id)
+        else:
+            original_id = owner["operation_id"]
+            admitted = core._resources.resume(original_id, operation_id)
+    else:
+        # Existing original receipts win over new admission, including a lost
+        # completion acknowledgement. This path never submits a new turn.
+        original = core._operate_brain(member_id, "lookup", operation_id=operation_id)
+        if original["status"] == "known":
+            prior = core._resources.lookup(operation_id)
+            if prior["status"] == "known":
+                grant = prior.get("result") or {}
+                if grant.get("demand_hash") not in {None, digest(options.get("objective"))}:
+                    return reply("rejected", reason="operation_conflict")
+                if original["result"].get("operation_state") in {"completed", "failed", "cancelled"}:
+                    _settle(core, operation_id, original)
+                if grant.get("demand_hash") is not None:
+                    return original
+            return core._operate_brain(member_id, action, **options)
+        if original.get("reason") != "operation_not_found":
+            return original
+        original_id = operation_id
+        admitted, _ = reserve(core, member_id, operation_id, options.get("objective"))
+    if admitted["status"] != "known":
+        return admitted
+    grant = admitted["result"]
+    if grant["state"] != "active":
+        return reply("rejected", reason="original_activity_unresolved")
+    claimed = core._resources.begin(original_id, core._activity_instance)
+    if claimed["status"] != "known":
+        if claimed["status"] == "rejected" and grant.get("turn_id") is None:
+            core._resources.finish(original_id, "ended", reason=claimed.get("reason"), worker_quiescent=True)
+        return claimed
+    try:
+        result = core._operate_brain(member_id, action, **options)
+        current = core._resources.lookup(original_id)
+        grant = current.get("result") or {}
+        if grant.get("stop_state", "none") != "none":
+            # Stop can precede the brain's submit while its local session opens.
+            # Reapply only that original intent after the submit is observable.
+            control_id = digest(["stop_reconcile", grant.get("stop_operation_id"), original_id])[:32]
+            core._operate_brain(member_id, "interrupt", operation_id=control_id,
+                                target_operation_id=original_id, wait_seconds=None)
+            result = core._operate_brain(member_id, "lookup", operation_id=original_id)
+        _settle(core, original_id, result, worker_quiescent=True)
+        return result
+    except BaseException:
+        core._resources.finish(original_id, "unknown", reason="activity_execution_interrupted",
+                               worker_quiescent=True)
+        raise
+
+
+def reserve(core, member_id, operation_id, objective):
+    """Order binding changes with the account grant's final admission."""
+    from .runtime import _configuration_lock
+    with _configuration_lock(core.root):
+        core._current()
+        binding = core.member_account(member_id)
+        if binding["state"] != "bound":
+            return reply("rejected", reason="account_binding_unresolved"), binding
+        prior = core._resources.lookup(operation_id)
+        prior_grant = prior.get("result") or {}
+        result = core._resources.admit(member_id, binding.get("account_ref"), operation_id,
+            binding_version=binding["version"], demand_hash=digest(objective) if objective is not None else None,
+            route_id=binding["account_id"], request_kind=prior_grant.get("request_kind", "human"))
+        return result, binding
+
+
+def dispatch(core, call, kind, dispatch_id):
+    if call.connection.provider != "OpenAI" or call.connection.auth_method != "oauth":
+        return True
+    original = call.original_operation_id or call.turn_id or call.operation_id
+    grant = core._resources.lookup(original)
+    if grant["status"] != "known" or not isinstance(grant.get("result"), dict):
+        return False
+    grant = grant["result"]
+    binding = core.member_account(call.member_id)
+    if (call.context != core.context or grant["member_id"] != call.member_id
+            or binding["state"] != "bound" or binding["account_ref"] != grant["account_ref"]
+            or binding["account_id"] != grant.get("route_id")
+            or binding["version"] != grant["binding_version"]):
+        return False
+    attached = core._resources.attach_turn(original, original)
+    if attached["status"] != "known":
+        return False
+    result = core._resources.dispatch(original, dispatch_id, kind=kind)
+    return result["status"] == "known" and result["result"].get("admitted") is True
+
+
+def settle_dispatch(core, call, kind, dispatch_id, state):
+    if call.connection.provider != "OpenAI" or call.connection.auth_method != "oauth":
+        return
+    original = call.original_operation_id or call.turn_id or call.operation_id
+    result = core._resources.settle_dispatch(original, dispatch_id, state=state)
+    if result["status"] != "known":
+        raise RuntimeError("Dispatch evidence unavailable")
+
+
+class ObservedModel:
+    """Feed only bounded provider restriction evidence back to local admission."""
+
+    def __init__(self, model, core, account_ref, route_id):
+        self.model, self.core, self.account_ref, self.route_id = model, core, account_ref, route_id
+
+    def step(self, **arguments):
+        try:
+            return self.model.step(**arguments)
+        except Exception as error:
+            observation = getattr(error, "provider_observation", None)
+            if self.account_ref is not None and isinstance(observation, dict):
+                self.core._resources.provider_feedback(self.account_ref, observation, route_id=self.route_id)
+            raise
+
+
+class ResourceViewAdapter:
+    """Only a member's own resource evidence enters its capability session."""
+
+    name, version = "resources", 1
+    commands = {
+        "read": CommandSpec("Read your current limits, resource grants and provider observations.", {}),
+        "events": CommandSpec("Read resource changes since your last resource revision.",
+                              {"cursor": Field(int, minimum=0)}),
+    }
+
+    def __init__(self, context, core):
+        self.context, self.core = context, core
+
+    def execute(self, action, arguments, operation_id):
+        context = self.context
+        if action == "read":
+            return Outcome("known", self.core.resource_snapshot(context.principal))
+        result = self.core.resource_events(arguments["cursor"], context.principal)
+        return Outcome(result["status"], result.get("result"), result.get("reason"))
+
+    def lookup(self, operation_id):
+        return Outcome("unknown", reason="operation_not_found")

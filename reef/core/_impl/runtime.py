@@ -1,7 +1,7 @@
 """Compose existing identities, model access, durable brains and assigned QEMU."""
 
 import hashlib
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from dataclasses import asdict, replace
 import json
 import math
@@ -82,8 +82,8 @@ class Core:
 
     @classmethod
     def provision(cls, root, *, kernel, model, max_members=8, memory_mb=512,
-                  vcpus=1, disk_mb=128, timeout_seconds=90, max_elapsed_seconds=600,
-                  max_model_steps=16, max_tool_calls=32, max_total_tokens=32768,
+                  vcpus=1, disk_mb=128, timeout_seconds=90, max_elapsed_seconds=None,
+                  max_model_steps=None, max_tool_calls=32, max_total_tokens=32768,
                   principal=None, oauth_profile=None, memory_profile=None):
         if memory_profile is not None and type(memory_profile) is not SyntheticMemoryProfile:
             raise ValueError("An explicit finite synthetic memory profile is required")
@@ -94,10 +94,12 @@ class Core:
                 or type(max_members) is not int or not 1 <= max_members <= 128):
             raise ValueError("Invalid core model or member limit")
         for value, low, high in ((memory_mb, 128, 16384), (vcpus, 1, 16), (disk_mb, 32, 1048576),
-                (max_model_steps, 1, 1000), (max_tool_calls, 1, 10000), (max_total_tokens, 1, 10000000)):
+                (max_tool_calls, 1, 10000), (max_total_tokens, 1, 10000000)):
             if type(value) is not int or not low <= value <= high:
                 raise ValueError("Invalid core resource budget")
-        for value, maximum in ((timeout_seconds, 120), (max_elapsed_seconds, 3600)):
+        if max_model_steps is not None and (type(max_model_steps) is not int or not 1 <= max_model_steps <= 1000):
+            raise ValueError("Invalid model-step budget")
+        for value, maximum in ((timeout_seconds, 120), *(() if max_elapsed_seconds is None else ((max_elapsed_seconds, 3600),))):
             if type(value) not in (float, int) or not math.isfinite(value) or not .1 <= value <= maximum:
                 raise ValueError("Invalid core time budget")
         kernel = Path(kernel).absolute()
@@ -149,6 +151,7 @@ class Core:
         self.root = safe_directory(root)
         self._execution = ExecutionOwnership(self.root)
         self._brain_sessions = {}
+        self._activity_instance = uuid4().hex
         self._brain_sessions_lock = threading.RLock()
         self._accounts = AccountStore(self.root)
         self.profile = _profile(self.root)
@@ -188,6 +191,167 @@ class Core:
             vcpus=self.profile["vcpus"], disk_mb=self.profile["disk_mb"], max_habitats=self.profile["max_members"])
         self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
             HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
+        from .resources import CoreResources
+        self._resources = CoreResources(self.root, decision_model=decision_model)
+
+    @owned_mutation
+    def configure_resources(self, supply, operation_id):
+        """Record a measured, finite local execution envelope as its operator."""
+        self._current()
+        return self._resources.configure(supply, operation_id)
+
+    @owned_mutation
+    def observe_resources(self, account_id, observation, operation_id):
+        """Import trusted route evidence; the desktop cannot manufacture it.
+
+        OAuth identity, a configured fraction, and historical inference success
+        do not establish included-only coverage or an enforced weekly cap.
+        """
+        self._current()
+        account = self._accounts.account(self._accounts.read(), account_id)
+        if not account.get("account_ref"):
+            return account_reply("rejected", reason="account_identity_unverified")
+        return self._resources.observe(account["account_ref"], observation, operation_id, route_id=account_id)
+
+    def resource_snapshot(self, member_id=None):
+        """Read authoritative scoped facts without inference or credential I/O."""
+        self._current()
+        if member_id is not None and not self._member_available(member_id):
+            raise PermissionError("Registered member unavailable")
+        result = self._resources.snapshot(member_id=member_id)
+        if member_id is not None:
+            binding = self.member_account(member_id)
+            own_reference = binding.get("account_ref")
+            result["observations"] = [item for item in self._resources.snapshot()["observations"]
+                if item["account_ref"] == own_reference and item.get("route_id") == binding["account_id"]]
+            result["account_binding"] = binding
+        else:
+            from .measurements import observe_host
+            result["host_observation"] = observe_host(self.root)
+        result["history"] = {"per_member_bytes": 1073741824, "maximum_age_seconds": 604800,
+                             "used_bytes": None, "state": "not_implemented"}
+        result["lasting_memory"] = {"used_bytes": None, "member_ceiling_bytes": None,
+                                    "global_ceiling_bytes": None, "state": "not_implemented"}
+        result["turn_policy"] = {"max_elapsed_seconds": None, "max_model_steps": None,
+                                  "request_timeout_seconds": self.profile["budgets"]["timeout_seconds"]}
+        if member_id is not None:
+            count = len(result["activities"])
+            while len(canonical(result).encode("ascii")) > 30000 and len(result["activities"]) > 1:
+                result["activities"].pop()
+                result["member_window"] = {"available_in_window": count,
+                    "returned": len(result["activities"]), "truncated": True}
+        return result
+
+    def resource_events(self, cursor, member_id=None):
+        self._current()
+        if member_id is not None and not self._member_available(member_id):
+            raise PermissionError("Registered member unavailable")
+        routes = ()
+        if member_id is not None:
+            binding = self.member_account(member_id)
+            if binding.get("account_ref"):
+                routes = ((binding["account_ref"], binding["account_id"]),)
+        return self._resources.events(cursor, member_id=member_id, authorized_routes=routes)
+
+    @owned_mutation
+    def measure_resources(self, operation_id):
+        """Derive a bounded worker envelope from the current process CPU supply.
+
+        One worker position remains reserved for control/recovery. These are
+        admission permits, not an operating-system CPU or memory reservation.
+        """
+        from .measurements import observe_host
+        measured = observe_host(self.root)
+        count = measured["cpu_count"]
+        if count is None:
+            return account_reply("rejected", reason="host_capacity_unknown")
+        result = self.configure_resources({"worker_slots": min(count, self.profile["max_members"] + 1),
+            "reserve_slots": 1, "source": measured["cpu_source"],
+            "observed_at_ns": measured["observed_at_ns"]}, operation_id)
+        return {**result, "measurement": measured}
+
+    @owned_mutation
+    def allocate_activities(self, requests, operation_id):
+        """Choose and execute one independently authorized existing-Habitat task.
+
+        An unselected opportunity is not a queued promise. A retry reads the
+        original allocation and turn; it does not start a replacement worker.
+        """
+        identifier(operation_id)
+        if type(requests) is not list or not 1 <= len(requests) <= 128:
+            raise ValueError("A bounded list of authorized opportunities is required")
+        by_id = {}
+        for request in requests:
+            if type(request) is not dict or set(request) != {"member_id", "operation_id", "objective"}:
+                raise ValueError("Invalid activity opportunity")
+            member, original = identifier(request["member_id"]), identifier(request["operation_id"])
+            BrainsAdapter.commands["submit"].validate({"member_id": member, "generation": 1,
+                                                       "prompt": request["objective"]})
+            if original in by_id:
+                raise ValueError("Duplicate activity opportunity")
+            by_id[original] = request
+        request_hash = digest(requests)
+        prior = self._resources.allocation_lookup(operation_id, request_hash)
+        if prior["status"] != "unknown":
+            if prior["status"] != "known" or not (prior.get("result") or {}).get("grant"):
+                return prior
+            grant = prior["result"]["grant"]
+            selected = by_id[grant["operation_id"]]
+            return account_reply("known", {"allocation": prior["result"], "activity": self.brain(
+                selected["member_id"], "lookup", operation_id=selected["operation_id"])})
+        candidates, authorities = [], {}
+        for original, request in by_id.items():
+            member = request["member_id"]
+            observed = self._read_brain(member)
+            if observed["status"] != "known":
+                return account_reply("rejected", reason="member_observation_unavailable")
+            bound = observed["result"]["brain"].get("connection")
+            connection = self.connection(bound["connection_id"] if bound else self._member_connection(member))
+            if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
+                return account_reply("rejected", reason="subscription_route_required")
+            habitat = self.habitats.allocation(self.context, member)
+            if habitat.state != "running":
+                return account_reply("rejected", reason="running_habitat_required")
+            account = self.member_account(member)
+            if account["state"] != "bound" or not account["account_ref"]:
+                return account_reply("rejected", reason="account_identity_unverified")
+            candidates.append({"member_id": member, "operation_id": original,
+                "account_ref": account["account_ref"], "binding_version": account["version"],
+                "route_id": account["account_id"],
+                "demand_hash": digest(request["objective"])})
+            authorities[original] = {"generation": observed["result"]["brain"]["generation"],
+                                     "connection": bound, "habitat_start": habitat.start_id}
+
+        @contextmanager
+        def commit_guard(chosen):
+            with ExitStack() as locks:
+                try:
+                    locks.enter_context(_configuration_lock(self.root))
+                    self._current()
+                    expected = authorities[chosen["operation_id"]]
+                    account = self.member_account(chosen["member_id"])
+                    brain = self._read_brain(chosen["member_id"])
+                    habitat = self.habitats.allocation(self.context, chosen["member_id"])
+                    current = (brain.get("result") or {}).get("brain") or {}
+                    allowed = (account["state"] == "bound" and account["version"] == chosen["binding_version"]
+                        and account["account_ref"] == chosen["account_ref"] and account["account_id"] == chosen["route_id"]
+                        and current.get("generation") == expected["generation"]
+                        and current.get("connection") == expected["connection"]
+                        and habitat.state == "running" and habitat.start_id == expected["habitat_start"]
+                        and self.habitats.verify(habitat))
+                except (PermissionError, OSError, ValueError):
+                    allowed = False
+                yield allowed
+
+        allocated = self._resources.allocate(candidates, operation_id,
+                                             commit_guard=commit_guard, request_hash=request_hash)
+        if allocated["status"] != "known" or not (allocated.get("result") or {}).get("grant"):
+            return allocated
+        grant = allocated["result"]["grant"]
+        selected = by_id[grant["operation_id"]]
+        activity = self.brain(selected["member_id"], "run", operation_id=selected["operation_id"],
+                              objective=selected["objective"], wait_seconds=None)
+        return account_reply("known", {"allocation": allocated["result"], "activity": activity})
 
     @contextmanager
     def execution_owner(self):
@@ -578,6 +742,8 @@ class Core:
                     return account_reply("unknown", reason="member_state_unavailable")
                 brain = observed["result"]["brain"]
                 if prior is None:
+                    if self._resources.owner(member_id) is not None:
+                        return account_reply("rejected", reason="active_brain_unresolved")
                     if binding["state"] != "bound":
                         return account_reply("rejected", reason="account_binding_unresolved")
                     if binding["version"] != expected_version:
@@ -823,12 +989,14 @@ class Core:
             return (ctx == bound and self._member_available(member_id)
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
                      or capability == "workspace" and action in {"list", "read", "write", "run", "lookup"}
+                     or capability == "resources" and action in {"read", "events"}
                      or capability == "memories" and self.memories is not None
                         and memory_authority(ctx, capability, action, arguments, operation_id)))
 
         def available():
             self._current()
-            adapters = [GuestWorkspaceAdapter(bound, channel)]
+            from .activity import ResourceViewAdapter
+            adapters = [GuestWorkspaceAdapter(bound, channel), ResourceViewAdapter(bound, self)]
             if self.memories is not None:
                 store = MemoryStore(self.root / "memories", authorize=memory_authority,
                                     checkpoint=self.memories.checkpoint)
@@ -1017,8 +1185,9 @@ class Core:
         selected = self._compaction_policies(fresh=True).get(model)
         policy = selected[0] if selected else None
         execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
-                                           "max_total_tokens": None}} if policy else {}
+            "max_total_tokens": None, "max_model_steps": None, "max_elapsed_seconds": None}}
         if self._memory_context is not None:
+            execution["execution_limits"]["max_total_tokens"] = self.profile["budgets"]["max_total_tokens"]
             # This isolated profile has an explicit finite local ceiling even
             # without provider metadata. It does not certify a provider window.
             budget = InputBudgetPolicy(32768, 4096)
@@ -1026,12 +1195,16 @@ class Core:
                 reserve = selected[1].get("max_output_tokens", min(4096, policy.context_window_tokens // 4))
                 budget = InputBudgetPolicy(policy.context_window_tokens, reserve,
                     max_input_tokens=policy.max_input_tokens)
-                # Request capacity is distinct from the original task allowance.
-                execution["execution_limits"]["max_total_tokens"] = self.profile["budgets"]["max_total_tokens"]
             execution["input_budget"] = budget
+        from .activity import ObservedModel
+        member_model = ObservedModel(access.for_member(member_id, model_authority), self,
+            account_binding.get("account_ref") if account_binding else None,
+            account_binding["account_id"] if account_binding else None)
         backend = ReefAgentBackend(self.root / "harness",
-            model=access.for_member(member_id, model_authority), sessions=sessions,
-            compaction_policy=policy, memory_context=self._memory_context, **execution)
+            model=member_model, sessions=sessions,
+            compaction_policy=policy, memory_context=self._memory_context,
+            dispatch_admission=self._activity_dispatch,
+            dispatch_result=self._activity_dispatch_result, **execution)
         protocols = ProtocolRegistry()
         protocols.register("reef_agent", "1", "reef_loop", backend)
         connections = [self._brain_connection(name) for name in ("reef-core", *self.profile.get("connections", {}))]
@@ -1093,19 +1266,33 @@ class Core:
 
     @owned_command
     def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
-              generation=None, wait_seconds=660):
+              generation=None, wait_seconds=None, target_operation_id=None):
+        """Use the shared admission ledger for each ChatGPT member activity."""
+        from .activity import operate
+        return operate(self, member_id, action, operation_id=operation_id, objective=objective,
+                       cursor=cursor, generation=generation, wait_seconds=wait_seconds,
+                       target_operation_id=target_operation_id)
+
+    def _activity_dispatch(self, call, kind, operation_id):
+        from .activity import dispatch
+        return dispatch(self, call, kind, operation_id)
+
+    def _activity_dispatch_result(self, call, kind, operation_id, state):
+        from .activity import settle_dispatch
+        return settle_dispatch(self, call, kind, operation_id, state)
+
+    def _operate_brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
+                       generation=None, wait_seconds=None, target_operation_id=None):
         """Operate the current generation, preserving original-operation lookup.
 
         Reads never boot a guest or call a model. Historical events accept their
         explicit generation; original turn IDs retain their original arguments.
-        An execution owner may pass wait_seconds=None to wait for the original
-        operation without a foreground-wait interruption. Harness limits remain
-        unchanged; only an explicit interrupt requests cancellation in this mode.
-        Interrupt in that mode returns its admission receipt, not a claim that
-        in-flight work has stopped; observe the original turn separately.
+        Foreground calls wait for the original operation. The legacy
+        wait_seconds argument remains accepted but never cancels activity.
+        Use the service for detached commands and bounded client waiting.
+        Interrupt returns its admission receipt when wait_seconds is None;
+        observe the original turn separately to establish final termination.
         """
-        if wait_seconds is None and not self._execution.owned:
-            raise PermissionError("An execution owner is required for background activity")
         if not self._member_available(member_id):
             member = self.execute("members", "read", {"member_id": member_id})
             if (action not in {"read", "events", "lookup"} or member["status"] != "known"
@@ -1149,16 +1336,14 @@ class Core:
                 return self._brain_lookup(session, member_id, op)
 
             def interrupt():
-                return session.execute("brains", command("interrupt", {"generation": active_generation}, uuid4().hex))
+                arguments = {"generation": active_generation}
+                if target_operation_id is not None:
+                    arguments["expected_turn_id"] = target_operation_id
+                return session.execute("brains", command("interrupt", arguments, uuid4().hex))
 
             def wait(value):
                 observed = session.execute("brains", value)
-                deadline = None if wait_seconds is None else time.monotonic() + wait_seconds
                 while (observed.get("result") or {}).get("operation_state") in {"queued", "running"}:
-                    if deadline is not None and time.monotonic() >= deadline:
-                        interrupt()
-                        pending_observations.append(observed)
-                        break
                     time.sleep(.03)
                     observed = session.lookup(observed["operation"])
                 return observed
@@ -1166,11 +1351,14 @@ class Core:
             try:
                 if action == "interrupt" and wait_seconds is None:
                     observed = session.execute("brains", command(action,
-                        {"generation": active_generation}, operation_id))
+                        {"generation": active_generation, **({"expected_turn_id": target_operation_id}
+                            if target_operation_id else {})}, operation_id))
                     pending_observations.append(observed)
                     return observed
                 if action in {"resume", "interrupt"}:
-                    return wait(command(action, {"generation": active_generation}, operation_id))
+                    return wait(command(action, {"generation": active_generation,
+                        **({"expected_turn_id": target_operation_id} if action == "interrupt"
+                            and target_operation_id else {})}, operation_id))
                 original = lookup(operation_id)
                 if original["status"] == "known":
                     original_generation = original["result"]["brain"]["generation"]

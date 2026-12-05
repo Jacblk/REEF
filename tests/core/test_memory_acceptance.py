@@ -1,4 +1,7 @@
-"""The bounded member-memory lifecycle through two actual provider serializers."""
+"""Memory lifecycle through a synthetic source and offline DeepSeek serializer.
+
+This proves local memory semantics, not real ChatGPT output-cap support.
+"""
 
 import json
 import unittest
@@ -63,7 +66,7 @@ class MemoryAcceptanceTests(unittest.TestCase):
             self.assertEqual(observation["result"]["record"]["revision"], retained["result"]["record"]["revision"])
             result = self.choose("memories.catalog", {}, "directory-before-compaction")(request)
             result["output"].extend(self.final("Derived from the old observation: " + "x" * 18000)["output"])
-            result["usage"] = {"input_tokens": 20, "output_tokens": 4500}
+            result["usage"] = {"input_tokens": 20, "output_tokens": 4000}
             return result
 
         def summarize(request):
@@ -87,7 +90,7 @@ class MemoryAcceptanceTests(unittest.TestCase):
         self.assertEqual((held_brain["reason"], held_brain["generation"], held_brain["turn_id"]),
                          ("required_memory_unavailable", 2, original))
         self.assertNotEqual(held_brain["session_id"], first_brain["session_id"])
-        self.assertEqual(held_brain["usage"], {"input_tokens": 32, "output_tokens": 4506})
+        self.assertEqual(held_brain["usage"], {"input_tokens": 32, "output_tokens": 4006})
         self.assertEqual(len(self.wire_requests), 5)
         self.assertEqual(sum(not request.get("tools") for request in self.wire_requests), 1)
         self.assertEqual([block["record"]["body"] for block in self.memory_blocks(self.wire_requests[1]["input"])],
@@ -123,7 +126,7 @@ class MemoryAcceptanceTests(unittest.TestCase):
         brain = resumed["result"]["brain"]
         self.assertEqual((brain["generation"], brain["session_id"], brain["turn_id"]),
                          (2, held_brain["session_id"], original))
-        self.assertEqual(brain["usage"], {"input_tokens": 36, "output_tokens": 4508})
+        self.assertEqual(brain["usage"], {"input_tokens": 36, "output_tokens": 4008})
         self.assertEqual(len(self.wire_requests), 6)
         last = json.dumps(self.wire_requests[-1])
         self.assertIn(objective, last)

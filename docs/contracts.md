@@ -232,7 +232,11 @@ catalog window remains the default rather than its advertised maximum.
 For newly configured turns, trusted execution limits replace
 the legacy context-byte and cumulative-token caps with an independent 32 MiB
 transport cap. Existing turns without these snapshots keep their prior behavior;
-the model-step, tool-call and time budgets remain independent task limits.
+tool-call, request-timeout and evidence-storage safeguards remain independent.
+New Core-managed turns explicitly remove the total elapsed-time and model-step
+ceilings; existing durable turns preserve their saved policy. The default
+per-turn journal admission budget is 128 MiB, including space reserved for
+bounded results and receipts before further dispatch.
 Synthetic memory turns additionally retain the configured cumulative-token
 limit, including when compaction is enabled.
 
@@ -242,9 +246,13 @@ tool envelope conservatively as UTF-8 bytes plus per-item framing and the reserv
 it is not a provider tokenizer. The usable input is bounded by both the input cap
 and the window minus the output allowance. Core supplies an explicit finite
 synthetic fallback when no model capacity metadata is configured, without
-claiming that fallback proves provider capacity. The Responses transports write
-the reserved `max_output_tokens` and bind final admission to normalized input,
+claiming that fallback proves provider capacity. A compatible Responses transport
+writes the reserved output cap and binds final admission to normalized input,
 tools, output cap and actual serialized body size via `guard.for_request`.
+The direct ChatGPT route currently rejects `max_output_tokens`; its adapter
+refuses a required cap as `subscription_output_limit_unsupported` without sending
+the request or silently removing the safeguard. Such synthetic input-budget
+profiles do not establish ChatGPT compatibility.
 Known-unsent budget rejection cannot consume a model step or become an uncertain
 effect. A compaction trigger is a compression preference, not a request limit.
 
@@ -315,8 +323,8 @@ See [core ownership and habitat limits](core-habitats.md).
 
 `Core.execution_owner()` excludes competing member execution and guarded profile
 mutations across processes. A service-held `Core.brain(..., wait_seconds=None)`
-keeps the original worker alive independently of client waits; existing harness
-budgets still apply. Current same-instance observations and controls reuse the
+keeps the original worker alive independently of client waits; the turn retains
+its saved harness policy. Current same-instance observations and controls reuse the
 active member session, preserving its worker identity.
 
 The public `CoreService` and `CoreServiceClient` expose authenticated local
@@ -325,8 +333,9 @@ identity and argument hashes precede dispatch; unknown results do not authorize
 replacement operations. Restart marks interrupted receipts unresolved and does
 not replay them. Service summaries exclude private content and credentials.
 The read-only member `list` capability pages only metadata visible to the caller.
-The desktop is a separate optional tool; real chat and resource admission remain
-later integration work. See [desktop contract and acceptance](desktop-service.md).
+The desktop is a separate optional tool. It shows resource evidence and supports
+stopping a selected original activity; real chat remains later integration work.
+See [desktop contract and acceptance](desktop-service.md).
 
 The service also exposes explicit account registration, saved-identity checks,
 refresh, member binding, and Core-owned login attempts. Account IDs identify
@@ -339,6 +348,36 @@ background operations; desktop closure never cancels them. See the
 [account and browser contract](browser-signin.md) for states, limits and pending
 native acceptance.
 
+## Core activity admission
+
+Subscription turns atomically acquire a member/account ownership claim and a
+separate worker permit. The canonical account reference, binding version and
+original operation remain pinned across requests, compaction and tools. Held or
+unknown work retains its account; a quiet worker, timeout, reconnect or stale
+completion cannot release another turn's claim. Human-origin busy or applicable
+usage-denied wakes receive terminal original-ID refusals without a replay queue.
+
+`Core.resource_snapshot` and `resource_events`, the corresponding protected
+service reads, and the member-scoped `resources` capability expose limits and
+observations without inference. `configure_resources` and `observe_resources`
+are trusted operator inputs, not GUI authority to invent availability. Missing
+included-only or experiment enforcement evidence blocks affected dispatches.
+The configured 15% weekly target remains distinct from measured consumption and
+verified enforcement; provider errors cannot create a balance or reset time.
+
+The harness accepts trusted dispatch-admission/result callbacks so Core can order
+stop against normal inference, compaction and tools without coupling brains to
+Core. Service `activity_stop` names the original activity as well as the new
+control operation. Effective stopping cannot be bypassed by generic repair or
+resume, and acceptance does not prove prior effects ended.
+
+The allocator admits supported one-worker grants for preauthorized work in
+running Habitats. Candidate feasibility, persistent rotation, final revision
+checks and durable accounting remain Core responsibilities when Laya selects an
+option. This is not hardware reservation, live resizing, ordinary-memory quota
+enforcement or an autonomous opportunity source. See
+[activity policy, evidence and migration](activity-admission.md).
+
 ## Core local judgments
 
 Core accepts an explicit `decision_model` dependency and exposes read-only
@@ -348,6 +387,9 @@ request bindings, model identity, response size and an absolute deadline are
 checked before returning a suggestion. Core checks its current profile before
 and after evaluation. Unavailable, malformed or late service responses abstain.
 No member identity, resource grant or brain dispatch is created by this path.
+The separate Core allocator can use the same adapter for feasible preauthorized
+opportunities, then commit a grant only after current-state admission. Resource
+reads and ordinary judgment previews do not allocate or dispatch work.
 See [local decision contracts and deployment](local-decisions.md).
 
 ## Experimental lifecycle

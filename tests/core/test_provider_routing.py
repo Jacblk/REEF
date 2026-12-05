@@ -79,10 +79,11 @@ class ProviderRoutingTests(unittest.TestCase):
             "DeepSeek": {"data": [{"id": "deepseek-flash", "context_window": 1048576,
                                      "max_output_tokens": 393216}]}}
         self.guest_sessions, self.guest_workspaces = {}, {}
+        self.account_identities = {}
         owner = self
 
         class OAuthIO:
-            def __init__(self, root):
+            def __init__(self, root, *, host_id=None):
                 pass
 
             def bind(self, broker, reference):
@@ -111,9 +112,13 @@ class ProviderRoutingTests(unittest.TestCase):
             return send
 
         def oauth_access(root, **configuration):
-            return CoreModelAccess(root, **configuration, oauth_factory=OAuthIO,
+            result = CoreModelAccess(root, **configuration, oauth_factory=OAuthIO,
                 model_factory=lambda broker, **options: OpenAIResponsesModel(
                     broker, **options, transport=transport("OpenAI")))
+            result.identity = lambda: {"provider": "openai",
+                "account_identity": self.account_identities.get(Path(root).name, "a" * 64)}
+            result.host_identity = lambda: "urn:uuid:00000000-0000-4000-8000-000000000001"
+            return result
 
         def api_access(root, **configuration):
             return CoreApiKeyAccess(root, **configuration,
@@ -169,7 +174,20 @@ class ProviderRoutingTests(unittest.TestCase):
         self.core = self.reopen()
 
     def reopen(self):
-        return Core(self.root, principal=self.principal, host_boot=self.boot, **self.factories)
+        from tests.core._resource_fixture import prepare
+        return prepare(Core(self.root, principal=self.principal, host_boot=self.boot, **self.factories))
+
+    def account(self, alias, identity):
+        from tests.core._resource_fixture import observe
+
+        registered = self.core.register_account(alias, uuid4().hex)
+        self.assertEqual(registered["status"], "known", registered)
+        account = registered["result"]["account"]
+        self.account_identities[account["account_id"]] = identity
+        verified = self.core.verify_account(account["account_id"])
+        self.assertEqual(verified["state"], "verified", verified)
+        self.assertEqual(observe(self.core, account["account_id"])["status"], "known")
+        return verified
 
     def create(self, name, *, connection="reef-core", operation_id=None, legacy=False):
         operation_id = operation_id or uuid4().hex
@@ -410,6 +428,11 @@ class ProviderRoutingTests(unittest.TestCase):
 
     def test_oauth_model_rotations_preserve_old_unknown_events_names_and_qemu_identity(self):
         members = [self.create("First original", legacy=True), self.create("Second original", legacy=True)]
+        independent = self.account("Independent second account", "b" * 64)
+        self.assertEqual(self.core.bind_account(members[1], independent["account_id"], 0, uuid4().hex)[
+            "status"], "known")
+        self.assertNotEqual(self.core.member_account(members[0])["account_ref"],
+                            self.core.member_account(members[1])["account_ref"])
         originals, events, habitats, sessions = {}, {}, {}, {}
         for member in members:
             self.start(member)
@@ -450,19 +473,47 @@ class ProviderRoutingTests(unittest.TestCase):
             self.assertEqual((conflicting["status"], conflicting["reason"]), ("rejected", "operation_conflict"))
             with self.assertRaises(PermissionError):
                 self.core.bind_model(member, "reef-core")
-            self.steps["OpenAI"].append(self.final("New generation completed"))
             result = self.run_member(member, "New task under the selected model")
-            self.assertEqual(result["result"]["operation_state"], "completed", result)
-            self.assertEqual(result["result"]["brain"]["generation"], 2)
+            self.assertEqual((result["status"], result["reason"]), ("rejected", "member_busy"), result)
+            self.assertEqual(self.read(member)["generation"], 2)
+            self.assertEqual(self.read(member)["connection"]["connection_id"], connection)
             self.assertNotEqual(self.read(member)["session_id"], sessions[member])
-            request = self.requests[-1]["payload"]
-            self.assertEqual(request["model"], model)
-            self.assertEqual(request["reasoning"], {"effort": effort})
-            self.assertNotIn("Original generation evidence", json.dumps(request["input"]))
             self.assertEqual(self.core.habitats.allocation(self.core.context, member), habitats[member])
+            owner = next(item for item in self.core.resource_snapshot(member)["activities"]
+                         if item["operation_id"] == original_id)
+            self.assertEqual(owner["state"], "unknown")
         self.assertEqual(len(self.driver.launches), 2)
-        self.assertEqual(len(self.requests), 6)
+        self.assertEqual(len(self.requests), 4)
         self.assertTrue(all("reasoning" not in request["payload"] for request in self.requests[:4]))
+
+    def test_completed_member_rebind_sends_selected_model_and_reasoning_in_a_fresh_generation(self):
+        targets = (("astra-xhigh", "gpt-6-astra", "xhigh"), ("sol-max", "gpt-6.1-sol", "max"))
+        for connection, model, effort in targets:
+            with self.subTest(model=model):
+                member = self.create(model, legacy=True)
+                self.start(member)
+                self.steps["OpenAI"].append(self.final("Original generation evidence"))
+                original = self.run_member(member, "Complete this original task")
+                self.assertEqual(original["result"]["operation_state"], "completed", original)
+                original_session = self.read(member)["session_id"]
+                original_events = self.core.brain(member, "events", generation=1)
+                habitat = self.core.habitats.allocation(self.core.context, member)
+                self.core.register_openai(connection, model=model, reasoning_effort=effort)
+                rebound = self.core.rebind_model(member, connection, 1, uuid4().hex)
+                self.assertEqual(rebound["status"], "known", rebound)
+                self.steps["OpenAI"].append(self.final("New generation completed"))
+                result = self.run_member(member, "New task under the selected model")
+                self.assertEqual(result["result"]["operation_state"], "completed", result)
+                self.assertEqual(result["result"]["brain"]["generation"], 2)
+                self.assertNotEqual(self.read(member)["session_id"], original_session)
+                request = self.requests[-1]["payload"]
+                self.assertEqual(request["model"], model)
+                self.assertEqual(request["reasoning"], {"effort": effort})
+                self.assertNotIn("Original generation evidence", json.dumps(request["input"]))
+                self.assertEqual(self.core.brain(member, "events", generation=1), original_events)
+                self.assertEqual(self.core.habitats.allocation(self.core.context, member), habitat)
+        self.assertEqual(len(self.requests), 4)
+        self.assertEqual(len(self.driver.launches), 2)
 
     def test_unsupported_openai_effort_is_rejected_without_a_saved_connection(self):
         connections = dict(self.core.profile.get("connections", {}))
@@ -482,9 +533,9 @@ class ProviderRoutingTests(unittest.TestCase):
         operation = uuid4().hex
         original = self.core.rotate_model(member, "first-target", expected_generation=1, operation_id=operation)
         self.assertEqual(original["status"], "known", original)
-        self.steps["OpenAI"].append(b'data: {"type":"response.in_progress"}\n\n')
-        self.assertEqual(self.run_member(member, "Unknown generation two")["result"]["operation_state"], "unknown")
-        latest = self.core.rotate_model(member, "second-target", expected_generation=2, operation_id=uuid4().hex)
+        refused = self.run_member(member, "Do not replace the unknown operation")
+        self.assertEqual((refused["status"], refused["reason"]), ("rejected", "member_busy"))
+        latest = self.core.rebind_model(member, "second-target", expected_generation=2, operation_id=uuid4().hex)
         self.assertEqual(latest["status"], "known", latest)
         self.assertEqual(latest["result"]["brain"]["generation"], 3)
         self.core = self.reopen()
@@ -497,7 +548,8 @@ class ProviderRoutingTests(unittest.TestCase):
         stale = self.core.rotate_model(member, "first-target", expected_generation=1, operation_id=uuid4().hex)
         self.assertEqual((stale["status"], stale["reason"]), ("rejected", "stale_generation"))
         self.assertEqual(self.read(member)["generation"], 3)
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
         self.assertEqual(len(self.driver.launches), 1)
 
     def test_rotation_commit_survives_lost_ack_without_a_second_core_route_write(self):

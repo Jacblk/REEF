@@ -226,14 +226,16 @@ registered models. Changes affect subsequent new turns, while active or resumed
 turns retain their original policy and execution-limit snapshots. See the
 [core window-selection commands](core-habitats.md#configure-context-compaction).
 
-For new core turns with the token policy, trusted `execution_limits` replace the
+For new Core-managed turns, trusted `execution_limits` replace the
 legacy 256 KiB input ceiling with a separate 32 MiB transport safety cap and
 remove the legacy 32,768-token cumulative input/output budget. These resolved
 settings are also snapshotted. Existing turns without policy or resolved settings
-retain their original limits. Task limits remain independent: the existing core
-defaults are 16 model steps, 32 tool calls, 600 seconds overall and 90 seconds per
-model request. Summary calls count as model steps and consume that time. Removing
-a compaction-count limit does not create an unlimited task.
+retain their original limits. New Core turns explicitly use no total elapsed-time
+or model-step ceiling. Individual request timeouts, tool safeguards, bounded
+context and the 128 MiB turn-evidence admission budget remain separate. Summary
+calls retain their original identities and usage accounting. This is not
+unbounded storage or an unmetered subscription promise; see
+[activity admission and migration](activity-admission.md).
 
 When the threshold is reached, Reef asks the same configured provider and model
 for a concise task handoff through the existing one-step model interface. The

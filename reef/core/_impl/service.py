@@ -27,7 +27,8 @@ FRAME_BYTES = 131072
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _RETENTION_NS = 30 * 86400 * 1_000_000_000
 _LEDGER_BYTES = 16 * 1024 * 1024
-_MUTATIONS = {"run", "resume", "interrupt", "allocate", "start", "stop"}
+_MUTATIONS = {"run", "resume", "interrupt", "activity_stop", "allocate", "start", "stop"}
+_CONTROLS = {"interrupt", "activity_stop"}
 _ACCOUNT_MUTATIONS = {"account_register", "account_bind", "account_verify", "account_refresh",
                       "login_start", "login_cancel"}
 
@@ -181,6 +182,7 @@ class CoreService:
             "run": {"member_id", "operation_id", "objective"},
             "resume": {"member_id", "operation_id"},
             "interrupt": {"member_id", "operation_id", "target_operation_id"},
+            "activity_stop": {"member_id", "operation_id", "target_operation_id"},
             "allocate": {"member_id", "operation_id"}, "start": {"member_id", "operation_id"},
             "stop": {"member_id", "operation_id"},
             "accounts": set(), "account_register": {"alias", "operation_id"},
@@ -189,7 +191,12 @@ class CoreService:
             "account_refresh": {"account_id", "operation_id"},
             "login_start": {"account_id", "operation_id"}, "login_status": {"operation_id"},
             "login_cancel": {"operation_id", "target_operation_id"}}
-        if action == "accounts":
+        if action in {"resources", "resource_events"}:
+            allowed = {"member_id"} | ({"cursor"} if action == "resource_events" else set())
+            if set(arguments) - allowed or action == "resource_events" and (
+                    type(arguments.get("cursor")) is not int or arguments["cursor"] < 0):
+                raise ValueError("Invalid resource read")
+        elif action == "accounts":
             if (set(arguments) - {"cursor"} or type(arguments.get("cursor", "")) is not str
                     or arguments.get("cursor", "") and not _ID.fullmatch(arguments["cursor"])):
                 raise ValueError("Invalid account cursor")
@@ -230,6 +237,11 @@ class CoreService:
                     return self._account_command(action, arguments)
                 if action == "accounts":
                     return self._accounts_page(arguments.get("cursor", ""))
+                if action == "resources":
+                    return _reply("known", self._resource_projection(
+                        self.core.resource_snapshot(arguments.get("member_id"))))
+                if action == "resource_events":
+                    return self.core.resource_events(arguments["cursor"], arguments.get("member_id"))
                 if action == "login_status":
                     return self._sign_in.lookup(arguments["operation_id"], include_url=True)
                 if action == "snapshot":
@@ -263,6 +275,28 @@ class CoreService:
         return _reply("known", {"accounts": accounts,
             "bindings": [binding for binding in snapshot["bindings"] if binding["account_id"] in identifiers],
             "next_cursor": accounts[-1]["account_id"] if len(remaining) > 32 else ""})
+
+    @staticmethod
+    def _resource_projection(snapshot):
+        """Keep global status transportable; member reads give narrower detail."""
+        snapshot = dict(snapshot, activities=list(snapshot.get("activities", [])),
+                        observations=list(snapshot.get("observations", [])))
+        counts = {name: len(snapshot[name]) for name in ("activities", "observations")}
+        while True:
+            snapshot["snapshot_truncated"] = {name: {"available_in_window": count,
+                "returned": len(snapshot[name])} for name, count in counts.items()
+                if len(snapshot[name]) < count}
+            if len((canonical({"request_id": "0" * 32, **_reply("known", snapshot)}) + "\n").encode("ascii")) <= FRAME_BYTES:
+                return snapshot
+            ended = next((item for item in reversed(snapshot["activities"]) if item["state"] == "ended"), None)
+            if ended is not None:
+                snapshot["activities"].remove(ended)
+            elif snapshot["observations"]:
+                snapshot["observations"].pop()
+            elif snapshot["activities"]:
+                snapshot["activities"].pop()
+            else:
+                raise ValueError("Resource metadata exceeds its transport budget")
 
     def _sync_sign_ins(self):
         """Project safe login state into the existing durable event cursor.
@@ -331,6 +365,8 @@ class CoreService:
             try:
                 worker.start()
             except RuntimeError:
+                if action == "run":
+                    self.core._resources.finish(op, "ended", reason="worker_unavailable", worker_quiescent=True)
                 self._workers.pop(op, None)
                 with self._database() as db:
                     self._update(db, op, "", "settled", _reply("rejected", reason="worker_unavailable"))
@@ -412,11 +448,14 @@ class CoreService:
             rows = db.execute("SELECT * FROM receipts ORDER BY updated_ns DESC LIMIT 50").fetchall()
             sequence = self._event_end(db)
         accounts = self.core.accounts_snapshot()
+        resources = self.core.resource_snapshot()
         return _reply("known", self._snapshot_projection({"service": {"state": "stopping" if self._closing else "ready",
                       "started_at_ns": self._started_ns, "epoch": self._epoch,
                       "instance_id": self._epoch, "pid": os.getpid()},
                       "members": members, "conversations": [], "conversations_available": False,
                       "accounts": accounts["accounts"], "account_bindings": accounts["bindings"],
+                      "resources": {"revision": resources["revision"], "occupancy": resources["occupancy"],
+                                    "limits": resources["limits"]},
                       "login_attempts": self._sign_in.snapshot(),
                       "operations": [self._view(row) for row in rows],
                       "cursor": {"epoch": self._epoch, "after": sequence}}))
@@ -488,20 +527,31 @@ class CoreService:
                 db.execute("DELETE FROM events WHERE at_ns<?", (cutoff,))
                 row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
                 if row:
+                    if row["request_hash"] == fingerprint and row["state"] == "refused":
+                        return _reply("rejected", self._view(row), json.loads(row["outcome"])["reason"])
                     return (_reply("known", self._view(row)) if row["request_hash"] == fingerprint else
                             _reply("rejected", reason="operation_conflict"))
+
+                def refuse(reason):
+                    now = time.time_ns()
+                    db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
+                        (op, fingerprint, action, member, "refused", now, now, canonical({})))
+                    self._update(db, op, member, "refused", {"status": "rejected", "reason": reason}, now)
+                    row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+                    return _reply("rejected", self._view(row), reason)
+
                 if self._closing:
-                    return _reply("rejected", reason="service_stopping")
-                if action == "interrupt":
-                    if self._active.get(member) != arguments["target_operation_id"]:
-                        return _reply("rejected", reason="target_activity_not_active")
+                    return refuse("service_stopping")
+                if action in _CONTROLS:
+                    if action == "interrupt" and self._active.get(member) != arguments["target_operation_id"]:
+                        return refuse("target_activity_not_active")
                     if member in self._controls:
-                        return _reply("rejected", reason="member_busy")
+                        return refuse("member_busy")
                 elif member in self._active or member in self._controls:
-                    return _reply("rejected", reason="member_busy")
-                elif db.execute("SELECT 1 FROM receipts WHERE member_id=? AND state IN ('unknown','accepted','running') LIMIT 1",
+                    return refuse("member_busy")
+                elif action != "resume" and db.execute("SELECT 1 FROM receipts WHERE member_id=? AND state IN ('unknown','accepted','running') LIMIT 1",
                                 (member,)).fetchone():
-                    return _reply("rejected", reason="original_operation_unresolved")
+                    return refuse("original_operation_unresolved")
                 if action in {"run", "resume"}:
                     observed = self.core.brain(member, "read")
                     if observed["status"] != "known":
@@ -510,19 +560,24 @@ class CoreService:
                     connection_id = binding["connection_id"] if binding else self.core._member_connection(member)
                     connection = self.core.connection(connection_id)
                     if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
-                        return _reply("rejected", reason="subscription_route_required")
+                        return refuse("subscription_route_required")
                     account = self.core.member_account(member)
                 pages = db.execute("PRAGMA page_count").fetchone()[0]
                 free = db.execute("PRAGMA freelist_count").fetchone()[0]
                 size = db.execute("PRAGMA page_size").fetchone()[0]
                 if (pages - free) * size > _LEDGER_BYTES - 131072:
                     return _reply("rejected", reason="service_receipt_capacity_unavailable")
+                if action == "run":
+                    from .activity import reserve
+                    admitted, account = reserve(self.core, member, op, arguments["objective"])
+                    if admitted["status"] != "known":
+                        return refuse(admitted.get("reason") or "activity_admission_unavailable")
                 now = time.time_ns()
                 db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
                     (op, fingerprint, action, member, "accepted", now, now, canonical({})))
                 self._update(db, op, member, "accepted", {"account_binding": account} if account else {}, now)
                 row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
-            if action != "interrupt":
+            if action not in _CONTROLS:
                 self._active[member] = op
             else:
                 self._controls.add(member)
@@ -535,7 +590,7 @@ class CoreService:
                 self._workers.pop(op, None)
                 if self._active.get(member) == op:
                     self._active.pop(member, None)
-                if action == "interrupt":
+                if action in _CONTROLS:
                     self._controls.discard(member)
                 with self._database() as db:
                     self._update(db, op, member, "settled",
@@ -548,16 +603,26 @@ class CoreService:
         try:
             with self._lock, self._database() as db:
                 self._update(db, op, member, "running", {"account_binding": account} if account else {})
-            if action in {"run", "resume", "interrupt"}:
-                outcome = self.core.brain(member, action, operation_id=op,
-                                          objective=arguments.get("objective"), wait_seconds=None)
-                while (outcome.get("result") or {}).get("operation_state") in {"running", "queued"}:
+            if action in {"run", "resume", "interrupt", "activity_stop"}:
+                outcome = self.core.brain(member, "interrupt" if action == "activity_stop" else action,
+                    operation_id=op, objective=arguments.get("objective"), wait_seconds=None,
+                    target_operation_id=arguments.get("target_operation_id"))
+                while action not in _CONTROLS and (outcome.get("result") or {}).get("operation_state") in {"running", "queued"}:
                     time.sleep(.03)
                     outcome = self.core.brain(member, "lookup", operation_id=op)
             else:
                 outcome = self.core.execute("habitats", action, {"member_id": member}, op)
             summary = _summary(outcome)
+            if action in _CONTROLS:
+                target = arguments["target_operation_id"]
+                if outcome["status"] == "known":
+                    self.core._resources.stopping(target)
+                activity = self.core._resources.lookup(target)
+                summary["target_operation_id"] = target
+                summary["activity"] = activity.get("result")
             uncertain = summary["status"] == "unknown" or summary["operation_state"] in {"unknown", "running", "queued"}
+            if action in _CONTROLS and summary["status"] == "known":
+                uncertain = False
             state = "unknown" if uncertain else "settled"
         except BaseException:
             summary, state = {"status": "unknown", "reason": "service_execution_interrupted"}, "unknown"
@@ -573,7 +638,7 @@ class CoreService:
                     pass
                 if self._active.get(member) == op:
                     self._active.pop(member, None)
-                if action == "interrupt":
+                if action in _CONTROLS:
                     self._controls.discard(member)
                 self._workers.pop(op, None)
 

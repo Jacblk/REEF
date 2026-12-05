@@ -33,19 +33,24 @@ class MemoryHoldTests(unittest.TestCase):
         self.assertEqual(finished["prompt_hash"], held["prompt_hash"])
         self.assertIn({"role": "user", "content": "Use the selected memory."}, model.requests[0]["input_items"])
 
-    def test_interrupt_and_restart_preserve_hold_until_explicit_resume(self):
+    def test_interrupt_survives_restart_and_cannot_revive_held_turn(self):
         self.memory.allowed = False
         model = fixtures.GuardedModel(final("Resume after maintenance."))
         backend = self.backend(model, memory_context=self.memory)
         self.assertEqual(self.submit(backend).state, "held")
         interrupted = backend.interrupt(replace(self.call, operation_id="c" * 32),
                                         self.events.append, lambda *args: True)
-        self.assertEqual(interrupted.state, "held")
+        self.assertEqual(interrupted.state, "cancelled")
         self.memory.allowed = True
         reopened = self.backend(model, memory_context=self.memory)
-        self.assertEqual(self.submit(reopened).state, "held")
+        self.assertEqual(self.submit(reopened).state, "cancelled")
         self.assertEqual(model.requests, [])
-        self.assertEqual(self.resume(reopened).state, "completed")
+        self.assertEqual(self.resume(reopened).state, "cancelled")
+        self.assertFalse(reopened.repair(replace(self.call, operation_id="d" * 32),
+                                         self.call.connection, guard=lambda *args: True))
+        later = replace(self.call, operation_id="e" * 32, turn_id="e" * 32)
+        self.assertEqual(reopened.submit(later, "Start independently authorized work.",
+                                        self.events.append, lambda *args: True).state, "completed")
 
     def test_unresolved_tool_stays_unknown_before_a_disclosure_hold(self):
         adapter = CounterAdapter(self.member_context)

@@ -3,6 +3,7 @@
 import argparse
 import getpass
 import json
+import os
 from pathlib import Path
 import re
 import signal
@@ -13,18 +14,22 @@ import warnings
 from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
 from reef.core._impl.runtime import Core
 from reef.core._impl.service import CoreService, CoreServiceClient
+from reef.core import LocalDecisionAdapter
 
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--root", type=Path, required=True, help="Private core profile; keep the path short for UNIX sockets")
     commands = result.add_subparsers(dest="action", required=True)
-    commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
+    serve = commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
+    serve.add_argument("--decision-endpoint", default=os.environ.get("REEF_DECISION_ENDPOINT"),
+                       help="Existing local Laya endpoint; omission uses deterministic allocation")
     service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership")
     service.add_argument("command", choices=("snapshot", "events", "lookup", "read", "habitat",
                                             "run", "resume", "interrupt", "allocate", "start", "stop",
                                             "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
-                                            "login_start", "login_status", "login_cancel"))
+                                            "login_start", "login_status", "login_cancel", "resources",
+                                            "resource_events", "activity_stop"))
     service.add_argument("--member", dest="member_id")
     service.add_argument("--operation-id")
     service.add_argument("--target-operation-id", help="Original active service request to interrupt")
@@ -33,6 +38,14 @@ def parser():
     service.add_argument("--alias")
     service.add_argument("--expected-version", type=int)
     service.add_argument("--cursor", help="JSON event cursor from a service snapshot or event response")
+    measured = commands.add_parser("measure-resources", help="Record a finite worker envelope from host CPU supply")
+    measured.add_argument("--operation-id", required=True)
+    evidence = commands.add_parser("observe-resources", help="Import verified operator route evidence from a private JSON file")
+    evidence.add_argument("--account", required=True)
+    evidence.add_argument("--evidence", type=Path, required=True)
+    evidence.add_argument("--operation-id", required=True)
+    resources = commands.add_parser("resources", help="Read resource facts without inference or authorization refresh")
+    resources.add_argument("--member")
     init = commands.add_parser("init")
     init.add_argument("--kernel", type=Path, required=True)
     init.add_argument("--model", required=True)
@@ -102,7 +115,10 @@ def parser():
         if action not in {"read", "events", "habitat"}:
             child.add_argument("--operation-id", required=True)
         if action in {"run", "resume", "interrupt"}:
-            child.add_argument("--wait-seconds", type=float, default=660)
+            child.add_argument("--wait-seconds", type=float, default=None,
+                               help="Legacy compatibility argument; never a total activity deadline")
+        if action == "interrupt":
+            child.add_argument("--target-operation-id", required=True)
         if action == "run":
             child.add_argument("--objective", required=True)
         if action == "events":
@@ -128,7 +144,8 @@ def run(options):
         try:
             for number in (signal.SIGINT, signal.SIGTERM):
                 previous[number] = signal.signal(number, lambda *_: stop.set())
-            with CoreService(Core(options.root)) as service:
+            adapter = LocalDecisionAdapter(options.decision_endpoint) if options.decision_endpoint else None
+            with CoreService(Core(options.root, decision_model=adapter)) as service:
                 service.serve_forever(stop_event=stop)
             return {"status": "known", "result": {"service_stopped": True}}
         finally:
@@ -142,6 +159,16 @@ def run(options):
             disk_mb=options.disk_mb, oauth_profile=options.oauth_profile)
         return {"status": "known", "result": {"initialized": True}}
     core = Core(options.root)
+    if options.action == "resources":
+        return {"status": "known", "result": core.resource_snapshot(options.member)}
+    if options.action == "measure-resources":
+        return core.measure_resources(options.operation_id)
+    if options.action == "observe-resources":
+        path = options.evidence.absolute()
+        if path.is_symlink() or path.resolve() != path or path.stat().st_size > 16384:
+            raise ValueError("Invalid route evidence file")
+        observation = json.loads(path.read_text(encoding="utf-8"))
+        return core.observe_resources(options.account, observation, options.operation_id)
     if options.action == "compaction-status":
         return {"status": "known", "result": core.compaction_status()}
     if options.action == "configure-compaction":
@@ -220,7 +247,8 @@ def run(options):
     return core.brain(options.member, "lookup" if options.action == "lookup-brain" else options.action,
         operation_id=getattr(options, "operation_id", None), generation=getattr(options, "generation", None),
         objective=getattr(options, "objective", None), cursor=getattr(options, "cursor", 0),
-        wait_seconds=getattr(options, "wait_seconds", 660))
+        wait_seconds=getattr(options, "wait_seconds", None),
+        target_operation_id=getattr(options, "target_operation_id", None))
 
 
 def main():

@@ -1,0 +1,233 @@
+"""Original-turn policy and final dispatch admission through the harness seam."""
+
+from dataclasses import replace
+import unittest
+
+from reef.brains.contracts import ModelStepError
+from tests.brains import test_harness as fixtures
+
+ScriptedModel, choose, final = fixtures.ScriptedModel, fixtures.choose, fixtures.final
+
+
+class ActivityPolicyTests(unittest.TestCase):
+    setUp = fixtures.HarnessTests.setUp
+    backend = fixtures.HarnessTests.backend
+    counter = fixtures.HarnessTests.counter
+
+    def test_unlimited_turn_passes_former_deadline_and_model_step_limit(self):
+        self.counter()
+        now = [0.0]
+
+        def response(request):
+            now[0] += 601
+            self.assertEqual(request["timeout_seconds"], 7)
+            return choose("counter.add", {"amount": 1}, "call-" + str(now[0]))(request)
+
+        model = ScriptedModel(*([response] * 17), final("Finished"))
+        call = replace(self.call, connection=replace(self.connection, options={
+            "max_model_steps": None, "max_elapsed_seconds": None, "timeout_seconds": 7}))
+        backend = self.backend(model, clock=lambda: now[0], execution_limits={
+            "max_model_steps": None, "max_elapsed_seconds": None})
+        result = backend.submit(call, "Continue under the original policy.", self.events.append, self.guard)
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(len(model.requests), 18)
+        self.assertEqual(backend.inspect(call)["settings"]["max_elapsed_seconds"], None)
+
+    def test_finite_turn_keeps_original_clock_and_limits_after_restart(self):
+        now = [0.0]
+        model = ScriptedModel(final("Must not run"))
+
+        def crash(event):
+            if event == "turn_created":
+                raise SystemExit("Process lost before dispatch")
+
+        call = replace(self.call, connection=replace(self.connection, options={"max_elapsed_seconds": 4}))
+        with self.assertRaises(SystemExit):
+            self.backend(model, clock=lambda: now[0], checkpoint=crash).submit(
+                call, "Keep the deadline.", self.events.append, self.guard)
+        now[0] = 5
+        backend = self.backend(model, clock=lambda: now[0], execution_limits={
+            "max_model_steps": None, "max_elapsed_seconds": None})
+        result = backend.resume(replace(call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("failed", "elapsed_budget_exceeded"))
+        self.assertEqual(model.requests, [])
+        self.assertEqual(backend.inspect(call)["settings"]["max_elapsed_seconds"], 4)
+
+    def test_evidence_storage_shortage_holds_before_any_provider_dispatch(self):
+        model = ScriptedModel(final("Never"))
+        backend = self.backend(model, execution_limits={"max_journal_bytes": 65536})
+        result = backend.submit(self.call, "Keep bounded evidence.", self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("held", "turn_storage_unavailable"))
+        self.assertEqual(model.requests, [])
+        self.assertEqual(backend.inspect(self.call)["settings"]["max_journal_bytes"], 65536)
+
+    def test_final_admission_denial_is_known_unsent_and_resume_keeps_original_turn(self):
+        admissions = []
+        allow = [False]
+
+        def admit(call, kind, operation_id):
+            admissions.append((call.original_operation_id or call.turn_id, kind, operation_id))
+            return allow[0]
+
+        model = ScriptedModel(final("Allowed later"))
+        backend = self.backend(model, dispatch_admission=admit)
+        denied = backend.submit(self.call, "Use the account.", self.events.append, self.guard)
+        self.assertEqual((denied.state, denied.reason), ("held", "dispatch_admission_denied"))
+        self.assertEqual(model.requests, [])
+        allow[0] = True
+        result = backend.resume(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(admissions[0][:2], admissions[1][:2])
+        self.assertNotEqual(admissions[0][2], admissions[1][2])
+        self.assertEqual(admissions[0][:2], ("a" * 32, "model"))
+
+    def test_stopped_held_turn_never_resumes_after_admission_recovers(self):
+        allow = [False]
+        model = ScriptedModel(final("Never"))
+        backend = self.backend(model, dispatch_admission=lambda *args: allow[0])
+        self.assertEqual(backend.submit(self.call, "Stop while held.", self.events.append,
+                                       self.guard).state, "held")
+        stopped = backend.interrupt(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual(stopped.state, "cancelled")
+        allow[0] = True
+        resumed = backend.resume(replace(self.call, operation_id="c" * 32), self.events.append, self.guard)
+        self.assertEqual(resumed.state, "cancelled")
+        self.assertEqual(model.requests, [])
+
+    def test_tool_denial_holds_without_effect_then_original_request_resumes(self):
+        counter = self.counter()
+        allow = [False]
+        outcomes = []
+        model = ScriptedModel(choose("counter.add", {"amount": 3}), final("Three"))
+        backend = self.backend(model,
+            dispatch_admission=lambda call, kind, operation_id: kind != "tool" or allow[0],
+            dispatch_result=lambda call, kind, operation_id, state: outcomes.append((kind, operation_id, state)))
+        first = backend.submit(self.call, "Add once.", self.events.append, self.guard)
+        self.assertEqual((first.state, first.reason), ("held", "dispatch_admission_denied"))
+        self.assertEqual(counter.dispatches, [])
+        allow[0] = True
+        resumed = backend.resume(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual(resumed.state, "completed")
+        self.assertEqual(counter.total, 3)
+        self.assertEqual([(kind, state) for kind, _, state in outcomes],
+                         [("model", "settled"), ("tool", "settled"), ("model", "settled")])
+
+    def test_unknown_tool_reconciliation_settles_same_dispatch_without_repeating(self):
+        counter = self.counter()
+        counter.uncertain = True
+        outcomes = []
+        model = ScriptedModel(choose("counter.add", {"amount": 8}), final("Eight"))
+        backend = self.backend(model, dispatch_admission=lambda *args: True,
+            dispatch_result=lambda call, kind, operation_id, state: outcomes.append((kind, operation_id, state)))
+        self.assertEqual(backend.submit(self.call, "Add eight.", self.events.append, self.guard).state, "unknown")
+        resumed = backend.resume(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual(resumed.state, "completed")
+        tool_outcomes = [value for value in outcomes if value[0] == "tool"]
+        self.assertEqual([value[2] for value in tool_outcomes], ["unknown", "settled"])
+        self.assertEqual(tool_outcomes[0][1], tool_outcomes[1][1])
+        self.assertEqual(len(counter.dispatches), 1)
+
+    def test_uncertain_model_outcome_remains_occupied_and_never_replays(self):
+        outcomes = []
+
+        def uncertain(request):
+            raise ModelStepError("model_timeout", uncertain=True)
+
+        model = ScriptedModel(uncertain)
+        backend = self.backend(model, dispatch_admission=lambda *args: True,
+            dispatch_result=lambda call, kind, operation_id, state: outcomes.append((kind, state)))
+        result = backend.submit(self.call, "Wait for confirmation.", self.events.append, self.guard)
+        self.assertEqual(result.state, "unknown")
+        self.assertEqual(outcomes, [("model", "unknown")])
+        self.assertEqual(backend.resume(self.call, self.events.append, self.guard).state, "unknown")
+        self.assertEqual(len(model.requests), 1)
+
+    def test_transport_recheck_after_stop_denies_send_with_original_dispatch_id(self):
+        admissions = []
+        outcomes = []
+        allow = [True]
+
+        def admit(call, kind, operation_id):
+            admissions.append(operation_id)
+            return allow[0]
+
+        def after_initial_admission(request):
+            allow[0] = False
+            if not request["guard"]("model_request", {"model": request["model"]}):
+                raise ModelStepError("model_permission_revoked")
+            self.fail("Transport sent after effective stop")
+
+        backend = self.backend(ScriptedModel(after_initial_admission), dispatch_admission=admit,
+            dispatch_result=lambda call, kind, operation_id, state: outcomes.append(state))
+        result = backend.submit(self.call, "Stop before send.", self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("held", "dispatch_admission_denied"))
+        self.assertEqual(admissions[0], admissions[1])
+        self.assertEqual(outcomes, ["settled"])
+
+    def test_result_notification_failure_keeps_completed_output_and_never_replays(self):
+        notified = []
+
+        def unavailable(*args):
+            notified.append(args[1:])
+            raise RuntimeError("Resource ledger unavailable")
+
+        model = ScriptedModel(final("Preserve this result."))
+        backend = self.backend(model, dispatch_admission=lambda *args: True, dispatch_result=unavailable)
+        with self.assertRaises(RuntimeError):
+            backend.submit(self.call, "Finish once.", self.events.append, self.guard)
+        saved = backend.inspect(self.call)
+        self.assertEqual(saved["state"], "completed")
+        self.assertEqual(saved["final"], "Preserve this result.")
+        self.assertEqual(len(saved["steps"][-1]["dispatch_id"]), 32)
+        resumed = self.backend(model, dispatch_result=lambda *args: notified.append(args[1:])).resume(
+            self.call, self.events.append, self.guard)
+        self.assertEqual(resumed.state, "completed")
+        self.assertEqual(len(notified), 2)
+        self.assertEqual(notified[0], notified[1])
+        self.assertEqual(len(model.requests), 1)
+
+    def test_known_unsent_result_is_saved_before_notification_failure(self):
+        notifications = []
+
+        def denied(request):
+            raise ModelStepError("model_permission_revoked")
+
+        def unavailable(*args):
+            notifications.append(args[1:])
+            raise RuntimeError("Resource ledger unavailable")
+
+        model = ScriptedModel(denied)
+        backend = self.backend(model, dispatch_admission=lambda *args: True, dispatch_result=unavailable)
+        with self.assertRaises(RuntimeError):
+            backend.submit(self.call, "Do not send.", self.events.append, self.guard)
+        saved = backend.inspect(self.call)
+        self.assertEqual((saved["state"], saved["phase"]), ("failed", "failed"))
+        self.assertEqual(saved["steps"][-1]["dispatch_state"], "settled")
+        resumed = self.backend(model, dispatch_result=lambda *args: notifications.append(args[1:])).resume(
+            self.call, self.events.append, self.guard)
+        self.assertEqual(resumed.state, "failed")
+        self.assertEqual(notifications[0], notifications[1])
+        self.assertEqual(len(model.requests), 1)
+
+    def test_known_tool_result_notification_recovers_without_repeating_effect(self):
+        counter = self.counter()
+        notifications = []
+
+        def unavailable(call, kind, operation_id, state):
+            notifications.append((kind, operation_id, state))
+            if kind == "tool":
+                raise RuntimeError("Resource ledger unavailable")
+
+        model = ScriptedModel(choose("counter.add", {"amount": 7}), final("Seven"))
+        backend = self.backend(model, dispatch_admission=lambda *args: True, dispatch_result=unavailable)
+        with self.assertRaises(RuntimeError):
+            backend.submit(self.call, "Add seven once.", self.events.append, self.guard)
+        self.assertEqual(counter.total, 7)
+        resumed = self.backend(model, dispatch_result=lambda *args: notifications.append(args[1:])).resume(
+            self.call, self.events.append, self.guard)
+        self.assertEqual(resumed.state, "completed")
+        self.assertEqual(counter.total, 7)
+        self.assertEqual(len(counter.dispatches), 1)
+        tool_notifications = [item for item in notifications if item[0] == "tool"]
+        self.assertEqual(len(tool_notifications), 2)
+        self.assertEqual(tool_notifications[0], tool_notifications[1])

@@ -175,12 +175,13 @@ writes; Python is available in the image. The guest has no package repository
 or external network access in this profile.
 
 The defaults are 512 MiB RAM, one vCPU and a 128 MiB persistent disk per member.
-Without token-window compaction, the default turn budgets are 16 model steps,
-32 tool calls, 90 seconds per model request, 600 seconds total elapsed time and
-32,768 locally observed tokens. The compaction configuration below replaces the
-legacy cumulative-token and context-byte caps for new turns while retaining the
-other task limits. These are local limits; the route does not promise
-server-enforced completion-token limits. The
+New Core-managed turns explicitly have no total elapsed-time or model-step
+ceiling. Individual model requests retain their configured timeout (90 seconds
+by default), while tool safeguards, context capacity and a 128 MiB turn-evidence
+admission budget remain finite. Existing durable turns retain their saved
+policies and elapsed origin. These are local safeguards; the route does not
+promise server-enforced completion-token limits. Subscription activity also
+requires the [account and resource admission gates](activity-admission.md). The
 default OpenAI OAuth connection does not set `reasoning.effort`; its provider
 default reasoning strength is not reported as a verified value. Named OAuth
 profiles can explicitly select model and reasoning effort as described below.
@@ -188,7 +189,7 @@ profiles can explicitly select model and reasoning effort as described below.
 `lookup --capability habitats --operation-id "$START_OP"` observes the original
 launch. Brain `resume` and `interrupt` accept a member and a new control operation
 ID while retaining the original turn's identity. They do not replay an uncertain
-model response or guest mutation. A bounded operator wait interrupts active
+model response or guest mutation. A finite caller wait does not interrupt active
 work before returning its settled durable observation. Stopping QEMU preserves
 the member disk and journals; starting it again requires an explicit new start
 operation and produces a new guest boot identity. The same applies after a host
@@ -426,13 +427,13 @@ compaction-policy changes do not revoke an active turn, which keeps its snapshot
 subsequent new turns read the latest policy. Other core configuration changes
 still revoke stale facades and require reconstructing the core.
 
-New core turns with this policy snapshot trusted `execution_limits`: the model
+New Core-managed turns snapshot trusted `execution_limits`: the model
 request transport cap is 32 MiB, and the old 256 KiB context ceiling and
 32,768-token cumulative usage limit do not restrict those new turns. Existing
-turns without the new snapshots retain their previous behavior. Independent task
-limits remain, including the core defaults of 16 model steps, 32 tool calls,
-600 seconds per turn and 90 seconds per model request. Summary calls count toward
-the model-step and time budgets; context compaction does not make a task unlimited.
+turns without the new snapshots retain their previous behavior. New turns have
+no total elapsed-time or model-step ceiling; individual request timeouts, tool
+safeguards and retained evidence limits remain. Summary calls use the same
+account owner and dispatch gate, and still contribute to observed usage.
 
 Every summary uses the member's same model, provider, reasoning effort and
 core-bound credentials, with no tools offered. The original context, model and

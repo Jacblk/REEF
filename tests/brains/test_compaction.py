@@ -3,6 +3,8 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+from contextlib import closing
+import sqlite3
 import tempfile
 import unittest
 from uuid import uuid4
@@ -69,6 +71,15 @@ class CompactionTests(unittest.TestCase):
     def next_call(self):
         return replace(self.call, turn_id="b" * 32, operation_id="b" * 32)
 
+    def legacy_without_settings(self):
+        """Load the old journal representation without rewriting its policy."""
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as db:
+            for key, raw in db.execute("SELECT turn_key,document FROM turns"):
+                document = json.loads(raw)
+                document.pop("settings", None)
+                db.execute("UPDATE turns SET document=? WHERE turn_key=?", (json.dumps(document), key))
+            db.commit()
+
     def test_next_turn_compacts_and_continues_without_rewriting_original_evidence(self):
         model = ScriptedModel(with_usage(final("Prior observations: " + "x" * 18000),
                                   input_tokens=20, output_tokens=4500),
@@ -92,6 +103,41 @@ class CompactionTests(unittest.TestCase):
         replay = self.backend(model).resume(following, self.events.append, lambda *args: True)
         self.assertEqual(replay.state, "completed")
         self.assertEqual(len(model.requests), 3)
+
+    def test_saved_compaction_reconciles_notification_before_new_inference(self):
+        pending, notifications = set(), []
+        unavailable = [True]
+
+        def admit(call, kind, dispatch_id):
+            if pending and dispatch_id not in pending:
+                return False
+            pending.add(dispatch_id)
+            return True
+
+        def report(call, kind, dispatch_id, state):
+            notifications.append((kind, dispatch_id, state))
+            if kind == "compaction" and unavailable[0]:
+                raise RuntimeError("Resource notification unavailable")
+            pending.discard(dispatch_id)
+
+        model = ScriptedModel(with_usage(final("Prior evidence: " + "x" * 18000),
+                                         input_tokens=20, output_tokens=4500),
+                              final("Retain the validated result."), final("Finished."))
+        backend = self.backend(model, dispatch_admission=admit, dispatch_result=report)
+        self.assertEqual(self.submit(backend, self.call, "Validate evidence.").state, "completed")
+        following = self.next_call()
+        with self.assertRaises(RuntimeError):
+            self.submit(backend, following, "Finish the report.")
+        self.assertEqual(len(model.requests), 2)
+        unavailable[0] = False
+        resumed = self.backend(model, dispatch_admission=admit, dispatch_result=report).resume(
+            following, self.events.append, lambda *args: True)
+        self.assertEqual(resumed.state, "completed")
+        self.assertEqual(len(model.requests), 3)
+        compactions = [item for item in notifications if item[0] == "compaction"]
+        self.assertEqual(len(compactions), 2)
+        self.assertEqual(compactions[0], compactions[1])
+        self.assertEqual(pending, set())
 
     def test_large_cross_turn_history_is_summarized_in_bounded_batches(self):
         history = []
@@ -317,6 +363,7 @@ class CompactionTests(unittest.TestCase):
         old = ReefAgentBackend(self.root, model=model, sessions=lambda call: self.session, checkpoint=crash)
         with self.assertRaises(SystemExit):
             self.submit(old, self.call, "Add seven once.")
+        self.legacy_without_settings()
         before = old.inspect(self.call)
         self.assertNotIn("settings", before)
         self.assertNotIn("compaction_policy", before)
@@ -326,7 +373,7 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(adapter.total, 0)
         self.assertEqual(adapter.dispatches, [])
         self.assertEqual(len(model.requests), 1)
-        self.assertNotIn("settings", restarted.inspect(self.call))
+        self.assertEqual(restarted.inspect(self.call)["settings"]["max_total_tokens"], 32768)
         self.assertEqual(result.usage, {"input_tokens": 40000, "output_tokens": 20})
 
     def test_uncertain_tool_must_reconcile_before_compaction(self):
@@ -364,6 +411,7 @@ class CompactionTests(unittest.TestCase):
         backend = ReefAgentBackend(self.root, model=model, sessions=lambda call: self.session, checkpoint=crash)
         with self.assertRaises(SystemExit):
             self.submit(backend, self.call, "x" * 18000)
+        self.legacy_without_settings()
         before = backend.inspect(self.call)
         self.assertNotIn("compaction_policy", before)
         self.assertNotIn("settings", before)
@@ -372,7 +420,7 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(len(model.requests), 1)
         self.assertEqual(model.requests[0]["input_items"], before["context"])
         self.assertNotIn("compaction_policy", self.backend(model).inspect(self.call))
-        self.assertNotIn("settings", self.backend(model).inspect(self.call))
+        self.assertEqual(self.backend(model).inspect(self.call)["settings"]["max_model_steps"], 12)
 
     def test_interruption_before_summary_send_is_cancelled_without_provider_call(self):
         call = replace(self.call, history=({"role": "user", "content": "Earlier task."},
@@ -388,6 +436,38 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual((result.state, result.reason), ("cancelled", "interrupted"))
         self.assertEqual(model.requests, [])
         self.assertIn("x" * 18000, repr(backend.inspect(call)["context"]))
+
+    def test_unlimited_turn_compaction_keeps_request_timeout_and_dispatch_attribution(self):
+        now = [0.0]
+        calls, outcomes = [], []
+        call = replace(self.call,
+            connection=replace(self.call.connection, options={"max_context_bytes": 32768,
+                "max_model_steps": None, "max_elapsed_seconds": None, "timeout_seconds": 9}),
+            history=({"role": "user", "content": "Earlier task."}, final("x" * 18000)["output"][0]))
+
+        def summary(request):
+            now[0] += 700
+            self.assertEqual(request["timeout_seconds"], 9)
+            return final("Retain the verified outcome.")
+
+        def answer(request):
+            self.assertEqual(request["timeout_seconds"], 9)
+            return final("Finished.")
+
+        def admit(original, kind, operation_id):
+            calls.append((original.turn_id, kind, operation_id))
+            return True
+
+        backend = self.backend(ScriptedModel(summary, answer), clock=lambda: now[0],
+            dispatch_admission=admit,
+            dispatch_result=lambda original, kind, operation_id, state: outcomes.append((kind, operation_id, state)))
+        result = self.submit(backend, call, "Finish.")
+        self.assertEqual(result.state, "completed")
+        self.assertEqual([kind for _, kind, _ in calls], ["compaction", "model"])
+        self.assertEqual([kind for kind, _, _ in outcomes], ["compaction", "model"])
+        self.assertTrue(all(state == "settled" for _, _, state in outcomes))
+        self.assertEqual([operation_id for _, _, operation_id in calls],
+                         [operation_id for _, operation_id, _ in outcomes])
 
     def test_one_task_can_complete_after_more_than_eight_compactions(self):
         class LargeCounter(CounterAdapter):

@@ -181,6 +181,24 @@ class BrainManagerTests(unittest.TestCase):
         self.assertNotIn("private-credential-reference", str(read))
         self.assertNotIn("Private seed", str(read))
 
+    def test_targeted_interrupt_cannot_stop_a_newer_turn(self):
+        self.open_brain()
+        old = self.command("submit", {"member_id": self.member_id, "generation": 1, "prompt": "First"})
+        self.session.execute("brains", old)
+        self.wait_state(self.session, {"completed"})
+        self.backend.mode = "held"
+        current = self.command("submit", {"member_id": self.member_id, "generation": 1, "prompt": "Second"})
+        self.session.execute("brains", current)
+        self.wait_state(self.session, {"held"})
+        stale = self.session.execute("brains", self.command("interrupt", {
+            "member_id": self.member_id, "generation": 1, "expected_turn_id": old["operation_id"]}))
+        self.assertEqual((stale["status"], stale["reason"]), ("rejected", "stale_turn"))
+        self.assertFalse(any(call[0] == "interrupt" for call in self.backend.calls))
+        accepted = self.session.execute("brains", self.command("interrupt", {
+            "member_id": self.member_id, "generation": 1, "expected_turn_id": current["operation_id"]}))
+        self.assertEqual(accepted["status"], "known")
+        self.wait_state(self.session, {"cancelled"})
+
     def test_events_require_a_bound_generation_while_member_metadata_remains_readable(self):
         read = self.session.execute("brains", self.command("read", {"member_id": self.member_id}))
         self.assertEqual(read["result"]["brain"]["state"], "unbound")

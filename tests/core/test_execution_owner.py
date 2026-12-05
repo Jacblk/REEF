@@ -134,6 +134,7 @@ core.execute('members', 'create', {'name': 'Second', 'initial_note': 'Fixture',
             process.communicate(timeout=5)
 
     def test_hardlinked_execution_guard_is_rejected(self):
+        (self.root / "execution.lock").unlink(missing_ok=True)
         source = self.folder / "other-lock"
         source.write_bytes(b"unchanged")
         source.chmod(0o600)
@@ -144,6 +145,7 @@ core.execute('members', 'create', {'name': 'Second', 'initial_note': 'Fixture',
         self.assertEqual(source.read_bytes(), b"unchanged")
 
     def test_symlinked_execution_guard_is_rejected(self):
+        (self.root / "execution.lock").unlink(missing_ok=True)
         source = self.folder / "other-lock"
         source.write_bytes(b"unchanged")
         try:
@@ -230,9 +232,11 @@ core.execute('members', 'create', {'name': 'Second', 'initial_note': 'Fixture',
         def compete():
             for action in ("run", "resume"):
                 try:
-                    self.core.brain(member_id, action, objective=(
+                    result = self.core.brain(member_id, action, objective=(
                         "Must not wait for capacity" if action == "run" else None),
                         operation_id=uuid4().hex, wait_seconds=.1)
+                    if result["status"] == "rejected":
+                        rejected.append(action)
                 except PermissionError:
                     rejected.append(action)
 
