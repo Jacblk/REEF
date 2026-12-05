@@ -125,14 +125,36 @@ receipts cannot authorize a replacement operation. An absent operation is
 `unknown`, including when it might have occurred after capture. Current
 withdrawal or revocation can deny an otherwise valid archived record.
 
+## Current control protocol
+
+`RecoveryControls(record_directory, witness_directory)` is the local record for
+identity, access, withdrawal, termination, execution generation and uncertain
+original effects. The witness directory must sit outside the record directory,
+and both must sit outside a staged archive. `RecoveryView` accepts that pair
+with the exact `acknowledged` sequence retained by the caller. Every private
+read requires the witness to match that sequence and the ledger to allow the
+member, action and reference. A supplied callback must also return literal
+`True`. Missing, gapped, conflicting or rolled-back evidence denies the read.
+
+Revocation and custody termination are permanent for that ledger. Withdrawing
+one reference removes only that grant; a later grant can restore it. Advancing
+the execution generation drops rights from the earlier generation and does not
+enable dispatch. `execution` rejects every generation, including two ledgers
+that name the same profile. An occupied effect keeps its original member and
+operation; the ledger has no release. A process that has observed a higher
+sequence keeps denying an older copy. Replacing both the records and the
+witness with one older consistent pair can agree again in a new process, which
+is why this record is not independently durable and why
+`current_independent_controls` and `old_execution_owner_fence` stay uncovered.
+
 ## Remaining H2 work and acceptance
 
-The full adopted package still needs independently durable current recovery
-controls, an old-owner fence, rights-aware custody termination/handoff and copy
-disposal, an encrypted repository outside the VM with separately held keys,
-and a verified restore drill. This slice implements none of those operational
-promises. It does not install software, schedule backups or transmit private
-material. Destination/key custody must exist before integration. Mature
+The full adopted package still needs those controls to be durable beyond this
+host, an old-owner fence a local record cannot prove, rights-aware custody
+termination/handoff and copy disposal, an encrypted repository outside the VM
+with separately held keys, and a verified restore drill. The local protocol
+does not install software, schedule backups or transmit private material.
+Destination/key custody must exist before integration. Mature
 repository tools distinguish [integrity checks](https://restic.readthedocs.io/en/stable/045_working_with_repos.html)
 from [restoring snapshots](https://restic.readthedocs.io/en/stable/050_restore.html);
 neither alone establishes Reef's current rights or an executable recovery.
@@ -148,6 +170,7 @@ provider access and the 15% experiment remain separate acceptance work.
 
 Offline tests exercise explicit export scope, selected revisions and source
 restrictions, busy/failed capture, original receipts, checksum failures,
-restricted staging, current-policy revocation and the absence of dispatch.
-They do not establish encryption, external durability, real owner fencing,
-physical disposal, or the one-hour/four-hour operational targets.
+restricted staging, current-policy revocation, control-ledger gaps and
+rollbacks, and the absence of dispatch. They do not establish encryption,
+external durability, real owner fencing, physical disposal, or the
+one-hour/four-hour operational targets.
