@@ -286,6 +286,70 @@ print('leased', flush=True)
         broker = CredentialBroker()
         self.assertEqual(broker.acquire(self.profile.bind(broker), "oauth").subject, "account-one")
 
+    def test_cancel_during_exchange_keeps_prior_credentials_and_identity(self):
+        initial, _ = self.login()
+        initial.finish(timeout_seconds=1)
+        identity = self.profile.identity()
+        entered, release = threading.Event(), threading.Event()
+        original = self.profile._request
+
+        def request(method, url, body=None, headers=None):
+            if method == "POST":
+                entered.set()
+                self.assertTrue(release.wait(3))
+            result = original(method, url, body, headers)
+            if method == "POST":
+                result["access_token"] = "cancelled-new-access"
+            return result
+
+        self.profile._request = request
+        attempt, _ = self.login()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(attempt.finish, 2)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(attempt.cancel())
+            finally:
+                release.set()
+            with self.assertRaisesRegex(AuthRequired, "login_cancelled"):
+                pending.result(timeout=3)
+        broker = CredentialBroker()
+        self.assertEqual(broker.acquire(self.profile.bind(broker), "oauth").access_token, "secret-access")
+        self.assertEqual(self.profile.identity(), identity)
+
+    def test_cancel_wakes_pending_callback_and_cannot_undo_committed_login(self):
+        attempt = self.profile.begin_login()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(attempt.finish, 10)
+            self.assertTrue(attempt.cancel())
+            with self.assertRaisesRegex(AuthRequired, "login_cancelled"):
+                pending.result(timeout=2)
+        self.assertIsNone(self.profile.identity())
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        self.assertFalse(attempt.cancel())
+        identity = self.profile.identity()
+        self.assertEqual(identity["provider"], "openai")
+        self.assertRegex(identity["account_identity"], r"^[0-9a-f]{64}$")
+        self.assertNotIn("account-one", json.dumps(identity))
+
+    def test_account_registrations_share_host_identity_without_rewriting_existing_profile(self):
+        host_id = self.profile.host_identity()
+        self.assertRegex(host_id, r"^urn:uuid:[0-9a-f-]{36}$")
+        second_root = Path(self.temporary.name) / "another-registration"
+        second = OpenAIPlanOAuth(second_root, request=self.request, host_id=host_id)
+        self.assertEqual(second.host_identity(), host_id)
+        self.assertIsNone(second.identity())
+        attempt, _ = self.login()
+        attempt.finish(timeout_seconds=1)
+        original_identity = self.profile.identity()
+        with self.assertRaisesRegex(AuthRequired, "oauth_host_mismatch"):
+            OpenAIPlanOAuth(self.temporary.name, host_id="urn:uuid:11111111-1111-1111-1111-111111111111")
+        self.assertEqual(self.profile.identity(), original_identity)
+        self.assertEqual(self.profile.host_identity(), host_id)
+        with self.assertRaises(ValueError):
+            OpenAIPlanOAuth(second_root, host_id="untrusted host")
+
     def test_identity_claims_and_plan_scope_are_required(self):
         for changes in ({"iss": "https://attacker.invalid"}, {"aud": "another-client"}, {"nonce": "wrong"}, {"exp": 1}):
             with self.subTest(changes=changes):

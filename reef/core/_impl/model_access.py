@@ -95,7 +95,8 @@ class CoreModelAccess(_MemberModelPolicy):
     def __init__(self, root, *, members, context, models,
                  max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
                  timeout_seconds=60, oauth_factory=OpenAIPlanOAuth,
-                 model_factory=OpenAIResponsesModel, reasoning_effort=None, clock=time.time_ns):
+                 model_factory=OpenAIResponsesModel, reasoning_effort=None, clock=time.time_ns,
+                 oauth_host_id=None):
         if not callable(oauth_factory):
             raise ValueError("A trusted OAuth factory is required")
         if reasoning_effort is not None and (type(reasoning_effort) is not str or reasoning_effort not in {
@@ -105,6 +106,7 @@ class CoreModelAccess(_MemberModelPolicy):
             max_context_bytes=max_context_bytes, max_response_bytes=max_response_bytes,
             timeout_seconds=timeout_seconds, model_factory=model_factory, clock=clock)
         self._oauth_factory, self._oauth_root = oauth_factory, Path(root).absolute()
+        self._oauth_host_id = oauth_host_id
         self._oauth_instance, self._oauth_lock = None, threading.Lock()
         self._reasoning_effort = reasoning_effort
 
@@ -115,12 +117,21 @@ class CoreModelAccess(_MemberModelPolicy):
         # acquire its storage lock; concurrent first model steps share one owner.
         with self._oauth_lock:
             if self._oauth_instance is None:
-                self._oauth_instance = self._oauth_factory(self._oauth_root)
+                options = {} if self._oauth_host_id is None else {"host_id": self._oauth_host_id}
+                self._oauth_instance = self._oauth_factory(self._oauth_root, **options)
             return self._oauth_instance
 
     def status(self):
         """Operator-only account status; no login, refresh or inference occurs."""
         return self._oauth.status()
+
+    def identity(self):
+        """Return only the verified opaque identity used for account grouping."""
+        return self._oauth.identity()
+
+    def host_identity(self):
+        """Trusted non-secret host identity shared by new account registrations."""
+        return self._oauth.host_identity()
 
     def begin_login(self, *, port=0):
         """Prepare a core-local callback listener before presenting its public URL."""

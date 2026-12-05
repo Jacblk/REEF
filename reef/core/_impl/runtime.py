@@ -26,6 +26,7 @@ from .guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
 from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
 from .ownership import ExecutionOwnership, OwnedSession, owned_command, owned_mutation
+from .accounts import AccountStore, LEGACY_ACCOUNT, account_directory, identifier, reply as account_reply
 
 
 FORMAT = "reef-core-v1"
@@ -149,6 +150,7 @@ class Core:
         self._execution = ExecutionOwnership(self.root)
         self._brain_sessions = {}
         self._brain_sessions_lock = threading.RLock()
+        self._accounts = AccountStore(self.root)
         self.profile = _profile(self.root)
         if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
                 or self.profile.get("principal") != principal):
@@ -246,7 +248,8 @@ class Core:
                 stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self.root / "core.json")
+            from .accounts import replace_metadata
+            replace_metadata(temporary, self.root / "core.json")
             if os.name == "posix":
                 descriptor = os.open(self.root, os.O_RDONLY)
                 try:
@@ -456,6 +459,193 @@ class Core:
             connections[connection_id] = configured
             self._save_profile({**self.profile, "connections": connections})
         return {"connection_id": connection_id, **configured}
+
+    @owned_mutation
+    def register_account(self, alias, operation_id):
+        """Create a credential-free registration; signing in is a separate action."""
+        identifier(operation_id)
+        if (type(alias) is not str or not 1 <= len(alias.strip()) <= 80
+                or alias != alias.strip() or not all(char.isprintable() for char in alias)):
+            raise ValueError("An account alias must contain 1 to 80 printable characters")
+        arguments = {"action": "register_account", "alias": alias}
+        with _configuration_lock(self.root):
+            self._current()
+            value = self._accounts.read()
+            prior = self._accounts.receipt(value, operation_id, arguments)
+            if prior is not None:
+                return prior
+            if len(value["accounts"]) >= 128:
+                return account_reply("rejected", reason="account_capacity_exceeded")
+            account_id = uuid4().hex
+            account = {"account_id": account_id, "alias": alias, "state": "unverified",
+                       "account_ref": None, "canonical_account_id": account_id}
+            value["accounts"][account_id] = account
+            response = account_reply("known", {"account": account})
+            self._accounts.record(value, operation_id, arguments, response)
+            self._accounts.write(value)
+            return response
+
+    def account_access(self, account_id):
+        """Trusted operator access to this registration's original OAuth profile."""
+        self._current()
+        self._accounts.account(self._accounts.read(), account_id)
+        if account_id == LEGACY_ACCOUNT:
+            return self.models
+        return self._model_access_factory(account_directory(self.root, account_id),
+            members=self.members, context=self.context, models=(self.profile["model"],),
+            timeout_seconds=self.profile["budgets"]["timeout_seconds"],
+            oauth_host_id=self.models.host_identity())
+
+    @owned_mutation
+    def verify_account(self, account_id):
+        """Associate a verified provider identity without copying any credentials."""
+        identity = self.account_access(account_id).identity()
+        if (type(identity) is not dict or identity.get("provider") != "openai"
+                or type(identity.get("account_identity")) is not str
+                or re.fullmatch(r"[0-9a-f]{64}", identity["account_identity"]) is None):
+            raise PermissionError("Verified account identity unavailable")
+        with _configuration_lock(self.root):
+            self._current()
+            value = self._accounts.read()
+            account = self._accounts.account(value, account_id)
+            reference = "openai:" + identity["account_identity"]
+            if account["account_ref"] not in (None, reference):
+                raise PermissionError("Verified account identity changed")
+            canonical_id = next((entry["canonical_account_id"] for entry in value["accounts"].values()
+                                 if entry["account_ref"] == reference), account_id)
+            account.update(state="verified", account_ref=reference, canonical_account_id=canonical_id)
+            value["accounts"][account_id] = account
+            self._accounts.write(value)
+            return account
+
+    def member_account(self, member_id):
+        """Return a non-secret account binding; legacy routes retain version zero."""
+        if not self._member_available(member_id):
+            raise PermissionError("Registered member unavailable")
+        return self._accounts.binding(self._accounts.read(), member_id)
+
+    def account_lookup(self, operation_id):
+        self._current()
+        return self._accounts.receipt(self._accounts.read(), operation_id) or account_reply(
+            "unknown", reason="operation_not_found")
+
+    def accounts_snapshot(self):
+        """Read local registration metadata without opening credentials or the network."""
+        self._current()
+        value = self._accounts.read()
+        bindings, cursor = [], ""
+        while True:
+            page = self.execute("members", "list", {"cursor": cursor, "limit": 32})
+            if page["status"] != "known":
+                raise PermissionError("Member account bindings unavailable")
+            for member in page["result"]["members"]:
+                bindings.append(self._accounts.binding(value, member["member_id"]))
+            cursor = page["result"]["next_cursor"]
+            if not cursor:
+                break
+        return {"accounts": list(value["accounts"].values()), "bindings": bindings}
+
+    @owned_mutation
+    def bind_account(self, member_id, account_id, expected_version, operation_id):
+        """Rebind a settled member and fence its old model generation.
+
+        A pending intent blocks model dispatch until this same operation finishes.
+        No uncertain task is resumed or replaced by this configuration action.
+        """
+        identifier(operation_id)
+        if type(expected_version) is not int or expected_version < 0:
+            raise ValueError("A nonnegative binding version is required")
+        arguments = {"action": "bind_account", "member_id": member_id,
+                     "account_id": identifier(account_id), "expected_version": expected_version}
+        if not self._member_available(member_id):
+            raise PermissionError("Registered member unavailable")
+        with self._brain_sessions_lock:
+            if member_id in self._brain_sessions:
+                return account_reply("rejected", reason="member_busy")
+            with _configuration_lock(self.root):
+                if not self._member_available(member_id):
+                    raise PermissionError("Registered member unavailable")
+                value = self._accounts.read()
+                prior = self._accounts.receipt(value, operation_id, arguments)
+                if prior is not None and prior["status"] != "unknown":
+                    return prior
+                account = self._accounts.account(value, account_id)
+                if account["state"] != "verified":
+                    return account_reply("rejected", reason="account_not_verified")
+                binding = self._accounts.binding(value, member_id)
+                observed = self._read_brain(member_id)
+                if observed["status"] != "known":
+                    return account_reply("unknown", reason="member_state_unavailable")
+                brain = observed["result"]["brain"]
+                if prior is None:
+                    if binding["state"] != "bound":
+                        return account_reply("rejected", reason="account_binding_unresolved")
+                    if binding["version"] != expected_version:
+                        return account_reply("rejected", reason="stale_account_binding")
+                    if brain["state"] not in {"unbound", "bound", "ready", "completed", "failed", "cancelled"}:
+                        return account_reply("rejected", reason="active_brain_unresolved")
+                    connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
+                                     else self._member_connection(member_id))
+                    if self.connection(connection_id)["auth_method"] != "oauth":
+                        return account_reply("rejected", reason="account_requires_oauth_model")
+                    intent = {"previous": binding, "generation": brain["generation"],
+                              "connection_id": connection_id, "brain_operation_id": uuid4().hex}
+                    value["bindings"][member_id] = {**binding, "state": "pending",
+                                                   "pending_operation_id": operation_id}
+                    self._accounts.record(value, operation_id, arguments,
+                        account_reply("unknown", {"intent": intent}, "account_binding_unresolved"))
+                    self._accounts.write(value)
+                else:
+                    intent = prior["result"]["intent"]
+                    if binding.get("pending_operation_id") != operation_id:
+                        return account_reply("unknown", reason="account_binding_unresolved")
+            outcome = None
+            if intent["generation"]:
+                manager, session, _ = self._make_brain_session(member_id, observed)
+                try:
+                    with self._memory_binding_admission(member_id):
+                        outcome = session.execute("brains", {"version": 1, "action": "bind",
+                            "arguments": {"member_id": member_id, "connection_id": intent["connection_id"],
+                                          "revision": 1, "expected_generation": intent["generation"]},
+                            "operation_id": intent["brain_operation_id"]})
+                finally:
+                    manager.close()
+                if outcome["status"] == "unknown":
+                    return account_reply("unknown", reason="account_binding_unresolved")
+            with _configuration_lock(self.root):
+                value = self._accounts.read()
+                if outcome is not None and outcome["status"] == "rejected":
+                    value["bindings"][member_id] = intent["previous"]
+                    response = account_reply("rejected", reason=outcome.get("reason"))
+                else:
+                    binding = {"member_id": member_id, "account_id": account_id,
+                               "version": expected_version + 1, "state": "bound"}
+                    value["bindings"][member_id] = binding
+                    value["history"].append({"operation_id": operation_id,
+                        "previous": intent["previous"], "binding": binding,
+                        "previous_generation": intent["generation"],
+                        "generation": outcome["result"]["brain"]["generation"] if outcome else 0})
+                    response = account_reply("known", {"binding": self._accounts.binding(value, member_id),
+                        "previous_binding": intent["previous"], "previous_generation": intent["generation"],
+                        "generation": outcome["result"]["brain"]["generation"] if outcome else 0})
+                self._accounts.record(value, operation_id, arguments, response)
+                self._accounts.write(value)
+                return response
+
+    def _member_model_access(self, member_id, connection_id):
+        configured = self.connection(connection_id)
+        if configured["auth_method"] != "oauth":
+            return self.model_access(connection_id), None
+        binding = self.member_account(member_id)
+        account_id = binding["account_id"]
+        if account_id == LEGACY_ACCOUNT:
+            access = self.model_access(connection_id)
+        else:
+            options = {"reasoning_effort": configured["reasoning_effort"]} if "reasoning_effort" in configured else {}
+            access = self._model_access_factory(account_directory(self.root, account_id),
+                members=self.members, context=self.context, models=(configured["model"],),
+                timeout_seconds=self.profile["budgets"]["timeout_seconds"], **options)
+        return access, {key: binding[key] for key in ("account_id", "version")}
 
     def model_access(self, connection_id="reef-core"):
         configured = self.connection(connection_id)
@@ -768,7 +958,9 @@ class Core:
         connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
                          else self._member_connection(member_id))
         current = self._current()
-        key = digest([connection_id, current.get("context_compaction"),
+        account_binding = self.member_account(member_id)
+        key = digest([connection_id, account_binding["account_id"], account_binding["version"],
+                      account_binding["state"], current.get("context_compaction"),
                       current.get("context_compaction_overrides")])
         with self._brain_sessions_lock:
             active = self._brain_sessions.get(member_id)
@@ -805,7 +997,14 @@ class Core:
         connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
                          else self._member_connection(member_id))
 
+        access, account_binding = self._member_model_access(member_id, connection_id)
+
         def model_authority(ctx, capability, action, arguments, op):
+            if account_binding is not None:
+                current = self.member_account(member_id)
+                if (current["state"] != "bound"
+                        or any(current[key] != value for key, value in account_binding.items())):
+                    return False
             return (ctx.principal == member_id and ctx.scope == self.context.scope
                 and capability == "brains" and action == "model_request" and self._member_available(member_id))
 
@@ -831,7 +1030,7 @@ class Core:
                 execution["execution_limits"]["max_total_tokens"] = self.profile["budgets"]["max_total_tokens"]
             execution["input_budget"] = budget
         backend = ReefAgentBackend(self.root / "harness",
-            model=self.model_access(connection_id).for_member(member_id, model_authority), sessions=sessions,
+            model=access.for_member(member_id, model_authority), sessions=sessions,
             compaction_policy=policy, memory_context=self._memory_context, **execution)
         protocols = ProtocolRegistry()
         protocols.register("reef_agent", "1", "reef_loop", backend)
@@ -872,6 +1071,8 @@ class Core:
     def _change_brain_binding(self, action, member_id, connection_id, expected_generation, operation_id):
         if not self._member_available(member_id):
             raise PermissionError("Member unavailable")
+        if self.member_account(member_id)["state"] != "bound":
+            return account_reply("rejected", reason="account_binding_unresolved")
         arguments = {"member_id": member_id, "connection_id": connection_id,
                      "revision": 1, "expected_generation": expected_generation}
         BrainsAdapter.commands[action].validate(arguments)
@@ -923,6 +1124,8 @@ class Core:
         observed = self._read_brain(member_id)
         if observed["status"] != "known" or action == "read":
             return observed
+        if action in {"run", "resume"} and self.member_account(member_id)["state"] != "bound":
+            return account_reply("rejected", reason="account_binding_unresolved")
         if action in {"lookup", "events"}:
             with self._brain_reader(member_id) as session:
                 if action == "lookup":

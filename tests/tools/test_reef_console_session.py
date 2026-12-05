@@ -69,9 +69,11 @@ class ConsoleAdmissionTests(unittest.TestCase):
         python = Path("runtime/python").absolute()
         desktop = Path("tools/reef desktop.py").absolute()
         xorg = Path("bin/Xorg").absolute()
-        command = console.startx_command(root, startx=startx, xorg=xorg, python=python, desktop=desktop)
+        manager = Path("bin/openbox").absolute()
+        command = console.startx_command(root, startx=startx, xorg=xorg, python=python, desktop=desktop,
+                                         window_manager=manager)
         self.assertEqual(command, [str(startx), str(python), "-B", str(desktop), "--root", str(root),
-                                   "--fullscreen", "--", str(xorg), "vt1", "-keeptty", "-nolisten", "tcp"])
+                                   "--window-manager", str(manager), "--", str(xorg), "vt1", "-keeptty", "-nolisten", "tcp"])
 
     def test_terminal_probe_requires_real_foreground_tty1_device(self):
         with mock.patch.object(console.os, "isatty", return_value=True), \
@@ -116,7 +118,7 @@ class ConsoleAdmissionTests(unittest.TestCase):
                 mock.patch.object(console.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
             self.assertEqual(console.main(["--root", "state with spaces"]), 0)
         self.assertEqual(run.call_count, 1)
-        self.assertIn("--fullscreen", run.call_args.args[0])
+        self.assertIn("--window-manager", run.call_args.args[0])
         self.assertIn("-nolisten", run.call_args.args[0])
         self.assertEqual(run.call_args.kwargs, {"check": False})
         lock.close.assert_called_once_with()

@@ -20,6 +20,7 @@ import time
 from uuid import uuid4
 
 from reef._foundation import canonical, digest, safe_directory
+from reef.brains import AuthRequired
 
 
 FRAME_BYTES = 131072
@@ -27,6 +28,8 @@ _ID = re.compile(r"[0-9a-f]{32}\Z")
 _RETENTION_NS = 30 * 86400 * 1_000_000_000
 _LEDGER_BYTES = 16 * 1024 * 1024
 _MUTATIONS = {"run", "resume", "interrupt", "allocate", "start", "stop"}
+_ACCOUNT_MUTATIONS = {"account_register", "account_bind", "account_verify", "account_refresh",
+                      "login_start", "login_cancel"}
 
 
 def _reply(status, result=None, reason=None):
@@ -125,13 +128,20 @@ class CoreService:
                     member_id TEXT NOT NULL, state TEXT NOT NULL, at_ns INTEGER NOT NULL)""")
                 now = time.time_ns()
                 for row in db.execute("SELECT * FROM receipts WHERE state IN ('accepted','running')").fetchall():
+                    prior = json.loads(row["outcome"])
+                    outcome = {"status": "unknown", "reason": "service_execution_interrupted"}
+                    if isinstance(prior.get("account_binding"), dict):
+                        outcome["account_binding"] = prior["account_binding"]
                     self._update(db, row["operation_id"], row["member_id"], "unknown",
-                                 {"status": "unknown", "reason": "service_execution_interrupted"}, now)
+                                 outcome, now)
                 cutoff = now - _RETENTION_NS
                 db.execute("DELETE FROM receipts WHERE state='settled' AND updated_ns<?", (cutoff,))
                 db.execute("DELETE FROM events WHERE at_ns<?", (cutoff,))
-            self._opened = True
             self._closing = False
+            from .sign_in import CoreSignIn
+            self._sign_in = CoreSignIn(folder / "sign_in", access_for_account=self.core.account_access,
+                                       on_success=self.core.verify_account)
+            self._opened = True
             return self
         except BaseException:
             self._owner.__exit__(*sys.exc_info())
@@ -143,6 +153,9 @@ class CoreService:
             workers = list(self._workers.values())
         for worker in workers:
             worker.join()
+        self._sign_in.close()
+        with self._lock:
+            self._sync_sign_ins()
         self._opened = False
         return self._owner.__exit__(*error)
 
@@ -169,14 +182,31 @@ class CoreService:
             "resume": {"member_id", "operation_id"},
             "interrupt": {"member_id", "operation_id", "target_operation_id"},
             "allocate": {"member_id", "operation_id"}, "start": {"member_id", "operation_id"},
-            "stop": {"member_id", "operation_id"}}
-        if action not in fields or set(arguments) != fields[action]:
+            "stop": {"member_id", "operation_id"},
+            "accounts": set(), "account_register": {"alias", "operation_id"},
+            "account_bind": {"member_id", "account_id", "expected_version", "operation_id"},
+            "account_verify": {"account_id", "operation_id"},
+            "account_refresh": {"account_id", "operation_id"},
+            "login_start": {"account_id", "operation_id"}, "login_status": {"operation_id"},
+            "login_cancel": {"operation_id", "target_operation_id"}}
+        if action == "accounts":
+            if (set(arguments) - {"cursor"} or type(arguments.get("cursor", "")) is not str
+                    or arguments.get("cursor", "") and not _ID.fullmatch(arguments["cursor"])):
+                raise ValueError("Invalid account cursor")
+        elif action not in fields or set(arguments) != fields[action]:
             raise ValueError("Invalid command fields")
         if len(canonical(arguments).encode("ascii")) > FRAME_BYTES // 2:
             raise ValueError("Command is too large")
-        for name in ("member_id", "operation_id", "target_operation_id"):
+        for name in ("member_id", "account_id", "operation_id", "target_operation_id"):
             if name in arguments and (type(arguments[name]) is not str or not _ID.fullmatch(arguments[name])):
                 raise ValueError("Invalid identifier")
+        if "alias" in arguments and (type(arguments["alias"]) is not str
+                or not 1 <= len(arguments["alias"]) <= 80 or not arguments["alias"].strip()
+                or not arguments["alias"].isprintable()):
+            raise ValueError("Invalid account alias")
+        if "expected_version" in arguments and (type(arguments["expected_version"]) is not int
+                or arguments["expected_version"] < 0):
+            raise ValueError("Invalid binding version")
         if action == "run" and (type(arguments["objective"]) is not str
                                 or not arguments["objective"].strip()):
             raise ValueError("Objective is required")
@@ -195,6 +225,13 @@ class CoreService:
             if action in _MUTATIONS:
                 return self._submit(action, arguments)
             with self._lock:
+                self._sync_sign_ins()
+                if action in _ACCOUNT_MUTATIONS:
+                    return self._account_command(action, arguments)
+                if action == "accounts":
+                    return self._accounts_page(arguments.get("cursor", ""))
+                if action == "login_status":
+                    return self._sign_in.lookup(arguments["operation_id"], include_url=True)
                 if action == "snapshot":
                     return self._snapshot()
                 if action == "lookup":
@@ -216,6 +253,141 @@ class CoreService:
             return _reply("rejected", reason="service_access_unavailable")
         except (OSError, sqlite3.Error):
             return _reply("unknown", reason="service_storage_unavailable")
+
+    def _accounts_page(self, cursor):
+        snapshot = self.core.accounts_snapshot()
+        remaining = sorted((account for account in snapshot["accounts"] if account["account_id"] > cursor),
+                           key=lambda account: account["account_id"])
+        accounts = remaining[:32]
+        identifiers = {account["account_id"] for account in accounts}
+        return _reply("known", {"accounts": accounts,
+            "bindings": [binding for binding in snapshot["bindings"] if binding["account_id"] in identifiers],
+            "next_cursor": accounts[-1]["account_id"] if len(remaining) > 32 else ""})
+
+    def _sync_sign_ins(self):
+        """Project safe login state into the existing durable event cursor.
+
+        Polling the attempt owner never opens a browser or repeats an exchange.
+        Snapshot/event reads materialize changes before handing out a cursor.
+        """
+        attempts = self._sign_in.snapshot()
+        with self._database() as db:
+            for attempt in attempts:
+                row = db.execute("SELECT * FROM receipts WHERE operation_id=? AND action='login_start'",
+                                 (attempt["operation_id"],)).fetchone()
+                if row is None:
+                    continue
+                outcome = _reply("known", attempt)
+                state = ("running" if attempt["state"] in {"starting", "waiting"} else
+                         "unknown" if attempt["state"] == "unknown" else "settled")
+                if row["state"] != state or json.loads(row["outcome"]) != outcome:
+                    self._update(db, row["operation_id"], "", state, outcome)
+
+    def _account_command(self, action, arguments):
+        """Reserve a global operation identity before local account effects."""
+        op, member = arguments["operation_id"], arguments.get("member_id", "")
+        fingerprint = digest([action, arguments])
+        with self._database() as db:
+            row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+            if row:
+                if row["request_hash"] != fingerprint:
+                    return _reply("rejected", reason="operation_conflict")
+                prior = json.loads(row["outcome"])
+                if row["state"] == "settled" and prior.get("status") == "rejected":
+                    return prior
+                if action == "login_start":
+                    return self._sign_in.lookup(op, include_url=True)
+                if row["state"] == "settled":
+                    return json.loads(row["outcome"])
+                if action == "account_bind" and row["state"] == "unknown":
+                    # Resume only this idempotent local binding intent, never a
+                    # member task, provider request, or replacement operation.
+                    outcome = self.core.bind_account(member, arguments["account_id"],
+                                                     arguments["expected_version"], op)
+                    self._update(db, op, member, "unknown" if outcome["status"] == "unknown" else "settled", outcome)
+                    return outcome
+                return _reply("unknown", {"operation_id": op}, "original_operation_unresolved")
+            if self._closing:
+                return _reply("rejected", reason="service_stopping")
+            if action == "account_bind":
+                if member in self._active or member in self._controls:
+                    return _reply("rejected", reason="member_busy")
+                if db.execute("SELECT 1 FROM receipts WHERE member_id=? AND state IN ('unknown','accepted','running') LIMIT 1",
+                              (member,)).fetchone():
+                    return _reply("rejected", reason="original_operation_unresolved")
+            pages = db.execute("PRAGMA page_count").fetchone()[0]
+            free = db.execute("PRAGMA freelist_count").fetchone()[0]
+            size = db.execute("PRAGMA page_size").fetchone()[0]
+            if (pages - free) * size > _LEDGER_BYTES - 131072:
+                return _reply("rejected", reason="service_receipt_capacity_unavailable")
+            now = time.time_ns()
+            db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
+                       (op, fingerprint, action, member, "accepted", now, now, canonical({})))
+            self._update(db, op, member, "accepted", {}, now)
+        if action in {"account_refresh", "account_verify"}:
+            worker = threading.Thread(target=self._maintain_account, args=(action, op, arguments["account_id"]),
+                                      name="reef-account-maintenance-" + op, daemon=False)
+            self._workers[op] = worker
+            try:
+                worker.start()
+            except RuntimeError:
+                self._workers.pop(op, None)
+                with self._database() as db:
+                    self._update(db, op, "", "settled", _reply("rejected", reason="worker_unavailable"))
+            with self._database() as db:
+                return _reply("known", self._view(db.execute(
+                    "SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()))
+        try:
+            if action == "account_register":
+                outcome = self.core.register_account(arguments["alias"], op)
+            elif action == "account_bind":
+                outcome = self.core.bind_account(member, arguments["account_id"], arguments["expected_version"], op)
+            elif action == "login_start":
+                outcome = self._sign_in.begin(op, arguments["account_id"])
+            else:
+                outcome = self._sign_in.cancel(op, arguments["target_operation_id"])
+        except (ValueError, PermissionError):
+            outcome = _reply("rejected", reason="account_action_unavailable")
+        except Exception:
+            outcome = _reply("unknown", {"operation_id": op}, "account_action_unconfirmed")
+        safe = json.loads(canonical(outcome))
+        if isinstance(safe.get("result"), dict):
+            safe["result"].pop("public_url", None)
+        state = "unknown" if outcome["status"] == "unknown" else "settled"
+        if action == "login_start" and (safe.get("result") or {}).get("state") in {"starting", "waiting"}:
+            state = "running"
+        with self._database() as db:
+            self._update(db, op, member, state, safe)
+        return outcome
+
+    def _maintain_account(self, action, operation_id, account_id):
+        try:
+            with self._lock, self._database() as db:
+                self._update(db, operation_id, "", "running", {})
+            if action == "account_verify":
+                outcome = _reply("known", {"account": self.core.verify_account(account_id)})
+            else:
+                result = self.core.account_access(account_id).refresh()
+                state = result.get("state")
+                if state not in {"ready", "auth_required", "unknown"}:
+                    raise ValueError("Invalid authorization observation")
+                reason = result.get("reason")
+                if type(reason) is not str or re.fullmatch(r"[a-z0-9_]{1,100}", reason) is None:
+                    reason = None
+                outcome = _reply("known", {"account_id": account_id,
+                                 "authorization": {"state": state, "reason": reason}})
+        except (AuthRequired, ValueError, PermissionError):
+            outcome = _reply("rejected", {"account_id": account_id}, "account_authorization_unavailable")
+        except Exception:
+            outcome = _reply("unknown", {"account_id": account_id}, "account_maintenance_unconfirmed")
+        with self._lock:
+            try:
+                with self._database() as db:
+                    self._update(db, operation_id, "", "unknown" if outcome["status"] == "unknown" else "settled", outcome)
+            except (OSError, sqlite3.Error):
+                pass
+            finally:
+                self._workers.pop(operation_id, None)
 
     def _snapshot(self):
         members, cursor = [], ""
@@ -239,12 +411,52 @@ class CoreService:
         with self._database() as db:
             rows = db.execute("SELECT * FROM receipts ORDER BY updated_ns DESC LIMIT 50").fetchall()
             sequence = self._event_end(db)
-        return _reply("known", {"service": {"state": "stopping" if self._closing else "ready",
+        accounts = self.core.accounts_snapshot()
+        return _reply("known", self._snapshot_projection({"service": {"state": "stopping" if self._closing else "ready",
                       "started_at_ns": self._started_ns, "epoch": self._epoch,
                       "instance_id": self._epoch, "pid": os.getpid()},
                       "members": members, "conversations": [], "conversations_available": False,
+                      "accounts": accounts["accounts"], "account_bindings": accounts["bindings"],
+                      "login_attempts": self._sign_in.snapshot(),
                       "operations": [self._view(row) for row in rows],
-                      "cursor": {"epoch": self._epoch, "after": sequence}})
+                      "cursor": {"epoch": self._epoch, "after": sequence}}))
+
+    @staticmethod
+    def _snapshot_projection(snapshot):
+        """Keep status available within the exact wire budget, with explicit gaps.
+
+        Operation details remain available through original-operation lookup.
+        Active sign-ins precede the latest 32 terminal observations. Collection
+        counts describe this snapshot's candidate window, not all retained history.
+        """
+        collections = ("members", "accounts", "account_bindings", "login_attempts", "operations")
+        result = {**snapshot, **{name: list(snapshot[name]) for name in collections}}
+        counts = {name: len(result[name]) for name in collections}
+        result["operations"] = [{key: value for key, value in operation.items() if key != "outcome"}
+                                for operation in result["operations"]]
+        active = [item for item in result["login_attempts"] if item["state"] in {"starting", "waiting"}]
+        terminal = [item for item in result["login_attempts"] if item["state"] not in {"starting", "waiting"}]
+        result["login_attempts"] = active + terminal[:32]
+        while True:
+            result["snapshot_truncated"] = {
+                name: {"available_in_window": counts[name], "returned": len(result[name])}
+                for name in collections if len(result[name]) < counts[name]}
+            envelope = {"request_id": "0" * 32, **_reply("known", result)}
+            if len((canonical(envelope) + "\n").encode("ascii")) <= FRAME_BYTES:
+                return result
+            # Protect active login controls and current member observations
+            # before historical receipt summaries and account chooser entries.
+            if result["operations"]:
+                result["operations"].pop()
+            elif len(result["login_attempts"]) > len(active):
+                result["login_attempts"].pop()
+            else:
+                for name in ("accounts", "members", "account_bindings", "login_attempts"):
+                    if result[name]:
+                        result[name].pop()
+                        break
+                else:
+                    raise ValueError("Service snapshot metadata exceeds its frame")
 
     def _events(self, cursor):
         if cursor["epoch"] != self._epoch:
@@ -268,6 +480,7 @@ class CoreService:
     def _submit(self, action, arguments):
         op, member = arguments["operation_id"], arguments["member_id"]
         fingerprint = digest([action, arguments])
+        account = None
         with self._lock:
             with self._database() as db:
                 cutoff = time.time_ns() - _RETENTION_NS
@@ -298,6 +511,7 @@ class CoreService:
                     connection = self.core.connection(connection_id)
                     if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
                         return _reply("rejected", reason="subscription_route_required")
+                    account = self.core.member_account(member)
                 pages = db.execute("PRAGMA page_count").fetchone()[0]
                 free = db.execute("PRAGMA freelist_count").fetchone()[0]
                 size = db.execute("PRAGMA page_size").fetchone()[0]
@@ -306,13 +520,13 @@ class CoreService:
                 now = time.time_ns()
                 db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
                     (op, fingerprint, action, member, "accepted", now, now, canonical({})))
-                self._update(db, op, member, "accepted", {}, now)
+                self._update(db, op, member, "accepted", {"account_binding": account} if account else {}, now)
                 row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
             if action != "interrupt":
                 self._active[member] = op
             else:
                 self._controls.add(member)
-            worker = threading.Thread(target=self._perform, args=(action, arguments),
+            worker = threading.Thread(target=self._perform, args=(action, arguments, account),
                                       name="reef-operation-" + op, daemon=False)
             self._workers[op] = worker
             try:
@@ -329,11 +543,11 @@ class CoreService:
                     row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
             return _reply("known", self._view(row))
 
-    def _perform(self, action, arguments):
+    def _perform(self, action, arguments, account=None):
         op, member = arguments["operation_id"], arguments["member_id"]
         try:
             with self._lock, self._database() as db:
-                self._update(db, op, member, "running", {})
+                self._update(db, op, member, "running", {"account_binding": account} if account else {})
             if action in {"run", "resume", "interrupt"}:
                 outcome = self.core.brain(member, action, operation_id=op,
                                           objective=arguments.get("objective"), wait_seconds=None)
@@ -348,6 +562,8 @@ class CoreService:
         except BaseException:
             summary, state = {"status": "unknown", "reason": "service_execution_interrupted"}, "unknown"
         finally:
+            if account is not None:
+                summary["account_binding"] = account
             with self._lock:
                 try:
                     with self._database() as db:

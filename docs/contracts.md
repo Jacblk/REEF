@@ -328,6 +328,17 @@ The read-only member `list` capability pages only metadata visible to the caller
 The desktop is a separate optional tool; real chat and resource admission remain
 later integration work. See [desktop contract and acceptance](desktop-service.md).
 
+The service also exposes explicit account registration, saved-identity checks,
+refresh, member binding, and Core-owned login attempts. Account IDs identify
+independent registrations; a canonical verified provider reference groups their
+accounting domain without combining credentials. A member has one versioned
+binding, checked again at model dispatch. Rebinding preserves prior attribution
+and refuses active or unresolved member work. Login URLs stay outside ordinary
+snapshots, receipt events and durable records. Check/refresh commands run as
+background operations; desktop closure never cancels them. See the
+[account and browser contract](browser-signin.md) for states, limits and pending
+native acceptance.
+
 ## Core local judgments
 
 Core accepts an explicit `decision_model` dependency and exposes read-only

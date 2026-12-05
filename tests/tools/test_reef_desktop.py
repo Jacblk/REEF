@@ -19,6 +19,35 @@ def response(name="Aster"):
 
 
 class SnapshotPollingTests(unittest.TestCase):
+    def test_account_pages_restore_a_bounded_snapshot_without_mutations(self):
+        calls = []
+        first, second = "a" * 32, "b" * 32
+
+        class Client:
+            def request(self, action, **arguments):
+                calls.append((action, arguments))
+                if action == "snapshot":
+                    value = response()
+                    value["result"]["snapshot_truncated"] = {
+                        "accounts": {"available_in_window": 2, "returned": 0}}
+                    return value
+                account = first if arguments["cursor"] == "" else second
+                return {"status": "known", "result": {
+                    "accounts": [{"account_id": account, "alias": "Saved account", "state": "verified"}],
+                    "bindings": [], "next_cursor": first if account == first else ""}}
+
+        poller = desktop.SnapshotPoller("unused", client_factory=lambda root: Client(), interval_seconds=60)
+        self.addCleanup(poller.close)
+        poller.start()
+        update = poller.updates.get(timeout=2)
+        poller.close()
+        poller.thread.join(timeout=2)
+        self.assertTrue(update["connected"], update)
+        self.assertEqual([item["account_id"] for item in update["snapshot"]["accounts"]], [first, second])
+        self.assertEqual(update["snapshot"]["snapshot_truncated"], {})
+        self.assertEqual(calls, [("snapshot", {}), ("accounts", {"cursor": ""}),
+                                 ("accounts", {"cursor": first})])
+
     def test_disconnect_reconnect_reads_only_snapshots(self):
         calls = []
         replies = [ConnectionError("private detail must not reach the UI"), response()]

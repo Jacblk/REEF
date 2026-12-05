@@ -1,0 +1,240 @@
+"""Account aliases and member routes preserve identity through the public Core API."""
+
+import unittest
+import os
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import threading
+from unittest import mock
+from uuid import uuid4
+
+from reef.brains import ModelStepError
+from tests.core import test_runtime as runtime_fixture
+
+
+class AccountTests(unittest.TestCase):
+    reopen = runtime_fixture.CoreRuntimeTests.reopen
+    member = runtime_fixture.CoreRuntimeTests.member
+    final = staticmethod(runtime_fixture.CoreRuntimeTests.final)
+
+    def setUp(self):
+        runtime_fixture.CoreRuntimeTests.setUp(self)
+        self.identities = {}
+        original_factory = self.factories["model_access_factory"]
+
+        def models(root, **configuration):
+            result = original_factory(root, **configuration)
+            result.identity = lambda: self.identities.get(Path(root).name)
+            result.host_identity = lambda: "urn:uuid:00000000-0000-4000-8000-000000000001"
+            return result
+
+        self.factories["model_access_factory"] = models
+        self.core = self.reopen()
+
+    def account(self, alias, identity="a" * 64):
+        result = self.core.register_account(alias, uuid4().hex)
+        account = result["result"]["account"]
+        self.identities[account["account_id"]] = {"provider": "openai", "account_identity": identity}
+        return self.core.verify_account(account["account_id"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows denies replacement while readers hold the file")
+    def test_configuration_and_account_updates_tolerate_short_lived_readers(self):
+        self.core.register_account("Existing metadata", uuid4().hex)
+        for path, update in (
+            (self.root / "core.json", lambda: self.core.configure_compaction(policy=None)),
+            (self.root / "accounts.json", lambda: self.core.register_account("Next metadata", uuid4().hex)),
+        ):
+            with self.subTest(file=path.name):
+                reader = path.open("rb")
+                release = threading.Timer(.1, reader.close)
+                release.start()
+                try:
+                    update()
+                finally:
+                    release.join()
+                    reader.close()
+
+    def test_registration_is_idempotent_without_changing_legacy_route(self):
+        member = self.member(start=False)
+        operation = uuid4().hex
+        first = self.core.register_account("Second account", operation)
+        self.assertEqual(first["status"], "known")
+        self.assertEqual(first, self.core.register_account("Second account", operation))
+        self.assertEqual(self.core.register_account("Different", operation)["reason"], "operation_conflict")
+        self.assertEqual(self.core.member_account(member)["account_id"], "0" * 32)
+        self.core = self.reopen()
+        self.assertEqual(self.core.account_lookup(operation), first)
+        self.assertEqual(len(self.core.accounts_snapshot()["accounts"]), 2)
+        self.assertFalse((self.root / "accounts").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX credential-directory permissions")
+    def test_new_account_directories_are_private_with_a_permissive_umask(self):
+        selected = self.core.register_account("Private", uuid4().hex)["result"]["account"]
+        old_umask = os.umask(0o022)
+        try:
+            self.core.account_access(selected["account_id"])
+        finally:
+            os.umask(old_umask)
+        self.assertEqual((self.root / "accounts").stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.root / "accounts" / selected["account_id"]).stat().st_mode & 0o777, 0o700)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX credential-directory permissions")
+    def test_account_access_rejects_an_existing_shared_directory(self):
+        selected = self.core.register_account("Private", uuid4().hex)["result"]["account"]
+        folder = self.root / "accounts"
+        folder.mkdir(mode=0o700)
+        folder.chmod(0o755)
+        with self.assertRaises(PermissionError):
+            self.core.account_access(selected["account_id"])
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
+        self.assertFalse((folder / selected["account_id"]).exists())
+
+    def test_malformed_account_metadata_is_rejected_before_routing(self):
+        selected = self.account("Private")
+        path = self.root / "accounts.json"
+        value = json.loads(path.read_text())
+        value["accounts"][selected["account_id"]]["canonical_account_id"] = "../foreign"
+        path.write_text(json.dumps(value), encoding="ascii")
+        with self.assertRaises(ValueError):
+            self.core.account_access(selected["account_id"])
+
+    def test_aliases_share_verified_domain_and_two_members_keep_distinct_bindings(self):
+        first, second = self.account("First"), self.account("Same provider account")
+        self.assertNotEqual(first["account_id"], second["account_id"])
+        self.assertEqual(first["account_ref"], second["account_ref"])
+        self.assertEqual(first["canonical_account_id"], second["canonical_account_id"])
+        members = [self.member("One", start=False), self.member("Two", start=False)]
+        for member, account in zip(members, (first, second)):
+            result = self.core.bind_account(member, account["account_id"], 0, uuid4().hex)
+            self.assertEqual(result["status"], "known", result)
+        self.core = self.reopen()
+        bindings = [self.core.member_account(member) for member in members]
+        self.assertEqual({item["member_id"] for item in bindings}, set(members))
+        self.assertEqual({item["account_ref"] for item in bindings}, {first["account_ref"]})
+        self.assertEqual({item["version"] for item in bindings}, {1})
+        self.assertEqual(self.model_requests, [])
+
+    def test_unverified_or_stale_binding_cannot_replace_a_valid_route(self):
+        member = self.member(start=False)
+        verified = self.account("Verified")
+        unsigned = self.core.register_account("Unverified", uuid4().hex)["result"]["account"]
+        self.assertEqual(self.core.bind_account(member, unsigned["account_id"], 0, uuid4().hex)[
+            "reason"], "account_not_verified")
+        operation = uuid4().hex
+        first = self.core.bind_account(member, verified["account_id"], 0, operation)
+        self.assertEqual(self.core.bind_account(member, verified["account_id"], 0, operation), first)
+        self.assertEqual(self.core.bind_account(member, verified["account_id"], 0, uuid4().hex)[
+            "reason"], "stale_account_binding")
+        self.assertEqual(self.core.member_account(member)["account_id"], verified["account_id"])
+
+    def test_rebinding_advances_generation_without_erasing_original_operation(self):
+        member = self.member()
+        operation = uuid4().hex
+        self.steps.append(self.final("Original result"))
+        original = self.core.brain(member, "run", operation_id=operation, objective="First task")
+        self.assertEqual(original["result"]["operation_state"], "completed", original)
+        generation = original["result"]["brain"]["generation"]
+        selected = self.account("New account")
+        rebound = self.core.bind_account(member, selected["account_id"], 0, uuid4().hex)
+        self.assertEqual(rebound["status"], "known", rebound)
+        self.assertEqual(self.core.brain(member, "read")["result"]["brain"]["generation"], generation + 1)
+        self.assertEqual(self.core.brain(member, "lookup", operation_id=operation)["result"]["brain"][
+            "generation"], generation)
+
+    def test_pending_binding_blocks_dispatch_and_same_operation_recovers(self):
+        member = self.member(start=False)
+        selected = self.account("New account")
+        operation = uuid4().hex
+        original_write = self.core._accounts.write
+        writes = []
+
+        def interrupted_write(value):
+            writes.append(True)
+            if len(writes) == 2:
+                raise OSError("Simulated process loss before final account receipt")
+            return original_write(value)
+
+        with mock.patch.object(self.core._accounts, "write", interrupted_write):
+            with self.assertRaises(OSError):
+                self.core.bind_account(member, selected["account_id"], 0, operation)
+        self.core = self.reopen()
+        self.assertEqual(self.core.member_account(member)["state"], "pending")
+        self.assertEqual(self.core.brain(member, "run", operation_id=uuid4().hex, objective="Blocked")[
+            "reason"], "account_binding_unresolved")
+        self.assertEqual(self.core.bind_account(member, selected["account_id"], 0, operation)["status"], "known")
+        self.assertEqual(self.core.member_account(member)["state"], "bound")
+
+    def test_unknown_original_task_blocks_account_rebinding(self):
+        member = self.member()
+        selected = self.account("Another account")
+
+        def lost_reply(request):
+            raise ModelStepError("provider_reply_lost", uncertain=True)
+
+        self.steps.append(lost_reply)
+        original = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Uncertain task")
+        self.assertEqual(original["result"]["operation_state"], "unknown", original)
+        denied = self.core.bind_account(member, selected["account_id"], 0, uuid4().hex)
+        self.assertEqual(denied["reason"], "active_brain_unresolved")
+        self.assertEqual(self.core.member_account(member)["account_id"], "0" * 32)
+
+    def test_dispatch_uses_only_the_members_selected_account(self):
+        member = self.member()
+        selected = self.account("Selected")
+        self.core.bind_account(member, selected["account_id"], 0, uuid4().hex)
+        self.steps.append(self.final("From selected account"))
+        result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Bound task")
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        self.assertEqual([Path(path).name for path in self.oauth_constructions], [selected["account_id"]])
+
+    def test_live_member_cannot_be_rebound_between_model_requests(self):
+        member = self.member()
+        selected = self.account("Another account")
+        started, release = threading.Event(), threading.Event()
+
+        def blocked_response(request):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Test did not release the model fixture")
+            return self.final("Finished original task")
+
+        self.steps.append(blocked_response)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            original = pool.submit(self.core.brain, member, "run",
+                operation_id=uuid4().hex, objective="Active task")
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(self.core.bind_account(member, selected["account_id"], 0, uuid4().hex)[
+                    "reason"], "member_busy")
+                self.assertEqual(self.core.member_account(member)["version"], 0)
+            finally:
+                release.set()
+            self.assertEqual(original.result(5)["result"]["operation_state"], "completed")
+
+    def test_recovering_final_receipt_loss_does_not_repeat_generation_change(self):
+        member = self.member()
+        selected = self.account("Another account")
+        self.steps.append(self.final("Finished task"))
+        original = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Settled task")
+        generation = original["result"]["brain"]["generation"]
+        operation = uuid4().hex
+        original_write = self.core._accounts.write
+        writes = []
+
+        def interrupted_write(value):
+            writes.append(True)
+            if len(writes) == 2:
+                raise OSError("Simulated final receipt loss")
+            return original_write(value)
+
+        with mock.patch.object(self.core._accounts, "write", interrupted_write):
+            with self.assertRaises(OSError):
+                self.core.bind_account(member, selected["account_id"], 0, operation)
+        self.core = self.reopen()
+        self.assertEqual(self.core.brain(member, "read")["result"]["brain"]["generation"], generation + 1)
+        result = self.core.bind_account(member, selected["account_id"], 0, operation)
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(self.core.brain(member, "read")["result"]["brain"]["generation"], generation + 1)
+        self.assertEqual(len(self.model_requests), 1)

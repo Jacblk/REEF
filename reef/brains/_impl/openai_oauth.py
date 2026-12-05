@@ -22,7 +22,7 @@ import secrets
 import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from reef._foundation import safe_directory
 from reef.brains._impl.auth import AuthRequired, CredentialBroker, RefreshUnknown
@@ -202,7 +202,14 @@ class OpenAIPlanOAuth:
     pinned after first sign-in; returning sign-in cannot overwrite another user.
     """
 
-    def __init__(self, directory, *, request=_http, clock=time.time_ns):
+    def __init__(self, directory, *, request=_http, clock=time.time_ns, host_id=None):
+        if host_id is not None:
+            try:
+                if (type(host_id) is not str or not host_id.startswith("urn:uuid:")
+                        or str(UUID(host_id[9:])) != host_id[9:]):
+                    raise ValueError()
+            except (ValueError, AttributeError):
+                raise ValueError("A canonical host identity is required") from None
         path = Path(directory).absolute()
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.directory = safe_directory(path)
@@ -215,7 +222,9 @@ class OpenAIPlanOAuth:
         with self.locked():
             value = self._read()
             if value is None:
-                self._write({"schema": 1, "ext_agent_host_id": "urn:uuid:" + str(uuid4())})
+                self._write({"schema": 1, "ext_agent_host_id": host_id or "urn:uuid:" + str(uuid4())})
+            elif host_id is not None and value.get("ext_agent_host_id") != host_id:
+                raise AuthRequired("oauth_host_mismatch")
 
     @contextmanager
     def locked(self):
@@ -298,6 +307,25 @@ class OpenAIPlanOAuth:
                 else:
                     result["reason"] = "credential_expired"
             return result
+
+    def identity(self):
+        """Return a non-secret domain derived only from a verified saved identity.
+
+        Alias labels, registration client IDs and browser profiles are not
+        account identities. One provider subject conservatively shares one
+        ownership domain even when registered under several local labels.
+        """
+        with self.locked():
+            record = self._read()
+            if record.get("issuer") != ISSUER or not record.get("subject"):
+                return None
+            identity = json.dumps([ISSUER, record["subject"]], separators=(",", ":")).encode("utf-8")
+            return {"provider": "openai", "account_identity": hashlib.sha256(identity).hexdigest()}
+
+    def host_identity(self):
+        """Return the stable, non-secret host label for another registration."""
+        with self.locked():
+            return self._read()["ext_agent_host_id"]
 
     def bind(self, broker, credential_ref="reef-openai-plan"):
         with self.locked():
@@ -394,6 +422,10 @@ class LoginAttempt:
         self._lock = _ProfileLock(profile.directory / "oauth.lock")
         self._lock.acquire()
         self._closed = False
+        self._lifecycle = threading.RLock()
+        self._finishing = False
+        self._cancelled = False
+        self._committed = False
         self._ready = threading.Event()
         self._callback = None
         self._server = None
@@ -465,11 +497,18 @@ class LoginAttempt:
             raise
 
     def finish(self, timeout_seconds=180):
-        if self._closed:
-            raise AuthRequired("login_attempt_closed")
+        with self._lifecycle:
+            if self._cancelled:
+                raise AuthRequired("login_cancelled")
+            if self._closed or self._finishing:
+                raise AuthRequired("login_attempt_closed")
+            self._finishing = True
         try:
             if not self._ready.wait(timeout_seconds):
                 raise AuthRequired("login_callback_timeout")
+            with self._lifecycle:
+                if self._cancelled:
+                    raise AuthRequired("login_cancelled")
             callback = self._callback
             if callback.get("error"):
                 raise AuthRequired("oauth_access_denied" if callback["error"] == "access_denied" else "oauth_callback_error")
@@ -479,14 +518,21 @@ class LoginAttempt:
                     or self._old.get("client_id") and client_id != self._old["client_id"]):
                 raise AuthRequired("oauth_client_rejected")
             # Keep the issued registration if a one-shot code exchange is lost.
-            self._old["client_id"] = client_id
-            self.profile._write(self._old)
+            with self._lifecycle:
+                if self._cancelled:
+                    raise AuthRequired("login_cancelled")
+                self._old["client_id"] = client_id
+                self.profile._write(self._old)
             response = self.profile._request("POST", TOKEN, urlencode({"grant_type": "authorization_code",
                 "client_id": client_id, "code": callback["code"], "code_verifier": self._verifier,
                 "redirect_uri": self.redirect_uri, "resource": RESOURCE}).encode("ascii"),
                 {"Content-Type": "application/x-www-form-urlencoded"})
             record = self.profile._record(response, self._old, client_id=client_id, nonce=self._nonce, first=True)
-            self.profile._write(record)
+            with self._lifecycle:
+                if self._cancelled:
+                    raise AuthRequired("login_cancelled")
+                self.profile._write(record)
+                self._committed = True
             return {"state": "ready", "application": "Reef", "client_id": client_id,
                     "account": record.get("email")}
         except (AuthRequired, RefreshUnknown):
@@ -494,12 +540,34 @@ class LoginAttempt:
         except Exception:
             raise RefreshUnknown("login_unconfirmed") from None
         finally:
-            self.close()
+            self._release()
+
+    def cancel(self):
+        """Fence credential commitment and wake a waiting finish call.
+
+        True means cancellation won the race with the protected credential
+        write. A network exchange already in flight may finish, but cannot
+        replace saved credentials after cancellation. Its profile lock remains
+        held until finish releases it. False means commitment already won.
+        """
+        with self._lifecycle:
+            if self._committed:
+                return False
+            self._cancelled = True
+            self._ready.set()
+            finishing = self._finishing
+        if not finishing:
+            self._release()
+        return True
 
     def close(self):
-        if self._closed:
-            return
-        self._closed = True
+        self.cancel()
+
+    def _release(self):
+        with self._lifecycle:
+            if self._closed:
+                return
+            self._closed = True
         if self._server is not None:
             if hasattr(self, "_thread") and self._thread.is_alive():
                 self._server.shutdown()

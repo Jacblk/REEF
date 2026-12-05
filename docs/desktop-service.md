@@ -1,16 +1,17 @@
 # Core service and local desktop
 
-The first desktop slice provides one background execution owner, a private local
-control interface, and a read-only graphical shell. Conversations is the home
-screen with an explicit unavailable state. Members and Core status show scoped
-metadata. Chat sending, group management, account-wide admission, ordinary
-memory, the browser login workflow and backup deployment remain later slices.
+The desktop provides one background execution owner and a private local control
+interface. Conversations is the home screen with an explicit unavailable state.
+Members and Core status show scoped metadata. The second slice adds
+[system-browser account sign-in and binding](browser-signin.md). Chat sending,
+group management, account-wide admission, ordinary memory and backup deployment
+remain later slices.
 
 The `reef` package still uses only the Python standard library. The Tk desktop
 and console launcher live in `tools/`; they are not installed with `reef` and do
 not add package runtime dependencies. Commands below run from the project root.
 
-This slice implements Stage 1 of the accepted
+The execution service implements Stage 1 of the accepted
 [Core browser and chat design](https://chatgpt.com/space/page_4a30168d5ef88191a8dbb26728c9f085).
 Its implementation baseline is source commit
 `4f2d038c5f9081acb6bc55fcbbe3d75123fd6b7d`; that commit identifies the existing
@@ -132,11 +133,12 @@ not install that timer, start a browser or contact a provider.
 
 ## Local console entry
 
-The target Linux installation needs Python with Tk, Xorg, `startx`, `xauth` and
-`loginctl`. These are operating-system packages, not Python package dependencies.
-A window manager or display manager is not required for the minimal full-screen
-shell. Native package availability and rootless Xorg must be verified on the
-target system before enabling entry.
+The target Linux installation needs Python with Tk, Xorg, `startx`, `xauth`,
+`loginctl` and Openbox. Browser sign-in also needs a normal graphical system
+browser and URL handler. These are operating-system packages, not Python package
+dependencies. The console session uses Openbox to manage the maximized Reef
+window and browser; a display manager is not required. Native package availability
+and rootless Xorg must be verified on the target system before enabling entry.
 
 For an existing local graphical session:
 
@@ -161,7 +163,7 @@ The launcher verifies the real foreground tty1, a non-root matching UID, the
 designated user and an active local logind login session. SSH, ordinary terminal
 windows, an existing graphical display and missing session evidence do not
 start graphics. Only a verified console starts an explicit Xorg client/server
-pair. A per-session lock prevents duplicate desktop entry. Closing the full-screen
+pair. A per-session lock prevents duplicate desktop entry. Closing the managed
 desktop ends that graphical session and returns to the original console shell;
 logging out of that shell is separate. Neither action stops the system Core unit.
 

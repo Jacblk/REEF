@@ -22,11 +22,16 @@ def parser():
     commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
     service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership")
     service.add_argument("command", choices=("snapshot", "events", "lookup", "read", "habitat",
-                                            "run", "resume", "interrupt", "allocate", "start", "stop"))
+                                            "run", "resume", "interrupt", "allocate", "start", "stop",
+                                            "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
+                                            "login_start", "login_status", "login_cancel"))
     service.add_argument("--member", dest="member_id")
     service.add_argument("--operation-id")
     service.add_argument("--target-operation-id", help="Original active service request to interrupt")
     service.add_argument("--objective")
+    service.add_argument("--account", dest="account_id")
+    service.add_argument("--alias")
+    service.add_argument("--expected-version", type=int)
     service.add_argument("--cursor", help="JSON event cursor from a service snapshot or event response")
     init = commands.add_parser("init")
     init.add_argument("--kernel", type=Path, required=True)
@@ -112,10 +117,10 @@ def parser():
 def run(options):
     if options.action == "service":
         arguments = {name: getattr(options, name) for name in (
-            "member_id", "operation_id", "target_operation_id", "objective")
+            "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version")
             if getattr(options, name) is not None}
         if options.cursor is not None:
-            arguments["cursor"] = json.loads(options.cursor)
+            arguments["cursor"] = options.cursor if options.command == "accounts" else json.loads(options.cursor)
         return CoreServiceClient(options.root).request(options.command, **arguments)
     if options.action == "serve":
         stop = threading.Event()

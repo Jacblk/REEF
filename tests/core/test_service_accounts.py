@@ -1,0 +1,163 @@
+"""Account controls share durable service IDs without running member work."""
+
+import sqlite3
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from reef.core import CoreService, CoreModelAccess
+from tests.core import test_runtime as fixtures
+from tests.core.test_sign_in import _Access
+
+
+class ServiceAccountTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+    final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def login_fixture(self):
+        access = _Access()
+        begin = access.begin_login
+        access.begin_login = lambda **options: begin()
+        access.identity = lambda: {"provider": "openai", "account_identity": "a" * 64}
+        self.factories["model_access_factory"] = lambda root, **options: CoreModelAccess(
+            root, **options, oauth_factory=lambda _: access)
+        self.core = self.reopen()
+        return access
+
+    def wait(self, service, action, operation_id, state):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            result = service.request(action, operation_id=operation_id)
+            if (result.get("result") or {}).get("state") == state:
+                return result["result"]
+            time.sleep(.01)
+        self.fail("Operation did not reach " + state + ": " + str(result))
+
+    def test_login_reconnect_and_events_keep_public_url_out_of_receipts(self):
+        access = self.login_fixture()
+        operation = uuid4().hex
+        with CoreService(self.core) as service:
+            cursor = service.request("snapshot")["result"]["cursor"]
+            self.assertEqual(service.request("login_start", account_id="0" * 32,
+                                             operation_id=operation)["status"], "known")
+            attempt = self.wait(service, "login_status", operation, "waiting")
+            self.assertIn("public_url", attempt)
+            self.assertNotIn("public_url", str(service.request("snapshot")))
+            self.assertNotIn("public_url", str(service.request("lookup", operation_id=operation)))
+            conflict_id = uuid4().hex
+            refused = service.request("login_start", account_id="0" * 32, operation_id=conflict_id)
+            self.assertEqual(refused["reason"], "login_already_pending")
+            self.assertEqual(service.request("login_start", account_id="0" * 32,
+                                             operation_id=conflict_id), refused)
+            access.attempts[0].ready.set()
+            self.wait(service, "login_status", operation, "succeeded")
+            receipt = service.request("lookup", operation_id=operation)["result"]
+            self.assertEqual(receipt["state"], "settled")
+            events = service.request("events", cursor=cursor)["result"]["events"]
+            self.assertTrue(any(event["operation_id"] == operation and event["state"] == "settled" for event in events))
+            self.assertNotIn("public_url", str(events))
+            self.assertEqual(service.request("accounts")["result"]["accounts"][0]["state"], "verified")
+
+    def test_saved_account_check_and_refresh_are_detached_original_operations(self):
+        access = self.login_fixture()
+        access.refresh = lambda **options: {"state": "auth_required", "reason": "credential_expired"}
+        with CoreService(self.core) as service:
+            for action in ("account_verify", "account_refresh"):
+                operation = uuid4().hex
+                result = service.request(action, account_id="0" * 32, operation_id=operation)
+                self.assertEqual(result["status"], "known", result)
+                receipt = self.wait(service, "lookup", operation, "settled")
+                self.assertEqual(receipt["outcome"]["status"], "known", receipt)
+                if action == "account_refresh":
+                    self.assertEqual(receipt["outcome"]["result"]["authorization"]["state"], "auth_required")
+            self.assertEqual(access.attempts, [])
+            self.assertEqual(self.model_requests, [])
+
+    def test_recovery_preserves_original_activity_account_attribution(self):
+        member, operation = self.member(), uuid4().hex
+        self.steps.append(self.final("Original task"))
+        service = CoreService(self.core)
+        update = service._update
+
+        def lose_final(db, op, member, state, outcome, now=None):
+            if state == "settled":
+                raise sqlite3.OperationalError("Fixture completion loss")
+            return update(db, op, member, state, outcome, now)
+
+        with patch.object(service, "_update", side_effect=lose_final):
+            with service:
+                service.request("run", member_id=member, operation_id=operation, objective="Original task")
+        with CoreService(self.reopen()) as service:
+            receipt = service.request("lookup", operation_id=operation)["result"]
+            self.assertEqual(receipt["state"], "unknown")
+            self.assertEqual(receipt["outcome"]["account_binding"]["account_id"], "0" * 32)
+            self.assertEqual(receipt["outcome"]["account_binding"]["version"], 0)
+            self.assertEqual(len(self.model_requests), 1)
+
+    def test_original_binding_can_reconcile_local_receipt_loss_without_model_dispatch(self):
+        self.login_fixture()
+        member, operation = self.member(start=False), uuid4().hex
+        self.core.verify_account("0" * 32)
+        original_write = self.core._accounts.write
+        writes = []
+
+        def fail_final(value):
+            writes.append(True)
+            if len(writes) == 2:
+                raise OSError("Fixture receipt loss")
+            return original_write(value)
+
+        arguments = {"member_id": member, "account_id": "0" * 32,
+                     "expected_version": 0, "operation_id": operation}
+        with CoreService(self.core) as service:
+            with patch.object(self.core._accounts, "write", side_effect=fail_final):
+                self.assertEqual(service.request("account_bind", **arguments)["status"], "unknown")
+            recovered = service.request("account_bind", **arguments)
+            self.assertEqual(recovered["status"], "known", recovered)
+            self.assertEqual(recovered["result"]["binding"]["version"], 1)
+            self.assertEqual(self.model_requests, [])
+
+    def test_registration_is_recovered_by_original_operation_and_emits_no_secrets(self):
+        operation = uuid4().hex
+        with CoreService(self.core) as service:
+            before = service.request("snapshot")["result"]["cursor"]
+            first = service.request("account_register", alias="Second account", operation_id=operation)
+            self.assertEqual(first["status"], "known", first)
+            account = first["result"]["account"]
+            again = service.request("account_register", alias="Second account", operation_id=operation)
+            self.assertEqual(again, first)
+            self.assertEqual(service.request("account_register", alias="Different", operation_id=operation)[
+                "reason"], "operation_conflict")
+            receipt = service.request("lookup", operation_id=operation)["result"]
+            self.assertEqual(receipt["outcome"], first)
+            events = service.request("events", cursor=before)["result"]["events"]
+            self.assertTrue(any(event["operation_id"] == operation for event in events))
+            self.assertNotIn("public_url", str(events))
+            snapshot = service.request("snapshot")["result"]
+            self.assertIn(account["account_id"], [item["account_id"] for item in snapshot["accounts"]])
+            self.assertEqual(self.model_requests, [])
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("lookup", operation_id=operation)["result"]["outcome"], first)
+
+    def test_account_operation_id_cannot_be_reused_for_member_execution(self):
+        member = self.member(start=False)
+        operation = uuid4().hex
+        with CoreService(self.core) as service:
+            registered = service.request("account_register", alias="Account", operation_id=operation)
+            self.assertEqual(registered["status"], "known", registered)
+            result = service.request("run", member_id=member, operation_id=operation, objective="Never run")
+            self.assertEqual(result["reason"], "operation_conflict", result)
+
+    def test_invalid_account_fields_are_rejected_before_any_registration(self):
+        with CoreService(self.core) as service:
+            baseline = service.request("accounts")
+            for arguments in (
+                {"alias": "Account", "operation_id": "invalid"},
+                {"alias": "Account", "operation_id": uuid4().hex, "oauth_root": "untrusted"},
+                {"alias": "\n", "operation_id": uuid4().hex},
+            ):
+                self.assertEqual(service.request("account_register", **arguments)["status"], "rejected")
+            self.assertEqual(service.request("accounts"), baseline)

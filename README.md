@@ -1,6 +1,6 @@
 # REEF
 
-The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a read-only Linux desktop shell; see [the desktop service guide](docs/desktop-service.md) for its setup and current limits.
+The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a Linux desktop with system-browser account sign-in; see [the desktop service guide](docs/desktop-service.md) and [account sign-in](docs/browser-signin.md) for setup and current limits.
 
 ## Run the member registry
 
