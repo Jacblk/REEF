@@ -425,8 +425,11 @@ interfaces, an inert `RecoveryView`, a local `RecoveryControls` ledger, and
 `ExternalBackup` for a caller-sealed repository directory outside the live
 profile. Current authority is required for private archive reads. The ledger
 does not make that authority durable or fence the previous owner. The sealed
-directory does not delete old copies, claim off-host durability, or establish
-recovery readiness. Restored data cannot dispatch work.
+directory does not delete old copies on its own, claim off-host durability,
+or establish recovery readiness. `CustodyDisposal` can record the 30-day
+read-only handoff and remove one local checkpoint after current authority and
+preserved memory obligations; a refusal does not free capacity, and guest
+disks and member files stay uncovered. Restored data cannot dispatch work.
 
 ## Core activity admission
 

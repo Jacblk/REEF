@@ -9,7 +9,8 @@ from ._impl.service import CoreService, CoreServiceClient
 from ._impl.recovery import RecoveryView
 from ._impl.recovery_controls import RecoveryControls
 from ._impl.external_backup import ExternalBackup
+from ._impl.custody_disposal import CustodyDisposal
 
-__all__ = ["Core", "CoreApiKeyAccess", "CoreModelAccess", "GuestChannel", "GuestWorkspaceAdapter",
-           "LocalDecisionAdapter", "build_guest_image", "CoreService", "CoreServiceClient",
-           "ExternalBackup", "RecoveryControls", "RecoveryView"]
+__all__ = ["Core", "CoreApiKeyAccess", "CoreModelAccess", "CustodyDisposal", "GuestChannel",
+           "GuestWorkspaceAdapter", "LocalDecisionAdapter", "build_guest_image", "CoreService",
+           "CoreServiceClient", "ExternalBackup", "RecoveryControls", "RecoveryView"]

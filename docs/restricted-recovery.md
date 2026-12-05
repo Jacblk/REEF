@@ -229,14 +229,58 @@ checkout does not have. Until those exist, the integration to prepare is:
 The one-hour verified-checkpoint age and the four-hour management/read-only
 restore targets stay unclaimed.
 
+## Custody handoff and copy disposal
+
+`CustodyDisposal(repository, profile, ledger, seal=..., unseal=...)` keeps its
+ledger outside the repository and the live profile. `handoff(operation_id,
+checkpoint_id=..., authorize=...)` records that one checkpoint's own 30-day
+read window has ended. The callback is `authorize(profile_id, "handoff",
+identity)` and must return literal `True`. `identity` is that checkpoint's
+operation id, bundle digest, and capture time. The record does not renew
+private reads, delete the checkpoint, or free capacity. A clock behind the
+capture, or a window that is still open, refuses the handoff. Repeating the
+operation returns the original record. A second operation for the same digest
+is refused.
+
+`dispose(operation_id, checkpoint_id=..., authorize=...)` is the only path
+that removes a checkpoint directory. It requires the matching handoff, then
+`authorize(profile_id, "dispose", identity)` returning literal `True`. The
+checkpoint must be outside the 24/7/4 coverage set. Every selected current or
+required memory revision, its source dependency, and every original memory
+receipt in that copy must still be present in another readable checkpoint.
+Optional selections are not enough to retain a copy, but its original receipts
+still are. An unreadable neighbor blocks disposal, including when this copy
+itself has no memory obligations: a damaged checkpoint may still be the only
+holder of an obligation this process cannot see.
+
+Refusal leaves the files in place and reports `bytes_reclaimed: 0` and
+`capacity_freed: false`. Missing, false, or failing authority is not consent
+and does not free a checkpoint slot. `status()` classifies in-policy and
+retained copies and sets `deletes_on_rotation` false. Falling out of an hour,
+day, or week bucket does not make a younger copy disposable; that copy's own
+window has to end first.
+
+A disposal writes an unknown ledger row before removing files. If the removal
+does not finish, the retry returns that unknown row and does not continue.
+Success replaces the row, reports the number of bytes actually unlinked, and
+writes `disposals/<checkpoint_id>.json` in the repository. That marker stops
+`ExternalBackup.publish` from recreating the same operation. The checkpoint
+slot can be used by a different operation. `capacity_freed` is true only on
+that completed row. `physical_disposal`, `guest_disks`,
+`guest_operation_journals`, and `member_files` stay `uncovered`. The manifest's
+`custody_disposal` entry stays uncovered for the same reason: this removes one
+local sealed directory, not every copy on other media, and it does not erase
+guest disks or member files.
+
 ## Remaining H2 work and acceptance
 
 The full adopted package still needs current controls that are durable beyond
-this host, an old-owner fence a local record cannot prove, rights-aware
-custody termination/handoff and copy disposal, the off-VM encrypted
-repository and key custody above, and a verified restore drill. The local
-protocol does not install software, schedule backups or transmit private
-material. A sealed directory on this host is not that repository. Mature
+this host, an old-owner fence a local record cannot prove, physical disposal
+of every retained copy, the off-VM encrypted repository and key custody above,
+and a verified restore drill. The local handoff and disposal ledger is not
+that physical disposal. The local protocol does not install software, schedule
+backups or transmit private material. A sealed directory on this host is not
+that repository. Mature
 repository tools distinguish [integrity checks](https://restic.readthedocs.io/en/stable/045_working_with_repos.html)
 from [restoring snapshots](https://restic.readthedocs.io/en/stable/050_restore.html);
 neither alone establishes Reef's current rights or an executable recovery.
@@ -254,7 +298,8 @@ Offline tests exercise explicit export scope, selected revisions and source
 restrictions, busy/failed capture, original receipts, checksum failures,
 restricted staging, current-policy revocation, control-ledger gaps and
 rollbacks, sealed publication, refused secret material, incomplete retries,
-corrupt and missing sealed dependencies, retention without deletion, and the
-absence of dispatch. They do not establish restic encryption, off-host
-durability, real owner fencing, physical disposal, or the one-hour/four-hour
-operational targets.
+corrupt and missing sealed dependencies, retention without deletion,
+30-day handoff without renewed reads, refused disposal without authority
+or a readable preserving copy, and the absence of dispatch.
+They do not establish restic encryption, off-host durability, real owner
+fencing, physical disposal, or the one-hour/four-hour operational targets.

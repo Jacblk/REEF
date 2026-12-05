@@ -4,7 +4,8 @@ The caller supplies seal and unseal. Nothing in this module generates, stores
 or transmits a key, and it never invokes restic or another network repository.
 Sealed files on this host are not an encrypted repository outside the VM, key
 custody, an old-owner fence, or independently verified recovery readiness.
-Old checkpoints are retained; deletion belongs to copy disposal.
+Old checkpoints are retained. Deleting one belongs to explicit copy disposal,
+which also leaves a marker so this publisher cannot recreate that operation.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,9 @@ from .recovery import EXCLUDED, MAX_BYTES, SECTIONS, UNCOVERED, verify_bundle
 
 FORMAT = "reef-external-checkpoint-v1"
 REPOSITORY_FORMAT = "reef-external-backup-v1"
+DISPOSAL_FORMAT = "reef-copy-disposal-v1"
 MAX_CHECKPOINTS = 1024
+MAX_DISPOSALS = 4096
 MAX_AGE_NS = 30 * 86400 * 10 ** 9
 HOURLY, DAILY, WEEKLY = 24, 7, 4
 SEAL_OVERHEAD = 65536
@@ -125,7 +128,8 @@ class ExternalBackup:
     writes the checkpoint file last. A missing checkpoint is not success, and a
     later call does not finish it. Coverage keeps at most 24 snapshot-hours,
     7 snapshot-days and 4 snapshot-weeks inside 30 days. Copies outside that
-    set remain on disk.
+    set remain on disk until an explicit disposal records a marker and removes
+    that one checkpoint. This publisher never chooses which copy to forget.
     """
 
     MAX_CHECKPOINTS = MAX_CHECKPOINTS
@@ -146,6 +150,8 @@ class ExternalBackup:
 
     def publish(self, bundle, operation_id, *, expected_digest):
         identifier(operation_id)
+        if self._disposal_marker(operation_id) is not None:
+            raise ValueError("Custody of this checkpoint has ended")
         expected_digest = _digest(expected_digest)
         bundle = safe_directory(bundle)
         _private(bundle, directory=True)
@@ -203,6 +209,12 @@ class ExternalBackup:
         return self._result(record)
 
     def verify(self, operation_id, *, expected_digest):
+        manifest, _payload, observed, record = self._open(operation_id, expected_digest)
+        return {"operation_id": manifest["operation_id"], "bundle_digest": observed,
+                "captured_at_ns": record["captured_at_ns"], "excluded": list(record["excluded"]),
+                "sections": dict(record["sections"])}
+
+    def _open(self, operation_id, expected_digest):
         identifier(operation_id)
         expected_digest = _digest(expected_digest)
         folder = self.repository / "checkpoints" / operation_id
@@ -237,9 +249,7 @@ class ExternalBackup:
                 or manifest["payload_sha256"] != record["payload_sha256"]
                 or manifest["operation_id"] != operation_id or _forbidden(payload)):
             raise ValueError("Recovery dependency digest differs")
-        return {"operation_id": operation_id, "bundle_digest": observed,
-                "captured_at_ns": record["captured_at_ns"], "excluded": list(record["excluded"]),
-                "sections": dict(record["sections"])}
+        return manifest, payload, observed, record
 
     def status(self, local=None):
         report = {"local_export": self._local_export(local), "external_coverage": "damaged",
@@ -249,8 +259,10 @@ class ExternalBackup:
                   "repository_durability": "local_directory_only", "covered_operation_id": None,
                   "covered_operation_ids": [], "covered_checkpoints": 0,
                   "retained_outside_coverage": 0, "incomplete_checkpoints": 0,
-                  "deletes_retained_copies": False, "uncovered": list(UNCOVERED)}
+                  "deletes_retained_copies": False, "disposed_checkpoints": 0,
+                  "uncovered": list(UNCOVERED)}
         try:
+            report["disposed_checkpoints"] = len(self._disposal_entries())
             now = self._now()
             records, incomplete, damaged = self._scan()
             report["incomplete_checkpoints"] = incomplete
@@ -298,12 +310,14 @@ class ExternalBackup:
             if path.is_symlink():
                 raise ValueError("External repository contains unexpected material")
             names.add(path.name)
-        if not names <= {"repository.json", "checkpoints"}:
+        if not names <= {"repository.json", "checkpoints", "disposals"}:
             raise ValueError("External repository contains unexpected material")
         if "repository.json" in names:
             self._ensure_marker()
         if "checkpoints" in names:
             self._list_checkpoints()
+        if "disposals" in names:
+            self._disposal_entries()
 
     def _marker(self):
         return {"format": REPOSITORY_FORMAT, "deletes_snapshots": False, "hourly": HOURLY,
@@ -333,6 +347,80 @@ class ExternalBackup:
                 raise ValueError("Unexpected external checkpoint entry")
             _private(path, directory=True)
         return entries
+
+    def _record_reclamation(self, operation_id, *, profile_id, bundle_digest, captured_at_ns,
+                            bytes_reclaimed):
+        """Remember one checkpoint whose payload an authorized disposal removed.
+
+        The marker blocks a later publish of the same operation. It does not
+        decide that the disposal was authorized, and it does not delete files.
+        """
+        identifier(operation_id)
+        identifier(profile_id)
+        bundle_digest = _digest(bundle_digest)
+        if (type(captured_at_ns) is not int or captured_at_ns <= 0
+                or type(bytes_reclaimed) is not int or bytes_reclaimed < 1):
+            raise ValueError("Invalid copy disposal marker")
+        record = {"format": DISPOSAL_FORMAT, "operation_id": operation_id,
+                  "profile_id": profile_id, "bundle_digest": bundle_digest,
+                  "captured_at_ns": captured_at_ns, "bytes_reclaimed": bytes_reclaimed}
+        root = self.repository / "disposals"
+        root.mkdir(mode=0o700, exist_ok=True)
+        safe_directory(root)
+        _private(root, directory=True)
+        path = root / (operation_id + ".json")
+        if path.exists() or path.is_symlink():
+            existing = self._disposal_record(path)
+            if existing != record:
+                raise ValueError("Copy disposal marker conflicts")
+            return existing
+        _write(path, (canonical(record) + "\n").encode("ascii"))
+        _sync(root)
+        return record
+
+    def _disposal_marker(self, operation_id):
+        root = self.repository / "disposals"
+        if not root.exists():
+            return None
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError("External repository contains unexpected material")
+        path = root / (operation_id + ".json")
+        if not path.exists():
+            return None
+        return self._disposal_record(path)
+
+    def _disposal_entries(self):
+        root = self.repository / "disposals"
+        if not root.exists():
+            return []
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError("External repository contains unexpected material")
+        safe_directory(root)
+        _private(root, directory=True)
+        entries = list(root.iterdir())
+        if len(entries) > MAX_DISPOSALS:
+            raise ValueError("Copy disposal budget exceeded")
+        records = []
+        for path in entries:
+            if (path.is_symlink() or not path.is_file()
+                    or re.fullmatch(r"[0-9a-f]{32}\.json", path.name) is None):
+                raise ValueError("Unexpected copy disposal entry")
+            records.append(self._disposal_record(path))
+        return records
+
+    def _disposal_record(self, path):
+        record = _json(_read(path, 4096))
+        fields = {"format", "operation_id", "profile_id", "bundle_digest",
+                  "captured_at_ns", "bytes_reclaimed"}
+        if (type(record) is not dict or set(record) != fields or record["format"] != DISPOSAL_FORMAT
+                or type(record["captured_at_ns"]) is not int or record["captured_at_ns"] <= 0
+                or type(record["bytes_reclaimed"]) is not int or record["bytes_reclaimed"] < 1
+                or path.name != record["operation_id"] + ".json"):
+            raise ValueError("Invalid copy disposal marker")
+        identifier(record["operation_id"])
+        identifier(record["profile_id"])
+        _digest(record["bundle_digest"])
+        return record
 
     def _protect(self, payload):
         try:
