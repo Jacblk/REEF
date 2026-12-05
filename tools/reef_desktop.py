@@ -1,7 +1,7 @@
-"""Read-only Reef desktop for an existing local Linux graphical session.
+"""Reef desktop for an existing local Linux graphical session.
 
 Tk is an optional operating-system dependency. This tool only calls the public
-Core snapshot interface; closing it never requests Core or member shutdown.
+Core interface; closing it never requests Core or member shutdown.
 """
 
 import argparse
@@ -15,11 +15,15 @@ import re
 import socket
 import sys
 import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parent.parent
 POLL_SECONDS = 2.0
 REQUEST_TIMEOUT_SECONDS = 3.0
+LOGIN_STATES = frozenset({"starting", "waiting", "succeeded", "cancelled", "timed_out", "failed", "unknown"})
 
 
 def core_client(root):
@@ -29,6 +33,83 @@ def core_client(root):
     return CoreServiceClient(root, timeout_seconds=REQUEST_TIMEOUT_SECONDS)
 
 
+def public_login_url(value):
+    """Accept only the Core listener's non-credential public entry URL."""
+    if type(value) is not str or len(value) > 512 or any(char.isspace() for char in value):
+        raise ValueError("Invalid public login URL")
+    parsed = urlsplit(value)
+    query = parse_qs(parsed.query, strict_parsing=True, keep_blank_values=True)
+    if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
+            or parsed.username is not None or parsed.password is not None
+            or parsed.port is None or not 1 <= parsed.port <= 65535
+            or parsed.netloc != "127.0.0.1:" + str(parsed.port)
+            or parsed.path != "/auth/start" or parsed.fragment
+            or set(query) != {"state"} or len(query["state"]) != 1
+            or re.fullmatch(r"[A-Za-z0-9_-]{32,128}", query["state"][0]) is None):
+        raise ValueError("Invalid public login URL")
+    return value
+
+
+def open_login_browser(url, *, opener=None):
+    """A launch result is not an OAuth result; keep the normal browser profile."""
+    try:
+        url = public_login_url(url)
+        if local_display(os.environ) is None:
+            return False
+        if opener is None:
+            import webbrowser
+            opener = webbrowser.open
+        return opener(url) is True
+    except Exception:
+        return False
+
+
+class AccountActions:
+    """One bounded background action at a time, without implicit mutation retry."""
+
+    def __init__(self, root, *, client_factory=core_client, browser_opener=open_login_browser):
+        self.root, self.client_factory = root, client_factory
+        self.browser_opener = browser_opener
+        self.results = queue.Queue(maxsize=1)
+        self._lock = threading.Lock()
+        self._busy = self._closed = False
+
+    def submit(self, action, **arguments):
+        with self._lock:
+            if self._closed or self._busy or not self.results.empty():
+                return False
+            self._busy = True
+        threading.Thread(target=self._run, args=(action, arguments),
+                         name="reef-desktop-account", daemon=True).start()
+        return True
+
+    def _run(self, action, arguments):
+        try:
+            if action == "open_browser":
+                url = public_login_url(arguments["url"])
+                reply = {"status": "known", "result": {"opened": self.browser_opener(url) is True}}
+            else:
+                reply = self.client_factory(self.root).request(action, **arguments)
+        except Exception:
+            reply = {"status": "unknown", "reason": "service_reply_unknown", "result": None}
+        # A public URL is needed only by the browser worker, never in its result.
+        result_arguments = {key: value for key, value in arguments.items() if key != "url"}
+        with self._lock:
+            self._busy = False
+            if not self._closed:
+                self.results.put_nowait({"action": action, "arguments": result_arguments, "reply": reply})
+
+    def take_result(self):
+        try:
+            return self.results.get_nowait()
+        except queue.Empty:
+            return None
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+
+
 def label(value, fallback="Unknown", limit=120):
     if not isinstance(value, str) or not value:
         return fallback
@@ -36,7 +117,7 @@ def label(value, fallback="Unknown", limit=120):
 
 
 def snapshot_view(response):
-    """Keep only the snapshot fields this read-only desktop renders."""
+    """Keep only the public fields this desktop renders, never credential data."""
     if not isinstance(response, dict) or response.get("status") != "known":
         raise ValueError("snapshot_unavailable")
     result = response.get("result")
@@ -50,14 +131,44 @@ def snapshot_view(response):
             raise ValueError("snapshot_invalid")
         members.append({field: label(member.get(field)) for field in (
             "member_id", "display_name", "identity_state", "brain_state", "habitat_state")})
+    accounts, bindings, attempts = [], [], []
+    for item in result.get("accounts", []):
+        if type(item) is not dict or re.fullmatch(r"[0-9a-f]{32}", item.get("account_id", "")) is None:
+            raise ValueError("snapshot_invalid")
+        accounts.append({"account_id": item["account_id"], "alias": label(item.get("alias")),
+                         "state": label(item.get("state")), "account_ref": label(item.get("account_ref"))})
+    for item in result.get("account_bindings", []):
+        if (type(item) is not dict or type(item.get("member_id")) is not str
+                or type(item.get("version")) is not int or item["version"] < 0):
+            raise ValueError("snapshot_invalid")
+        bindings.append({"member_id": item["member_id"], "account_id": label(item.get("account_id")),
+                         "version": item["version"], "state": label(item.get("state"))})
+    for item in result.get("login_attempts", []):
+        attempts.append(login_view(item))
     service = result["service"]
     return {
         "service": {"state": label(service.get("state")),
                     "instance_id": label(service.get("instance_id")),
                     "pid": str(service["pid"]) if type(service.get("pid")) is int else "Unknown"},
         "members": members,
+        "accounts": accounts, "account_bindings": bindings, "login_attempts": attempts,
         "operation_count": len(result.get("operations", [])),
+        "snapshot_truncated": {name: value for name, value in result.get("snapshot_truncated", {}).items()
+                               if name in {"members", "accounts", "account_bindings", "operations", "login_attempts"}},
     }
+
+
+def login_view(item, *, include_url=False):
+    if (type(item) is not dict or re.fullmatch(r"[0-9a-f]{32}", item.get("operation_id", "")) is None
+            or re.fullmatch(r"[0-9a-f]{32}", item.get("account_id", "")) is None
+            or item.get("state") not in LOGIN_STATES):
+        raise ValueError("Invalid login observation")
+    result = {key: item[key] for key in ("operation_id", "account_id", "state")}
+    result["reason"] = label(item.get("reason"), fallback="")
+    result["updated_at_ns"] = item.get("updated_at_ns") if type(item.get("updated_at_ns")) is int else 0
+    if include_url and item["state"] == "waiting" and item.get("public_url"):
+        result["public_url"] = public_login_url(item["public_url"])
+    return result
 
 
 class SnapshotPoller:
@@ -108,7 +219,29 @@ class SnapshotPoller:
             self.wake.clear()
             try:
                 client = self.client_factory(self.root)
-                snapshot = snapshot_view(client.request("snapshot"))
+                response = client.request("snapshot")
+                result = response.get("result") or {}
+                gaps = result.get("snapshot_truncated", {})
+                if "accounts" in gaps or "account_bindings" in gaps:
+                    accounts, bindings, cursor = [], [], ""
+                    for _ in range(4):
+                        page = client.request("accounts", cursor=cursor)
+                        if page.get("status") != "known":
+                            raise ValueError("Account page unavailable")
+                        accounts.extend(page["result"]["accounts"])
+                        bindings.extend(page["result"]["bindings"])
+                        next_cursor = page["result"]["next_cursor"]
+                        if not next_cursor:
+                            break
+                        if next_cursor <= cursor:
+                            raise ValueError("Account page did not advance")
+                        cursor = next_cursor
+                    else:
+                        raise ValueError("Account page capacity exceeded")
+                    result["accounts"], result["account_bindings"] = accounts, bindings
+                    for field in ("accounts", "account_bindings"):
+                        gaps.pop(field, None)
+                snapshot = snapshot_view(response)
                 update = {"connected": True, "snapshot": snapshot}
             except Exception:
                 # Provider errors, private paths and exception strings are not UI data.
@@ -143,13 +276,19 @@ def acquire_session_lock(scope, *, uid=None):
 
 
 class ReefDesktop:
-    """Tk widgets stay on the creating thread; only snapshot reads use a worker."""
+    """Widgets stay on the Tk thread; reads, commands and browser launch do not."""
 
-    def __init__(self, window, poller, *, fullscreen=False):
+    def __init__(self, window, poller, *, fullscreen=False, maximized=False, actions=None):
         import tkinter as tk
         from tkinter import ttk
 
         self.window, self.poller = window, poller
+        self.actions = actions
+        self.connected = False
+        self.attempts = {}
+        self.login_operation = self.auto_open_operation = self.pending_lookup = None
+        self.next_login_poll = 0.0
+        self.member_choices = {}
         self.closed = False
         self.after_id = None
         self.last_snapshot = None
@@ -163,6 +302,13 @@ class ReefDesktop:
             window.overrideredirect(True)
             window.geometry(f"{window.winfo_screenwidth()}x{window.winfo_screenheight()}+0+0")
             window.after_idle(window.focus_force)
+        elif maximized:
+            def maximize():
+                if sys.platform == "linux":
+                    window.attributes("-zoomed", True)
+                else:
+                    window.state("zoomed")
+            window.after_idle(maximize)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.bind("<Control-q>", lambda event: self.close())
         style = ttk.Style(window)
@@ -183,7 +329,7 @@ class ReefDesktop:
                  foreground="#9fc4b7", background="#123c33", anchor="w").pack(
                      fill="x", padx=24, pady=(0, 32))
         self.navigation = {}
-        for name in ("Conversations", "Members", "Core status"):
+        for name in ("Conversations", "Members", "Accounts", "Core status"):
             button = tk.Button(rail, text=name, command=lambda page=name: self.show_page(page),
                                anchor="w", relief="flat", borderwidth=0, padx=18, pady=13,
                                font=("sans-serif", 11), foreground="#e3f6ea", background="#123c33",
@@ -238,6 +384,73 @@ class ReefDesktop:
         scroll.pack(side="right", fill="y")
         self.member_table.pack(fill="both", expand=True)
 
+        account_container = self.pages["Accounts"]
+        account_canvas = tk.Canvas(account_container, background="#f2f5f3", highlightthickness=0)
+        account_scroll = ttk.Scrollbar(account_container, orient="vertical", command=account_canvas.yview)
+        account_canvas.configure(yscrollcommand=account_scroll.set)
+        account_scroll.pack(side="right", fill="y")
+        account_canvas.pack(side="left", fill="both", expand=True)
+        account_page = tk.Frame(account_canvas, background="#f2f5f3")
+        account_window = account_canvas.create_window((0, 0), window=account_page, anchor="nw")
+        account_page.bind("<Configure>", lambda event: account_canvas.configure(
+            scrollregion=account_canvas.bbox("all")))
+        account_canvas.bind("<Configure>", lambda event: account_canvas.itemconfigure(
+            account_window, width=event.width))
+        self.account_notice = tk.StringVar(value="Connect a ChatGPT account using your system browser.")
+        tk.Label(account_page, textvariable=self.account_notice, foreground="#61746b", background="#f2f5f3",
+                 font=("sans-serif", 10), justify="left", anchor="w", wraplength=660).pack(fill="x", pady=(0, 12))
+        registration = tk.Frame(account_page, background="#f2f5f3")
+        registration.pack(fill="x", pady=(0, 12))
+        tk.Label(registration, text="Account label", background="#f2f5f3").pack(side="left", padx=(0, 10))
+        self.account_alias = tk.StringVar()
+        ttk.Entry(registration, textvariable=self.account_alias, width=24).pack(side="left", padx=(0, 10))
+        self.register_button = ttk.Button(registration, text="Register account", command=self.register_account)
+        self.register_button.pack(side="left")
+        self.account_table = ttk.Treeview(account_page, columns=("alias", "state", "reference"),
+                                         show="headings", height=4, style="Reef.Treeview", selectmode="browse")
+        for column, title in (("alias", "Account"), ("state", "Authorization"), ("reference", "Account reference")):
+            self.account_table.heading(column, text=title)
+            self.account_table.column(column, width=190, minwidth=100, stretch=True)
+        self.account_table.pack(fill="x")
+        self.account_table.bind("<<TreeviewSelect>>", lambda event: self.select_account())
+        maintenance = tk.Frame(account_page, background="#f2f5f3")
+        maintenance.pack(fill="x", pady=(10, 0))
+        self.verify_account_button = ttk.Button(maintenance, text="Check saved account",
+                                               command=lambda: self.maintain_account("account_verify"))
+        self.verify_account_button.pack(side="left", padx=(0, 8))
+        self.refresh_account_button = ttk.Button(maintenance, text="Refresh session",
+                                                command=lambda: self.maintain_account("account_refresh"))
+        self.refresh_account_button.pack(side="left")
+        tk.Label(account_page, text="A verified saved account does not guarantee available model allowance.",
+                 foreground="#61746b", background="#f2f5f3", font=("sans-serif", 9),
+                 anchor="w", wraplength=620).pack(fill="x", pady=(8, 0))
+        login_actions = tk.Frame(account_page, background="#f2f5f3")
+        login_actions.pack(fill="x", pady=12)
+        self.sign_in_button = ttk.Button(login_actions, text="Continue with ChatGPT", command=self.start_login)
+        self.sign_in_button.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 8))
+        self.browser_button = ttk.Button(login_actions, text="Open browser", command=self.open_browser)
+        self.browser_button.grid(row=0, column=1, sticky="w", padx=(0, 8), pady=(0, 8))
+        self.copy_button = ttk.Button(login_actions, text="Copy sign-in link", command=self.copy_login_link)
+        self.copy_button.grid(row=1, column=0, sticky="w", padx=(0, 8))
+        self.cancel_login_button = ttk.Button(login_actions, text="Cancel sign-in", command=self.cancel_login)
+        self.cancel_login_button.grid(row=1, column=1, sticky="w")
+        self.login_message = tk.StringVar(value="Select an account to sign in or inspect its login attempt.")
+        tk.Label(account_page, textvariable=self.login_message, foreground="#345b4d", background="white",
+                 padx=14, pady=14, font=("sans-serif", 10), justify="left", anchor="w", wraplength=640).pack(fill="x")
+        binding_row = tk.Frame(account_page, background="#f2f5f3")
+        binding_row.pack(fill="x", pady=(18, 10))
+        tk.Label(binding_row, text="Member", background="#f2f5f3").pack(side="left", padx=(0, 10))
+        self.binding_member = tk.StringVar()
+        self.member_picker = ttk.Combobox(binding_row, textvariable=self.binding_member, state="readonly", width=31)
+        self.member_picker.pack(side="left", padx=(0, 10))
+        self.member_picker.bind("<<ComboboxSelected>>", lambda event: self.show_binding())
+        self.bind_button = ttk.Button(binding_row, text="Bind selected account", command=self.bind_account)
+        self.bind_button.pack(side="left")
+        self.binding_summary = tk.StringVar(value="No member bindings received.")
+        tk.Label(account_page, textvariable=self.binding_summary, foreground="#61746b", background="#f2f5f3",
+                 font=("sans-serif", 10), justify="left", anchor="nw", wraplength=660).pack(fill="both", expand=True)
+        self.update_account_controls()
+
         status_page = self.pages["Core status"]
         self.core_status = tk.StringVar(value="Waiting for Core...\n\nThe desktop does not start or stop Core.")
         tk.Label(status_page, textvariable=self.core_status, justify="left", anchor="nw", padx=28, pady=28,
@@ -259,6 +472,9 @@ class ReefDesktop:
 
     def apply_update(self, update):
         if not update["connected"]:
+            self.connected = False
+            self.auto_open_operation = None
+            self.update_account_controls()
             self.connection.set("Disconnected - showing last received state" if self.last_snapshot else
                                 "Core unavailable - reconnecting...")
             if self.last_snapshot is None:
@@ -267,8 +483,10 @@ class ReefDesktop:
                                      "You can also select Reconnect.")
             return
         snapshot = update["snapshot"]
+        self.connected = True
         self.last_snapshot = snapshot
-        self.connection.set("Connected to Core")
+        self.connection.set("Connected to Core - bounded status window" if snapshot.get("snapshot_truncated")
+                            else "Connected to Core")
         members = snapshot["members"]
         self.member_summary.set(f"{len(members)} registered member(s)" if members else "No registered members.")
         for row in self.member_table.get_children():
@@ -282,7 +500,231 @@ class ReefDesktop:
             f"Service state: {service['state']}\nProcess ID: {service['pid']}\n"
             f"Service instance: {service['instance_id']}\n\n"
             f"Registered members: {len(members)}\nObserved operations: {snapshot['operation_count']}\n\n"
-            "This desktop reads status only. No model request or member activity is started here.")
+            "Account sign-in and binding are available under Accounts.\n"
+            "No model request or member activity is started by viewing this desktop.")
+        selected = self.selected_account()
+        for row in self.account_table.get_children():
+            self.account_table.delete(row)
+        for account in snapshot["accounts"]:
+            self.account_table.insert("", "end", iid=account["account_id"],
+                                      values=(account["alias"], account["state"], account["account_ref"]))
+        if selected and self.account_table.exists(selected):
+            self.account_table.selection_set(selected)
+        elif snapshot["accounts"]:
+            self.account_table.selection_set(snapshot["accounts"][0]["account_id"])
+        self.member_choices = {f"{member['display_name']} ({member['member_id'][:8]})": member["member_id"]
+                               for member in members if member["identity_state"] == "registered"}
+        self.member_picker.configure(values=list(self.member_choices))
+        if self.binding_member.get() not in self.member_choices:
+            self.binding_member.set(next(iter(self.member_choices), ""))
+        self.show_binding()
+        for attempt in snapshot["login_attempts"]:
+            previous = self.attempts.get(attempt["operation_id"], {})
+            if attempt["state"] == "waiting" and previous.get("public_url"):
+                attempt = {**attempt, "public_url": previous["public_url"]}
+            self.attempts[attempt["operation_id"]] = attempt
+        self.select_account()
+
+    def selected_account(self):
+        selection = self.account_table.selection()
+        return selection[0] if selection else None
+
+    def select_account(self):
+        account = self.selected_account()
+        attempt = self.attempts.get(self.login_operation)
+        if attempt is None or attempt["account_id"] != account:
+            candidates = [item for item in self.attempts.values() if item["account_id"] == account]
+            attempt = max(candidates, key=lambda item: item["updated_at_ns"], default=None)
+            self.login_operation = attempt["operation_id"] if attempt else None
+        if attempt:
+            states = {"starting": "Preparing sign-in...", "waiting": "Waiting for browser sign-in.",
+                      "succeeded": "Sign-in verified by Core.", "cancelled": "Sign-in cancelled.",
+                      "timed_out": "Sign-in timed out.", "failed": "Sign-in failed.",
+                      "unknown": "Sign-in result is unknown. Inspect the original attempt before retrying."}
+            text = states[attempt["state"]]
+            if attempt["reason"]:
+                text += "\nReason: " + attempt["reason"]
+            self.login_message.set(text + "\nAttempt: " + attempt["operation_id"])
+        else:
+            self.login_message.set("Select Continue with ChatGPT to open your system browser.")
+        self.update_account_controls()
+
+    def update_account_controls(self):
+        available = self.connected and self.actions is not None
+        can_mutate = available and self.pending_lookup is None
+        selected = self.selected_account()
+        attempt = self.attempts.get(self.login_operation, {})
+        active = attempt.get("state") in {"starting", "waiting"}
+        has_url = active and bool(attempt.get("public_url"))
+        for button, enabled in ((self.register_button, can_mutate),
+                                (self.sign_in_button, can_mutate and selected and not active),
+                                (self.browser_button, available and has_url),
+                                (self.copy_button, available and has_url),
+                                (self.cancel_login_button, available and active),
+                                (self.verify_account_button, can_mutate and selected and not active),
+                                (self.refresh_account_button, can_mutate and selected and not active),
+                                (self.bind_button, can_mutate and selected and bool(self.member_choices))):
+            button.configure(state="normal" if enabled else "disabled")
+
+    def submit_account(self, action, **arguments):
+        if not self.connected or self.actions is None:
+            self.account_notice.set("Reconnect to Core before changing accounts.")
+            return False
+        if not self.actions.submit(action, **arguments):
+            self.account_notice.set("An account action is still in progress. Please wait.")
+            return False
+        return True
+
+    def register_account(self):
+        if self.pending_lookup:
+            return
+        alias = self.account_alias.get().strip()
+        if not alias or len(alias) > 80 or not alias.isprintable():
+            self.account_notice.set("Enter a printable account label of 1 to 80 characters.")
+            return
+        if self.submit_account("account_register", alias=alias, operation_id=uuid4().hex):
+            self.account_notice.set("Registering account...")
+
+    def start_login(self):
+        account = self.selected_account()
+        if not account:
+            self.account_notice.set("Select or register an account first.")
+            return
+        if self.attempts.get(self.login_operation, {}).get("state") in {"starting", "waiting"}:
+            self.account_notice.set("This sign-in is already active. Open its browser link or cancel it.")
+            return
+        operation = uuid4().hex
+        if self.submit_account("login_start", account_id=account, operation_id=operation):
+            self.login_operation = self.auto_open_operation = operation
+            self.attempts[operation] = {"operation_id": operation, "account_id": account,
+                                        "state": "starting", "reason": "", "updated_at_ns": time.time_ns()}
+            self.account_notice.set("Preparing sign-in. Your system browser will open when Core is ready.")
+            self.select_account()
+
+    def maintain_account(self, action):
+        account = self.selected_account()
+        if not account or self.pending_lookup:
+            return
+        if self.submit_account(action, account_id=account, operation_id=uuid4().hex):
+            self.account_notice.set("Checking the saved account..." if action == "account_verify"
+                                    else "Requesting session refresh...")
+
+    def cancel_login(self):
+        if self.login_operation and self.submit_account("login_cancel", operation_id=uuid4().hex,
+                                                       target_operation_id=self.login_operation):
+            self.auto_open_operation = None
+            self.account_notice.set("Requesting sign-in cancellation...")
+
+    def open_browser(self):
+        attempt = self.attempts.get(self.login_operation, {})
+        if attempt.get("state") != "waiting" or not attempt.get("public_url"):
+            self.account_notice.set("The sign-in link is not currently available.")
+            return
+        if self.submit_account("open_browser", url=attempt["public_url"]):
+            self.account_notice.set("Opening the system browser. Complete sign-in there, then return to Reef.")
+
+    def copy_login_link(self):
+        attempt = self.attempts.get(self.login_operation, {})
+        if not self.connected or attempt.get("state") != "waiting" or not attempt.get("public_url"):
+            return
+        self.window.clipboard_clear()
+        self.window.clipboard_append(public_login_url(attempt["public_url"]))
+        self.account_notice.set("Sign-in link copied. Open it in a browser on this Reef machine.")
+
+    def bind_account(self):
+        if self.pending_lookup:
+            return
+        account = self.selected_account()
+        member = self.member_choices.get(self.binding_member.get())
+        if not account or not member or self.last_snapshot is None:
+            self.account_notice.set("Select an account and a member first.")
+            return
+        binding = next((item for item in self.last_snapshot["account_bindings"]
+                        if item["member_id"] == member), {})
+        if self.submit_account("account_bind", member_id=member, account_id=account,
+                               expected_version=binding.get("version", 0), operation_id=uuid4().hex):
+            self.account_notice.set("Requesting account binding...")
+
+    def show_binding(self):
+        member = self.member_choices.get(self.binding_member.get())
+        if not self.last_snapshot or not member:
+            self.binding_summary.set("Select a member to inspect its current account binding.")
+            return
+        binding = next((item for item in self.last_snapshot["account_bindings"]
+                        if item["member_id"] == member), None)
+        if binding:
+            alias = next((item["alias"] for item in self.last_snapshot["accounts"]
+                          if item["account_id"] == binding["account_id"]), binding["account_id"][:8])
+            self.binding_summary.set(f"Current account: {alias}\nBinding state: {binding['state']} "
+                                     f"(version {binding['version']})")
+        else:
+            self.binding_summary.set("No explicit account binding for this member.")
+
+    def apply_account_result(self, event):
+        action, arguments, reply = event["action"], event["arguments"], event["reply"]
+        if type(reply) is not dict or reply.get("status") not in {"known", "unknown", "rejected"}:
+            reply = {"status": "unknown", "result": None}
+        result = reply.get("result")
+        if action == "open_browser":
+            opened = reply["status"] == "known" and type(result) is dict and result.get("opened") is True
+            self.account_notice.set("Browser opened; waiting for Core to verify sign-in." if opened else
+                "The browser could not be opened. Install a system browser if needed, then use Open browser "
+                "or Copy sign-in link.")
+            return
+        if action in {"login_start", "login_status", "login_cancel"}:
+            try:
+                if reply["status"] != "known":
+                    raise ValueError("Login observation unavailable")
+                attempt = login_view(result, include_url=True)
+                self.attempts[attempt["operation_id"]] = attempt
+                if self.auto_open_operation == attempt["operation_id"]:
+                    if attempt.get("public_url") and attempt["state"] == "waiting":
+                        self.auto_open_operation = None
+                        self.login_operation = attempt["operation_id"]
+                        self.open_browser()
+                    elif attempt["state"] not in {"starting", "waiting"}:
+                        self.auto_open_operation = None
+            except (ValueError, TypeError):
+                self.auto_open_operation = None
+                operation = arguments.get("target_operation_id") or arguments.get("operation_id")
+                previous = self.attempts.get(operation)
+                if previous:
+                    previous.pop("public_url", None)
+                    previous["state"] = "unknown" if reply["status"] == "unknown" else "failed"
+                    previous["reason"] = label(reply.get("reason"), fallback="observation_unavailable")
+                self.account_notice.set("Sign-in observation unavailable. Reef will inspect the original attempt.")
+            self.select_account()
+        elif action == "lookup":
+            if reply["status"] == "known" and type(result) is dict and result.get("state") == "settled":
+                self.pending_lookup = None
+                outcome = result.get("outcome", {})
+                outcome_result = outcome.get("result")
+                authorization = outcome_result.get("authorization") if type(outcome_result) is dict else None
+                if outcome.get("status") == "known" and type(authorization) is dict:
+                    message = "Session refresh result: " + label(authorization.get("state"))
+                    if authorization.get("reason"):
+                        message += "\nReason: " + label(authorization["reason"])
+                    self.account_notice.set(message)
+                else:
+                    self.account_notice.set("Original account action confirmed." if outcome.get("status") == "known"
+                                            else "Original account action rejected. Refresh the account state before retrying.")
+        elif reply["status"] == "known":
+            messages = {"account_register": "Account registered. Select it and sign in.",
+                        "account_bind": "Account binding updated.",
+                        "account_verify": "Saved account check accepted. Waiting for the original result.",
+                        "account_refresh": "Session refresh accepted. Waiting for the original result."}
+            self.account_notice.set(messages.get(action, "Account action confirmed."))
+            if action in {"account_refresh", "account_verify"}:
+                self.pending_lookup = arguments["operation_id"]
+            if action == "account_register":
+                self.account_alias.set("")
+        elif reply["status"] == "unknown":
+            self.pending_lookup = arguments["operation_id"]
+            self.account_notice.set("Account action result unknown. Inspecting original operation: " + self.pending_lookup)
+        else:
+            self.account_notice.set("Account action rejected: " + label(reply.get("reason")))
+        self.update_account_controls()
+        self.poller.refresh()
 
     def schedule_update(self):
         if self.closed:
@@ -290,6 +732,16 @@ class ReefDesktop:
         update = self.poller.take_latest()
         if update is not None:
             self.apply_update(update)
+        if self.actions is not None:
+            event = self.actions.take_result()
+            if event is not None:
+                self.apply_account_result(event)
+            if self.connected and time.monotonic() >= self.next_login_poll:
+                self.next_login_poll = time.monotonic() + POLL_SECONDS
+                if self.pending_lookup:
+                    self.actions.submit("lookup", operation_id=self.pending_lookup)
+                elif self.attempts.get(self.login_operation, {}).get("state") in {"starting", "waiting", "unknown"}:
+                    self.actions.submit("login_status", operation_id=self.login_operation)
         self.after_id = self.window.after(100, self.schedule_update)
 
     def close(self):
@@ -297,6 +749,9 @@ class ReefDesktop:
             return
         self.closed = True
         self.poller.close()
+        if self.actions is not None:
+            self.actions.close()
+        self.attempts.clear()
         if self.after_id is not None:
             self.window.after_cancel(self.after_id)
         self.window.destroy()
@@ -306,6 +761,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True, help="Core service state directory.")
     parser.add_argument("--fullscreen", action="store_true", help="Use the entire display without a window manager.")
+    parser.add_argument("--maximized", action="store_true", help="Maximize the managed desktop window.")
     args = parser.parse_args(argv)
     if sys.platform != "linux" or os.getuid() == 0 or os.getuid() != os.geteuid():
         parser.error("The desktop requires a non-root Linux user")
@@ -332,7 +788,8 @@ def main(argv=None):
         except tk.TclError:
             print("Reef could not open the local graphical display.", file=sys.stderr)
             return 1
-        app = ReefDesktop(window, SnapshotPoller(args.root), fullscreen=args.fullscreen)
+        app = ReefDesktop(window, SnapshotPoller(args.root), fullscreen=args.fullscreen,
+                          maximized=args.maximized, actions=AccountActions(args.root))
         try:
             window.mainloop()
         finally:

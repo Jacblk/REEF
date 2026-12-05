@@ -1,0 +1,256 @@
+"""Core-owned browser login attempts with durable, non-secret observations.
+
+The live public entry URL stays in memory. Reopening a desktop observes the
+same attempt; restarting Core leaves unfinished attempts unknown, never replayed.
+"""
+
+from contextlib import contextmanager
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import threading
+import time
+
+from reef._foundation import safe_directory
+from reef.brains import AuthRequired, RefreshUnknown
+
+
+_ID = re.compile(r"[0-9a-f]{32}\Z")
+_PENDING = {"starting", "waiting"}
+_FAILURES = {"oauth_access_denied", "oauth_callback_error", "oauth_client_rejected",
+             "credential_subject_mismatch", "id_token_rejected", "chatgpt_plan_permission_missing"}
+
+
+def _reply(status, result=None, reason=None):
+    return {"status": status, "result": result, "reason": reason}
+
+
+def _identifier(value):
+    return type(value) is str and _ID.fullmatch(value) is not None
+
+
+def _private(path, *, directory=False):
+    value = path.lstat()
+    if (path.is_symlink() or (not directory and value.st_nlink != 1)
+            or not (stat.S_ISDIR(value.st_mode) if directory else stat.S_ISREG(value.st_mode))):
+        raise PermissionError("Invalid sign-in storage")
+    if os.name == "posix" and (value.st_uid != os.geteuid() or value.st_mode & 0o077):
+        raise PermissionError("Sign-in storage must be owner-private")
+
+
+class CoreSignIn:
+    """Use under the Core execution owner; this class never launches a browser.
+
+    access_for_account and on_success are trusted Core adapters. Only the former
+    supplies OAuth instances; only the latter registers the verified identity.
+    The default callback deadline is five minutes, independent of UI lifetime.
+    """
+
+    def __init__(self, root, *, access_for_account, on_success, clock=time.time_ns,
+                 timeout_seconds=300):
+        if (not callable(access_for_account) or not callable(on_success) or not callable(clock)
+                or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
+                or not .01 <= timeout_seconds <= 600):
+            raise ValueError("Invalid sign-in dependencies or timeout")
+        self.root = Path(root).absolute()
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        safe_directory(self.root)
+        _private(self.root, directory=True)
+        self._path = self.root / "attempts.sqlite3"
+        try:
+            descriptor = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(descriptor)
+        self._access, self._success, self._clock = access_for_account, on_success, clock
+        self._timeout = timeout_seconds
+        self._lock = threading.RLock()
+        self._live, self._workers = {}, {}
+        self._closed = False
+        with self._database() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS attempts (
+                operation_id TEXT PRIMARY KEY, account_id TEXT NOT NULL,
+                state TEXT NOT NULL, reason TEXT, created_at_ns INTEGER NOT NULL,
+                updated_at_ns INTEGER NOT NULL, expires_at_ns INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS cancellations (
+                operation_id TEXT PRIMARY KEY, target_operation_id TEXT NOT NULL,
+                result TEXT NOT NULL)""")
+            db.execute("UPDATE attempts SET state='unknown',reason='core_restarted',updated_at_ns=? "
+                       "WHERE state IN ('starting','waiting')", (self._clock(),))
+
+    @contextmanager
+    def _database(self):
+        _private(self._path)
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = Path(str(self._path) + suffix)
+            if sidecar.exists() or sidecar.is_symlink():
+                _private(sidecar)
+        database = sqlite3.connect(self._path, timeout=5)
+        database.row_factory = sqlite3.Row
+        try:
+            database.execute("PRAGMA synchronous=FULL")
+            size = database.execute("PRAGMA page_size").fetchone()[0]
+            database.execute("PRAGMA max_page_count=" + str(4 * 1024 * 1024 // size))
+            with database:
+                yield database
+        finally:
+            database.close()
+
+    def _view(self, row, *, include_url=False):
+        result = dict(row)
+        live = self._live.get(row["operation_id"])
+        if include_url and row["state"] == "waiting" and live is not None:
+            result["public_url"] = live.public_url
+        return result
+
+    def lookup(self, operation_id, *, include_url=False):
+        if not _identifier(operation_id):
+            return _reply("rejected", reason="invalid_operation_id")
+        with self._lock, self._database() as db:
+            row = db.execute("SELECT * FROM attempts WHERE operation_id=?", (operation_id,)).fetchone()
+            return (_reply("known", self._view(row, include_url=include_url)) if row else
+                    _reply("unknown", reason="login_attempt_not_found"))
+
+    def snapshot(self):
+        with self._lock, self._database() as db:
+            rows = db.execute("SELECT * FROM attempts ORDER BY "
+                              "state IN ('starting','waiting') DESC,created_at_ns DESC LIMIT 128").fetchall()
+            return [self._view(row) for row in rows]
+
+    def begin(self, operation_id, account_id):
+        if not _identifier(operation_id) or not _identifier(account_id):
+            return _reply("rejected", reason="invalid_identifier")
+        with self._lock:
+            with self._database() as db:
+                prior = db.execute("SELECT * FROM attempts WHERE operation_id=?", (operation_id,)).fetchone()
+                if prior:
+                    if prior["account_id"] != account_id:
+                        return _reply("rejected", reason="operation_id_conflict")
+                    return _reply("known", self._view(prior, include_url=True))
+                if db.execute("SELECT 1 FROM cancellations WHERE operation_id=?", (operation_id,)).fetchone():
+                    return _reply("rejected", reason="operation_id_conflict")
+                if self._closed:
+                    return _reply("rejected", reason="sign_in_stopping")
+                if (any(item["account_id"] == account_id for item in self._workers.values())
+                        or db.execute("SELECT 1 FROM attempts WHERE account_id=? AND state IN "
+                                      "('starting','waiting')", (account_id,)).fetchone()):
+                    return _reply("rejected", reason="login_already_pending")
+                if db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] >= 1024:
+                    return _reply("rejected", reason="login_history_full")
+                now = self._clock()
+                db.execute("INSERT INTO attempts VALUES (?,?,'starting',NULL,?,?,?)",
+                           (operation_id, account_id, now, now, now + int(self._timeout * 1_000_000_000)))
+            worker = threading.Thread(target=self._run, args=(operation_id, account_id),
+                                      name="reef-sign-in", daemon=True)
+            self._workers[operation_id] = {"thread": worker, "account_id": account_id}
+            try:
+                worker.start()
+            except Exception:
+                self._workers.pop(operation_id, None)
+                self._record(operation_id, "failed", "login_start_failed")
+            return self.lookup(operation_id, include_url=True)
+
+    def cancel(self, operation_id, target_operation_id):
+        if not _identifier(operation_id) or not _identifier(target_operation_id):
+            return _reply("rejected", reason="invalid_identifier")
+        with self._lock:
+            with self._database() as db:
+                prior = db.execute("SELECT * FROM cancellations WHERE operation_id=?", (operation_id,)).fetchone()
+                if prior:
+                    return (json.loads(prior["result"]) if prior["target_operation_id"] == target_operation_id else
+                            _reply("rejected", reason="operation_id_conflict"))
+                if db.execute("SELECT 1 FROM attempts WHERE operation_id=?", (operation_id,)).fetchone():
+                    return _reply("rejected", reason="operation_id_conflict")
+                row = db.execute("SELECT * FROM attempts WHERE operation_id=?", (target_operation_id,)).fetchone()
+                if row is None:
+                    return _reply("unknown", reason="login_attempt_not_found")
+                if db.execute("SELECT COUNT(*) FROM cancellations").fetchone()[0] >= 1024:
+                    return _reply("rejected", reason="login_history_full")
+                # Record the cancellation identity before making its live effect.
+                provisional = _reply("unknown", reason="cancellation_unconfirmed")
+                db.execute("INSERT INTO cancellations VALUES (?,?,?)",
+                           (operation_id, target_operation_id, json.dumps(provisional)))
+            reason = "login_already_finished"
+            if row["state"] in _PENDING:
+                attempt = self._live.get(target_operation_id)
+                if attempt is None or attempt.cancel():
+                    self._record(target_operation_id, "cancelled", "login_cancelled")
+                    reason = None
+                else:
+                    reason = "login_completion_pending"
+            result = self.lookup(target_operation_id)["result"]
+            result["cancel_operation_id"] = operation_id
+            reply = _reply("known", result, reason)
+            with self._database() as db:
+                db.execute("UPDATE cancellations SET result=? WHERE operation_id=?",
+                           (json.dumps(reply, separators=(",", ":")), operation_id))
+            return reply
+
+    def _record(self, operation_id, state, reason=None):
+        with self._database() as db:
+            db.execute("UPDATE attempts SET state=?,reason=?,updated_at_ns=? WHERE operation_id=?",
+                       (state, reason, self._clock(), operation_id))
+
+    def _run(self, operation_id, account_id):
+        attempt = None
+        committed = False
+        state, reason = "unknown", "login_unconfirmed"
+        try:
+            attempt = self._access(account_id).begin_login()
+            with self._lock:
+                current = self.lookup(operation_id)["result"]
+                if self._closed or current["state"] == "cancelled":
+                    attempt.cancel()
+                    state, reason = "cancelled", "login_cancelled"
+                    return
+                self._live[operation_id] = attempt
+                self._record(operation_id, "waiting")
+                remaining = max(0, (current["expires_at_ns"] - self._clock()) / 1_000_000_000)
+            result = attempt.finish(timeout_seconds=remaining)
+            if type(result) is not dict or result.get("state") != "ready":
+                raise RefreshUnknown("login_unconfirmed")
+            committed = True
+            self._success(account_id)
+            state, reason = "succeeded", None
+        except AuthRequired as error:
+            code = str(error)
+            if code == "login_cancelled":
+                state, reason = "cancelled", code
+            elif code == "login_callback_timeout":
+                state, reason = "timed_out", code
+            else:
+                state, reason = "failed", code if code in _FAILURES else "login_authorization_failed"
+        except (KeyError, ValueError, PermissionError):
+            state, reason = "failed", "account_unavailable"
+        except RefreshUnknown:
+            state, reason = "unknown", "login_unconfirmed"
+        except Exception:
+            state, reason = "unknown", "login_unconfirmed"
+        finally:
+            if attempt is not None:
+                attempt.close()
+            with self._lock:
+                try:
+                    current = self.lookup(operation_id)["result"]
+                    if current["state"] == "cancelled":
+                        state, reason = "cancelled", "login_cancelled"
+                    elif committed and state != "succeeded":
+                        state, reason = "unknown", "account_registration_unconfirmed"
+                    self._record(operation_id, state, reason)
+                finally:
+                    self._live.pop(operation_id, None)
+                    self._workers.pop(operation_id, None)
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            for attempt in self._live.values():
+                attempt.cancel()
+            workers = [item["thread"] for item in self._workers.values()]
+        for worker in workers:
+            worker.join()

@@ -69,10 +69,12 @@ def read_login_session(loginctl, *, run=subprocess.run):
     return session
 
 
-def startx_command(root, *, startx, xorg, python=sys.executable, desktop=ROOT / "tools" / "reef_desktop.py"):
+def startx_command(root, *, startx, xorg, window_manager, python=sys.executable,
+                   desktop=ROOT / "tools" / "reef_graphical_session.py"):
     """Use explicit executables instead of a user's xinitrc or xserverrc."""
     paths = [str(Path(value).absolute()) for value in (startx, python, desktop, xorg)]
-    return [paths[0], paths[1], "-B", paths[2], "--root", str(Path(root).absolute()), "--fullscreen",
+    return [paths[0], paths[1], "-B", paths[2], "--root", str(Path(root).absolute()),
+            "--window-manager", str(Path(window_manager).absolute()),
             "--", paths[3], "vt1", "-keeptty", "-nolisten", "tcp"]
 
 
@@ -108,6 +110,10 @@ def main(argv=None):
     if startx is None or xorg is None or shutil.which("xauth") is None:
         print("Reef desktop entry requires Xorg, startx and xauth from the operating system.", file=sys.stderr)
         return 1
+    window_manager = shutil.which("openbox")
+    if window_manager is None:
+        print("Reef desktop entry requires Openbox to manage Reef and browser windows.", file=sys.stderr)
+        return 1
     try:
         import tkinter  # Check availability before opening an unusable X session.
     except ImportError:
@@ -124,7 +130,8 @@ def main(argv=None):
     if lock is None:
         return 0
     try:
-        result = subprocess.run(startx_command(args.root, startx=startx, xorg=xorg), check=False)
+        result = subprocess.run(startx_command(args.root, startx=startx, xorg=xorg,
+                                               window_manager=window_manager), check=False)
         return result.returncode
     except OSError:
         print("Reef could not start its graphical session.", file=sys.stderr)
