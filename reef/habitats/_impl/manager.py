@@ -27,6 +27,12 @@ def _private(path):
 
 
 class QemuManager:
+    def recovery_snapshot(self, context):
+        """Hold a journal barrier and export metadata without observing a guest."""
+        from reef.habitats._impl.recovery import snapshot
+
+        return snapshot(self, context)
+
     @classmethod
     def provision(cls, root):
         root = Path(root).absolute()

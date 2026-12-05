@@ -140,6 +140,12 @@ class MemberRegistry:
                 return Outcome("rejected", reason="not_authorized")
             return Outcome("known", {"capacity": self._limits(configuration)})
 
+    def recovery_snapshot(self, context):
+        """Hold a write barrier while yielding bounded operator recovery metadata."""
+        from reef.members._impl.recovery import snapshot
+
+        return snapshot(self, context)
+
     def expand_capacity(self, context, *, max_members, capacity_bytes, max_active, operation_id):
         """Atomically grow admission limits and retain an operator audit receipt.
 

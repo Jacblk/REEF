@@ -420,6 +420,10 @@ background operations; desktop closure never cancels them. See the
 [account and browser contract](browser-signin.md) for states, limits and pending
 native acceptance.
 
+[Scoped recovery](restricted-recovery.md) adds public journal capture
+interfaces and an inert `RecoveryView`; current independent authority is
+required for private archive reads, and restored data cannot dispatch work.
+
 ## Core activity admission
 
 Subscription turns atomically acquire a member/account ownership claim and a

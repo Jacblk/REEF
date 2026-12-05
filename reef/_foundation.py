@@ -6,7 +6,11 @@ Experiment-specific canonical encodings remain owned by their experiments.
 
 import hashlib
 import json
+from contextlib import contextmanager
+import os
 from pathlib import Path
+import sqlite3
+import stat
 
 
 def canonical(value):
@@ -25,3 +29,53 @@ def safe_directory(path):
         if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
             raise ValueError("Redirected member directories are not supported")
     return path
+
+
+@contextmanager
+def recovery_read(path):
+    """Freeze one existing private database without modifying its contents.
+
+    Capture composes these non-waiting barriers. A busy writer aborts the whole
+    capture instead of waiting for a model turn or risking a lock-order cycle.
+    The caller must keep every barrier until all covered projections are read.
+    """
+    path = Path(path).absolute()
+    folder = safe_directory(path.parent)
+    for item in (folder, path, *(path.with_name(path.name + suffix)
+                                for suffix in ("-journal", "-wal", "-shm"))):
+        try:
+            value = item.lstat()
+        except FileNotFoundError:
+            if item in (folder, path):
+                raise
+            continue
+        if (item != folder and (not stat.S_ISREG(value.st_mode) or value.st_nlink != 1)
+                or os.name == "posix" and (value.st_uid != os.geteuid() or value.st_mode & 0o077)):
+            raise PermissionError("Recovery sources must be private canonical files")
+    if path.resolve() != path:
+        raise PermissionError("Redirected recovery source")
+    # A read-only pin must succeed first. Opening a writable connection alone
+    # can recover a hot rollback journal and modify the source. Its SHARED
+    # lock also prevents recovery through the subsequent reservation connection.
+    pin = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0,
+                          isolation_level=None)
+    database = None
+    try:
+        pin.execute("PRAGMA trusted_schema=OFF")
+        pin.execute("BEGIN")
+        pin.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchall()
+        if pin.execute("PRAGMA journal_mode").fetchone()[0] not in {"delete", "truncate", "persist"}:
+            raise ValueError("Recovery capture requires rollback-journal storage")
+        database = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True,
+                                   timeout=0, isolation_level=None)
+        database.row_factory = sqlite3.Row
+        database.execute("PRAGMA trusted_schema=OFF")
+        database.execute("BEGIN IMMEDIATE")
+        database.execute("PRAGMA query_only=ON")
+        yield database
+    finally:
+        if database is not None:
+            database.rollback()
+            database.close()
+        pin.rollback()
+        pin.close()

@@ -768,8 +768,24 @@ class Core:
     def _operator_authority(self, context, capability, action, arguments, operation_id):
         self._current()
         return context == self.context and (
-            capability == "members" and action in {"create", "read", "list", "rename", "remove", "lookup", "expand_capacity", "capacity"}
+            capability in {"members", "brains", "habitats"} and action == "recovery_snapshot"
+            or capability == "members" and action in {"create", "read", "list", "rename", "remove", "lookup", "expand_capacity", "capacity"}
             or capability == "habitats" and action in {"allocate", "start", "read", "stop", "lookup"})
+
+    def export_recovery(self, destination, operation_id, *, members, authorize):
+        """Stage scoped critical data under explicit current memory-export rights."""
+        from .recovery import export_recovery
+        return export_recovery(self, destination, operation_id, members=members, authorize=authorize)
+
+    def lookup_recovery(self, operation_id):
+        """Observe the original capture; never replay an uncertain publication."""
+        from .recovery import lookup_export
+        return lookup_export(self, operation_id)
+
+    def recovery_status(self):
+        """Report local staging separately from verified external backup coverage."""
+        from .recovery import recovery_status
+        return recovery_status(self)
 
     def _save_profile(self, updated):
         """Caller holds the configuration lock; never overwrite another edit."""
