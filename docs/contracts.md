@@ -311,6 +311,23 @@ operation journal. These controls do not establish immunity to a guest-kernel or
 hypervisor vulnerability, host-account compromise, or arbitrary host-loss recovery.
 See [core ownership and habitat limits](core-habitats.md).
 
+## Core desktop execution service
+
+`Core.execution_owner()` excludes competing member execution and guarded profile
+mutations across processes. A service-held `Core.brain(..., wait_seconds=None)`
+keeps the original worker alive independently of client waits; existing harness
+budgets still apply. Current same-instance observations and controls reuse the
+active member session, preserving its worker identity.
+
+The public `CoreService` and `CoreServiceClient` expose authenticated local
+snapshots, bounded receipt events and explicitly admitted operations. Receipt
+identity and argument hashes precede dispatch; unknown results do not authorize
+replacement operations. Restart marks interrupted receipts unresolved and does
+not replay them. Service summaries exclude private content and credentials.
+The read-only member `list` capability pages only metadata visible to the caller.
+The desktop is a separate optional tool; real chat and resource admission remain
+later integration work. See [desktop contract and acceptance](desktop-service.md).
+
 ## Core local judgments
 
 Core accepts an explicit `decision_model` dependency and exposes read-only

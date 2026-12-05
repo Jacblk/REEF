@@ -53,6 +53,24 @@ class MemberRegistryTests(unittest.TestCase):
         self.assertEqual(fresh.lookup(created["operation"])["result"]["member"], member)
         self.assertEqual(self.create(fresh)["result"]["member"]["member_id"], member["member_id"])
 
+    def test_list_pages_only_visible_metadata_without_private_initial_materials(self):
+        first = self.create()["result"]["member"]["member_id"]
+        second = self.create(operation=uuid4().hex)["result"]["member"]["member_id"]
+        def page(session, cursor=""):
+            return session.execute("members", {"version": 1, "action": "list",
+                "arguments": {"cursor": cursor, "limit": 1}})
+        result = page(self.session)
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["members"][0]["member_id"], min(first, second))
+        following = page(self.session, result["result"]["next_cursor"])
+        self.assertEqual(following["result"]["members"][0]["member_id"], max(first, second))
+        self.assertEqual(following["result"]["next_cursor"], "")
+        self.assertNotIn("A private beginning.", str(result) + str(following))
+        foreign = self.open_session(Context("other", "members-local", str(uuid4())))
+        self.assertEqual(page(foreign)["result"]["members"], [])
+        self.allowed = False
+        self.assertEqual(page(self.session)["status"], "rejected")
+
     def test_conflicting_replay_cannot_change_initial_materials(self):
         first = self.create()
         conflict = self.create(arguments={**self.arguments, "initial_note": "Replacement history"})

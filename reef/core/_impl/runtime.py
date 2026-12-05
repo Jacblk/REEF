@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ from reef.memories import MemoryStore, MemoriesAdapter, SyntheticMemoryProfile
 from .guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
 from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
+from .ownership import ExecutionOwnership, OwnedSession, owned_command, owned_mutation
 
 
 FORMAT = "reef-core-v1"
@@ -144,6 +146,9 @@ class Core:
             principal = principal or actual_principal
             host_boot = host_boot or actual_boot
         self.root = safe_directory(root)
+        self._execution = ExecutionOwnership(self.root)
+        self._brain_sessions = {}
+        self._brain_sessions_lock = threading.RLock()
         self.profile = _profile(self.root)
         if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
                 or self.profile.get("principal") != principal):
@@ -182,6 +187,18 @@ class Core:
         self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
             HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
 
+    @contextmanager
+    def execution_owner(self):
+        """Own member execution and profile changes until all owned work settles.
+
+        One trusted facade may serve concurrent threads. Other facades can
+        observe state, but cannot execute or change this profile while it is
+        owned. OAuth maintenance retains its separate credential-profile lock.
+        """
+        with self._execution.hold(owner=True):
+            self._current(exact=True)
+            yield self
+
     def evaluate_decision(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
         """Evaluate an operator-supplied projection without changing resources.
 
@@ -213,7 +230,7 @@ class Core:
     def _operator_authority(self, context, capability, action, arguments, operation_id):
         self._current()
         return context == self.context and (
-            capability == "members" and action in {"create", "read", "rename", "remove", "lookup", "expand_capacity", "capacity"}
+            capability == "members" and action in {"create", "read", "list", "rename", "remove", "lookup", "expand_capacity", "capacity"}
             or capability == "habitats" and action in {"allocate", "start", "read", "stop", "lookup"})
 
     def _save_profile(self, updated):
@@ -288,6 +305,7 @@ class Core:
                 "usable_tokens": policy.usable_tokens, "metadata": metadata}
             for model, (policy, metadata) in policies.items()}}
 
+    @owned_mutation
     def configure_compaction(self, *, policy=_AUTO_COMPACTION, context_window_overrides=None):
         """Refresh policies while retaining explicit per-model window choices.
 
@@ -357,6 +375,7 @@ class Core:
             self._save_profile(updated)
         return self.compaction_status()
 
+    @owned_mutation
     def expand_capacity(self, max_members, operation_id):
         """Increase the existing registry and QEMU quota without replacing state."""
         if type(max_members) is not int or not 1 <= max_members <= 128:
@@ -380,6 +399,7 @@ class Core:
                 self.habitats.max_habitats = updated["max_members"]
             return {"status": outcome.status, "reason": outcome.reason, "result": outcome.result}
 
+    @owned_mutation
     def register_deepseek(self, connection_id="deepseek-flash", *, reasoning_effort="max"):
         """Register the official API route without reading or requiring a key."""
         if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
@@ -417,6 +437,7 @@ class Core:
             raise PermissionError("Registered model connection unavailable")
         return {"connection_id": connection_id, **configured}
 
+    @owned_mutation
     def register_openai(self, connection_id, *, model, reasoning_effort):
         """Register an immutable OAuth profile; account availability is separate."""
         if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
@@ -450,10 +471,12 @@ class Core:
             timeout_seconds=self.profile["budgets"]["timeout_seconds"],
             reasoning_effort=configured["reasoning_effort"])
 
+    @owned_mutation
     def rename_member(self, member_id, name, operation_id):
         """Change display metadata without changing identity or initial material."""
         return self.execute("members", "rename", {"member_id": member_id, "name": name}, operation_id)
 
+    @owned_mutation
     def remove_member(self, member_id, operation_id):
         """Permanently remove a stopped member while retaining its audit records."""
         with _configuration_lock(self.root):
@@ -488,6 +511,7 @@ class Core:
             raise PermissionError("Member connection differs from its original creation")
         return assigned or intended or "reef-core"
 
+    @owned_mutation
     def bind_model(self, member_id, connection_id):
         """Assign a connection only before this member's first brain binding."""
         with _configuration_lock(self.root):
@@ -512,6 +536,7 @@ class Core:
             self._save_profile({**self.profile, "member_connections": routes})
         return {"member_id": member_id, **configured}
 
+    @owned_mutation
     def create_member(self, name, note, operation_id, *, connection_id="reef-core"):
         arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576, "retention_seconds": 2678400}
         MembersAdapter.commands["create"].validate(arguments)
@@ -562,6 +587,7 @@ class Core:
         return self._image_builder(self.root / "images" / (member_id + ".cpio"),
                                    principal=member_id, scope=context.scope)
 
+    @owned_command
     def execute(self, capability, action, arguments, operation_id=None):
         if capability == "members" and action == "remove":
             try:
@@ -619,8 +645,8 @@ class Core:
                 adapters.append(MemoriesAdapter(bound, store))
             return adapters
 
-        return Session(bound, [] if discover else available(), authorize=authorize,
-                       discover=available if discover else None)
+        return OwnedSession(bound, [] if discover else available(), authorize=authorize,
+                            discover=available if discover else None, ownership=self._execution)
 
     def _memory_authority(self, context, capability, action, arguments, operation_id, *, generation=None):
         allowed = (self.memories is not None and context.scope == self.context.scope
@@ -633,6 +659,7 @@ class Core:
                     and current["result"]["brain"]["generation"] == generation)
         return allowed
 
+    @owned_mutation
     def update_memory_source(self, member_id, source_id, observation, *, expected_epoch):
         """Record a trusted synthetic source observation, never a member tool.
 
@@ -676,7 +703,8 @@ class Core:
                                           generation=generation))
 
         store = MemoryStore(self.root / "memories", authorize=authority, checkpoint=self.memories.checkpoint)
-        return Session(context, [MemoriesAdapter(context, store)], authorize=authority)
+        return OwnedSession(context, [MemoriesAdapter(context, store)], authorize=authority,
+                            ownership=self._execution)
 
     def memory_recipient(self, connection_id="reef-core"):
         """Describe the concrete destination required by a source grant."""
@@ -696,6 +724,13 @@ class Core:
     @contextmanager
     def _brain_reader(self, member_id):
         """Audit current and removed members without a model or guest binding."""
+        with self._brain_sessions_lock:
+            active = self._brain_sessions.get(member_id)
+        if active is not None:
+            # A second manager would label the live worker as a foreign owner.
+            # Reads remain valid after close: only its execution pools close.
+            yield active["session"]
+            return
         authority = self._brain_authority(member_id)
         manager = BrainManager(self.root / "brains", members=self.members, connections=[],
             protocols=ProtocolRegistry(), authorize=authority)
@@ -728,7 +763,43 @@ class Core:
             options=options, capabilities=("interrupt", "resume", "usage"))
 
     @contextmanager
-    def _brain_session(self, member_id, observed, pending=None):
+    def _brain_session(self, member_id, observed, pending=None, *, reuse_live=False):
+        brain = observed["result"]["brain"]
+        connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
+                         else self._member_connection(member_id))
+        current = self._current()
+        key = digest([connection_id, current.get("context_compaction"),
+                      current.get("context_compaction_overrides")])
+        with self._brain_sessions_lock:
+            active = self._brain_sessions.get(member_id)
+            if active is None:
+                manager, session, connection_id = self._make_brain_session(member_id, observed)
+                active = {"manager": manager, "session": session, "connection_id": connection_id,
+                          "key": key, "users": 0, "closing": False}
+                self._brain_sessions[member_id] = active
+            if active["closing"] or not reuse_live and active["key"] != key:
+                raise PermissionError("Member execution session is busy")
+            active["users"] += 1
+        try:
+            yield active["session"], active["connection_id"]
+        finally:
+            with self._brain_sessions_lock:
+                active["users"] -= 1
+                close = active["users"] == 0
+                if close:
+                    active["closing"] = True
+            if close:
+                try:
+                    active["manager"].close()
+                finally:
+                    with self._brain_sessions_lock:
+                        del self._brain_sessions[member_id]
+            for outcome in pending or ():
+                latest = active["session"].lookup(outcome["operation"])
+                outcome.clear()
+                outcome.update(latest)
+
+    def _make_brain_session(self, member_id, observed):
         authority = self._brain_authority(member_id)
         brain = observed["result"]["brain"]
         connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
@@ -768,14 +839,7 @@ class Core:
         manager = BrainManager(self.root / "brains", members=self.members, connections=connections,
                                protocols=protocols, authorize=authority)
         session = Session(self.context, [BrainsAdapter(self.context, manager)], authorize=authority)
-        try:
-            yield session, connection_id
-        finally:
-            manager.close()
-            for outcome in pending or ():
-                latest = session.lookup(outcome["operation"])
-                outcome.clear()
-                outcome.update(latest)
+        return manager, session, connection_id
 
     def rebind_model(self, member_id, connection_id, expected_generation, operation_id):
         """Bind a fresh generation after ordinary work has settled."""
@@ -804,6 +868,7 @@ class Core:
             with self.memories.admission(context):
                 yield
 
+    @owned_mutation
     def _change_brain_binding(self, action, member_id, connection_id, expected_generation, operation_id):
         if not self._member_available(member_id):
             raise PermissionError("Member unavailable")
@@ -825,21 +890,29 @@ class Core:
                         return session.execute("brains", command)
                 return session.execute("brains", command)
 
+    @owned_command
     def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
               generation=None, wait_seconds=660):
         """Operate the current generation, preserving original-operation lookup.
 
         Reads never boot a guest or call a model. Historical events accept their
         explicit generation; original turn IDs retain their original arguments.
+        An execution owner may pass wait_seconds=None to wait for the original
+        operation without a foreground-wait interruption. Harness limits remain
+        unchanged; only an explicit interrupt requests cancellation in this mode.
+        Interrupt in that mode returns its admission receipt, not a claim that
+        in-flight work has stopped; observe the original turn separately.
         """
+        if wait_seconds is None and not self._execution.owned:
+            raise PermissionError("An execution owner is required for background activity")
         if not self._member_available(member_id):
             member = self.execute("members", "read", {"member_id": member_id})
             if (action not in {"read", "events", "lookup"} or member["status"] != "known"
                     or member["result"]["member"]["identity_state"] != "removed"):
                 raise PermissionError("Member unavailable")
         if (action not in {"run", "read", "events", "resume", "interrupt", "lookup"}
-                or type(wait_seconds) not in (float, int) or not math.isfinite(wait_seconds)
-                or not .1 <= wait_seconds <= 3600
+                or wait_seconds is not None and (type(wait_seconds) not in (float, int)
+                    or not math.isfinite(wait_seconds) or not .1 <= wait_seconds <= 3600)
                 or generation is not None and (action != "events" or type(generation) is not int or generation < 1)):
             raise ValueError("Invalid core brain request")
         if action in {"run", "resume", "interrupt", "lookup"} and (
@@ -857,8 +930,9 @@ class Core:
                 selected_generation = generation or max(1, observed["result"]["brain"]["generation"])
                 return session.execute("brains", {"version": 1, "action": "events", "arguments": {
                     "member_id": member_id, "generation": selected_generation, "cursor": cursor, "limit": 32}})
-        timed_out = []
-        with self._brain_session(member_id, observed, timed_out) as (session, connection_id):
+        pending_observations = []
+        with self._brain_session(member_id, observed, pending_observations,
+                                 reuse_live=action == "interrupt") as (session, connection_id):
             brain = observed["result"]["brain"]
             active_generation = max(1, brain["generation"])
 
@@ -876,17 +950,22 @@ class Core:
 
             def wait(value):
                 observed = session.execute("brains", value)
-                deadline = time.monotonic() + wait_seconds
+                deadline = None if wait_seconds is None else time.monotonic() + wait_seconds
                 while (observed.get("result") or {}).get("operation_state") in {"queued", "running"}:
-                    if time.monotonic() >= deadline:
+                    if deadline is not None and time.monotonic() >= deadline:
                         interrupt()
-                        timed_out.append(observed)
+                        pending_observations.append(observed)
                         break
                     time.sleep(.03)
                     observed = session.lookup(observed["operation"])
                 return observed
 
             try:
+                if action == "interrupt" and wait_seconds is None:
+                    observed = session.execute("brains", command(action,
+                        {"generation": active_generation}, operation_id))
+                    pending_observations.append(observed)
+                    return observed
                 if action in {"resume", "interrupt"}:
                     return wait(command(action, {"generation": active_generation}, operation_id))
                 original = lookup(operation_id)

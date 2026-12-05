@@ -39,6 +39,12 @@ no runtime dependencies and no extra for those packages. See [local decisions](l
 
 ## Dependency direction
 
+The optional desktop shell in `tools/` connects through the public
+`CoreServiceClient`. `CoreService` holds one profile execution owner and exposes
+bounded state projections and original-operation receipts over a protected local
+socket. GUI closure does not end that owner. Tk remains an optional system
+dependency outside the installed `reef` runtime. See [desktop service](desktop-service.md).
+
 - Capabilities use only the standard library and their own implementation and contracts.
 - Members and brains may use the public capabilities contracts and internal foundation.
 - Memories uses the public capabilities contracts and internal foundation. Core assembles complete catalog pages and exact public observations under the store's admission interface; brains receives a preparation/dependency/admission interface and never reads the memory store.

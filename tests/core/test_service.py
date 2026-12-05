@@ -1,0 +1,124 @@
+"""The desktop service keeps execution independent of a client's connection."""
+
+import sqlite3
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from reef.core import CoreService
+from tests.core import test_runtime as fixtures
+
+
+class CoreServiceTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+    final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def test_failed_completion_receipt_blocks_new_activity_until_reconciliation(self):
+        member_id, operation_id = self.member(), uuid4().hex
+        self.steps.append(self.final("Finished once"))
+        service = CoreService(self.core)
+        update = service._update
+
+        def fail_completion(db, op, member, state, outcome, now=None):
+            if state == "settled":
+                raise sqlite3.OperationalError("Fixture storage failure")
+            return update(db, op, member, state, outcome, now)
+
+        with patch.object(service, "_update", side_effect=fail_completion):
+            with service:
+                service.request("run", member_id=member_id, operation_id=operation_id,
+                                objective="Complete the original activity")
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    with service._lock:
+                        finished = not service._workers
+                    if finished:
+                        break
+                    time.sleep(.01)
+                self.assertTrue(finished, "Service worker did not finish")
+                receipt = service.request("lookup", operation_id=operation_id)["result"]
+                self.assertEqual(receipt["state"], "running")
+                result = service.request("run", member_id=member_id, operation_id=uuid4().hex,
+                                         objective="Do not replace an unresolved operation")
+                self.assertEqual(result["reason"], "original_operation_unresolved", result)
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_fully_pruned_event_stream_requires_a_new_snapshot(self):
+        member_id = self.member(start=False)
+        with CoreService(self.core) as service:
+            old_cursor = service.request("snapshot")["result"]["cursor"]
+            with service._database() as db:
+                db.execute("INSERT INTO events(operation_id,member_id,state,at_ns) VALUES (?,?,?,?)",
+                           (uuid4().hex, member_id, "settled", 0))
+                db.execute("DELETE FROM events")
+            result = service.request("events", cursor=old_cursor)
+            self.assertEqual(result["reason"], "snapshot_required", result)
+            current_cursor = service.request("snapshot")["result"]["cursor"]
+            self.assertEqual(service.request("events", cursor=current_cursor)["result"]["events"], [])
+
+    def test_snapshot_lists_metadata_without_model_or_private_content(self):
+        member_id = self.member(start=False)
+        with CoreService(self.core) as service:
+            result = service.request("snapshot")
+            self.assertEqual(result["status"], "known", result)
+            self.assertEqual(result["result"]["members"][0]["member_id"], member_id)
+            self.assertEqual(result["result"]["conversations"], [])
+            self.assertFalse(result["result"]["conversations_available"])
+            self.assertNotIn("Private member note", str(result))
+            self.assertEqual(self.model_requests, [])
+
+    def test_service_does_not_admit_a_metered_api_member(self):
+        member_id = self.member(start=False)
+        self.core.register_deepseek("paid-route")
+        self.core.bind_model(member_id, "paid-route")
+        with CoreService(self.core) as service:
+            result = service.request("run", member_id=member_id,
+                                     operation_id=uuid4().hex, objective="Do not dispatch")
+            self.assertEqual(result["status"], "rejected", result)
+            self.assertEqual(result["reason"], "subscription_route_required")
+            self.assertEqual(self.model_requests, [])
+
+    def test_detached_run_is_deduplicated_and_lookup_survives_reconnect(self):
+        member_id = self.member()
+        entered, release = threading.Event(), threading.Event()
+        def controlled(request):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Fixture model was not released")
+            return self.final("private response")
+        self.steps.append(controlled)
+        op = uuid4().hex
+        with CoreService(self.core) as service:
+            try:
+                first = service.request("run", member_id=member_id, operation_id=op,
+                                        objective="private request")
+                self.assertEqual(first["status"], "known", first)
+                self.assertTrue(entered.wait(3))
+                again = service.request("run", member_id=member_id, operation_id=op,
+                                        objective="private request")
+                self.assertEqual(again["result"]["operation_id"], op)
+                conflict = service.request("run", member_id=member_id, operation_id=op,
+                                           objective="different request")
+                self.assertEqual(conflict["reason"], "operation_conflict")
+                state = service.request("lookup", operation_id=op)
+                self.assertIn(state["result"]["state"], {"accepted", "running"})
+                self.assertNotIn("private request", str(state))
+            finally:
+                release.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                state = service.request("lookup", operation_id=op)
+                if state["result"]["state"] == "settled":
+                    break
+                time.sleep(.01)
+            self.assertEqual(state["result"]["state"], "settled", state)
+            self.assertEqual(len(self.model_requests), 1)
+            self.assertNotIn("private response", str(state))
+        with CoreService(self.reopen()) as service:
+            recovered = service.request("lookup", operation_id=op)
+            self.assertEqual(recovered["result"]["state"], "settled")
+            self.assertEqual(len(self.model_requests), 1)

@@ -1,0 +1,26 @@
+[Unit]
+Description=REEF Core execution owner and local desktop interface
+After=local-fs.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=reef-admin
+Group=reef-admin
+# Replace every /REPLACE/... path for the existing private profile and checkout.
+# Use a Python executable with access to the reef package or the checkout below.
+WorkingDirectory=/REPLACE/REEF_CHECKOUT
+ExecStart=/REPLACE/REEF_PYTHON -B -m reef.core --root /REPLACE/REEF_CORE_ROOT serve
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target
