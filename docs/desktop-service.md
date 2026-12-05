@@ -206,4 +206,7 @@ no interactive login, one local graphical entry, SSH exclusion, window reopen,
 graphical logout, duplicate-owner rejection, service restart and host reboot
 without duplicate operations. Confirm actual target logind properties, Xorg
 startup, storage permissions and KVM access. Offline fixtures and a Tk widget
-smoke test do not establish those native lifecycle results.
+smoke test do not establish those native lifecycle results. The operator
+checklist and read-only evidence collector are in
+[Linux VM acceptance](linux-acceptance.md). Passing the commands above does not
+complete that checklist.

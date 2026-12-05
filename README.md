@@ -57,6 +57,7 @@ Setup for that loop is in [the agent guide](docs/reef-agent.md).
 - [Reef-owned agent loop and direct OAuth inference](docs/reef-agent.md)
 - [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
 - [Core background service and local desktop](docs/desktop-service.md)
+- [Linux VM acceptance checklist](docs/linux-acceptance.md)
 - [Whole-turn account ownership and resource admission](docs/activity-admission.md)
 - [Core local decision adapter and CPU inference](docs/local-decisions.md)
 - [Private conversations and ordinary selected memory](docs/private-chat.md)
