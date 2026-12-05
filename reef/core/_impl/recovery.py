@@ -270,9 +270,12 @@ def recovery_status(core):
                 row = _json(_read(path, 16384))
                 if row["state"] == "complete" and (latest is None or row["captured_at_ns"] > latest):
                     latest = row["captured_at_ns"]
-    return {"state": "local_staging_only" if latest else "not_configured",
-            "last_local_capture_ns": latest, "backup_operational": False,
-            "external_checkpoint_age_ns": None, "uncovered": list(UNCOVERED)}
+    state = "local_staging_only" if latest else "not_configured"
+    return {"state": state, "local_export": state, "external_coverage": "not_attached",
+            "recovery_readiness": "not_established", "last_local_capture_ns": latest,
+            "backup_operational": False, "external_checkpoint_age_ns": None,
+            "checkpoint_age_target": "not_claimed", "restore_target": "not_claimed",
+            "uncovered": list(UNCOVERED)}
 
 
 class RecoveryView:

@@ -147,14 +147,96 @@ witness with one older consistent pair can agree again in a new process, which
 is why this record is not independently durable and why
 `current_independent_controls` and `old_execution_owner_fence` stay uncovered.
 
+## Offline external publication
+
+`ExternalBackup(repository, profile, seal=..., unseal=...)` publishes one
+verified local bundle into a private directory that is already outside the
+live Core profile and outside the bundle. `profile` is that live Core root.
+The caller supplies `seal` and `unseal`. Reef does not generate, store or
+transmit a key, and a seal that returns the plaintext, or embeds it, is
+refused. Only `manifest.json` and `critical.json` are sealed. An extra bundle
+file, or a payload field such as `refresh_token`, `oauth_tokens`,
+`provider_secrets` or `browser_profiles`, is refused before any checkpoint is
+created.
+
+The checkpoint file is written last. If it is missing, `publish` returns
+`unknown` with `publication_unconfirmed` and does not finish the partial
+directory on retry. `verify(operation_id, expected_digest=...)` unseals into a
+private temporary directory beside the repository, checks the independent
+digest, and rejects a corrupt sealed object, a missing sealed file, or a
+payload that no longer matches its manifest. The temporary copy is removed
+before `verify` returns. A crash during that check can leave it behind; it
+is not a checkpoint.
+
+Coverage follows the adopted cadence without deleting anything: at most the
+newest snapshot in each of the 24 latest snapshot-hours, 7 latest
+snapshot-days and 4 latest snapshot-weeks, and only when it is strictly
+younger than 30 days. Older and extra copies stay on disk. A clock behind a
+captured snapshot makes coverage `unavailable`. The directory holds at most
+1,024 checkpoints; reaching that bound refuses another publish rather than
+forgetting one. This accounting is not `restic forget` and it does not free
+space.
+
+`status(local=...)` reports three separate observations:
+
+| Field | Meaning in this slice |
+| --- | --- |
+| `local_export` | `not_configured`, `local_staging_only`, or `not_supplied` when no local status was passed |
+| `external_coverage` | `none`, `incomplete`, `verified`, `damaged`, `expired`, `unavailable`, or the Core status value `not_attached` |
+| `recovery_readiness` | Always `not_established` |
+
+`backup_operational` stays false. `checkpoint_age_target` and `restore_target`
+stay `not_claimed`. `repository_durability` is `local_directory_only`.
+`encrypted_external_repository` remains uncovered. `verified` means every
+in-policy checkpoint passed `verify`. Copies outside that set are retained
+but are not part of that result. Two snapshots in one hour, day or week
+resolve to the later capture, and to the greater operation id when the
+capture time is equal. Core's own
+`recovery_status` uses `external_coverage: not_attached` because the service
+has no repository and no seal. The desktop shows the same three lines and
+will not display a caller-supplied readiness or operational flag as success.
+
+### External repository proposal
+
+[Restic 0.20](https://restic.readthedocs.io/en/stable/045_working_with_repos.html)
+separates repository `check` from
+[restore](https://restic.readthedocs.io/en/stable/050_restore.html).
+`check` can validate structure and, with `--read-data`, pack contents.
+Restore materializes files. Neither command renews Reef authority or starts
+Core. [`forget` and `prune`](https://restic.readthedocs.io/en/stable/060_forget.html)
+delete snapshots and unreferenced data. Restic's own append-only guidance is
+that a hostile or merely careless forget policy can cause good snapshots to
+be dropped. This slice does not install restic, schedule it, or invoke it.
+
+Operational use still needs a destination and human key custody that this
+checkout does not have. Until those exist, the integration to prepare is:
+
+- Install restic outside the Reef VM. The `reef` package does not depend on
+  it and does not shell out to it.
+- Create the repository on storage outside that VM. No bucket, host or
+  password is provisioned here.
+- Keep the restic password and any storage credentials outside the VM, in
+  human custody. They must not enter a guest image, Core profile, chat, tool
+  channel, local bundle or this adapter.
+- Run the hourly schedule outside Reef. The coverage target remains at most
+  24 hourly, seven daily and four weekly points, none of them current
+  coverage once they are 30 days old. Do not `forget` or `prune` until
+  copy-disposal rights exist; until then retained snapshots may accumulate.
+- Record `restic check` beside the independent Reef manifest digest. A
+  later `restic restore` only returns files. It does not fence the previous
+  owner, reauthorize a provider, or cover guest disks.
+
+The one-hour verified-checkpoint age and the four-hour management/read-only
+restore targets stay unclaimed.
+
 ## Remaining H2 work and acceptance
 
-The full adopted package still needs those controls to be durable beyond this
-host, an old-owner fence a local record cannot prove, rights-aware custody
-termination/handoff and copy disposal, an encrypted repository outside the VM
-with separately held keys, and a verified restore drill. The local protocol
-does not install software, schedule backups or transmit private material.
-Destination/key custody must exist before integration. Mature
+The full adopted package still needs current controls that are durable beyond
+this host, an old-owner fence a local record cannot prove, rights-aware
+custody termination/handoff and copy disposal, the off-VM encrypted
+repository and key custody above, and a verified restore drill. The local
+protocol does not install software, schedule backups or transmit private
+material. A sealed directory on this host is not that repository. Mature
 repository tools distinguish [integrity checks](https://restic.readthedocs.io/en/stable/045_working_with_repos.html)
 from [restoring snapshots](https://restic.readthedocs.io/en/stable/050_restore.html);
 neither alone establishes Reef's current rights or an executable recovery.
@@ -171,6 +253,8 @@ provider access and the 15% experiment remain separate acceptance work.
 Offline tests exercise explicit export scope, selected revisions and source
 restrictions, busy/failed capture, original receipts, checksum failures,
 restricted staging, current-policy revocation, control-ledger gaps and
-rollbacks, and the absence of dispatch. They do not establish encryption,
-external durability, real owner fencing, physical disposal, or the
-one-hour/four-hour operational targets.
+rollbacks, sealed publication, refused secret material, incomplete retries,
+corrupt and missing sealed dependencies, retention without deletion, and the
+absence of dispatch. They do not establish restic encryption, off-host
+durability, real owner fencing, physical disposal, or the one-hour/four-hour
+operational targets.
