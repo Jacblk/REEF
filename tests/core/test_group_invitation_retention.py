@@ -1,0 +1,129 @@
+"""Invitation work expires without granting lasting memory or repeating effects."""
+
+from contextlib import closing
+import json
+import sqlite3
+import unittest
+from uuid import uuid4
+
+from reef.core._impl.chat import store
+from tests.core import test_runtime as fixtures
+
+
+class GroupInvitationRetentionTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+    final = staticmethod(fixtures.CoreRuntimeTests.final)
+    choose = staticmethod(fixtures.CoreRuntimeTests.choose)
+
+    def invite(self, member):
+        group = self.core.create_group("Transient invitation payload", uuid4().hex)
+        self.assertEqual(group["status"], "known", group)
+        conversations = store(self.core)
+        invited = conversations.manage_group(conversations.human_id, group["result"]["conversation_id"],
+            "invite", uuid4().hex, member_id=member)
+        self.assertEqual(invited["status"], "known", invited)
+        return invited["result"]
+
+    def document(self):
+        path = self.root / "harness" / "harness.sqlite"
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute("SELECT document FROM turns").fetchall()
+        self.assertEqual(len(rows), 1)
+        return json.loads(rows[0][0])
+
+    def run_invitations(self, member, final_step, *later_steps):
+        self.steps.extend((self.choose("tools.connect", {"capability": "conversations"}, "connect-groups"),
+            self.choose("conversations.invitations", {}, "read-invitations"), final_step, *later_steps))
+        operation = uuid4().hex
+        outcome = self.core.brain(member, "run", operation_id=operation,
+            objective="Consider your current group invitations.", wait_seconds=10)
+        return operation, outcome
+
+    def test_completed_invitation_work_expires_but_original_operation_does_not_repeat(self):
+        member = self.member()
+        invitation = self.invite(member)
+        operation, outcome = self.run_invitations(member,
+            self.final("Derived invitation judgment that is not lasting memory."))
+        self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
+        before = self.document()
+        self.assertIn("Transient invitation payload", json.dumps(before))
+        self.assertEqual(before.get("transcript_expires"), invitation["expires_ns"] / 1_000_000_000)
+        self.assertTrue(any(token.startswith("invitation:") for token in before["transcript_sources"]))
+
+        store(self.core).clock = lambda: invitation["expires_ns"]
+        maintained = self.core.maintain_conversations()
+        self.assertEqual(maintained["expired_turns"], 1, maintained)
+        self.assertTrue(self.document()["transcript_expired"])
+        for name in ("harness/harness.sqlite", "brains/brains.sqlite"):
+            raw = (self.root / name).read_bytes()
+            self.assertNotIn(b"Transient invitation payload", raw)
+            self.assertNotIn(b"Derived invitation judgment", raw)
+        repeated = self.core.brain(member, "run", operation_id=operation,
+            objective="Consider your current group invitations.", wait_seconds=10)
+        self.assertEqual(repeated["result"]["operation_state"], "completed", repeated)
+        self.assertEqual(len(self.model_requests), 3)
+        catalog = self.core.workspace(member, discover=False).execute("memories",
+            {"version": 1, "action": "catalog", "arguments": {}})
+        self.assertEqual(catalog["result"]["records"], [])
+
+    def assert_decision_keeps_original_expiry(self, decision):
+        member = self.member()
+        invitation = self.invite(member)
+        conversations = store(self.core)
+
+        def decide(request):
+            self.assertIn("Transient invitation payload", json.dumps(request["input_items"]))
+            conversations.clock = lambda: invitation["created_ns"] + 3600 * 1_000_000_000
+            return self.choose("conversations.invitation_respond", {
+                "invitation_id": invitation["invitation_id"], "decision": decision}, "decide-invitation")(request)
+
+        operation, outcome = self.run_invitations(member, decide,
+            self.final("I processed the invitation without retaining its payload."))
+        self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
+        document = self.document()
+        self.assertFalse(document.get("transcript_expired", False))
+        self.assertEqual(document["transcript_expires"], invitation["expires_ns"] / 1_000_000_000)
+        observed = json.loads(next(item["output"] for item in self.model_requests[-1]["input_items"]
+                                  if item.get("call_id") == "decide-invitation" and "output" in item))
+        self.assertEqual(observed["result"]["state"], "accepted" if decision == "accept" else "declined")
+        self.assertEqual(conversations.invitations(member)["result"]["invitations"], [])
+        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 0)
+
+        conversations.clock = lambda: invitation["expires_ns"]
+        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 1)
+        self.assertTrue(self.document()["transcript_expired"])
+        receipt = conversations.lookup(member, observed["operation"]["operation_id"])
+        self.assertEqual(receipt["status"], "known", receipt)
+        self.assertEqual(receipt["result"]["state"], observed["result"]["state"])
+        replay = self.core.brain(member, "run", operation_id=operation,
+            objective="Consider your current group invitations.", wait_seconds=10)
+        self.assertEqual(replay["result"]["operation_state"], "completed", replay)
+        self.assertEqual(len(self.model_requests), 4)
+
+    def test_accepting_does_not_invalidate_the_turn_or_extend_its_invitation_deadline(self):
+        self.assert_decision_keeps_original_expiry("accept")
+
+    def test_declining_does_not_invalidate_the_turn_or_extend_its_invitation_deadline(self):
+        self.assert_decision_keeps_original_expiry("decline")
+
+    def test_expiry_at_final_model_guard_prevents_disclosing_the_invitation_again(self):
+        member = self.member()
+        invitation = self.invite(member)
+
+        def expire_before_next_request(request):
+            if len(self.model_requests) == 2:
+                store(self.core).clock = lambda: invitation["expires_ns"]
+
+        self.before_model = expire_before_next_request
+        _, outcome = self.run_invitations(member, self.final("This request must not be sent."))
+        self.assertEqual(outcome["result"]["operation_state"], "held", outcome)
+        self.assertEqual(len(self.model_requests), 2)
+        self.core.maintain_conversations()
+        self.assertTrue(self.document()["transcript_expired"])
+        self.assertNotIn(b"Transient invitation payload", (self.root / "harness" / "harness.sqlite").read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

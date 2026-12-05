@@ -1,12 +1,15 @@
 # Core service and local desktop
 
 The desktop provides one background execution owner and a private local control
-interface. Conversations is the home screen with continuing private chats.
+interface. Conversations is the home screen with continuing private chats and
+authorized mixed groups.
 Members and Core status show scoped metadata. The second slice adds
 [system-browser account sign-in and binding](browser-signin.md). The third adds
 [resource observations, account ownership and activity stopping](activity-admission.md).
 The fourth adds [private messages and ordinary selected memory](private-chat.md).
-Group management and operational backup deployment remain later slices.
+The fifth adds [groups, invitations, roles and directed mention wakes](group-chat.md).
+Operational backup deployment and autonomous opportunity generation remain later
+work.
 
 The `reef` package still uses only the Python standard library. The Tk desktop
 and console launcher live in `tools/`; they are not installed with `reef` and do

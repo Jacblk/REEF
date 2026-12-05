@@ -32,7 +32,8 @@ _CONTROLS = {"interrupt", "activity_stop"}
 _ACCOUNT_MUTATIONS = {"account_register", "account_bind", "account_verify", "account_refresh",
                       "login_start", "login_cancel"}
 _CONVERSATIONS = {"conversation_open", "conversations", "conversation_history",
-                  "conversation_send", "conversation_lookup"}
+                  "conversation_send", "conversation_lookup", "group_create", "group_read",
+                  "group_manage", "invitations", "invitation_respond"}
 
 
 def _reply(status, result=None, reason=None):
@@ -197,6 +198,11 @@ class CoreService:
             "conversation_history": {"conversation_id", "before", "limit"},
             "conversation_send": {"conversation_id", "body", "operation_id"},
             "conversation_lookup": {"operation_id"},
+            "group_create": {"title", "operation_id"},
+            "group_read": {"conversation_id"},
+            "group_manage": {"conversation_id", "command", "operation_id"},
+            "invitations": {"cursor"},
+            "invitation_respond": {"invitation_id", "decision", "operation_id"},
             "accounts": set(), "account_register": {"alias", "operation_id"},
             "account_bind": {"member_id", "account_id", "expected_version", "operation_id"},
             "account_verify": {"account_id", "operation_id"},
@@ -212,14 +218,31 @@ class CoreService:
             if (set(arguments) - {"cursor"} or type(arguments.get("cursor", "")) is not str
                     or arguments.get("cursor", "") and not _ID.fullmatch(arguments["cursor"])):
                 raise ValueError("Invalid account cursor")
+        elif action == "group_manage":
+            optional = {"member_id", "title", "invitation_id", "expected_version"}
+            if not fields[action] <= set(arguments) or set(arguments) - fields[action] - optional:
+                raise ValueError("Invalid group command fields")
+            command = arguments["command"]
+            target_fields = {"invite": "member_id", "revoke": "invitation_id", "remove": "member_id",
+                "promote": "member_id", "demote": "member_id", "transfer": "member_id", "rename": "title",
+                "leave": None, "close": None}
+            if type(command) is not str or command not in target_fields:
+                raise ValueError("Invalid group command")
+            required = {target_fields[command]} if target_fields[command] else set()
+            supplied = set(arguments) & (optional - {"expected_version"})
+            if supplied != required:
+                raise ValueError("Invalid group command target")
+        elif action == "conversation_send":
+            if not fields[action] <= set(arguments) or set(arguments) - fields[action] - {"mentions", "membership_id"}:
+                raise ValueError("Invalid send fields")
         elif action not in fields or set(arguments) != fields[action]:
             raise ValueError("Invalid command fields")
         if len(canonical(arguments).encode("ascii")) > FRAME_BYTES // 2:
             raise ValueError("Command is too large")
-        for name in ("member_id", "account_id", "operation_id", "target_operation_id", "conversation_id"):
+        for name in ("member_id", "account_id", "operation_id", "target_operation_id", "conversation_id", "invitation_id", "membership_id"):
             if name in arguments and (type(arguments[name]) is not str or not _ID.fullmatch(arguments[name])):
                 raise ValueError("Invalid identifier")
-        if action == "conversations" and (type(arguments["cursor"]) is not str
+        if action in {"conversations", "invitations"} and (type(arguments["cursor"]) is not str
                 or arguments["cursor"] and not _ID.fullmatch(arguments["cursor"])):
             raise ValueError("Invalid conversation cursor")
         if action == "conversation_history" and (type(arguments["before"]) is not int
@@ -230,6 +253,17 @@ class CoreService:
                 or not arguments["body"].strip() or len(arguments["body"].encode("utf-8")) > 8192
                 or len(canonical(arguments["body"]).encode("ascii")) > 16384):
             raise ValueError("Invalid message body")
+        if "mentions" in arguments and (type(arguments["mentions"]) is not list
+                or len(arguments["mentions"]) > 32
+                or any(type(value) is not str or not _ID.fullmatch(value) for value in arguments["mentions"])
+                or len(set(arguments["mentions"])) != len(arguments["mentions"])):
+            raise ValueError("Invalid structured mentions")
+        if "title" in arguments and (type(arguments["title"]) is not str
+                or not arguments["title"].strip() or not arguments["title"].isprintable()
+                or len(arguments["title"].encode("utf-8")) > 128):
+            raise ValueError("Invalid group title")
+        if action == "invitation_respond" and arguments["decision"] not in ("accept", "decline"):
+            raise ValueError("Invalid invitation decision")
         if "alias" in arguments and (type(arguments["alias"]) is not str
                 or not 1 <= len(arguments["alias"]) <= 80 or not arguments["alias"].strip()
                 or not arguments["alias"].isprintable()):

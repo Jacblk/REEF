@@ -53,6 +53,31 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
         return {"source_id": "conversation:" + conversation + ":" + message,
                 "revision": revision, "content_sha256": content}
 
+    @staticmethod
+    def invitation_reference(token):
+        if (type(token) is not str or re.fullmatch(
+                r"invitation:[0-9a-f]{32}:[0-9a-f]{32}:[1-9][0-9]{0,18}", token) is None):
+            return None
+        _, invitation, member, expires = token.split(":")
+        expires = int(expires)
+        if expires > 2 ** 63 - 1:
+            return None
+        return {"invitation_id": invitation, "member_id": member, "expires_ns": expires}
+
+    @staticmethod
+    def invitation_dependency(invitation, member_id):
+        if (type(invitation) is not dict or invitation.get("recipient_id") != member_id
+                or type(invitation.get("expires_ns")) is not int):
+            raise ValueError("An invitation belongs to its original recipient")
+        token = "invitation:" + str(invitation.get("invitation_id")) + ":" + member_id + ":" + str(invitation["expires_ns"])
+        if OrdinaryMemoryContext.invitation_reference(token) is None:
+            raise ValueError("An exact invitation identity and expiry are required")
+        return token
+
+    def _invitation_available(self, member, reference):
+        return (reference["member_id"] == member and self.core.conversation_invitation_valid(
+            member, reference["invitation_id"], reference["expires_ns"]) is True)
+
     def _source_available(self, member, reference):
         observed = self.core.conversation_source(member, reference["source_id"])
         return (type(observed) is dict
@@ -62,14 +87,20 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
         """Bound working evidence by the earliest retained source, in seconds."""
         deadline = None
         for token in dependencies:
-            reference = self.chat_reference(token)
-            if reference is None:
-                continue
-            observed = self.core.conversation_source(call.member_id, reference["source_id"])
-            if (type(observed) is not dict or any(observed.get(key) != value for key, value in reference.items())
-                    or type(observed.get("expires_ns")) is not int):
-                return 0
-            source_deadline = observed["expires_ns"] / 1_000_000_000
+            invitation = self.invitation_reference(token)
+            if invitation is not None:
+                if not self._invitation_available(call.member_id, invitation):
+                    return 0
+                source_deadline = invitation["expires_ns"] / 1_000_000_000
+            else:
+                reference = self.chat_reference(token)
+                if reference is None:
+                    continue
+                observed = self.core.conversation_source(call.member_id, reference["source_id"])
+                if (type(observed) is not dict or any(observed.get(key) != value for key, value in reference.items())
+                        or type(observed.get("expires_ns")) is not int):
+                    return 0
+                source_deadline = observed["expires_ns"] / 1_000_000_000
             deadline = source_deadline if deadline is None else min(deadline, source_deadline)
         return deadline
 
@@ -101,6 +132,9 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
         for token in dependencies:
             reference = self.chat_reference(token)
             if reference is not None and self._source_available(call.member_id, reference):
+                eligible.add(token)
+            invitation = self.invitation_reference(token)
+            if invitation is not None and self._invitation_available(call.member_id, invitation):
                 eligible.add(token)
         for message in messages:
             reference = message.get("source", message.get("source_ref"))
@@ -148,6 +182,16 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             json_copy(payload, MODEL_REQUEST_MAX_BYTES), json_copy(manifest, 262144)) is True
 
     def dependencies(self, call, session, binding, arguments, outcome):
+        if binding.get("capability") == "conversations" and binding.get("action") == "invitations":
+            if outcome.get("status") != "known":
+                return []
+            invitations = (outcome.get("result") or {}).get("invitations")
+            if type(invitations) is not list or len(invitations) > 32:
+                raise ValueError("Invitation observations must be bounded")
+            # Keep even a just-expired observation's token: final admission
+            # denies it and transcript retention must immediately scrub its text.
+            # A dependency identifies transient evidence, never a memory grant.
+            return sorted({self.invitation_dependency(invitation, call.member_id) for invitation in invitations})
         if binding.get("capability") == "conversations" and binding.get("action") in {"history", "read"}:
             if outcome.get("status") != "known":
                 return []

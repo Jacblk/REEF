@@ -31,7 +31,8 @@ def parser():
                                             "login_start", "login_status", "login_cancel", "resources",
                                             "resource_events", "activity_stop", "conversation_open",
                                             "conversations", "conversation_history", "conversation_send",
-                                            "conversation_lookup"))
+                                            "conversation_lookup", "group_create", "group_read", "group_manage",
+                                            "invitations", "invitation_respond"))
     service.add_argument("--member", dest="member_id")
     service.add_argument("--operation-id")
     service.add_argument("--target-operation-id", help="Original active service request to interrupt")
@@ -41,7 +42,14 @@ def parser():
     service.add_argument("--expected-version", type=int)
     service.add_argument("--cursor", help="JSON event cursor from a service snapshot or event response")
     service.add_argument("--conversation", dest="conversation_id")
-    service.add_argument("--body-file", type=Path, help="UTF-8 private message file, at most 8192 bytes")
+    service.add_argument("--body-file", type=Path, help="UTF-8 message file, at most 8192 bytes")
+    service.add_argument("--mention", dest="mentions", action="append", help="Stable group member ID; repeat for each structured mention")
+    service.add_argument("--membership-id", help="Current membership ID from group_read; required for group messages")
+    service.add_argument("--title")
+    service.add_argument("--group-command", dest="group_command", choices=(
+        "invite", "revoke", "remove", "promote", "demote", "transfer", "rename", "leave", "close"))
+    service.add_argument("--invitation", dest="invitation_id")
+    service.add_argument("--decision", choices=("accept", "decline"))
     service.add_argument("--before", type=int)
     service.add_argument("--limit", type=int)
     measured = commands.add_parser("measure-resources", help="Record a finite worker envelope from host CPU supply")
@@ -140,12 +148,14 @@ def run(options):
     if options.action == "service":
         arguments = {name: getattr(options, name) for name in (
             "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
-            "conversation_id", "before", "limit")
+            "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id")
             if getattr(options, name, None) is not None}
         if options.cursor is not None:
-            arguments["cursor"] = options.cursor if options.command in {"accounts", "conversations"} else json.loads(options.cursor)
-        if options.command == "conversations":
+            arguments["cursor"] = options.cursor if options.command in {"accounts", "conversations", "invitations"} else json.loads(options.cursor)
+        if options.command in {"conversations", "invitations"}:
             arguments.setdefault("cursor", "")
+        if getattr(options, "group_command", None) is not None:
+            arguments["command"] = options.group_command
         if options.command == "conversation_history":
             arguments.setdefault("before", 0)
             arguments.setdefault("limit", 32)
@@ -153,7 +163,7 @@ def run(options):
             with options.body_file.open("rb") as stream:
                 body = stream.read(8193)
             if len(body) > 8192:
-                raise ValueError("Private message exceeds its byte limit")
+                raise ValueError("Message exceeds its byte limit")
             arguments["body"] = body.decode("utf-8")
         return CoreServiceClient(options.root).request(options.command, **arguments)
     if options.action == "serve":

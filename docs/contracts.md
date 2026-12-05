@@ -144,11 +144,11 @@ These checks cover local process loss, not host loss or external provider effect
 See the
 [memory contract and acceptance scope](member-memory.md).
 
-## Ordinary memory and private conversations
+## Ordinary memory and conversations
 
 `reef.memories` additionally exports `OrdinaryMemoryProfile`. The first explicit
-private-chat opening provisions this separate custody regime for an ordinary
-Core; an existing synthetic profile is not converted. Records use the same
+private-chat opening or group creation provisions this separate custody regime
+for an ordinary Core; an existing synthetic profile is not converted. Records use the same
 member-bound catalog/read/commit/lookup interface, but accept only actual
 conversation sources verified by Core against the member's current readable
 copy. Retention atomically acquires a source grant containing identity and digest
@@ -178,8 +178,9 @@ retention and the target's wake outcome are independent. Busy or unavailable
 admission is terminal for that original wake, even when conditions later improve.
 Unknown handoffs remain unknown; lookup and reconnect do not resubmit. Agent
 messages and final activity summaries do not acquire human authorship or force
-replies. Group management and autonomous opportunity generation remain later
-stages.
+replies. Groups extend the same retention and original-operation contracts with
+current membership intervals and separate directed wake outcomes. Autonomous
+opportunity generation remains a later stage.
 
 Each member has 1 GiB of logical history across conversations, with a maximum
 age of 168 hours from first durable acceptance. Every retained association is
@@ -190,6 +191,29 @@ control receipts and necessary unresolved-effect evidence have separate finite
 admission. Ordinary transcript expiry removes bodies while preserving minimum
 original-effect facts and never authorizes replay. See
 [the private-chat contract and verification scope](private-chat.md).
+
+## Group membership and mentions
+
+`group_create`, `group_read`, `group_manage`, `invitations` and
+`invitation_respond` extend the local interface. Member-bound capability commands
+use the same authority checks. The creator is owner; invitations require target
+acceptance and do not wake the invitee. Owner/admin management does not grant
+access to unjoined groups or another member's memory. Only the owner can appoint
+admins, transfer ownership or close the group.
+
+Every join creates a new membership identity. Reads, history, exact source
+admission and wake context include only the current interval's retained copies.
+Leave or removal ends that access; rejoining cannot resurrect earlier history.
+Already retained personal judgments retain their separately acquired custody.
+Closing a group prevents new messages, joins and wakes without erasing retained
+history or resolving unknown external effects.
+
+Human group messages wake only structured current-member mention targets. Each
+target's retained copy and original wake are recorded independently; busy or
+unavailable targets receive terminal refusals without a queue. Plain mention
+text and agent-authored messages do not create human wakes. Final dispatch
+rechecks the original trigger's current membership and source authority. See
+[group scope, interfaces and verification](group-chat.md).
 
 ## Brains
 
@@ -381,7 +405,7 @@ replacement operations. Restart marks interrupted receipts unresolved and does
 not replay them. Service summaries exclude private content and credentials.
 The read-only member `list` capability pages only metadata visible to the caller.
 The desktop is a separate optional tool. It shows resource evidence and supports
-stopping a selected original activity; real chat remains later integration work.
+stopping a selected original activity, private chats and authorized group chats.
 See [desktop contract and acceptance](desktop-service.md).
 
 The service also exposes explicit account registration, saved-identity checks,

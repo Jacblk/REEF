@@ -1,0 +1,277 @@
+"""Group membership, visibility and original wakes share the conversation seam."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import json
+import sqlite3
+import unittest
+
+from tests.core import test_conversations as fixtures
+
+
+ident = fixtures.ident
+
+
+class GroupConversationTests(unittest.TestCase):
+    setUp = fixtures.ConversationTests.setUp
+    open_store = fixtures.ConversationTests.open_store
+    small_store = fixtures.ConversationTests.small_store
+
+    def create(self, actor=None, operation=100):
+        result = self.store.create_group(actor or self.human, "Research group", ident(operation))
+        self.assertEqual(result["status"], "known", result)
+        return result["result"]["conversation_id"]
+
+    def invite(self, group, member, *, actor=None, operation=200):
+        result = self.store.manage_group(actor or self.human, group, "invite", ident(operation), member_id=member)
+        self.assertEqual(result["status"], "known", result)
+        return result["result"]["invitation_id"]
+
+    def join(self, group, member, *, actor=None, operation=200):
+        invitation = self.invite(group, member, actor=actor, operation=operation)
+        result = self.store.respond_invitation(member, invitation, "accept", ident(operation + 1))
+        self.assertEqual(result["status"], "known", result)
+        return result["result"]
+
+    def send(self, group, body="Group message", *, actor=None, operation=500, mentions=()):
+        actor = actor or self.human
+        membership = self.store.group(actor, group)["result"]["membership_id"]
+        return self.store.send(actor, group, body, ident(operation), mentions=mentions, membership_id=membership)
+
+    def test_agent_group_is_private_until_invitee_explicitly_accepts(self):
+        group = self.create(self.alice)
+        owner = self.store.group(self.alice, group)["result"]
+        self.assertEqual(owner["owner_id"], self.alice)
+        self.assertEqual(owner["role"], "owner")
+        self.assertEqual([], self.store.list(self.human)["result"]["conversations"])
+        self.assertEqual("rejected", self.store.group(self.human, group)["status"])
+        invitation = self.invite(group, self.human, actor=self.alice)
+        pending = self.store.invitations(self.human)["result"]["invitations"]
+        self.assertEqual([invitation], [item["invitation_id"] for item in pending])
+        self.assertEqual("rejected", self.store.group(self.human, group)["status"])
+        accepted = self.store.respond_invitation(self.human, invitation, "accept", ident(201))
+        self.assertEqual("known", accepted["status"], accepted)
+        self.assertEqual("member", self.store.group(self.human, group)["result"]["role"])
+        duplicate = self.store.respond_invitation(self.human, invitation, "accept", ident(201))
+        self.assertEqual(accepted["result"]["membership_id"], duplicate["result"]["membership_id"])
+        self.assertFalse(duplicate["result"]["created"])
+        self.assertEqual("operation_conflict",
+                         self.store.respond_invitation(self.human, invitation, "decline", ident(201))["reason"])
+
+    def test_group_send_has_independent_target_wakes_and_post_join_history(self):
+        group = self.create()
+        old = self.send(group, "Before either member joined")
+        self.join(group, self.alice)
+        self.join(group, self.bob, operation=202)
+        self.assertEqual([], self.store.history(self.alice, group)["result"]["messages"])
+        sent = self.send(group, operation=501, mentions=[self.alice, self.bob, self.alice])
+        self.assertEqual("known", sent["status"], sent)
+        message = sent["result"]
+        self.assertEqual("group", message["kind"])
+        self.assertEqual({self.alice, self.bob}, {item["member_id"] for item in message["wakes"]})
+        first, second = message["wakes"]
+        self.assertTrue(self.store.claim_wake(message["message_id"], operation_id=first["operation_id"])["result"]["claimed"])
+        self.store.mark_wake(message["message_id"], "refused", reason="account_busy", operation_id=first["operation_id"])
+        self.assertTrue(self.store.claim_wake(message["message_id"], operation_id=second["operation_id"])["result"]["claimed"])
+        self.store.mark_wake(message["message_id"], "admitted", operation_id=second["operation_id"])
+        replay = self.send(group, operation=501, mentions=[self.alice, self.bob, self.alice])
+        self.assertEqual(["refused", "admitted"], [item["state"] for item in replay["result"]["wakes"]])
+        self.assertFalse(replay["result"]["created"])
+        self.assertEqual("rejected", self.store.source(self.alice, old["result"]["message_id"])["status"])
+        self.assertEqual([message["message_id"]], [row["message_id"]
+            for row in self.store.history(self.alice, group)["result"]["messages"]])
+
+    def test_remove_and_rejoin_revoke_old_sources_triggers_and_stale_drafts(self):
+        group = self.create()
+        first = self.join(group, self.alice)
+        sent = self.send(group, mentions=[self.alice])["result"]
+        wake = sent["wakes"][0]["operation_id"]
+        self.assertTrue(self.store.wake_source_valid(self.alice, wake))
+        self.assertEqual("known", self.store.context(self.alice, wake)["status"])
+        removed = self.store.manage_group(self.human, group, "remove", ident(600), member_id=self.alice)
+        self.assertEqual("known", removed["status"], removed)
+        self.assertEqual("rejected", self.store.history(self.alice, group)["status"])
+        self.assertEqual("rejected", self.store.source(self.alice, sent["message_id"])["status"])
+        self.assertFalse(self.store.wake_source_valid(self.alice, wake))
+        self.assertFalse(self.store.claim_wake(sent["message_id"], wake)["result"]["claimed"])
+        second = self.join(group, self.alice, operation=202)
+        self.assertNotEqual(first["membership_id"], second["membership_id"])
+        self.assertEqual(first["membership_generation"] + 1, second["membership_generation"])
+        self.assertEqual([], self.store.history(self.alice, group)["result"]["messages"])
+        self.assertEqual("rejected", self.store.source(self.alice, sent["message_id"])["status"])
+        self.assertEqual("rejected", self.store.context(self.alice, wake)["status"])
+        self.assertEqual("known", self.store.source(self.human, sent["message_id"])["status"])
+        stale = self.store.send(self.alice, group, "Old draft", ident(601), membership_id=first["membership_id"])
+        self.assertEqual("membership_conflict", stale["reason"])
+        self.assertEqual("refused", self.send(group, mentions=[self.alice])["result"]["wakes"][0]["state"])
+
+    def test_closed_group_preserves_readable_history_but_never_admits_new_group_work(self):
+        group = self.create()
+        self.join(group, self.alice)
+        sent = self.send(group, mentions=[self.alice])["result"]
+        pending = self.invite(group, self.bob, operation=202)
+        closed = self.store.manage_group(self.human, group, "close", ident(600))
+        self.assertEqual("known", closed["status"], closed)
+        self.assertEqual("closed", self.store.group(self.alice, group)["result"]["state"])
+        self.assertEqual("known", self.store.source(self.alice, sent["message_id"])["status"])
+        self.assertEqual(1, len(self.store.history(self.alice, group)["result"]["messages"]))
+        self.assertFalse(self.store.wake_source_valid(self.alice, sent["wakes"][0]["operation_id"]))
+        self.assertEqual("rejected", self.store.context(self.alice, sent["wakes"][0]["operation_id"])["status"])
+        self.assertEqual("group_closed", self.send(group, operation=501)["reason"])
+        self.assertEqual("invitation_revoked", self.store.respond_invitation(self.bob, pending, "accept", ident(203))["reason"])
+        self.assertEqual("known", self.store.manage_group(self.alice, group, "leave", ident(601))["status"])
+        self.assertEqual("rejected", self.store.source(self.alice, sent["message_id"])["status"])
+
+    def test_administrator_cannot_remove_another_administrator_or_take_ownership(self):
+        group = self.create()
+        self.join(group, self.alice)
+        self.join(group, self.bob, operation=202)
+        for member, operation in ((self.alice, 600), (self.bob, 601)):
+            self.assertEqual("known", self.store.manage_group(self.human, group, "promote", ident(operation), member_id=member)["status"])
+        denied = self.store.manage_group(self.alice, group, "remove", ident(602), member_id=self.bob)
+        self.assertEqual("group_action_not_permitted", denied["reason"])
+        receipt = self.store.lookup(self.alice, ident(602))
+        self.assertEqual("known", receipt["status"], receipt)
+        self.assertEqual("refused", receipt["result"]["state"])
+        for action in ("promote", "demote", "transfer", "close", "rename"):
+            args = {"member_id": self.bob} if action in {"promote", "demote", "transfer"} else {"title": "Hijacked"} if action == "rename" else {}
+            result = self.store.manage_group(self.alice, group, action, ident(610 + len(action)), **args)
+            self.assertEqual("rejected", result["status"], result)
+        self.assertEqual("known", self.store.manage_group(self.human, group, "demote", ident(620), member_id=self.bob)["status"])
+        self.assertEqual("known", self.store.manage_group(self.alice, group, "remove", ident(621), member_id=self.bob)["status"])
+
+    def test_transfer_requires_current_member_and_revokes_former_owner_invitations(self):
+        group = self.create()
+        self.join(group, self.alice)
+        invitation = self.invite(group, self.bob, operation=202)
+        self.assertEqual("rejected", self.store.manage_group(self.human, group, "leave", ident(600))["status"])
+        self.assertEqual("known", self.store.manage_group(self.human, group, "transfer", ident(601), member_id=self.alice)["status"])
+        self.assertEqual(self.alice, self.store.group(self.human, group)["result"]["owner_id"])
+        self.assertEqual("invitation_revoked", self.store.respond_invitation(self.bob, invitation, "accept", ident(203))["reason"])
+        self.assertEqual("known", self.store.manage_group(self.human, group, "leave", ident(602))["status"])
+        self.assertEqual("rejected", self.store.group(self.human, group)["status"])
+
+    def test_invitation_expiry_revocation_and_receipt_tombstones_never_join(self):
+        group = self.create()
+        invitation = self.invite(group, self.alice)
+        pending = self.store.invitations(self.alice)["result"]["invitations"][0]
+        self.now = pending["expires_ns"]
+        self.assertEqual([], self.store.invitations(self.alice)["result"]["invitations"])
+        refused = self.store.respond_invitation(self.alice, invitation, "accept", ident(201))
+        self.assertEqual("invitation_expired", refused["reason"])
+        self.now += 40 * 86400 * 1_000_000_000
+        original = self.store.lookup(self.human, ident(200))
+        self.assertTrue(original["result"]["expired"])
+        self.assertNotIn("Research group", str(original))
+        self.assertEqual(invitation, original["result"]["invitation_id"])
+        self.assertEqual("expired", original["result"]["state"])
+        self.assertEqual("known", self.store.lookup(self.alice, ident(201))["status"])
+        self.assertEqual([], self.store.list(self.alice)["result"]["conversations"])
+        duplicate = self.store.manage_group(self.human, group, "invite", ident(200), member_id=self.alice)
+        self.assertTrue(duplicate["result"]["expired"])
+        self.assertEqual([], self.store.invitations(self.alice)["result"]["invitations"])
+
+    def test_invalid_mention_stays_refused_after_target_joins_and_plain_or_agent_text_never_wakes(self):
+        group = self.create()
+        sent = self.send(group, "@Alice is only text", mentions=[self.alice])["result"]
+        self.assertEqual("mention_not_member", sent["wakes"][0]["reason"])
+        self.join(group, self.alice)
+        original = self.send(group, "@Alice is only text", mentions=[self.alice])["result"]
+        self.assertEqual("refused", original["wakes"][0]["state"])
+        self.assertEqual([], self.send(group, "@Alice", operation=501)["result"]["wakes"])
+        self.assertEqual([], self.send(group, "Human says @Alice", actor=self.alice, operation=502,
+                                      mentions=[self.alice])["result"]["wakes"])
+
+    def test_concurrent_acceptance_and_send_keep_one_membership_and_one_wake_per_target(self):
+        group = self.create()
+        invitation = self.invite(group, self.alice)
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            accepted = list(executor.map(lambda _: self.store.respond_invitation(self.alice, invitation, "accept", ident(201)), range(4)))
+        self.assertEqual(1, sum(item["result"]["created"] for item in accepted))
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            sent = list(executor.map(lambda _: self.send(group, mentions=[self.alice]), range(4)))
+        self.assertEqual(1, sum(item["result"]["created"] for item in sent))
+        message = sent[0]["result"]
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            claimed = list(executor.map(lambda _: self.store.claim_wake(message["message_id"], message["wakes"][0]["operation_id"]), range(4)))
+        self.assertEqual(1, sum(item["result"]["claimed"] for item in claimed))
+        self.assertEqual(2, len(self.store.group(self.human, group)["result"]["members"]))
+
+    def test_legacy_private_database_migrates_without_changing_original_message_or_wake(self):
+        conversation = self.store.open_private(self.human, self.alice, ident(100))["result"]["conversation_id"]
+        original = self.store.send(self.human, conversation, "Existing private message", ident(500))["result"]
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.executescript("""ALTER TABLE wakes RENAME TO new_wakes;
+                CREATE TABLE wakes (message_id TEXT PRIMARY KEY, send_operation_id TEXT NOT NULL,
+                    target_id TEXT, operation_id TEXT, state TEXT NOT NULL, reason TEXT, updated_ns INTEGER NOT NULL);
+                INSERT INTO wakes SELECT * FROM new_wakes;
+                DROP TABLE new_wakes;
+                CREATE INDEX wake_operation ON wakes(operation_id);
+                ALTER TABLE messages DROP COLUMN mentions;""")
+        reopened = self.open_store()
+        restored = reopened.send(self.human, conversation, "Existing private message", ident(500))["result"]
+        self.assertEqual(original["message_id"], restored["message_id"])
+        self.assertEqual(original["wake"], restored["wake"])
+        self.assertEqual("Existing private message", reopened.history(self.alice, conversation)["result"]["messages"][0]["body"])
+        self.assertTrue(reopened.claim_wake(original["message_id"])["result"]["claimed"])
+
+    def test_group_history_competes_only_with_its_members_private_history(self):
+        self.small_store(history_bytes=10000)
+        group = self.create()
+        self.join(group, self.alice)
+        original = self.send(group)["result"]
+        private = self.store.open_private(self.human, self.bob, ident(700))["result"]["conversation_id"]
+        self.now += 1
+        self.store.send(self.bob, private, "A later private reply", ident(701))
+        self.now += 1
+        self.store.send(self.bob, private, "Another private reply", ident(702))
+        self.assertEqual([], self.store.history(self.human, group)["result"]["messages"])
+        self.assertEqual("known", self.store.source(self.alice, original["message_id"])["status"])
+        self.assertEqual("rejected", self.store.source(self.human, original["message_id"])["status"])
+        for actor in (self.human, self.alice, self.bob):
+            self.assertLessEqual(self.store.snapshot_usage(actor)["result"]["used_bytes"], 10000)
+
+    def test_pending_invitation_pool_is_bounded_and_group_read_returns_every_admitted_invitation(self):
+        group = self.create()
+        self.available.update(ident(number) for number in range(1000, 1033))
+        for index in range(32):
+            self.invite(group, ident(1000 + index), operation=200 + index)
+        refused = self.store.manage_group(self.human, group, "invite", ident(232), member_id=ident(1032))
+        self.assertEqual("invitation_capacity_unavailable", refused["reason"])
+        visible = self.store.group(self.human, group)["result"]["invitations"]
+        self.assertEqual(32, len(visible))
+        self.assertEqual([], self.store.invitations(ident(1032))["result"]["invitations"])
+        self.assertEqual("refused", self.store.lookup(self.human, ident(232))["result"]["state"])
+
+    def test_frame_limits_preserve_bodies_and_scope_other_targets_wake_details(self):
+        group = self.create()
+        self.join(group, self.alice)
+        self.join(group, self.bob, operation=202)
+        body = "\u6d4b" * 2000
+        sent = self.send(group, body, mentions=[self.alice, self.bob])["result"]
+        for wake in sent["wakes"]:
+            self.store.claim_wake(sent["message_id"], wake["operation_id"])
+            self.store.mark_wake(sent["message_id"], "refused", reason="account_busy", operation_id=wake["operation_id"])
+        human = self.store.history(self.human, group)
+        member = self.store.history(self.alice, group)
+        self.assertEqual(body, human["result"]["messages"][0]["body"])
+        self.assertEqual(2, len(human["result"]["messages"][0]["wakes"]))
+        self.assertEqual([self.alice], [wake["member_id"] for wake in member["result"]["messages"][0]["wakes"]])
+        self.assertNotIn("operation_id", member["result"]["messages"][0]["wakes"][0])
+        self.assertLessEqual(len(json.dumps(human, ensure_ascii=True, separators=(",", ":")).encode("ascii")), 24000)
+        crowded = self.send(group, "\x01" * 2700, operation=501, mentions=[ident(number) for number in range(1000, 1032)])
+        self.assertEqual("message_frame_too_large", crowded["reason"])
+        self.assertEqual(1, len(self.store.history(self.human, group)["result"]["messages"]))
+
+    def test_group_control_exhaustion_cannot_join_without_a_durable_receipt(self):
+        self.small_store(max_receipts=2)
+        group = self.create()
+        invitation = self.invite(group, self.alice)
+        response = self.store.respond_invitation(self.alice, invitation, "accept", ident(201))
+        self.assertEqual("unknown", response["status"])
+        self.assertEqual("rejected", self.store.group(self.alice, group)["status"])
+        self.assertEqual(1, len(self.store.invitations(self.alice)["result"]["invitations"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

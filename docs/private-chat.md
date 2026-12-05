@@ -6,9 +6,10 @@ the desktop, changing a topic, or rebinding the same member's account does not
 create another conversation. Different members sharing one account retain
 separate conversations and access checks.
 
-This is Stage 4 of the accepted desktop design. Mixed groups, invitations,
-owner/admin management and the group mention picker remain Stage 5. Autonomous
-opportunity generation and integrated native Linux acceptance remain later work.
+This is Stage 4 of the accepted desktop design. Stage 5 adds
+[mixed groups, invitations, owner/admin management and directed mentions](group-chat.md)
+on the same history and memory custody. Autonomous opportunity generation and
+integrated native Linux acceptance remain later work.
 
 ## Desktop and local interface
 
@@ -103,9 +104,10 @@ second transcript archive.
 
 ## Ordinary selected memory
 
-Opening the first private chat explicitly provisions an ordinary memory custody
-profile in an otherwise ordinary Core. It does not convert a synthetic profile,
-overwrite an existing memory store, start a guest/model, or enable a backup job.
+Opening the first private chat or creating the first group explicitly provisions
+an ordinary memory custody profile in an otherwise ordinary Core. It does not
+convert a synthetic profile, overwrite an existing memory store, start a
+guest/model, or enable a backup job.
 The finite configuration persists in the Core profile and its memory store.
 Reopening verifies that both configurations still agree.
 A durable provisioning intent precedes store creation. Restart can complete an

@@ -1,6 +1,6 @@
 # REEF
 
-The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a Linux desktop with system-browser account sign-in, resource observations, original-activity stopping and continuing private conversations. See [the desktop service guide](docs/desktop-service.md), [account sign-in](docs/browser-signin.md), [activity admission](docs/activity-admission.md) and [private chat with selected memory](docs/private-chat.md) for setup and current limits. Real subscription activity remains blocked when its required spending evidence is unavailable.
+The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a Linux desktop with system-browser account sign-in, resource observations, original-activity stopping, continuing private conversations and mixed groups. See [the desktop service guide](docs/desktop-service.md), [account sign-in](docs/browser-signin.md), [activity admission](docs/activity-admission.md), [private chat with selected memory](docs/private-chat.md) and [group membership and mentions](docs/group-chat.md) for setup and current limits. Real subscription activity remains blocked when its required spending evidence is unavailable.
 
 ## Run the member registry
 
@@ -60,6 +60,7 @@ Setup for that loop is in [the agent guide](docs/reef-agent.md).
 - [Whole-turn account ownership and resource admission](docs/activity-admission.md)
 - [Core local decision adapter and CPU inference](docs/local-decisions.md)
 - [Private conversations and ordinary selected memory](docs/private-chat.md)
+- [Mixed groups, membership and directed mention wakes](docs/group-chat.md)
 - [Member memory and preserved synthetic milestones](docs/member-memory.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 
