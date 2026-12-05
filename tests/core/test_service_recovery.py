@@ -134,6 +134,7 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             self.assertEqual(conflict["reason"], "operation_conflict")
         with CoreService(self.reopen()) as service:
             self.assertEqual(service.request("lookup", operation_id=operation_id)["result"]["state"], "unknown")
+            refused_requests = []
             for action in ("run", "allocate", "start"):
                 values = {"member_id": member_id, "operation_id": uuid4().hex}
                 if action == "run":
@@ -141,11 +142,21 @@ class CoreServiceRecoveryTests(unittest.TestCase):
                 with self.subTest(action=action):
                     result = service.request(action, **values)
                     self.assertEqual(result["reason"], "original_operation_unresolved", result)
+                    refused_requests.append((action, values, result))
+            snapshot = service.request("snapshot")["result"]
+            operations = {item["operation_id"]: item for item in snapshot["operations"]}
+            self.assertEqual(operations[operation_id]["state"], "unknown")
+            for _, values, _ in refused_requests:
+                self.assertEqual(operations[values["operation_id"]]["state"], "refused")
             recovery_id = uuid4().hex
             resumed = service.request("resume", member_id=member_id, operation_id=recovery_id)
             self.assertEqual(resumed["status"], "known", resumed)
             recovered = self.wait_receipt(service, recovery_id, "unknown")
             self.assertEqual(recovered["outcome"]["operation_state"], "unknown")
+        with CoreService(self.reopen()) as service:
+            for action, values, refused in refused_requests:
+                self.assertEqual(service.request(action, **values), refused)
+            self.assertEqual(service.request("lookup", operation_id=operation_id)["result"]["state"], "unknown")
         self.assertEqual(len(self.model_requests), 1)
 
     def test_stale_interrupt_cannot_stop_a_newer_activity(self):
@@ -217,9 +228,16 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             repeated = service.request("run", member_id=member_id, operation_id=operation_id,
                                        objective="Original process will be terminated")
             self.assertEqual(repeated["result"]["state"], "unknown")
-            denied = service.request("run", member_id=member_id, operation_id=uuid4().hex,
+            replacement_id = uuid4().hex
+            denied = service.request("run", member_id=member_id, operation_id=replacement_id,
                                      objective="Replacement is not recovery")
             self.assertEqual(denied["reason"], "original_operation_unresolved", denied)
             snapshot = service.request("snapshot")["result"]
-            self.assertEqual(snapshot["operations"][0]["state"], "unknown")
+            operations = {item["operation_id"]: item for item in snapshot["operations"]}
+            self.assertEqual(operations[operation_id]["state"], "unknown")
+            self.assertEqual(operations[replacement_id]["state"], "refused")
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("run", member_id=member_id, operation_id=replacement_id,
+                                            objective="Replacement is not recovery"), denied)
+            self.assertEqual(service.request("lookup", operation_id=operation_id)["result"]["state"], "unknown")
         self.assertEqual(self.model_requests, [])
