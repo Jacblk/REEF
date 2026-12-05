@@ -1,6 +1,6 @@
 # REEF
 
-What runs today is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Nothing stays running.
+The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a read-only Linux desktop shell; see [the desktop service guide](docs/desktop-service.md) for its setup and current limits.
 
 ## Run the member registry
 
@@ -56,6 +56,7 @@ Setup for that loop is in [the agent guide](docs/reef-agent.md).
 - [Codex app-server and OAuth setup](docs/codex-app-server.md)
 - [Reef-owned agent loop and direct OAuth inference](docs/reef-agent.md)
 - [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
+- [Core background service and local desktop](docs/desktop-service.md)
 - [Core local decision adapter and CPU inference](docs/local-decisions.md)
 - [Synthetic member-memory milestones](docs/member-memory.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)

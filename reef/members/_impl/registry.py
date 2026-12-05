@@ -235,6 +235,15 @@ class MemberRegistry:
     def execute(self, context, action, arguments, operation_id):
         if not self._allowed(context, action, arguments, operation_id):
             return Outcome("rejected", reason="not_authorized")
+        if action == "list":
+            with self._connect() as database:
+                rows = database.execute("""SELECT * FROM members
+                    WHERE scope=? AND (creator=? OR member_id=?) AND member_id>?
+                    ORDER BY member_id LIMIT ?""", (context.scope, context.principal,
+                    context.principal, arguments["cursor"], arguments["limit"] + 1)).fetchall()
+                page = rows[:arguments["limit"]]
+                return Outcome("known", {"members": [self._view(database, row) for row in page],
+                    "next_cursor": page[-1]["member_id"] if len(rows) > len(page) else ""})
         if action == "create":
             return self._create(context, arguments, operation_id)
         if action == "read":

@@ -5,17 +5,29 @@ import getpass
 import json
 from pathlib import Path
 import re
+import signal
 import sys
+import threading
 import warnings
 
 from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
 from reef.core._impl.runtime import Core
+from reef.core._impl.service import CoreService, CoreServiceClient
 
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--root", type=Path, required=True, help="Private core profile; keep the path short for UNIX sockets")
     commands = result.add_subparsers(dest="action", required=True)
+    commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
+    service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership")
+    service.add_argument("command", choices=("snapshot", "events", "lookup", "read", "habitat",
+                                            "run", "resume", "interrupt", "allocate", "start", "stop"))
+    service.add_argument("--member", dest="member_id")
+    service.add_argument("--operation-id")
+    service.add_argument("--target-operation-id", help="Original active service request to interrupt")
+    service.add_argument("--objective")
+    service.add_argument("--cursor", help="JSON event cursor from a service snapshot or event response")
     init = commands.add_parser("init")
     init.add_argument("--kernel", type=Path, required=True)
     init.add_argument("--model", required=True)
@@ -98,6 +110,25 @@ def parser():
 
 
 def run(options):
+    if options.action == "service":
+        arguments = {name: getattr(options, name) for name in (
+            "member_id", "operation_id", "target_operation_id", "objective")
+            if getattr(options, name) is not None}
+        if options.cursor is not None:
+            arguments["cursor"] = json.loads(options.cursor)
+        return CoreServiceClient(options.root).request(options.command, **arguments)
+    if options.action == "serve":
+        stop = threading.Event()
+        previous = {}
+        try:
+            for number in (signal.SIGINT, signal.SIGTERM):
+                previous[number] = signal.signal(number, lambda *_: stop.set())
+            with CoreService(Core(options.root)) as service:
+                service.serve_forever(stop_event=stop)
+            return {"status": "known", "result": {"service_stopped": True}}
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
     if options.action == "refresh" and not 0 <= options.refresh_window_seconds <= 300:
         raise ValueError("Invalid OAuth refresh window")
     if options.action == "init":

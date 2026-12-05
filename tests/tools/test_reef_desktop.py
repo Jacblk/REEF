@@ -1,0 +1,164 @@
+"""Exercise read-only desktop polling without provider calls or a Core service."""
+
+import os
+from pathlib import Path
+import sys
+import threading
+import unittest
+
+from tools import reef_desktop as desktop
+
+
+def response(name="Aster"):
+    return {"status": "known", "result": {
+        "service": {"state": "ready", "pid": 321, "instance_id": "service-one"},
+        "members": [{"member_id": "member-one", "display_name": name,
+                     "identity_state": "registered", "brain_state": "resting", "habitat_state": "stopped"}],
+        "conversations": [], "conversations_available": False, "operations": [],
+    }}
+
+
+class SnapshotPollingTests(unittest.TestCase):
+    def test_disconnect_reconnect_reads_only_snapshots(self):
+        calls = []
+        replies = [ConnectionError("private detail must not reach the UI"), response()]
+
+        class Client:
+            def request(self, action):
+                calls.append(action)
+                item = replies.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        poller = desktop.SnapshotPoller(Path("unused"), client_factory=lambda root: Client(), interval_seconds=60)
+        self.addCleanup(poller.close)
+        poller.start()
+        unavailable = poller.updates.get(timeout=2)
+        self.assertEqual(unavailable, {"connected": False, "snapshot": None})
+        poller.refresh()
+        connected = poller.updates.get(timeout=2)
+        self.assertTrue(connected["connected"])
+        self.assertEqual(connected["snapshot"]["members"][0]["display_name"], "Aster")
+        poller.close()
+        poller.thread.join(timeout=2)
+        self.assertFalse(poller.thread.is_alive())
+        self.assertEqual(calls, ["snapshot", "snapshot"])
+
+    def test_close_during_request_drops_late_result_without_service_command(self):
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        class Client:
+            def request(self, action):
+                calls.append(action)
+                entered.set()
+                release.wait(2)
+                return response()
+
+        poller = desktop.SnapshotPoller("unused", client_factory=lambda root: Client())
+        self.addCleanup(release.set)
+        self.addCleanup(poller.close)
+        poller.start()
+        self.assertTrue(entered.wait(2))
+        poller.close()
+        release.set()
+        poller.thread.join(timeout=2)
+        self.assertFalse(poller.thread.is_alive())
+        self.assertIsNone(poller.take_latest())
+        self.assertEqual(calls, ["snapshot"])
+
+    def test_bad_or_unconfirmed_snapshot_does_not_look_connected(self):
+        for value in ({"status": "unknown"}, {"status": "rejected"},
+                      {"status": "known", "result": {"members": []}},
+                      {"status": "known", "result": {"service": {}, "members": ["bad"]}}):
+            with self.subTest(response=value), self.assertRaises(ValueError):
+                desktop.snapshot_view(value)
+
+    def test_snapshot_projection_does_not_expose_unrequested_data(self):
+        reply = response("Aster\nSecond line")
+        reply["result"]["private"] = "private prompt"
+        reply["result"]["service"]["credential"] = "secret"
+        reply["result"]["members"][0]["memory"] = "private memory"
+        reply["result"]["operations"] = [{"operation_id": "id", "payload": "private body"}]
+        view = desktop.snapshot_view(reply)
+        self.assertEqual(view["operation_count"], 1)
+        self.assertEqual(view["members"][0]["display_name"], "Aster Second line")
+        for private in ("private prompt", "secret", "private memory", "private body"):
+            self.assertNotIn(private, repr(view))
+
+    def test_remote_and_ssh_displays_are_not_local_desktop_targets(self):
+        for display in ("", "example:0", "localhost:10.0", "127.0.0.1:1", ":0; bad"):
+            with self.subTest(display=display):
+                self.assertIsNone(desktop.local_display({"DISPLAY": display}))
+        for ssh_key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+            self.assertIsNone(desktop.local_display({"DISPLAY": ":0", ssh_key: "present"}))
+        for display in (":0", ":0.0", "unix:0", "unix:00.1"):
+            self.assertEqual(desktop.local_display({"DISPLAY": display}), ":0")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux abstract Unix sockets are required")
+    def test_duplicate_session_lock_releases_on_close(self):
+        scope = "test-" + str(os.getpid())
+        first = desktop.acquire_session_lock(scope)
+        self.assertIsNotNone(first)
+        try:
+            self.assertIsNone(desktop.acquire_session_lock(scope))
+        finally:
+            first.close()
+        replacement = desktop.acquire_session_lock(scope)
+        self.assertIsNotNone(replacement)
+        replacement.close()
+
+
+class DesktopWidgetTests(unittest.TestCase):
+    def setUp(self):
+        if sys.platform == "linux" and not os.environ.get("DISPLAY"):
+            self.skipTest("A graphical display is required for the optional Tk smoke test")
+        try:
+            import tkinter as tk
+        except ImportError:
+            self.skipTest("The optional operating-system Tk package is unavailable")
+        try:
+            self.window = tk.Tk()
+        except tk.TclError:
+            self.skipTest("The optional graphical display is unavailable")
+        self.window.withdraw()
+
+    def test_home_status_staleness_and_close_do_not_mutate_core(self):
+        class Poller:
+            closed = False
+
+            def start(self):
+                pass
+
+            def refresh(self):
+                pass
+
+            def take_latest(self):
+                return None
+
+            def close(self):
+                self.closed = True
+
+        poller = Poller()
+        app = desktop.ReefDesktop(self.window, poller)
+        self.addCleanup(app.close)
+        self.assertEqual(app.current_page, "Conversations")
+        self.assertIn("Messaging is not connected yet", app.conversation_message.get())
+        app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(response())})
+        self.assertEqual(app.connection.get(), "Connected to Core")
+        rows = app.member_table.get_children()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(app.member_table.item(rows[0], "values")[0], "Aster")
+        app.apply_update({"connected": False, "snapshot": None})
+        self.assertIn("last received state", app.connection.get())
+        self.assertEqual(len(app.member_table.get_children()), 1)
+        app.show_page("Core status")
+        self.assertEqual(app.current_page, "Core status")
+        app.close()
+        app.close()
+        self.assertTrue(poller.closed)
+
+
+if __name__ == "__main__":
+    unittest.main()

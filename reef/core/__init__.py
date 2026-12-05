@@ -5,6 +5,7 @@ from ._impl.api_keys import CoreApiKeyAccess
 from ._impl.decision import LocalDecisionAdapter
 from ._impl.guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
 from ._impl.runtime import Core
+from ._impl.service import CoreService, CoreServiceClient
 
 __all__ = ["Core", "CoreApiKeyAccess", "CoreModelAccess", "GuestChannel", "GuestWorkspaceAdapter",
-           "LocalDecisionAdapter", "build_guest_image"]
+           "LocalDecisionAdapter", "build_guest_image", "CoreService", "CoreServiceClient"]

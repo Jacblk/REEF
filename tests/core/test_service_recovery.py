@@ -1,0 +1,195 @@
+"""Service recovery preserves original operations and private Core contents."""
+
+import json
+import os
+import select
+import signal
+import sys
+import threading
+import time
+import unittest
+from uuid import uuid4
+
+from reef.brains import ModelStepError
+from reef.core import CoreService
+from tests.core import test_runtime as fixtures
+
+
+class CoreServiceRecoveryTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+    final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def wait_receipt(self, service, operation_id, state):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            result = service.request("lookup", operation_id=operation_id)
+            if result["status"] == "known" and result["result"]["state"] == state:
+                return result["result"]
+            time.sleep(.01)
+        self.fail("Receipt did not reach " + state + ": " + str(result))
+
+    def test_invalid_requests_have_no_receipt_or_model_effect(self):
+        member_id, operation_id = self.member(start=False), uuid4().hex
+        arguments = {"member_id": member_id, "operation_id": operation_id,
+                     "objective": "A valid objective"}
+        cases = [
+            ("run", {**arguments, "operation_id": "../operation"}),
+            ("run", {**arguments, "member_id": "A" * 32}),
+            ("run", {**arguments, "operation_id": True}),
+            ("run", {**arguments, "objective": "  "}),
+            ("run", {**arguments, "objective": "x" * 65536}),
+            ("run", {**arguments, "unexpected": "field"}),
+            ("interrupt", {"member_id": member_id, "operation_id": operation_id,
+                           "target_operation_id": "not-an-operation"}),
+            ("events", {"cursor": {"epoch": "", "after": True}}),
+            ("events", {"cursor": {"epoch": "", "after": -1}}),
+        ]
+        with CoreService(self.core) as service:
+            for action, values in cases:
+                with self.subTest(action=action, fields=tuple(values)):
+                    result = service.request(action, **values)
+                    self.assertEqual(result["status"], "rejected", result)
+                    self.assertEqual(result["reason"], "invalid_service_request")
+            self.assertEqual(service.request("snapshot")["result"]["operations"], [])
+            self.assertEqual(service.request("lookup", operation_id=operation_id)["status"], "unknown")
+        self.assertEqual(self.model_requests, [])
+
+    def test_reconnect_preserves_receipts_redacts_contents_and_resets_cursor(self):
+        member_id, operation_id = self.member(), uuid4().hex
+        self.steps.append(self.final("Confidential model answer"))
+        with CoreService(self.core) as service:
+            original_cursor = service.request("snapshot")["result"]["cursor"]
+            service.request("run", member_id=member_id, operation_id=operation_id,
+                            objective="Confidential human objective")
+            self.wait_receipt(service, operation_id, "settled")
+            events = service.request("events", cursor=original_cursor)
+            self.assertEqual(events["status"], "known", events)
+            self.assertEqual({item["operation_id"] for item in events["result"]["events"]},
+                             {operation_id})
+            self.assertEqual(events["result"]["events"][-1]["state"], "settled")
+            cursor = events["result"]["cursor"]
+            self.assertEqual(service.request("events", cursor=cursor)["result"]["events"], [])
+            views = [service.request("snapshot"), events,
+                     service.request("lookup", operation_id=operation_id),
+                     service.request("read", member_id=member_id),
+                     service.request("habitat", member_id=member_id)]
+            serialized = json.dumps(views)
+            for private in ("Confidential human objective", "Confidential model answer",
+                            "Private member note", "private-core-credential", "private-core-refresh"):
+                self.assertNotIn(private, serialized)
+        with CoreService(self.reopen()) as service:
+            stale = service.request("events", cursor=cursor)
+            self.assertEqual(stale["reason"], "snapshot_required", stale)
+            snapshot = service.request("snapshot")["result"]
+            self.assertNotEqual(snapshot["cursor"]["epoch"], cursor["epoch"])
+            self.assertEqual(snapshot["operations"][0]["operation_id"], operation_id)
+            self.assertEqual(snapshot["operations"][0]["state"], "settled")
+            self.assertEqual(service.request("events", cursor=snapshot["cursor"])["result"]["events"], [])
+            future = {**snapshot["cursor"], "after": snapshot["cursor"]["after"] + 1}
+            self.assertEqual(service.request("events", cursor=future)["reason"], "snapshot_required")
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_unknown_model_result_blocks_replacement_across_service_restart(self):
+        member_id, operation_id = self.member(), uuid4().hex
+
+        def uncertain(request):
+            raise ModelStepError("fixture_reply_lost", uncertain=True)
+
+        self.steps.append(uncertain)
+        arguments = {"member_id": member_id, "operation_id": operation_id,
+                     "objective": "Preserve the original uncertain operation"}
+        with CoreService(self.core) as service:
+            service.request("run", **arguments)
+            receipt = self.wait_receipt(service, operation_id, "unknown")
+            self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
+            self.assertEqual(service.request("run", **arguments)["result"]["state"], "unknown")
+            conflict = service.request("run", **{**arguments, "objective": "Changed input"})
+            self.assertEqual(conflict["reason"], "operation_conflict")
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("lookup", operation_id=operation_id)["result"]["state"], "unknown")
+            for action in ("run", "resume", "allocate", "start"):
+                values = {"member_id": member_id, "operation_id": uuid4().hex}
+                if action == "run":
+                    values["objective"] = "A replacement must not be dispatched"
+                with self.subTest(action=action):
+                    result = service.request(action, **values)
+                    self.assertEqual(result["reason"], "original_operation_unresolved", result)
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_stale_interrupt_cannot_stop_a_newer_activity(self):
+        member_id, old_operation, current_operation = self.member(), uuid4().hex, uuid4().hex
+        entered, release = threading.Event(), threading.Event()
+
+        def controlled(request):
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("Controlled model was not released")
+            return self.final("New activity completed")
+
+        self.steps.extend((self.final("Old activity completed"), controlled))
+        with CoreService(self.core) as service:
+            service.request("run", member_id=member_id, operation_id=old_operation, objective="First activity")
+            self.wait_receipt(service, old_operation, "settled")
+            try:
+                service.request("run", member_id=member_id, operation_id=current_operation,
+                                objective="Second activity")
+                self.assertTrue(entered.wait(5))
+                denied = service.request("interrupt", member_id=member_id, operation_id=uuid4().hex,
+                                         target_operation_id=old_operation)
+                self.assertEqual(denied["reason"], "target_activity_not_active", denied)
+                self.assertEqual(service.request("lookup", operation_id=current_operation)["result"]["state"],
+                                 "running")
+            finally:
+                release.set()
+            result = self.wait_receipt(service, current_operation, "settled")
+            self.assertEqual(result["outcome"]["operation_state"], "completed", result)
+        self.assertEqual(len(self.model_requests), 2)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_leaves_unknown_receipt_without_automatic_replay(self):
+        member_id, operation_id = self.member(), uuid4().hex
+        read_pipe, write_pipe = os.pipe()
+
+        def interrupted_model(request):
+            os.write(write_pipe, b"model-started")
+            threading.Event().wait()
+
+        self.steps.append(interrupted_model)
+        child = os.fork()
+        if child == 0:
+            os.close(read_pipe)
+            try:
+                with CoreService(self.reopen()) as service:
+                    service.request("run", member_id=member_id, operation_id=operation_id,
+                                    objective="Original process will be terminated")
+                os._exit(2)
+            except BaseException:
+                os._exit(3)
+        os.close(write_pipe)
+        try:
+            ready, _, _ = select.select([read_pipe], [], [], 10)
+            self.assertTrue(ready, "Child did not reach the controlled model boundary")
+            self.assertEqual(os.read(read_pipe, 64), b"model-started")
+        finally:
+            os.close(read_pipe)
+            os.kill(child, signal.SIGKILL)
+            _, status = os.waitpid(child, 0)
+        self.assertTrue(os.WIFSIGNALED(status))
+        self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
+        self.steps.clear()
+        with CoreService(self.reopen()) as service:
+            receipt = service.request("lookup", operation_id=operation_id)["result"]
+            self.assertEqual(receipt["state"], "unknown", receipt)
+            self.assertEqual(receipt["outcome"]["reason"], "service_execution_interrupted")
+            repeated = service.request("run", member_id=member_id, operation_id=operation_id,
+                                       objective="Original process will be terminated")
+            self.assertEqual(repeated["result"]["state"], "unknown")
+            denied = service.request("run", member_id=member_id, operation_id=uuid4().hex,
+                                     objective="Replacement is not recovery")
+            self.assertEqual(denied["reason"], "original_operation_unresolved", denied)
+            snapshot = service.request("snapshot")["result"]
+            self.assertEqual(snapshot["operations"][0]["state"], "unknown")
+        self.assertEqual(self.model_requests, [])
