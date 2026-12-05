@@ -101,7 +101,9 @@ class CoreRuntimeTests(unittest.TestCase):
                 return result
 
         def models(root, **configuration):
-            return CoreModelAccess(root, **configuration, oauth_factory=OAuthIO, model_factory=ModelIO)
+            result = CoreModelAccess(root, **configuration, oauth_factory=OAuthIO, model_factory=ModelIO)
+            result.identity = lambda: {"provider": "openai", "account_identity": "a" * 64}
+            return result
 
         def habitats(root, **configuration):
             return QemuManager(root, **configuration, driver=self.driver)
@@ -162,7 +164,8 @@ class CoreRuntimeTests(unittest.TestCase):
         self.core = self.reopen()
 
     def reopen(self):
-        return Core(self.root, principal=self.principal, host_boot=self.host_boot, **self.factories)
+        from tests.core._resource_fixture import prepare
+        return prepare(Core(self.root, principal=self.principal, host_boot=self.host_boot, **self.factories))
 
     def member(self, name="Fern", *, start=True):
         created = self.core.execute("members", "create", {"name": name, "initial_note": "Private member note",
@@ -178,7 +181,7 @@ class CoreRuntimeTests(unittest.TestCase):
 
     def discover(self, session):
         discovered = session.execute("tools", {"version": 1, "action": "discover", "arguments": {}})
-        self.assertEqual([item["name"] for item in discovered["result"]["capabilities"]], ["workspace"])
+        self.assertEqual([item["name"] for item in discovered["result"]["capabilities"]], ["resources", "workspace"])
         connected = session.execute("tools", {"version": 1, "action": "connect",
                                                "arguments": {"capability": "workspace"}})
         self.assertEqual(connected["status"], "known")

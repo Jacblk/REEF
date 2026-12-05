@@ -37,7 +37,25 @@ class AccountTests(unittest.TestCase):
         result = self.core.register_account(alias, uuid4().hex)
         account = result["result"]["account"]
         self.identities[account["account_id"]] = {"provider": "openai", "account_identity": identity}
-        return self.core.verify_account(account["account_id"])
+        verified = self.core.verify_account(account["account_id"])
+        from tests.core._resource_fixture import observe
+        observe(self.core, account["account_id"])
+        return verified
+
+    def test_alias_identity_does_not_inherit_another_registration_spending_evidence(self):
+        member = self.member()
+        registered = self.core.register_account("Separate issued client", uuid4().hex)["result"]["account"]
+        account_id = registered["account_id"]
+        self.identities[account_id] = {"provider": "openai", "account_identity": "a" * 64}
+        verified = self.core.verify_account(account_id)
+        self.assertEqual(verified["account_ref"], self.core.member_account(member)["account_ref"])
+        bound = self.core.bind_account(member, account_id, 0, uuid4().hex)
+        self.assertEqual(bound["status"], "known", bound)
+        result = self.core.brain(member, "run", operation_id=uuid4().hex,
+                                 objective="Require this registration's own evidence.")
+        self.assertEqual(result["reason"], "provider_availability_unknown", result)
+        self.assertEqual(self.core.resource_snapshot(member)["observations"], [])
+        self.assertEqual(self.model_requests, [])
 
     @unittest.skipUnless(os.name == "nt", "Windows denies replacement while readers hold the file")
     def test_configuration_and_account_updates_tolerate_short_lived_readers(self):

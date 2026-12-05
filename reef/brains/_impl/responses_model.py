@@ -23,6 +23,34 @@ _ADMISSION_ERRORS = {"subscription_sharing_user_not_eligible", "subscription_sha
     "subscription_sharing_user_unavailable"}
 
 
+def _observed_failure(error, code, *, phase, status=None, response_info=None, secret=None):
+    """Project documented restrictions without treating unknown usage as empty.
+
+    A response observation is scoped to this request and registration. It is not
+    evidence of a total balance, a reset time, or disabled paid-credit spending.
+    Provider diagnostic text and arbitrary fields never leave this adapter.
+    """
+    availability = "unknown"
+    if code == "subscription_sharing_usage_limit_exceeded":
+        availability = "limited"
+    elif code == "model_rate_limited":
+        availability = "rate_limited"
+    elif code in {"subscription_sharing_invalid_user", "model_credential_rejected",
+                  "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context"}:
+        availability = "authorization_required"
+    elif code in {"subscription_sharing_user_not_eligible", "subscription_sharing_route_not_supported",
+                  "subscription_sharing_unsupported_capability", "model_access_denied"}:
+        availability = "restricted"
+    request_id = (response_info or {}).get("request_id")
+    if (type(request_id) is not str or re.fullmatch(r"[A-Za-z0-9_-]{1,200}", request_id) is None
+            or secret and secret in request_id):
+        request_id = None
+    error.http_status, error.request_id = status, request_id
+    error.provider_observation = {"source": "provider_response", "phase": phase,
+        "http_status": status, "code": code, "availability": availability, "request_id": request_id}
+    return error
+
+
 def _contains_secret(value, secret):
     pending = [value]
     while pending:
@@ -115,7 +143,7 @@ class OpenAIResponsesModel:
         try:
             status, data = self.transport(urlsplit("https://api.openai.com/v1/models"), None,
                 headers, {"timeout_seconds": 30, "max_response_bytes": 1048576}, lambda *args: True, {}, method="GET")
-            self._status(status)
+            self._status(status, data, secret=headers["Authorization"][7:])
             value = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
             if type(value) is not dict or type(value.get("models")) is not list:
                 raise ValueError()
@@ -159,28 +187,29 @@ class OpenAIResponsesModel:
         return result
 
     @staticmethod
-    def _status(status, data=b"", response_info=None):
+    def _status(status, data=b"", response_info=None, *, secret=None):
+        def observed(error, code):
+            return _observed_failure(error, code, phase="http_admission", status=status,
+                                     response_info=response_info, secret=secret)
+
         if status != 200:
             try:
                 value = json.loads(data)
                 error = value.get("error")
                 code = error.get("code") if type(error) is dict else None
                 if code in _ADMISSION_ERRORS:
-                    failure = ModelError(code)
-                    failure.http_status = status
-                    request_id = (response_info or {}).get("request_id")
-                    failure.request_id = request_id if type(request_id) is str and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", request_id) else None
-                    raise failure
+                    raise observed(ModelError(code), code)
             except (ValueError, TypeError, AttributeError, UnicodeError):
                 pass
         if status == 401:
-            raise AuthRequired("model_credential_rejected")
+            raise observed(AuthRequired("model_credential_rejected"), "model_credential_rejected")
         if status == 403:
-            raise ModelError("model_access_denied")
+            raise observed(ModelError("model_access_denied"), "model_access_denied")
         if status == 429:
-            raise ModelError("model_rate_limited")
+            raise observed(ModelError("model_rate_limited"), "model_rate_limited")
         if status != 200:
-            raise ModelError("model_http_%d" % status, uncertain=status >= 500)
+            code = "model_http_%d" % status
+            raise observed(ModelError(code, uncertain=status >= 500), code)
 
     def step(self, *, model, input_items, tools, credential_ref, guard,
              timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,
@@ -193,6 +222,10 @@ class OpenAIResponsesModel:
                 or max_output_tokens is not None and (type(max_output_tokens) is not int
                     or not 1 <= max_output_tokens <= 100000000)):
             raise ModelError("model_request_invalid")
+        if max_output_tokens is not None:
+            # This direct subscription route does not support that field. Do
+            # not silently omit an output safeguard required by the caller.
+            raise ModelError("subscription_output_limit_unsupported")
         try:
             items = json_copy(input_items, MODEL_REQUEST_MAX_BYTES)
             catalog = json_copy(tools, MODEL_REQUEST_MAX_BYTES)
@@ -209,8 +242,6 @@ class OpenAIResponsesModel:
                        "include": ["reasoning.encrypted_content"]}
             if self.reasoning_effort is not None:
                 payload["reasoning"] = {"effort": self.reasoning_effort}
-            if max_output_tokens is not None:
-                payload["max_output_tokens"] = max_output_tokens
             if catalog:
                 payload["tools"] = [{"type": "namespace", "name": "reef",
                     "description": "Tools authorized and executed by this Reef member.", "tools": catalog}]
@@ -240,8 +271,9 @@ class OpenAIResponsesModel:
                 response_info=response_info, stop_body=_StreamTerminal())
             if interrupted():
                 raise ModelError("model_interrupted", uncertain=True)
-            self._status(status, stream, response_info)
-            return self._completed(stream)
+            secret = headers["Authorization"][7:]
+            self._status(status, stream, response_info, secret=secret)
+            return self._completed(stream, response_info=response_info, secret=secret)
         except (AuthRequired, RefreshUnknown, ModelError):
             raise
         except _Denied:
@@ -251,7 +283,7 @@ class OpenAIResponsesModel:
             raise ModelError(reason, uncertain=True) from None
 
     @staticmethod
-    def _completed(stream):
+    def _completed(stream, *, response_info=None, secret=None):
         try:
             text = stream.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
             completed = None
@@ -264,7 +296,15 @@ class OpenAIResponsesModel:
                     raise ValueError()
                 kind = event.get("type")
                 if kind in {"response.failed", "response.incomplete", "error"}:
-                    raise ModelError("model_response_failed")
+                    response = event.get("response")
+                    error = response.get("error") if type(response) is dict else event.get("error")
+                    # Responses error events can put the code on the event.
+                    if kind == "error" and error is None:
+                        error = event
+                    code = error.get("code") if type(error) is dict else None
+                    code = code if type(code) is str and code in _ADMISSION_ERRORS else "model_response_failed"
+                    raise _observed_failure(ModelError(code), code, phase="stream_terminal", status=200,
+                                            response_info=response_info, secret=secret)
                 if kind == "response.completed":
                     if completed is not None:
                         raise ValueError()

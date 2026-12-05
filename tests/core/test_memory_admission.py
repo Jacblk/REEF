@@ -1,4 +1,8 @@
-"""Ordered disclosure through Core and the actual provider serialization seam."""
+"""Ordered disclosure through synthetic source and offline DeepSeek serializers.
+
+The synthetic source explicitly supports a hard output allowance. These tests
+prove Core memory semantics, not real ChatGPT compatibility or provider spend.
+"""
 
 import json
 import threading
@@ -6,8 +10,9 @@ import time
 import unittest
 from uuid import uuid4
 
-from reef.brains import ContextCompactionPolicy, DeepSeekResponsesModel, ModelStepError, OpenAIResponsesModel
-from reef.core import CoreApiKeyAccess, CoreModelAccess
+from reef.brains import ContextCompactionPolicy, DeepSeekResponsesModel, ModelStepError
+from reef.core import CoreApiKeyAccess
+from tests.core._memory_model import SyntheticBudgetedMemoryModel, SyntheticMemoryAccess
 from tests.core import test_runtime as fixtures
 
 
@@ -40,7 +45,7 @@ class MemoryAdmissionTests(unittest.TestCase):
                     refresh=lambda value: owner.fail("Unexpected credential refresh"),
                     expected_subject="core-account")
 
-        def transport(endpoint, body, headers, settings, guard, arguments, **options):
+        def exchange(endpoint, body, guard, arguments):
             wire = json.loads(body)
             self.transport_attempts.append(wire)
             self.before_send_guard(wire)
@@ -71,13 +76,17 @@ class MemoryAdmissionTests(unittest.TestCase):
             selected = self.steps.popleft()
             result = selected(request) if callable(selected) else selected
             self.after_model(request)
-            response = {"id": "response_" + str(len(self.wire_requests)), "status": "completed", **result}
+            return {"response_id": "response_" + str(len(self.wire_requests)), **result}
+
+        def transport(endpoint, body, headers, settings, guard, arguments, **options):
+            result = exchange(endpoint, body, guard, arguments)
+            response = {"id": result.pop("response_id"), "status": "completed", **result}
             return 200, ("data: " + json.dumps({"type": "response.completed", "response": response})
                          + "\n\n").encode()
 
         def models(root, **configuration):
-            return CoreModelAccess(root, **configuration, oauth_factory=OAuthIO,
-                model_factory=lambda broker: OpenAIResponsesModel(broker, transport=transport))
+            return SyntheticMemoryAccess(root, **configuration, oauth_factory=OAuthIO,
+                model_factory=lambda broker: SyntheticBudgetedMemoryModel(broker, exchange))
 
         def api_models(root, **configuration):
             return CoreApiKeyAccess(root, **configuration,
@@ -275,7 +284,7 @@ class MemoryAdmissionTests(unittest.TestCase):
         def large(request):
             result = self.choose("memories.catalog", {}, "directory")(request)
             result["output"].extend(self.final("Source-derived beta: " + "x" * 18000)["output"])
-            result["usage"] = {"input_tokens": 20, "output_tokens": 4500}
+            result["usage"] = {"input_tokens": 20, "output_tokens": 4000}
             return result
 
         self.steps.extend((self.choose("tools.connect", {"capability": "memories"}, "connect"),

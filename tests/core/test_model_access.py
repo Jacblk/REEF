@@ -136,7 +136,7 @@ class CoreModelAccessTests(unittest.TestCase):
         self.assertFalse(caught.exception.uncertain)
         self.assertEqual(sent, [])
 
-    def test_request_budget_binding_and_output_allowance_reach_real_serializer(self):
+    def test_request_budget_binding_rejects_unsupported_subscription_output_allowance(self):
         seen, sent = [], []
 
         def transport(endpoint, body, headers, settings, guard, arguments, **options):
@@ -158,12 +158,15 @@ class CoreModelAccessTests(unittest.TestCase):
         self.access = self.make_access(model_factory=lambda broker: OpenAIResponsesModel(broker,
             transport=transport))
         self.access.begin_login()
-        self.step(guard=allowed, max_output_tokens=128)
+        with self.assertRaisesRegex(ModelStepError, "subscription_output_limit_unsupported"):
+            self.step(guard=allowed, max_output_tokens=128)
+        self.assertEqual(sent, [])
+        self.assertEqual(seen, [])
+        self.step(guard=allowed)
         self.assertEqual(len(sent), 1)
         self.assertEqual(seen[0]["request_bytes"], len(sent[0]))
-        self.assertEqual(seen[0]["max_output_tokens"], 128)
-        self.assertEqual(json.loads(sent[0])["max_output_tokens"], 128)
-        self.assertTrue(all(arguments[3]["max_output_tokens"] == 128 for arguments in self.authorizations))
+        self.assertIsNone(seen[0]["max_output_tokens"])
+        self.assertNotIn("max_output_tokens", json.loads(sent[0]))
 
     def test_unregistered_or_foreign_member_cannot_obtain_proxy(self):
         for member_id in ("invented-member", self.context.principal):

@@ -105,14 +105,17 @@ class LayaServiceTests(unittest.TestCase):
         bad_candidate["candidates"][0]["id"] = "../run"
         bad_controls = request_body()
         bad_controls["binding"]["purpose"] = "a\nb"
+        # Reading a rejection does not prove its handler released the inference
+        # slot. Isolate validation cases from the preceding request's teardown.
+        for body in (bad_digest, bad_candidate, bad_controls,
+                     request_body(timeout_seconds=True), request_body(timeout_seconds=121),
+                     request_body(projection={"number": float("nan")})):
+            with self.subTest(body=body), service(engine) as server:
+                self.assertEqual(send(server, body)[0], 422)
+        raw = json.dumps(request_body()).replace('"format":', '"format":"duplicate","format":')
         with service(engine) as server:
-            for body in (bad_digest, bad_candidate, bad_controls,
-                         request_body(timeout_seconds=True), request_body(timeout_seconds=121),
-                         request_body(projection={"number": float("nan")})):
-                with self.subTest(body=body):
-                    self.assertEqual(send(server, body)[0], 422)
-            raw = json.dumps(request_body()).replace('"format":', '"format":"duplicate","format":')
             self.assertEqual(send(server, raw=raw.encode())[0], 422)
+        with service(engine) as server:
             self.assertEqual(send(server, raw=b"x" * (16 * 1024 + 1))[0], 413)
         self.assertEqual(engine.calls, [])
 

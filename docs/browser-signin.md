@@ -7,10 +7,11 @@ does not establish a saved account or permission to make a model request.
 
 This implements the second stage of the accepted
 [implementation plan](https://chatgpt.com/space/page_5e07833545bc81919026a0987551014f),
-starting from merged Stage 1 commit `4e7d25c`. Account-wide activity ownership,
-included-allowance enforcement, the 15% experiment and Laya allocation remain
-Stage 3 work. This change does not alter those experiment settings or add paid
-API fallback, chat sending, or automatic member activity.
+starting from merged Stage 1 commit `4e7d25c`. The subsequent
+[activity admission slice](activity-admission.md) adds account-wide ownership,
+resource evidence and guarded allocation. Provider-side included-only controls
+and the 15% experiment still need independent real-route verification. Sign-in
+does not add paid API fallback, chat sending, or automatic member activity.
 
 ## Local use
 
@@ -81,7 +82,7 @@ host's existing OAuth host identifier.
 
 After validating saved provider identity, Core derives a canonical `account_ref`
 from issuer and subject. Repeated registrations of that identity share this
-reference for subsequent accounting and ownership integration. Their issued
+reference for accounting and whole-turn ownership. Their issued
 client IDs and token sets remain separate; Core never silently switches the
 selected registration's workspace or credentials. The canonical reference is
 conservative identity grouping, not proof that two grants cover the same
@@ -100,8 +101,8 @@ attribution accepted for the original activity, including after recovery.
 `verified` means a saved identity was validated. It does not mean the grant is
 currently unexpired, a request will be admitted, or subscription quota remains.
 Normal account snapshots read local metadata without contacting OAuth or the
-provider. Full account-wide member-turn exclusivity is not implemented here;
-the canonical reference is the integration key for Stage 3.
+provider. The activity ledger uses the canonical reference for member-turn
+exclusivity, while provider evidence remains separately verified.
 
 ## Protected command interface
 

@@ -116,6 +116,73 @@ def label(value, fallback="Unknown", limit=120):
     return "".join(char if char.isprintable() else " " for char in value)[:limit]
 
 
+def _number(value):
+    return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+
+def resource_view(value):
+    """Project resource evidence without retaining prompts or provider secrets."""
+    if type(value) is not dict:
+        return None
+    supply = value.get("supply")
+    if type(supply) is dict:
+        supply = {**{key: _number(supply.get(key)) for key in
+                     ("worker_slots", "reserve_slots", "observed_at_ns")},
+                  "source": label(supply.get("source"))}
+    else:
+        supply = None
+    occupancy = value.get("occupancy") or {}
+    activities, observations = [], []
+    for item in value.get("activities", []):
+        if (type(item) is not dict or type(item.get("member_id")) is not str
+                or re.fullmatch(r"[0-9a-f]{32}", item.get("operation_id", "")) is None):
+            continue
+        activities.append({**{key: label(item.get(key), fallback="") for key in
+            ("member_id", "operation_id", "account_ref", "route_id", "turn_id", "state", "stop_state", "reason")},
+            "worker": item.get("worker") is True,
+            "created_at_ns": _number(item.get("created_at_ns")),
+            "updated_at_ns": _number(item.get("updated_at_ns"))})
+    for item in value.get("observations", []):
+        if type(item) is not dict:
+            continue
+        experiment = item.get("experiment") or {}
+        observations.append({**{key: label(item.get(key)) for key in
+            ("account_ref", "route_id", "source", "authorization", "availability", "included_only")},
+            "observed_at_ns": _number(item.get("observed_at_ns")),
+            "experiment": {"configured_fraction": _number(experiment.get("configured_fraction")),
+                           "measured_fraction": _number(experiment.get("measured_fraction")),
+                           "enforcement": label(experiment.get("enforcement"))}})
+    decision = value.get("decision") or {}
+    experiment = value.get("experiment_configuration") or {}
+    observed = value.get("host_observation")
+    host = None
+    if type(observed) is dict:
+        host = {"observed_at_ns": _number(observed.get("observed_at_ns")),
+                "cpu_count": _number(observed.get("cpu_count")), "cpu_source": label(observed.get("cpu_source"))}
+        for field in ("memory", "storage"):
+            source = observed.get(field) or {}
+            host[field] = {"total_bytes": _number(source.get("total_bytes")),
+                           "available_bytes": _number(source.get("available_bytes")),
+                           "source": label(source.get("source"))}
+    return {"revision": _number(value.get("revision")), "supply": supply,
+        "occupancy": {key: _number(occupancy.get(key)) for key in ("workers", "account_owners", "unresolved")},
+        "activities": activities, "observations": observations,
+        "host_observation": host,
+        "truncated": bool(value.get("snapshot_truncated") or value.get("activities_truncated")),
+        "experiment_configuration": {"configured_fraction": _number(experiment.get("configured_fraction")),
+            **{key: label(experiment.get(key)) for key in ("enforcement", "scope", "account_ref")}},
+        "decision": {key: label(decision.get(key)) for key in ("state", "reason")}}
+
+
+def elapsed_label(started_at_ns, now_ns=None):
+    if _number(started_at_ns) is None:
+        return "Elapsed duration unknown"
+    seconds = max(0, int(((time.time_ns() if now_ns is None else now_ns) - started_at_ns) / 1_000_000_000))
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return (f"{hours}h " if hours else "") + f"{minutes}m {seconds}s elapsed"
+
+
 def snapshot_view(response):
     """Keep only the public fields this desktop renders, never credential data."""
     if not isinstance(response, dict) or response.get("status") != "known":
@@ -152,6 +219,7 @@ def snapshot_view(response):
                     "pid": str(service["pid"]) if type(service.get("pid")) is int else "Unknown"},
         "members": members,
         "accounts": accounts, "account_bindings": bindings, "login_attempts": attempts,
+        "resources": resource_view(result.get("resources")),
         "operation_count": len(result.get("operations", [])),
         "snapshot_truncated": {name: value for name, value in result.get("snapshot_truncated", {}).items()
                                if name in {"members", "accounts", "account_bindings", "operations", "login_attempts"}},
@@ -221,6 +289,13 @@ class SnapshotPoller:
                 client = self.client_factory(self.root)
                 response = client.request("snapshot")
                 result = response.get("result") or {}
+                if "resources" in result:
+                    try:
+                        resource_response = client.request("resources")
+                        result["resources"] = (resource_response.get("result")
+                            if resource_response.get("status") == "known" else None)
+                    except Exception:
+                        result["resources"] = None
                 gaps = result.get("snapshot_truncated", {})
                 if "accounts" in gaps or "account_bindings" in gaps:
                     accounts, bindings, cursor = [], [], ""
@@ -289,6 +364,7 @@ class ReefDesktop:
         self.login_operation = self.auto_open_operation = self.pending_lookup = None
         self.next_login_poll = 0.0
         self.member_choices = {}
+        self.activity_target = self.pending_stop = None
         self.closed = False
         self.after_id = None
         self.last_snapshot = None
@@ -330,7 +406,8 @@ class ReefDesktop:
                      fill="x", padx=24, pady=(0, 32))
         self.navigation = {}
         for name in ("Conversations", "Members", "Accounts", "Core status"):
-            button = tk.Button(rail, text=name, command=lambda page=name: self.show_page(page),
+            button = tk.Button(rail, text="Accounts and resources" if name == "Accounts" else name,
+                               command=lambda page=name: self.show_page(page),
                                anchor="w", relief="flat", borderwidth=0, padx=18, pady=13,
                                font=("sans-serif", 11), foreground="#e3f6ea", background="#123c33",
                                activebackground="#24564a", activeforeground="#ffffff")
@@ -375,7 +452,8 @@ class ReefDesktop:
         table_frame = tk.Frame(member_page)
         table_frame.pack(fill="both", expand=True)
         columns = ("name", "identity", "brain", "habitat")
-        self.member_table = ttk.Treeview(table_frame, columns=columns, show="headings", style="Reef.Treeview")
+        self.member_table = ttk.Treeview(table_frame, columns=columns, show="headings",
+                                         style="Reef.Treeview", selectmode="browse")
         for column, title in zip(columns, ("Member", "Identity", "Brain", "Habitat")):
             self.member_table.heading(column, text=title)
             self.member_table.column(column, width=160, minwidth=100, stretch=True)
@@ -383,8 +461,35 @@ class ReefDesktop:
         self.member_table.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.member_table.pack(fill="both", expand=True)
+        self.member_table.bind("<<TreeviewSelect>>", lambda event: self.show_member_activity())
+        activity_row = tk.Frame(member_page, background="#f2f5f3")
+        activity_row.pack(fill="x", pady=(14, 0))
+        self.activity_notice = tk.StringVar(value="Select a member to inspect its activity.")
+        tk.Label(activity_row, textvariable=self.activity_notice, foreground="#345b4d", background="#f2f5f3",
+                 font=("sans-serif", 10), justify="left", anchor="w", wraplength=520).pack(
+                     side="left", fill="x", expand=True)
+        self.stop_button = ttk.Button(activity_row, text="Stop current activity", command=self.stop_activity,
+                                      state="disabled")
+        self.stop_button.pack(side="right", padx=(12, 0))
 
         account_container = self.pages["Accounts"]
+        account_tabs = ttk.Notebook(account_container)
+        account_tabs.pack(fill="both", expand=True)
+        account_container = tk.Frame(account_tabs, background="#f2f5f3")
+        resources_container = tk.Frame(account_tabs, background="#f2f5f3", padx=16, pady=16)
+        account_tabs.add(account_container, text="Provider accounts")
+        account_tabs.add(resources_container, text="Resources and activity")
+        self.resource_summary = tk.StringVar(value="Resource observations are unavailable.")
+        resource_canvas = tk.Canvas(resources_container, background="#f2f5f3", highlightthickness=0)
+        resource_scroll = ttk.Scrollbar(resources_container, orient="vertical", command=resource_canvas.yview)
+        resource_canvas.configure(yscrollcommand=resource_scroll.set)
+        resource_scroll.pack(side="right", fill="y")
+        resource_canvas.pack(side="left", fill="both", expand=True)
+        resource_label = tk.Label(resource_canvas, textvariable=self.resource_summary, foreground="#345b4d",
+            background="#f2f5f3", font=("sans-serif", 11), justify="left", anchor="nw", wraplength=620)
+        resource_window = resource_canvas.create_window((0, 0), window=resource_label, anchor="nw")
+        resource_label.bind("<Configure>", lambda event: resource_canvas.configure(scrollregion=resource_canvas.bbox("all")))
+        resource_canvas.bind("<Configure>", lambda event: resource_canvas.itemconfigure(resource_window, width=event.width))
         account_canvas = tk.Canvas(account_container, background="#f2f5f3", highlightthickness=0)
         account_scroll = ttk.Scrollbar(account_container, orient="vertical", command=account_canvas.yview)
         account_canvas.configure(yscrollcommand=account_scroll.set)
@@ -475,6 +580,7 @@ class ReefDesktop:
             self.connected = False
             self.auto_open_operation = None
             self.update_account_controls()
+            self.stop_button.configure(state="disabled")
             self.connection.set("Disconnected - showing last received state" if self.last_snapshot else
                                 "Core unavailable - reconnecting...")
             if self.last_snapshot is None:
@@ -489,12 +595,19 @@ class ReefDesktop:
                             else "Connected to Core")
         members = snapshot["members"]
         self.member_summary.set(f"{len(members)} registered member(s)" if members else "No registered members.")
+        selected_member = self.member_table.selection()
         for row in self.member_table.get_children():
             self.member_table.delete(row)
         for member in members:
             name = member["display_name"] if member["display_name"] != "Unknown" else member["member_id"]
-            self.member_table.insert("", "end", values=(name, member["identity_state"], member["brain_state"],
+            self.member_table.insert("", "end", iid=member["member_id"], values=(name, member["identity_state"], member["brain_state"],
                                                        member["habitat_state"]))
+        if selected_member and self.member_table.exists(selected_member[0]):
+            self.member_table.selection_set(selected_member[0])
+        elif members:
+            self.member_table.selection_set(members[0]["member_id"])
+        self.show_resources()
+        self.show_member_activity()
         service = snapshot["service"]
         self.core_status.set(
             f"Service state: {service['state']}\nProcess ID: {service['pid']}\n"
@@ -528,6 +641,134 @@ class ReefDesktop:
     def selected_account(self):
         selection = self.account_table.selection()
         return selection[0] if selection else None
+
+    def show_resources(self):
+        resources = (self.last_snapshot or {}).get("resources")
+        if resources is None:
+            self.resource_summary.set("Resource observations are unavailable.\n\n"
+                "Provider allowance: Unknown\nMachine capacity: Unknown")
+            return
+        supply, occupancy = resources["supply"], resources["occupancy"]
+        lines = ["Local execution", ""]
+        if supply:
+            lines.extend([f"Authorized permits: {supply['worker_slots']}",
+                f"Protected permits: {supply['reserve_slots']}", f"Supply source: {supply['source']}"])
+        else:
+            lines.append("Authorized execution capacity: Unknown")
+        lines.extend([f"Occupied permits: {occupancy['workers']}",
+            f"Unresolved activities: {occupancy['unresolved']}",
+            ""])
+        host = resources["host_observation"]
+        if host:
+            lines.extend([f"Observed CPU supply: {host['cpu_count']} ({host['cpu_source']})"])
+            for field, title in (("memory", "Memory"), ("storage", "Storage")):
+                available, total = host[field]["available_bytes"], host[field]["total_bytes"]
+                lines.append(f"{title}: " + (f"{available / 2**30:.1f} GiB available / {total / 2**30:.1f} GiB total"
+                    if available is not None and total is not None else "Unknown") + f" ({host[field]['source']})")
+            lines.extend(["Measurement age: " + elapsed_label(host["observed_at_ns"]),
+                          "Measurements do not reserve hardware capacity.", ""])
+        else:
+            lines.extend(["Machine RAM, CPU and storage measurements: Unknown", ""])
+        lines.extend([
+            "Account use", f"Whole-turn account owners: {occupancy['account_owners']}",
+            "An account remains owned during tool work and model pauses.",
+            "New activities have no total deadline; individual requests retain timeouts.", ""])
+        configuration = resources["experiment_configuration"]
+        if configuration["configured_fraction"] is not None:
+            lines.extend([f"Selected experiment target: {configuration['configured_fraction']:.0%} of weekly allowance",
+                          f"Enforcement: {configuration['enforcement']}",
+                          f"Experiment account: {configuration['account_ref']}", ""])
+        accounts = (self.last_snapshot or {}).get("accounts", [])
+        for observation in resources["observations"]:
+            name = next((item["alias"] for item in accounts
+                         if item["account_id"] == observation["route_id"]), observation["account_ref"])
+            experiment = observation["experiment"]
+            fraction = experiment["configured_fraction"]
+            measured = experiment["measured_fraction"]
+            lines.extend([name, f"Provider availability: {observation['availability']}",
+                f"Authorization: {observation['authorization']}",
+                f"Included-only spending: {observation['included_only']}",
+                "Configured weekly experiment: " + (f"{fraction:.0%}" if fraction is not None else "Not configured"),
+                "Measured experiment consumption: " + (f"{measured:.1%}" if measured is not None else "Unknown"),
+                f"Experiment enforcement: {experiment['enforcement']}",
+                f"Observation source: {observation['source']}",
+                "Observation age: " + elapsed_label(observation['observed_at_ns']), ""])
+        if not resources["observations"]:
+            lines.extend(["Provider allowance: Unknown", "No supported provider observation is available.", ""])
+        if resources.get("truncated"):
+            lines.append("This is a bounded resource window; use a scoped member read for missing details.")
+        lines.extend([f"Automatic allocation: {resources['decision']['state']}",
+                      "Chat history and lasting-memory capacity: Unavailable in this view."])
+        self.resource_summary.set("\n".join(lines))
+
+    def show_member_activity(self):
+        if self.pending_stop:
+            self.stop_button.configure(state="disabled")
+            return
+        selection = self.member_table.selection()
+        resources = (self.last_snapshot or {}).get("resources") or {}
+        activities = [item for item in resources.get("activities", [])
+                      if selection and item["member_id"] == selection[0] and item["state"] != "ended"]
+        self.activity_target = activities[0] if len(activities) == 1 else None
+        if self.activity_target:
+            activity = self.activity_target
+            self.activity_notice.set(f"Activity: {activity['state']} / {activity['stop_state']}\n"
+                f"{elapsed_label(activity['created_at_ns'])}\n"
+                f"Original activity: {activity['operation_id']}")
+        else:
+            self.activity_notice.set("No current activity is confirmed for this member." if resources else
+                                     "Current activity is unavailable.")
+        enabled = (self.connected and self.actions is not None and self.pending_lookup is None
+                   and self.activity_target is not None and self.activity_target["stop_state"] == "none")
+        self.stop_button.configure(state="normal" if enabled else "disabled")
+
+    def stop_activity(self):
+        # Use the activity already displayed. Do not replace it with a current
+        # server-side "latest activity" if the selection or reply has gone stale.
+        if (not self.connected or self.actions is None or self.pending_stop
+                or self.pending_lookup or self.activity_target is None):
+            return
+        arguments = {"member_id": self.activity_target["member_id"], "operation_id": uuid4().hex,
+                     "target_operation_id": self.activity_target["operation_id"]}
+        if self.actions.submit("activity_stop", **arguments):
+            self.pending_stop = arguments
+            self.activity_notice.set("Stop requested for the displayed original activity. Waiting for Core...")
+            self.stop_button.configure(state="disabled")
+        else:
+            self.activity_notice.set("A control action is still in progress. Please wait.")
+
+    def apply_stop_result(self, action, arguments, reply):
+        pending = self.pending_stop
+        if not pending or arguments.get("operation_id") != pending["operation_id"]:
+            return
+        result = reply.get("result") or {}
+        if action == "lookup" and reply.get("status") == "known" and result.get("state") == "settled":
+            outcome = result.get("outcome") or {}
+            if outcome.get("status") == "known":
+                stopped = outcome.get("activity") or outcome.get("result") or {}
+                if not stopped:
+                    resources = (self.last_snapshot or {}).get("resources") or {}
+                    stopped = next((item for item in resources.get("activities", [])
+                        if item["operation_id"] == pending["target_operation_id"]), {})
+                stop_state = stopped.get("stop_state")
+                if stop_state == "ended" or stopped.get("state") == "ended":
+                    message = "The original activity has ended."
+                elif stop_state == "recovery_needed":
+                    message = "The original activity needs recovery; its account remains reserved."
+                else:
+                    message = "Stopping the original activity. Waiting for confirmed termination or recovery."
+                self.activity_notice.set(message)
+            else:
+                self.activity_notice.set("Original stop was refused: " + label(outcome.get("reason")))
+            self.pending_lookup = self.pending_stop = None
+        elif reply.get("status") == "rejected":
+            self.activity_notice.set("Stop refused: " + label(reply.get("reason")))
+            self.pending_lookup = self.pending_stop = None
+        else:
+            self.pending_lookup = pending["operation_id"]
+            self.activity_notice.set("Inspecting the original stop command; no replacement command will be sent.")
+        self.update_account_controls()
+        self.poller.refresh()
 
     def select_account(self):
         account = self.selected_account()
@@ -665,6 +906,9 @@ class ReefDesktop:
         if type(reply) is not dict or reply.get("status") not in {"known", "unknown", "rejected"}:
             reply = {"status": "unknown", "result": None}
         result = reply.get("result")
+        if action == "activity_stop" or action == "lookup" and self.pending_stop:
+            self.apply_stop_result(action, arguments, reply)
+            return
         if action == "open_browser":
             opened = reply["status"] == "known" and type(result) is dict and result.get("opened") is True
             self.account_notice.set("Browser opened; waiting for Core to verify sign-in." if opened else

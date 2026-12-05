@@ -8,8 +8,11 @@ change a budget or dispatch a brain turn.
 
 This is the first implementation slice of the
 [D09/H5 design](https://github.com/Jacblk/REEF/blob/7ada2fc15d03d27bf1fa986904cf6dd09d3732f3/REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H5.md).
-Fair admission, durable execution permits, final resource rechecks and recovery
-accounting remain separate work. Existing member execution is unchanged.
+The separate [activity admission implementation](activity-admission.md) now
+supplies whole-turn account ownership, local worker permits, feasible candidate
+selection, final resource rechecks and unresolved-effect accounting. The
+`evaluate_decision` operation below remains read-only. Ordinary member execution
+does not become autonomous merely because a decision dependency is configured.
 
 ## Operator interface
 
@@ -44,9 +47,12 @@ of the member `BrainConnection` provider routes.
 The operator remains responsible for the projection's disclosure authority and
 for deriving candidates from current hard constraints. Neither interface reads
 private member state automatically. Core checks its exact profile before and
-after the call. Snapshot and policy revisions are caller-supplied bindings, not
-proof that the underlying resource state is still current; any future executor
-must check that state again before committing an allocation.
+after the call. Snapshot and policy revisions on this preview are caller-supplied
+bindings, not proof that the underlying resource state is still current. The
+active allocator uses its own authoritative revision and checks that state again
+before committing an allocation. It admits only supported local worker packages
+for independently authorized work; it cannot enlarge provider allowance or bypass
+a stopped turn.
 
 ## Request and result contract
 

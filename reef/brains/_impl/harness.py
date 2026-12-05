@@ -59,7 +59,16 @@ def _catalog(session):
 
 
 class ReefAgentBackend:
-    """Trusted embedding seam: one model step, a member Session, and a journal."""
+    """Trusted embedding seam: one model step, a member Session, and a journal.
+
+    Optional dispatch_admission(call, kind, dispatch_id) rechecks a host-owned
+    grant immediately before model/tool dispatch. Repeated transport checks use
+    the same identity; no request-count limit is implied. dispatch_result takes
+    those arguments plus ``settled`` or ``unknown``. Callbacks must preserve the
+    original turn and serialize admission with a host stop. They must not hold a
+    host lock during the actual model or tool call. Callback failure never grants
+    permission or makes uncertain work replayable.
+    """
 
     capabilities = frozenset({"resume", "interrupt", "usage"})
 
@@ -85,12 +94,17 @@ class ReefAgentBackend:
         return root
 
     def __init__(self, root, *, model, sessions, checkpoint=None, clock=time.time,
-                 compaction_policy=None, execution_limits=None, memory_context=None, input_budget=None):
+                 compaction_policy=None, execution_limits=None, memory_context=None, input_budget=None,
+                 dispatch_admission=None, dispatch_result=None):
         if not callable(getattr(model, "step", None)) or not callable(sessions):
             raise ValueError("An injected model and member Session factory are required")
         self.root = safe_directory(root)
         self.path = self.root / "harness.sqlite"
         self.model, self.sessions = model, sessions
+        for callback in (dispatch_admission, dispatch_result):
+            if callback is not None and not callable(callback):
+                raise ValueError("Dispatch callbacks must be callable")
+        self.dispatch_admission, self.dispatch_result = dispatch_admission, dispatch_result
         if memory_context is not None and (not callable(getattr(memory_context, "prepare", None))
                 or not callable(getattr(memory_context, "check", None))
                 or not callable(getattr(memory_context, "dependencies", None))):
@@ -103,12 +117,20 @@ class ReefAgentBackend:
             raise ValueError("A trusted context compaction policy is required")
         self.compaction_policy = compaction_policy
         if execution_limits is not None:
-            if type(execution_limits) is not dict or set(execution_limits) - {"max_context_bytes", "max_total_tokens"}:
+            if type(execution_limits) is not dict or set(execution_limits) - {
+                    "max_context_bytes", "max_total_tokens", "max_journal_bytes",
+                    "max_model_steps", "max_elapsed_seconds"}:
                 raise ValueError("Invalid trusted execution limits")
             size = execution_limits.get("max_context_bytes", 262144)
             total = execution_limits.get("max_total_tokens")
+            journal = execution_limits.get("max_journal_bytes", 128 * 1024 * 1024)
+            steps, elapsed = execution_limits.get("max_model_steps"), execution_limits.get("max_elapsed_seconds")
             if (type(size) is not int or not 1024 <= size <= MODEL_REQUEST_MAX_BYTES
-                    or total is not None and (type(total) is not int or not 1 <= total <= 1000000000)):
+                    or total is not None and (type(total) is not int or not 1 <= total <= 1000000000)
+                    or type(journal) is not int or not 65536 <= journal <= 1024 * 1024 * 1024
+                    or steps is not None and (type(steps) is not int or not 1 <= steps <= 1000)
+                    or elapsed is not None and (type(elapsed) not in (int, float)
+                        or not math.isfinite(elapsed) or not .01 <= elapsed <= 86400)):
                 raise ValueError("Invalid trusted execution limits")
         self.execution_limits = json_copy(execution_limits, 8192) if execution_limits is not None else None
         self.checkpoint, self.clock = checkpoint or (lambda event: None), clock
@@ -152,7 +174,8 @@ class ReefAgentBackend:
     def _settings(self, connection):
         settings = {"max_model_steps": 12, "max_tool_calls": 32, "max_context_bytes": 262144,
                     "max_response_bytes": 1048576, "max_total_tokens": 32768,
-                    "timeout_seconds": 30, "max_elapsed_seconds": 180}
+                    "timeout_seconds": 30, "max_elapsed_seconds": 180,
+                    "max_journal_bytes": 128 * 1024 * 1024}
         if type(connection.options) is not dict or set(connection.options) - (set(settings) | {"reasoning_effort"}):
             raise ValueError("Unsupported harness settings")
         if "reasoning_effort" in connection.options and (
@@ -163,14 +186,67 @@ class ReefAgentBackend:
         settings.update({key: value for key, value in connection.options.items() if key in settings})
         for name, limit in (("max_model_steps", 1000), ("max_tool_calls", 10000),
                             ("max_context_bytes", 8388608), ("max_response_bytes", 8388608),
+                            ("max_journal_bytes", 1024 * 1024 * 1024),
                             ("max_total_tokens", 10000000)):
+            if name == "max_model_steps" and settings[name] is None:
+                continue
             if type(settings[name]) is not int or not 1 <= settings[name] <= limit:
                 raise ValueError("Invalid harness budget")
+            if name == "max_journal_bytes" and settings[name] < 65536:
+                raise ValueError("Invalid harness evidence budget")
         for name in ("timeout_seconds", "max_elapsed_seconds"):
+            if name == "max_elapsed_seconds" and settings[name] is None:
+                continue
             if (type(settings[name]) not in (int, float) or not math.isfinite(settings[name])
                     or not .01 <= settings[name] <= 86400):
                 raise ValueError("Invalid harness time budget")
         return settings
+
+    @staticmethod
+    def _journal_available(document, settings, extra=None):
+        # Leave room for bounded responses, copied disclosure inputs and their
+        # receipts. This is retained evidence capacity, not a request counter.
+        reserve = 4 * settings["max_response_bytes"] + 2 * settings["max_context_bytes"] + 131072
+        extra_bytes = len(canonical(extra).encode("utf-8")) if extra is not None else 0
+        return len(canonical(document).encode("utf-8")) + extra_bytes + reserve <= settings.get(
+            "max_journal_bytes", 128 * 1024 * 1024)
+
+    def _request_timeout(self, settings, document):
+        elapsed_limit = settings["max_elapsed_seconds"]
+        if elapsed_limit is None:
+            return settings["timeout_seconds"]
+        return min(settings["timeout_seconds"],
+                   max(.01, elapsed_limit - (self.clock() - document["created"])))
+
+    def _admit_dispatch(self, call, kind, operation_id):
+        if self.dispatch_admission is None:
+            return True
+        try:
+            return self.dispatch_admission(call, kind, operation_id) is True
+        except Exception:
+            return False
+
+    def _dispatch_finished(self, call, key, document, kind, operation_id, state):
+        records, identity = (document["calls"], "operation_id") if kind == "tool" else (document["steps"], "dispatch_id")
+        item = next(item for item in records if item.get(identity) == operation_id)
+        item["dispatch_state"] = state
+        self._save(key, document)
+        if self.dispatch_result is not None:
+            self.dispatch_result(call, kind, operation_id, state)
+        item["dispatch_reported"] = state
+        self._save(key, document)
+
+    def _restore_dispatch_results(self, call, key, document):
+        # Reconcile durable observations, never the model or tool effects.
+        # A callback can lose its acknowledgement after saving the result.
+        for kind, records, identity, complete in (
+                ("model", document["steps"], "dispatch_id", "completed"),
+                ("tool", document["calls"], "operation_id", "complete")):
+            for item in records:
+                settled = item.get("dispatch_state") == "settled" or (
+                    item.get("dispatch_admitted") and item["phase"] == complete)
+                if settled and item.get("dispatch_reported") != "settled":
+                    self._dispatch_finished(call, key, document, item.get("kind", kind), item[identity], "settled")
 
     def validate(self, connection):
         if (connection.protocol, connection.protocol_version, connection.execution_kind) != (
@@ -361,7 +437,8 @@ class ReefAgentBackend:
             return False
         return self._increase_reserve(saved, observed)
 
-    def _model_guard(self, call, key, session, guard, payload, manifest, document, settings):
+    def _model_guard(self, call, key, session, guard, payload, manifest, document, settings,
+                     kind, operation_id):
         """Bind memory admission again after a provider serializes its tools."""
         rejection = {}
         def checked(actual, serialized_bytes=None, output_limit=None):
@@ -383,6 +460,9 @@ class ReefAgentBackend:
                     return False
                 if manifest is not None and not self._memory_allowed(call, session, actual, manifest):
                     rejection["reason"] = "memory_disclosure_denied"
+                    return False
+                if action == "model_request" and not self._admit_dispatch(call, kind, operation_id):
+                    rejection["reason"] = "dispatch_admission_denied"
                     return False
                 return True
             return allowed
@@ -508,8 +588,10 @@ class ReefAgentBackend:
                     document["context_usage"] = context_usage
                 if self.input_budget is not None:
                     document["input_budget"] = asdict(self.input_budget)
-                if self.compaction_policy is not None or self.execution_limits is not None or prepared is not None or self.input_budget is not None:
-                    document["settings"] = settings
+                # Persist absence of limits as explicitly as finite legacy limits.
+                document["settings"] = settings
+                if len(canonical(document).encode("utf-8")) + 32768 > settings["max_journal_bytes"]:
+                    return BackendResult("failed", reason="turn_storage_unavailable")
                 with self._db(write=True) as db:
                     db.execute("INSERT INTO turns(turn_key,identity,state,document) VALUES (?,?,?,?)",
                                (key, canonical(identity), "running", canonical(document)))
@@ -529,13 +611,14 @@ class ReefAgentBackend:
             document = self._read(key)
             if document is None:
                 return BackendResult("unknown", reason="original_turn_unavailable")
+            self._restore_dispatch_results(call, key, document)
             if document["state"] == "held":
+                if self._interrupted(key):
+                    self._stop(key, document, "cancelled", "interrupted")
+                    return self._result(call, document, confirms=True)
                 if not self._allowed(guard, "resume", {}):
                     return self._result(call, document, confirms=True)
                 document.update(state="running", reason=None)
-                with self._db(write=True) as db:
-                    db.execute("DELETE FROM interruptions WHERE turn_key=?", (key,))
-                    db.execute("UPDATE turns SET interrupted=0 WHERE turn_key=?", (key,))
                 self._save(key, document)
             return self._run(call, key, document, emit, guard, confirms=True)
 
@@ -587,6 +670,10 @@ class ReefAgentBackend:
                 "reason": "compaction_policy_version_unavailable"}, confirms=confirms)
         session = self._session(call)
         settings = document.get("settings") or self._settings(call.connection)
+        if "settings" not in document:
+            # Legacy journals retain the original connection's finite policy.
+            document["settings"] = settings
+            self._save(key, document)
         while True:
             if document["state"] == "held":
                 return self._result(call, document, confirms=confirms)
@@ -617,11 +704,15 @@ class ReefAgentBackend:
             if not self._allowed(guard, "agent_step", {}):
                 self._stop(key, document, "failed", "not_authorized")
                 continue
-            if self.clock() - document["created"] >= settings["max_elapsed_seconds"]:
+            if (settings["max_elapsed_seconds"] is not None
+                    and self.clock() - document["created"] >= settings["max_elapsed_seconds"]):
                 self._stop(key, document, "failed", "elapsed_budget_exceeded")
                 continue
             if settings["max_total_tokens"] is not None and sum(document["usage"].values()) >= settings["max_total_tokens"]:
                 self._stop(key, document, "failed", "observed_token_budget_exceeded")
+                continue
+            if not self._journal_available(document, settings):
+                self._hold(key, document, "turn_storage_unavailable")
                 continue
             if self.memory_context is not None and self.input_budget is not None and "input_budget" not in document:
                 document.setdefault("settings", settings)
@@ -637,7 +728,7 @@ class ReefAgentBackend:
                 if not self._execute(call, key, document, pending, session, guard):
                     return self._result(call, document, confirms=confirms)
                 continue
-            if document["model_steps"] >= settings["max_model_steps"]:
+            if settings["max_model_steps"] is not None and document["model_steps"] >= settings["max_model_steps"]:
                 self._stop(key, document, "failed", "model_step_budget_exceeded")
                 continue
             tools, bindings = _catalog(session)
@@ -678,6 +769,8 @@ class ReefAgentBackend:
             document.update(state="running", phase="model_pending", reason=None)
             document["model_steps"] += 1
             document["steps"].append({"index": document["model_steps"], "tools": tools, "phase": "dispatched"})
+            dispatch_id = digest([key, "model", len(document["steps"])])[:32]
+            document["steps"][-1]["dispatch_id"] = dispatch_id
             if manifest is not None:
                 document["steps"][-1].update(memory_manifest=manifest, payload_hash=digest(payload),
                                              input_items=payload["input_items"])
@@ -689,16 +782,24 @@ class ReefAgentBackend:
                 document["model_steps"] -= 1
                 self._stop(key, document, "cancelled", "interrupted")
                 continue
+            if not self._admit_dispatch(call, "model", dispatch_id):
+                document["phase"] = "ready"
+                document["steps"][-1]["phase"] = "not_sent"
+                document["model_steps"] -= 1
+                self._hold(key, document, "dispatch_admission_denied")
+                continue
+            document["steps"][-1]["dispatch_admitted"] = True
+            self._save(key, document)
             try:
-                model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings)
+                model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings,
+                                                "model", dispatch_id)
                 output_options = ({"max_output_tokens": self._input_budget(document).response_allowance_tokens}
                                   if self._input_budget(document) is not None else {})
                 result = self.model.step(model=call.connection.model,
                     input_items=payload["input_items"], tools=payload["tools"],
                     credential_ref=call.connection.credential_ref,
                     guard=model_guard,
-                    timeout_seconds=min(settings["timeout_seconds"],
-                        max(.01, settings["max_elapsed_seconds"] - (self.clock() - document["created"]))),
+                    timeout_seconds=self._request_timeout(settings, document),
                     max_response_bytes=settings["max_response_bytes"],
                     interrupted=lambda: self._interrupted(key), **output_options)
             except AuthRequired:
@@ -707,12 +808,14 @@ class ReefAgentBackend:
                 document["model_steps"] -= 1
                 state = "auth_required" if not document["calls"] and document["model_steps"] == 0 else "unknown"
                 self._stop(key, document, state, "credential_required")
+                self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
                 return self._result(call, document, confirms=confirms)
             except RefreshUnknown:
                 document["phase"] = "ready"
                 document["steps"][-1]["phase"] = "not_sent"
                 document["model_steps"] -= 1
                 self._stop(key, document, "unknown", "credential_exchange_unconfirmed")
+                self._dispatch_finished(call, key, document, "model", dispatch_id, "unknown")
                 return self._result(call, document, confirms=confirms)
             except ModelStepError as error:
                 if not error.uncertain and self._interrupted(key):
@@ -720,6 +823,7 @@ class ReefAgentBackend:
                     document["steps"][-1]["phase"] = "not_sent"
                     document["model_steps"] -= 1
                     self._stop(key, document, "cancelled", "interrupted")
+                    self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
                     continue
                 if not error.uncertain and model_guard.rejection:
                     document["phase"] = "ready"
@@ -727,21 +831,27 @@ class ReefAgentBackend:
                     document["model_steps"] -= 1
                     if self._repack_optional(document, model_guard.rejection):
                         self._save(key, document)
+                        self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
                         continue
                     self._hold(key, document, model_guard.rejection["reason"])
+                    self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
                     continue
                 document["phase"] = "model_unknown" if error.uncertain else "failed"
                 self._stop(key, document, "unknown" if error.uncertain else "failed", error.reason)
+                self._dispatch_finished(call, key, document, "model", dispatch_id,
+                                        "unknown" if error.uncertain else "settled")
                 return self._result(call, document, confirms=confirms)
             except Exception:
                 document["phase"] = "model_unknown"
                 self._stop(key, document, "unknown", "model_outcome_unknown")
+                self._dispatch_finished(call, key, document, "model", dispatch_id, "unknown")
                 return self._result(call, document, confirms=confirms)
             try:
                 self._accept_model(key, document, result, bindings, session, settings)
             except (ValueError, KeyError, TypeError, RecursionError):
                 self._stop(key, document, "failed", "invalid_model_output")
             self._save(key, document)
+            self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
             self.checkpoint("model_saved")
 
     def _compact(self, call, key, document, tools, settings, policy, guard, session):
@@ -782,6 +892,9 @@ class ReefAgentBackend:
             if "context_segments" in document:
                 plan.update(source_segments=json_copy(document["context_segments"],
                     settings["max_context_bytes"] + settings["max_response_bytes"] + 1048576), summary_dependencies=[])
+            if not self._journal_available(document, settings, extra=plan):
+                self._hold(key, document, "turn_storage_unavailable")
+                return False
             records.append(plan)
             document["phase"] = "compaction_ready"
             self._save(key, document)
@@ -847,6 +960,8 @@ class ReefAgentBackend:
                 return False
         step = {"index": document["model_steps"] + 1, "kind": "compaction",
                 "input_items": inputs, "tools": [], "phase": "dispatched", "group_count": group_count}
+        dispatch_id = digest([key, "compaction", len(document["steps"]) + 1])[:32]
+        step["dispatch_id"] = dispatch_id
         if manifest is not None:
             step.update(memory_manifest=manifest, payload_hash=digest(payload))
         plan["steps"].append(step)
@@ -862,15 +977,23 @@ class ReefAgentBackend:
             document["phase"] = "compaction_ready"
             self._stop(key, document, "cancelled", "interrupted")
             return False
+        if not self._admit_dispatch(call, "compaction", dispatch_id):
+            step["phase"] = document["steps"][-1]["phase"] = "not_sent"
+            document["model_steps"] -= 1
+            document["phase"] = "compaction_ready"
+            self._hold(key, document, "dispatch_admission_denied")
+            return False
+        step["dispatch_admitted"] = document["steps"][-1]["dispatch_admitted"] = True
+        self._save(key, document)
         try:
-            model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings)
+            model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings,
+                                            "compaction", dispatch_id)
             output_options = ({"max_output_tokens": self._input_budget(document).response_allowance_tokens}
                               if self._input_budget(document) is not None else {})
             result = self.model.step(model=call.connection.model, input_items=inputs, tools=[],
                 credential_ref=call.connection.credential_ref,
                 guard=model_guard,
-                timeout_seconds=min(settings["timeout_seconds"],
-                    max(.01, settings["max_elapsed_seconds"] - (self.clock() - document["created"]))),
+                timeout_seconds=self._request_timeout(settings, document),
                 max_response_bytes=settings["max_response_bytes"],
                 interrupted=lambda: self._interrupted(key), **output_options)
         except (AuthRequired, RefreshUnknown) as error:
@@ -880,6 +1003,8 @@ class ReefAgentBackend:
             state = "unknown" if isinstance(error, RefreshUnknown) or document["model_steps"] or document["calls"] else "auth_required"
             self._stop(key, document, state, "credential_exchange_unconfirmed"
                        if isinstance(error, RefreshUnknown) else "credential_required")
+            self._dispatch_finished(call, key, document, "compaction", dispatch_id,
+                                    "unknown" if isinstance(error, RefreshUnknown) else "settled")
             return False
         except ModelStepError as error:
             if not error.uncertain and self._interrupted(key):
@@ -887,6 +1012,7 @@ class ReefAgentBackend:
                 document["model_steps"] -= 1
                 document["phase"] = "compaction_ready"
                 self._stop(key, document, "cancelled", "interrupted")
+                self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
                 return False
             if not error.uncertain and model_guard.rejection:
                 step["phase"] = document["steps"][-1]["phase"] = "not_sent"
@@ -895,16 +1021,21 @@ class ReefAgentBackend:
                 overhead = model_guard.rejection.get("packing")
                 if overhead is not None and self._increase_reserve(plan.setdefault("request_overhead", {}), overhead):
                     self._save(key, document)
+                    self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
                     return True
                 self._hold(key, document, model_guard.rejection["reason"])
+                self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
                 return False
             document["phase"] = "compaction_unknown" if error.uncertain else "failed"
             plan["state"] = "unknown" if error.uncertain else "failed"
             self._stop(key, document, "unknown" if error.uncertain else "failed", error.reason)
+            self._dispatch_finished(call, key, document, "compaction", dispatch_id,
+                                    "unknown" if error.uncertain else "settled")
             return False
         except Exception:
             document["phase"], plan["state"] = "compaction_unknown", "unknown"
             self._stop(key, document, "unknown", "compaction_outcome_unknown")
+            self._dispatch_finished(call, key, document, "compaction", dispatch_id, "unknown")
             return False
         try:
             result = json_copy(result, settings["max_response_bytes"])
@@ -924,6 +1055,7 @@ class ReefAgentBackend:
             plan["state"] = "failed"
             document["phase"] = "failed"
             self._stop(key, document, "failed", "invalid_compaction_output")
+            self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
             return False
         plan["chunks"].append(inputs)
         if manifest is not None:
@@ -932,6 +1064,7 @@ class ReefAgentBackend:
                     next_group=plan["next_group"] + group_count)
         document.update(state="running", phase="compaction_ready", reason=None)
         self._save(key, document)
+        self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
         self.checkpoint("compaction_response_saved")
         return True
 
@@ -1076,6 +1209,13 @@ class ReefAgentBackend:
             # infer that fact from an intent left by a dead process.
             self._record_tool(key, document, item, response("rejected", "dispatch_cancelled"), call, session)
             return True
+        if not self._admit_dispatch(call, "tool", item["operation_id"]):
+            item["phase"] = "queued"
+            document["tool_calls"] -= 1
+            self._hold(key, document, "dispatch_admission_denied")
+            return False
+        item["dispatch_admitted"] = True
+        self._save(key, document)
         outcome = session.execute(binding["capability"], command)
         self.checkpoint("tool_returned")
         if outcome["status"] == "unknown" or (outcome["status"] == "known" and
@@ -1083,8 +1223,10 @@ class ReefAgentBackend:
                 not session.operation_complete(item["reference"], outcome)):
             item["result"] = outcome
             self._stop(key, document, "unknown", "tool_outcome_unknown")
+            self._dispatch_finished(call, key, document, "tool", item["operation_id"], "unknown")
             return False
         self._record_tool(key, document, item, outcome, call, session)
+        self._dispatch_finished(call, key, document, "tool", item["operation_id"], "settled")
         return True
 
     def _reconcile(self, call, key, document, item, session):
@@ -1097,6 +1239,7 @@ class ReefAgentBackend:
             self._stop(key, document, "unknown", "tool_outcome_unknown")
             return False
         self._record_tool(key, document, item, outcome, call, session)
+        self._dispatch_finished(call, key, document, "tool", item["operation_id"], "settled")
         return True
 
     def interrupt(self, call, emit, guard):
@@ -1115,8 +1258,6 @@ class ReefAgentBackend:
             if not acquired:
                 return BackendResult("running", reason="interruption_requested")
             document = self._read(key)
-            if document["state"] == "held":
-                return self._result(call, document, confirms=True)
             if document["phase"] in {"model_pending", "model_unknown", "compaction_pending", "compaction_unknown"} or any(
                     item["phase"] == "dispatched" for item in document["calls"]):
                 return BackendResult("unknown", reason="original_turn_unresolved")

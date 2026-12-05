@@ -256,9 +256,13 @@ Budgeted requests use the stronger
 max_output_tokens)` binding. The Responses adapters report their serialized
 body length, normalized input/tools and actual output cap. The final guard
 checks that capacity and output reservation still match the admitted request;
-a known-unsent refusal does not consume a model step. Both OpenAI and DeepSeek
-write the reserved `max_output_tokens` into the provider request. Legacy callable
-guards and `for_payload` remain supported outside this stronger binding.
+a known-unsent refusal does not consume a model step. A compatible provider such
+as the DeepSeek adapter writes the reserved `max_output_tokens`. The current
+ChatGPT direct route does not support that field and locally rejects a required
+output cap as `subscription_output_limit_unsupported`; this synthetic profile
+does not establish route compatibility. Legacy callable guards and `for_payload`
+remain supported outside this stronger binding. See
+[the route constraint](activity-admission.md#provider-evidence-and-the-selected-experiment).
 
 Compaction uses the same disclosure interface. Admitted selected memory remains
 exact and pinned; the summary cannot replace required content. Retained tool exchanges stay
@@ -477,8 +481,10 @@ admission, held restart, guest-independent maintenance, explicit revision
 adoption, lost repair replies, configured-model repair and cumulative budget
 exhaustion. They also combine an original committed effect with a later required
 source hold and recover its original completion before continuing.
-Normal-switch tests exercise the public Core rebind route and inspect serialized
-OpenAI and DeepSeek requests through substituted transports. They check initial
+Normal-switch tests exercise the public Core rebind route with an explicitly
+synthetic, budgeted source model and serialized DeepSeek requests through an
+offline transport. They do not claim that the ChatGPT route supports a hard
+output-token cap. They check initial
 selection, on-demand reads, draft versus adopted self-description, unchanged
 member/Habitat ownership, old-generation fencing and original rebind receipts.
 Concurrent-write tests check both admission orders around normal rebind and

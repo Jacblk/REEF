@@ -1,0 +1,110 @@
+"""Resource projections and original-turn stopping through desktop controls."""
+
+import unittest
+
+from tools import reef_desktop as desktop
+from tests.tools import test_reef_desktop as desktop_tests
+from tests.tools import test_reef_desktop_accounts as account_tests
+
+
+def resources():
+    return {"revision": 4, "supply": {"worker_slots": 3, "reserve_slots": 1,
+                "source": "authorized_profile", "observed_at_ns": 100},
+        "occupancy": {"workers": 1, "account_owners": 1, "unresolved": 0},
+        "limits": {"turn_elapsed_seconds": None, "model_request_count": None},
+        "hardware_reservation": "not_enforced_by_ledger",
+        "activities": [{"member_id": "member-one", "operation_id": "c" * 32,
+            "account_ref": "openai:known", "binding_version": 1, "turn_id": "c" * 32,
+            "state": "active", "worker": True, "stop_state": "none", "reason": None,
+            "created_at_ns": 100, "updated_at_ns": 200, "private_prompt": "private-goal"}],
+        "observations": [{"account_ref": "openai:known", "source": "provider_response",
+            "observed_at_ns": 100, "authorization": "unknown", "availability": "unknown",
+            "included_only": "unverified", "experiment": {"configured_fraction": .15,
+                "enforcement": "unverified", "measured_fraction": None}, "credential": "secret"}]}
+
+
+class ResourceProjectionTests(unittest.TestCase):
+    def test_poller_only_reads_resource_evidence_and_keeps_core_connected_on_missing_details(self):
+        calls = []
+
+        class Client:
+            def request(self, action, **arguments):
+                calls.append(action)
+                if action == "snapshot":
+                    reply = desktop_tests.response()
+                    reply["result"]["resources"] = {"revision": 4}
+                    return reply
+                raise ConnectionError("private resource diagnostic")
+
+        poller = desktop.SnapshotPoller("unused", client_factory=lambda root: Client(), interval_seconds=60)
+        self.addCleanup(poller.close)
+        poller.start()
+        update = poller.updates.get(timeout=2)
+        poller.close()
+        poller.thread.join(timeout=2)
+        self.assertEqual(calls, ["snapshot", "resources"])
+        self.assertTrue(update["connected"])
+        self.assertIsNone(update["snapshot"]["resources"])
+        self.assertNotIn("private", repr(update))
+
+    def test_unknown_usage_and_configured_fraction_remain_distinct_without_private_data(self):
+        view = desktop.resource_view(resources())
+        self.assertEqual(view["observations"][0]["experiment"]["configured_fraction"], .15)
+        self.assertIsNone(view["observations"][0]["experiment"]["measured_fraction"])
+        self.assertEqual(view["observations"][0]["availability"], "unknown")
+        self.assertNotIn("private-goal", repr(view))
+        self.assertNotIn("secret", repr(view))
+        self.assertEqual(desktop.elapsed_label(100, 701_000_000_100), "11m 41s elapsed")
+
+    def test_resource_read_failure_does_not_erase_connected_member_state(self):
+        reply = desktop_tests.response()
+        reply["result"]["resources"] = None
+        view = desktop.snapshot_view(reply)
+        self.assertEqual(view["members"][0]["member_id"], "member-one")
+        self.assertIsNone(view["resources"])
+
+
+class ResourceWidgetTests(unittest.TestCase):
+    setUp = desktop_tests.DesktopWidgetTests.setUp
+    make_app = account_tests.AccountWidgetTests.make_app
+
+    def test_stop_keeps_displayed_original_turn_when_later_snapshot_changes(self):
+        app, actions, reply = self.make_app()
+        reply["result"]["resources"] = resources()
+        app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
+        app.member_table.selection_set("member-one")
+        app.show_member_activity()
+        app.stop_activity()
+        action, arguments = actions.calls[-1]
+        self.assertEqual(action, "activity_stop")
+        self.assertEqual(arguments["target_operation_id"], "c" * 32)
+        self.assertEqual(arguments["member_id"], "member-one")
+        app.apply_account_result({"action": action, "arguments": arguments,
+            "reply": {"status": "unknown", "result": None}})
+        reply["result"]["resources"]["activities"][0]["operation_id"] = "d" * 32
+        app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
+        app.stop_activity()
+        self.assertEqual(len(actions.calls), 1)
+        self.assertEqual(app.pending_lookup, arguments["operation_id"])
+        self.assertIn("original", app.activity_notice.get().lower())
+        app.apply_account_result({"action": "lookup", "arguments": {"operation_id": arguments["operation_id"]},
+            "reply": {"status": "known", "result": {"state": "settled", "outcome": {
+                "status": "known", "result": {"stop_state": "stopping"}}}}})
+        self.assertIn("Stopping", app.activity_notice.get())
+        self.assertIsNone(app.pending_lookup)
+
+    def test_resource_panel_distinguishes_unknown_measurement_from_configured_limit(self):
+        app, actions, reply = self.make_app()
+        reply["result"]["resources"] = resources()
+        app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
+        self.assertIn("15%", app.resource_summary.get())
+        self.assertIn("unverified", app.resource_summary.get())
+        self.assertIn("Unknown", app.resource_summary.get())
+        self.assertNotIn("0/1", app.resource_summary.get())
+        self.assertEqual(actions.calls, [])
+        app.apply_update({"connected": False, "snapshot": None})
+        self.assertEqual(str(app.stop_button["state"]), "disabled")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,12 +4,11 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
-import time
 import unittest
 from uuid import uuid4
 
 from reef.brains import (BackendCall, BrainConnection, ContextCompactionPolicy, CredentialBroker,
-                         InputBudgetPolicy, OpenAIResponsesModel, ReefAgentBackend)
+                         DeepSeekResponsesModel, InputBudgetPolicy, ReefAgentBackend)
 from reef.capabilities import Context, Session
 from reef.capabilities.contracts import CommandSpec, Field
 from tests.brains.test_harness import CounterAdapter, choose, final
@@ -168,17 +167,19 @@ class InputBudgetHarnessTests(unittest.TestCase):
                 self.assertEqual(len(model.requests), 1 if expected == "completed" else 0)
 
     def test_final_serialized_growth_holds_without_dispatch_or_charging_a_model_step(self):
-        class CountingModel(OpenAIResponsesModel):
+        class CountingModel(DeepSeekResponsesModel):
             attempts = 0
 
             def step(self, **request):
                 self.attempts += 1
                 return super().step(**request)
 
+        self.call = replace(self.call, connection=replace(self.call.connection, model="deepseek-flash"))
+
         adapter = CounterAdapter(self.session.context)
         self.session = Session(self.session.context, [adapter], authorize=lambda *args: True)
         self.policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=256)
-        memory = SelectedMemory([("required", "Required body: " + "r" * 500)])
+        memory = SelectedMemory([("required", "Required body: " + "r" * 600)])
         sent = []
         model = CountingModel(CredentialBroker(), transport=lambda *args, **kwargs: sent.append(True))
         backend = self.backend(model, memory, execution_limits={"max_context_bytes": 1024})
@@ -191,11 +192,12 @@ class InputBudgetHarnessTests(unittest.TestCase):
         self.assertEqual(journal["steps"][0]["phase"], "not_sent")
 
     def test_serialized_growth_reselects_optional_memory_before_holding_required_input(self):
+        self.call = replace(self.call, connection=replace(self.call.connection, model="deepseek-flash"))
         self.session = Session(self.session.context, [CounterAdapter(self.session.context)],
                                authorize=lambda *args: True)
         self.policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=256)
-        memory = SelectedMemory([("required", "Required."), ("optional", "x" * 480)])
-        model = OpenAIResponsesModel(CredentialBroker(), transport=lambda *args, **kwargs: self.fail("No credential"))
+        memory = SelectedMemory([("required", "Required."), ("optional", "x" * 600)])
+        model = DeepSeekResponsesModel(CredentialBroker(), transport=lambda *args, **kwargs: self.fail("No credential"))
         backend = self.backend(model, memory, execution_limits={"max_context_bytes": 1024})
         result = self.submit(backend)
         # The smaller request reaches credential admission. No model effect was
@@ -212,14 +214,12 @@ class InputBudgetHarnessTests(unittest.TestCase):
         self.session = Session(self.session.context, [CounterAdapter(self.session.context)],
                                authorize=lambda *args: True)
         self.policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=256)
-        memory = SelectedMemory([("required", "Required."), ("optional", "x" * 480)])
-        connection = replace(self.call.connection, auth_method="oauth", credential_ref="oauth", location="remote")
+        memory = SelectedMemory([("required", "Required."), ("optional", "x" * 600)])
+        connection = replace(self.call.connection, auth_method="api_credentials", credential_ref="key",
+                             location="remote", model="deepseek-flash")
         self.call = replace(self.call, connection=connection)
         broker = CredentialBroker()
-        credential = {"access_token": "synthetic-oauth", "refresh_token": "synthetic-refresh", "subject": "fixture",
-                      "expires_ns": time.time_ns() + 3_600_000_000_000}
-        broker.register_oauth("oauth", load=lambda: credential, save=lambda value: None,
-                              refresh=lambda value: self.fail("No refresh"), expected_subject="fixture")
+        broker.register_api("key", lambda: "synthetic-key")
         sent = []
 
         def transport(endpoint, body, headers, settings, guard, arguments, **options):
@@ -231,7 +231,7 @@ class InputBudgetHarnessTests(unittest.TestCase):
             return 200, ("data: " + json.dumps({"type": "response.completed", "response": response})
                          + "\n\n").encode()
 
-        model = OpenAIResponsesModel(broker, transport=transport)
+        model = DeepSeekResponsesModel(broker, credential_ref="key", transport=transport)
         backend = self.backend(model, memory, execution_limits={"max_context_bytes": 1024})
         self.assertEqual(self.submit(backend).state, "completed")
         self.assertEqual(len(sent), 1)
@@ -248,12 +248,9 @@ class InputBudgetHarnessTests(unittest.TestCase):
         adapter = CounterAdapter(self.session.context)
         self.session = Session(self.session.context, [adapter], authorize=lambda *args: True)
         self.call = replace(self.call, connection=replace(self.call.connection,
-            auth_method="oauth", credential_ref="oauth", location="remote"))
+            auth_method="api_credentials", credential_ref="key", location="remote", model="deepseek-flash"))
         broker = CredentialBroker()
-        credential = {"access_token": "synthetic-oauth", "refresh_token": "synthetic-refresh", "subject": "fixture",
-                      "expires_ns": time.time_ns() + 3_600_000_000_000}
-        broker.register_oauth("oauth", load=lambda: credential, save=lambda value: None,
-                              refresh=lambda value: self.fail("No refresh"), expected_subject="fixture")
+        broker.register_api("key", lambda: "synthetic-key")
         sent = []
 
         def transport(endpoint, body, headers, settings, guard, arguments, **options):
@@ -264,7 +261,7 @@ class InputBudgetHarnessTests(unittest.TestCase):
             inference_count = sum(bool(request.get("tools")) for request in sent)
             if payload.get("tools") and inference_count <= 2:
                 result = choose("counter.add", {"amount": 1}, call_id="call-%d" % inference_count)(
-                    {"tools": payload["tools"][0]["tools"]})
+                    {"tools": payload["tools"]})
                 result["output"].append(final("x" * 1200)["output"][0])
             else:
                 result = final("Complete.")
@@ -273,7 +270,7 @@ class InputBudgetHarnessTests(unittest.TestCase):
                          + "\n\n").encode()
 
         memory = SelectedMemory([("required", "Required.")])
-        model = OpenAIResponsesModel(broker, transport=transport)
+        model = DeepSeekResponsesModel(broker, credential_ref="key", transport=transport)
         backend = self.backend(model, memory, execution_limits={"max_context_bytes": 4500},
             compaction_policy=ContextCompactionPolicy(10000, auto_compact_token_limit=800, retained_history_tokens=1))
         result = self.submit(backend)

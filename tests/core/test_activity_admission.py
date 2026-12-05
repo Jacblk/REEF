@@ -1,0 +1,198 @@
+"""Exercise shared account custody through public Core and desktop commands."""
+
+from concurrent.futures import ThreadPoolExecutor
+import threading
+import unittest
+from uuid import uuid4
+
+from reef.core import CoreService
+from tests.core import test_runtime as fixtures
+
+
+class ActivityAdmissionTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+    final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def test_busy_human_wake_is_durably_refused_before_service_acceptance(self):
+        first, second = self.member("First"), self.member("Second")
+        entered, release = threading.Event(), threading.Event()
+        first_id, refused_id = uuid4().hex, uuid4().hex
+
+        def blocked(request):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return self.final("Original turn finished")
+
+        self.steps.append(blocked)
+        with CoreService(self.core) as service:
+            try:
+                accepted = service.request("run", member_id=first, operation_id=first_id, objective="First")
+                self.assertEqual(accepted["status"], "known", accepted)
+                self.assertTrue(entered.wait(5))
+                refused = service.request("run", member_id=second, operation_id=refused_id, objective="Second")
+                self.assertEqual(refused["status"], "rejected", refused)
+                self.assertEqual(refused["reason"], "account_busy")
+            finally:
+                release.set()
+        with CoreService(self.reopen()) as service:
+            same = service.request("run", member_id=second, operation_id=refused_id, objective="Second")
+            self.assertEqual(same["status"], "rejected", same)
+            self.assertEqual(same["reason"], "account_busy")
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_scoped_resource_capability_reads_without_inference(self):
+        member = self.member()
+        session = self.core.workspace(member, discover=False)
+        result = session.execute("resources", {"version": 1, "action": "read", "arguments": {}})
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["turn_policy"]["max_elapsed_seconds"], None)
+        self.assertEqual(self.model_requests, [])
+        self.assertEqual(self.oauth_constructions, [])
+        forbidden = session.execute("resources", {"version": 1, "action": "read",
+                                                    "arguments": {"member_id": "f" * 32}})
+        self.assertEqual(forbidden["status"], "rejected")
+
+    def test_allocation_executes_only_selected_authorized_work_and_retry_is_read_only(self):
+        first, second = self.member("First"), self.member("Second")
+        for member in (first, second):
+            self.assertEqual(self.core.brain(member, "read")["result"]["brain"]["state"], "unbound")
+        seen = []
+
+        class Decision:
+            def evaluate(self, projection, candidates, **bindings):
+                seen.append((projection, candidates))
+                return {"status": "selected", "candidate_id": "admit_1", "reason": "fixture_choice"}
+
+        self.factories["decision_model"] = Decision()
+        self.core = self.reopen()
+        requests = [{"member_id": member, "operation_id": uuid4().hex,
+                     "objective": "Private objective " + member} for member in (first, second)]
+        self.steps.append(self.final("Selected work finished"))
+        command = uuid4().hex
+        result = self.core.allocate_activities(requests, command)
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["activity"]["result"]["operation_state"], "completed", result)
+        self.assertEqual(len(self.model_requests), 1)
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn("Private objective", str(seen))
+        again = self.core.allocate_activities(requests, command)
+        self.assertEqual(again["result"]["activity"], result["result"]["activity"])
+        self.assertEqual(len(self.model_requests), 1)
+        self.assertEqual(len(seen), 1)
+
+    def test_original_retry_from_another_core_preserves_the_running_worker(self):
+        member = self.member()
+        entered, release = threading.Event(), threading.Event()
+        operation = uuid4().hex
+
+        def blocked(request):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return self.final("The original worker completed")
+
+        self.steps.append(blocked)
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            running = workers.submit(self.core.brain, member, "run", operation_id=operation,
+                                     objective="Keep original custody", wait_seconds=None)
+            try:
+                self.assertTrue(entered.wait(5))
+                observer = self.reopen()
+                retry = observer.brain(member, "run", operation_id=operation,
+                                       objective="Keep original custody", wait_seconds=None)
+                self.assertEqual(retry["result"]["operation_state"], "unknown", retry)
+                activity = next(item for item in observer.resource_snapshot(member)["activities"]
+                                if item["operation_id"] == operation)
+                self.assertEqual((activity["state"], activity["worker"]), ("active", True))
+                self.assertIsNotNone(activity["execution_id"])
+                self.assertEqual(len(self.model_requests), 1)
+            finally:
+                release.set()
+            result = running.result(timeout=5)
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        activity = self.core.resource_snapshot(member)["activities"][0]
+        self.assertEqual((activity["state"], activity["worker"]), ("ended", False))
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_allocation_rechecks_account_binding_after_decision_before_grant(self):
+        members = (self.member("First"), self.member("Second"))
+        changes = []
+        core = self.core
+
+        class Decision:
+            def evaluate(self, projection, candidates, **bindings):
+                for member in members:
+                    changes.append(core.bind_account(member, "0" * 32, 0, uuid4().hex))
+                return {"status": "selected", "candidate_id": "admit_0"}
+
+        self.factories["decision_model"] = Decision()
+        self.core = self.reopen()
+        requests = [{"member_id": member, "operation_id": uuid4().hex,
+                     "objective": "Authorized work"} for member in members]
+        result = self.core.allocate_activities(requests, uuid4().hex)
+        self.assertEqual([item["status"] for item in changes], ["known", "known"])
+        self.assertEqual((result["status"], result["reason"]),
+                         ("rejected", "allocation_authority_changed"), result)
+        self.assertEqual(self.core.resource_snapshot()["activities"], [])
+        self.assertEqual(self.model_requests, [])
+
+    def test_allocation_rechecks_generation_after_decision_before_grant(self):
+        members = (self.member("First"), self.member("Second"))
+        changes = []
+        core = self.core
+
+        class Decision:
+            def evaluate(self, projection, candidates, **bindings):
+                for member in members:
+                    changes.append(core.rebind_model(member, "reef-core", 0, uuid4().hex))
+                return {"status": "selected", "candidate_id": "admit_0"}
+
+        self.factories["decision_model"] = Decision()
+        self.core = self.reopen()
+        requests = [{"member_id": member, "operation_id": uuid4().hex,
+                     "objective": "Authorized work"} for member in members]
+        result = self.core.allocate_activities(requests, uuid4().hex)
+        self.assertEqual([item["status"] for item in changes], ["known", "known"])
+        self.assertEqual((result["status"], result["reason"]),
+                         ("rejected", "allocation_authority_changed"), result)
+        self.assertEqual(self.core.resource_snapshot()["activities"], [])
+        self.assertEqual(self.model_requests, [])
+
+    def test_allocation_rechecks_original_habitat_after_decision_before_grant(self):
+        members = (self.member("First"), self.member("Second"))
+        changes = []
+        core = self.core
+
+        class Decision:
+            def evaluate(self, projection, candidates, **bindings):
+                for member in members:
+                    changes.append(core.execute("habitats", "stop", {"member_id": member}, uuid4().hex))
+                return {"status": "selected", "candidate_id": "admit_0"}
+
+        self.factories["decision_model"] = Decision()
+        self.core = self.reopen()
+        requests = [{"member_id": member, "operation_id": uuid4().hex,
+                     "objective": "Authorized work"} for member in members]
+        result = self.core.allocate_activities(requests, uuid4().hex)
+        self.assertEqual([item["status"] for item in changes], ["known", "known"])
+        self.assertEqual((result["status"], result["reason"]),
+                         ("rejected", "allocation_authority_changed"), result)
+        self.assertEqual(self.core.resource_snapshot()["activities"], [])
+        self.assertEqual(self.model_requests, [])
+
+    def test_member_receives_current_provider_changes_before_its_first_activity(self):
+        from tests.core._resource_fixture import observe
+
+        member = self.member()
+        before = self.core.resource_snapshot(member)
+        self.assertEqual(before["activities"], [])
+        observed = observe(self.core)
+        self.assertEqual(observed["status"], "known", observed)
+        events = self.core.resource_events(before["revision"], member)
+        self.assertEqual(events["status"], "known", events)
+        self.assertEqual([item["kind"] for item in events["result"]["events"]],
+                         ["provider_observation_changed"])
+        self.assertEqual(events["result"]["events"][0]["account_ref"],
+                         self.core.member_account(member)["account_ref"])
+        self.assertEqual(self.model_requests, [])

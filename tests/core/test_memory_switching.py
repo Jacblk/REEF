@@ -1,4 +1,8 @@
-"""Normal provider switching preserves member memory across fresh generations."""
+"""Offline source/DeepSeek switching preserves memory across fresh generations.
+
+The source route is synthetic and supports output caps; it does not establish
+real ChatGPT compatibility with the hard memory-admission budget.
+"""
 
 import json
 import unittest
@@ -206,6 +210,7 @@ class MemorySwitchingTests(unittest.TestCase):
         self.assertEqual(len(self.wire_requests), 1)
         self.steps.append(self.final("Completed the same new-generation task after capacity repair."))
         resumed = self.core.brain(member, "resume", operation_id=uuid4().hex, wait_seconds=10)
+        self.assertEqual(resumed["status"], "known", resumed)
         self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
         self.assertEqual((resumed["result"]["brain"]["generation"],
                           resumed["result"]["brain"]["turn_id"]), (2, operation_id))

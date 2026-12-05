@@ -1,0 +1,230 @@
+# Activity admission and resource observations
+
+Core now accounts for one member's whole-turn use of a ChatGPT account, separately
+from its local execution permit. The desktop shows the same resource evidence and
+can stop a selected original activity. Closing the desktop does not release an
+account, stop a turn, or refresh provider information.
+
+This is the first active allocation slice for work in an already running Habitat.
+It does not implement live RAM/vCPU resizing, ordinary-memory quotas, chat storage,
+automatic Habitat creation, or a background source of autonomous opportunities.
+The selected chat policy remains 1 GiB per member and seven days, with enforcement
+belonging to the later conversation implementation.
+
+## Admission and original identity
+
+A new subscription turn must have a registered member, a resolved account
+binding, a verified canonical account reference, eligible provider evidence and
+available local execution capacity. Core commits the member, account, binding
+version and original operation ID together. Account aliases for the same verified
+identity share one ownership domain; their credentials remain separate.
+Provider eligibility evidence is keyed by both that identity and the specific
+account registration (`route_id`). An assurance imported for one issued-client
+session does not authorize another registration with the same subscriber.
+
+The owner holds the account across normal inference, compaction, tools, and
+pauses between requests. Reef adds no account request-count or request-concurrency
+ceiling. The provider can still impose its own limits. A worker permit is local
+execution capacity, not a provider request slot. A held turn may release its
+worker while retaining its account. Unknown effects retain their commitments.
+
+Each model or tool dispatch obtains permission through the same durable ledger.
+The harness's trusted `dispatch_admission(call, kind, dispatch_id)` and
+`dispatch_result(call, kind, dispatch_id, state)` callbacks bind that permission
+and its `settled` or `unknown` evidence to the original turn. Normal and compaction
+requests use this path. A replayed transport guard does not create another
+dispatch or a new ownership claim.
+
+Release requires confirmed turn termination and reconciliation of its admitted
+effects. A timeout, quiet worker, GUI disconnect, process restart or old delayed
+result is not release authority. A later turn cannot be released by the earlier
+turn's receipt. A stop request and an unresolved provider or tool effect remain
+separate facts.
+
+Human-origin requests that find a busy member/account or a confirmed applicable
+usage denial receive an immediate durable refusal. Reusing their ID returns that
+refusal; later capacity recovery cannot revive them. This admission primitive
+does not itself save a chat message or deliver a group mention. Those later
+features must keep message acceptance and each recipient's wake outcome separate.
+
+## Provider evidence and the selected experiment
+
+OAuth establishes identity and granted permission; it does not establish a current
+balance or a spending boundary. Resource observations separately record source,
+observation time, validity window, authorization, availability, included-only
+verification, and optional experiment measurement/enforcement. Local token counts
+are not converted into subscription percentages or money.
+
+The selected experiment target is **15% of total weekly account allowance**.
+The default projection identifies this as an unverified, selected-experiment
+configuration with no inferred account assignment. Configuring a fraction does
+not prove measurement or enforcement. When an account-specific experiment is
+configured, its enforcement must be verified independently before admission.
+
+The direct ChatGPT route can permit an app to use credits after its plan limit,
+depending on the user's provider-side settings. The official
+[account guidance](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
+directs users to [ChatGPT usage settings](https://chatgpt.com/settings/usage) to
+manage plan access and credit use. It does not document a policy-reading endpoint
+that this implementation can use to verify those settings. A successful OAuth
+exchange or earlier model response therefore cannot certify included-only use.
+
+Without current trusted evidence, Core refuses affected dispatches with factual
+reasons such as `provider_availability_unknown`, `included_only_unverified`,
+`experiment_enforcement_unverified`, or `provider_observation_expired`. The
+operator evidence import is an integration seam, not a built-in provider verifier.
+It must not be populated with invented success flags. The desktop cannot certify
+these fields, and resource reads do not probe a model or refresh credentials.
+
+| Observed response | Resource meaning |
+| --- | --- |
+| `subscription_sharing_usage_limit_exceeded` | Stop affected new requests; the restriction may be app-specific rather than exhaustion of the entire plan |
+| `subscription_sharing_usage_unavailable` | Availability is unknown; do not report an empty balance |
+| Invalid subscriber/authorization context | Authorization must be resolved separately from allowance |
+| Unsupported capability or ineligible user/workspace | Preserve the restriction; do not switch accounts or billing paths |
+| Generic HTTP 429 | Rate limiting, without an inferred weekly balance or reset time |
+| Interrupted or unconfirmed stream | Preserve uncertain effects; do not retry under a replacement operation |
+
+Both HTTP admission failures and SSE terminal failures preserve allowlisted codes
+and bounded request identifiers. Diagnostic text, raw provider bodies and secrets
+are excluded from resource projections. Restriction feedback cannot manufacture
+or extend included-only or experiment assurance. See the provider's
+[errors and recovery](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
+and [stream completion requirements](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+
+The current direct route does not support `max_output_tokens`, according to its
+[preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
+`OpenAIResponsesModel` therefore refuses a caller-required output cap locally as
+`subscription_output_limit_unsupported`, before credentials or network use. It
+does not silently discard that safeguard. Ordinary requests without the field
+remain supported. Synthetic input-budget profiles that require a transmitted
+output cap are consequently incompatible with this route; a passing fixture for
+another provider does not establish ChatGPT compatibility or a 15% hard cap.
+
+## Local capacity and Laya
+
+The ledger records a finite, dated, authorized worker supply and a protected
+reserve. Configuration cannot shrink usable supply below existing commitments.
+The occupancy projection distinguishes workers, account owners and unresolved
+activities. A permit ledger is not a cgroup or hypervisor memory reservation.
+Machine measurements, their source and time must remain distinct from commitments;
+missing measurements are shown as unknown.
+
+`Core.measure_resources(operation_id)` reads the process CPU affinity (or the
+platform CPU-count fallback), available host memory where supported, and the
+Core filesystem's free space. It derives worker permits from the observed CPU
+count and configured member capacity, with one permit reserved for control and
+recovery. That reserve does not reserve a physical CPU or RAM. Memory and storage
+facts are dated observations, not permission to start more Habitats.
+
+Commands run from the repository root. Provision the envelope and import actual
+route evidence through the trusted operator before starting the execution owner,
+or through that owner's trusted embedding integration:
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" measure-resources \
+  --operation-id "$SUPPLY_OPERATION_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" observe-resources \
+  --account "$ACCOUNT_ID" --evidence "$RESOURCE_EVIDENCE" \
+  --operation-id "$OBSERVATION_OPERATION_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" resources
+```
+
+`RESOURCE_EVIDENCE` is a private JSON file containing supported, independently
+verified facts in the observation schema, not credentials or a generated proof.
+An imported assertion does not itself verify the provider. Do not mark
+included-only or experiment enforcement verified when that evidence is missing.
+Observation validity is bounded to at most one hour and is rechecked before
+dispatch. There is no built-in provider policy refresh.
+
+`Core.allocate_activities(requests, operation_id)` accepts independently
+preauthorized work for running Habitats. Core derives the effective bindings and
+feasible opportunities; clients do not supply authoritative account availability.
+The allocator compares supported one-worker arrangements, with persistent member
+rotation and bounded bypass. One eligible arrangement uses the deterministic
+path. Where a choice remains, the injected `LocalDecisionAdapter` may rank the
+submitted feasible candidates. Unavailable or invalid selection uses the
+deterministic fallback; missing eligibility evidence still blocks the request.
+
+Selection is followed by a transaction that rechecks the current ledger revision
+and admission constraints before committing a grant. A stale selection cannot
+reserve capacity. Selection, grant commitment and executor confirmation are
+different observations. The adapter receives compact resource facts, not private
+goals or memory. This does not create a delivery queue or promise finite waiting
+time. Independently eligible human requests retain immediate refusal semantics.
+
+The service can reuse the deployed Laya endpoint with `serve --decision-endpoint`
+or `REEF_DECISION_ENDPOINT`; its endpoint remains an environment-specific setting
+and is not persisted as a new provider credential. An absent endpoint leaves the
+deterministic allocation path available when all required facts are present.
+
+The existing [Laya deployment and measurements](local-decisions-benchmark.md)
+remain historical dependency evidence. They do not establish live allocation
+quality, VM contention acceptance or current machine headroom. The current
+decision projection reports the observed Laya, fallback or blocked path; merely
+loading the model is not evidence that an allocation was committed.
+
+## Reads, events and stop
+
+Trusted embedding applications use the public `reef.core` package:
+
+| Interface | Meaning |
+| --- | --- |
+| `Core.configure_resources(supply, operation_id)` | Record a finite authorized worker envelope with source/time; retain existing commitments |
+| `Core.measure_resources(operation_id)` | Derive the initial worker envelope from dated CPU supply, separately reporting memory/storage facts |
+| `Core.observe_resources(account_id, observation, operation_id)` | Import independently trusted route evidence for a saved registration |
+| `Core.resource_snapshot(member_id=None)` | Read current accounting; a member projection excludes other members' private activity |
+| `Core.resource_events(cursor, member_id=None)` | Read bounded versioned changes without inference; an expired cursor requires a new snapshot |
+| Service `resources` / `resource_events` | Protected operator reads, optionally selecting a member |
+| Member `resources.read` / `resources.events` | Read-only capability scoped to that member |
+| Service `activity_stop` | Submit `member_id`, a fresh command `operation_id`, and exact original `target_operation_id` |
+| Service `lookup` | Recover the original command receipt after an uncertain acknowledgement |
+
+The desktop exposes resources under **Accounts and resources**. **Members** shows
+the selected activity's elapsed duration and **Stop current activity**. The button
+captures the displayed original activity ID. A stale click cannot target a newer
+turn, and duplicate clicks or lost replies do not generate replacement commands.
+
+Stop takes effect at the same ordering point as dispatch admission. Work admitted
+earlier remains attributable; no new model, compaction or tool permission is
+granted after an effective stop. The UI distinguishes requested/stopping, ended,
+and recovery-needed evidence. Repair or resume cannot revive an effectively
+stopped turn. This adds no permanent pause to future independently admitted work.
+
+## Turn policy, storage and migration
+
+New Core-managed turns explicitly snapshot `max_elapsed_seconds=None` and
+`max_model_steps=None`. Individual request timeouts, tool safeguards, bounded
+context and retained evidence limits still apply. The harness's per-turn journal
+admission budget defaults to **128 MiB**, reserving room for bounded results and
+their original receipts before further dispatch. It is an evidence-storage
+boundary, not a periodic model allowance, a chat budget or an OS disk reservation.
+
+Existing durable turns retain their original settings, elapsed origin, operation
+history and usage. Resume does not replenish or silently remove a saved finite
+time/count policy. New unlimited settings apply only when a new turn is created.
+Stopping remains available independently of a total deadline. The existing
+foreground caller wait is separate from this policy. `Core.brain` defaults to
+waiting for the original result; a legacy finite wait argument does not cancel
+the turn. Use the background service when the client needs a bounded wait and a
+durable receipt. The desktop never cancels merely because it stops waiting.
+
+The resource ledger has a 16 MiB SQLite page budget and a 2,048-event window.
+Operation receipts and unresolved commitments are not silently discarded to
+create new capacity. Exhaustion blocks further admission; this slice does not
+claim an operational backup, arbitrary-loss recovery, or physical quota system.
+
+## Verification boundary
+
+Offline tests cover same-account contention, duplicate/replayed operations,
+scoped reads, stale selection, provider restrictions, no-total-deadline behavior,
+normal/compaction/tool dispatch ordering, stopped-turn recovery, and desktop
+original-ID handling. No provider request, native VM execution, Linux package
+installation or service deployment follows from running those tests.
+
+Before real activity is enabled, independently verify provider-side included-only
+controls and the selected experiment boundary on the exact registration/route,
+measure the target host, exercise allocator contention, and complete the native
+desktop/service acceptance in [the service guide](desktop-service.md). The
+absence of that evidence is visible as blocked or unknown, not an invented
+balance or an automatic paid fallback.
