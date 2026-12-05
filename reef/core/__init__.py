@@ -8,7 +8,8 @@ from ._impl.runtime import Core
 from ._impl.service import CoreService, CoreServiceClient
 from ._impl.recovery import RecoveryView
 from ._impl.recovery_controls import RecoveryControls
+from ._impl.external_backup import ExternalBackup
 
 __all__ = ["Core", "CoreApiKeyAccess", "CoreModelAccess", "GuestChannel", "GuestWorkspaceAdapter",
            "LocalDecisionAdapter", "build_guest_image", "CoreService", "CoreServiceClient",
-           "RecoveryControls", "RecoveryView"]
+           "ExternalBackup", "RecoveryControls", "RecoveryView"]

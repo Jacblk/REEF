@@ -10,7 +10,8 @@ The fourth adds [private messages and ordinary selected memory](private-chat.md)
 The fifth adds [groups, invitations, roles and directed mention wakes](group-chat.md).
 The sixth adds [member-authorized autonomous activity](autonomous-activity.md).
 The next H2 slice adds [scoped export and restricted recovery](restricted-recovery.md).
-Operational backup deployment remains separate work.
+Its desktop status separates local export, external coverage and recovery
+readiness. Operational backup deployment remains separate work.
 
 The `reef` package still uses only the Python standard library. The Tk desktop
 and console launcher live in `tools/`; they are not installed with `reef` and do

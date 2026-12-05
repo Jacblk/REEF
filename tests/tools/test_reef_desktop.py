@@ -189,5 +189,25 @@ class DesktopWidgetTests(unittest.TestCase):
         self.assertTrue(poller.closed)
 
 
+class RecoverySummaryTests(unittest.TestCase):
+    def test_summary_separates_export_coverage_and_readiness(self):
+        view = desktop.recovery_view({
+            "state": "local_staging_only", "local_export": "local_staging_only",
+            "external_coverage": "verified", "recovery_readiness": "established",
+            "backup_operational": True, "last_local_capture_ns": 5,
+        })
+        self.assertEqual(view["local_export"], "local_staging_only")
+        self.assertEqual(view["external_coverage"], "verified")
+        self.assertEqual(view["recovery_readiness"], "not_established")
+        self.assertFalse(view["backup_operational"])
+        self.assertIn("Local export: local_staging_only", view["summary"])
+        self.assertIn("External coverage: verified", view["summary"])
+        self.assertIn("Recovery readiness: not established", view["summary"])
+        self.assertIn("not operational", view["summary"])
+        absent = desktop.recovery_view({"state": "not_configured"})
+        self.assertEqual(absent["external_coverage"], "not_attached")
+        self.assertEqual(absent["recovery_readiness"], "not_established")
+
+
 if __name__ == "__main__":
     unittest.main()

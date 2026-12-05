@@ -756,15 +756,31 @@ def snapshot_view(response):
 
 
 def recovery_view(value):
-    """Local export success is never presented as an operational backup."""
+    """Separate local export, external coverage and recovery readiness.
+
+    A verified repository copy is still not an operational encrypted backup.
+    """
     value = value if isinstance(value, dict) else {}
+    state = value.get("local_export", value.get("state"))
+    if state not in {"not_configured", "local_staging_only"}:
+        state = "unknown"
+    external = value.get("external_coverage")
+    if external not in {"not_attached", "none", "incomplete", "verified", "damaged",
+                        "expired", "unavailable"}:
+        external = "not_attached"
     stamp = value.get("last_local_capture_ns")
-    return {"state": value.get("state") if value.get("state") in (
-        "not_configured", "local_staging_only") else "unknown",
-        "last_local_capture_ns": stamp if type(stamp) is int and stamp > 0 else None,
-        "backup_operational": False,
-        "summary": "External encrypted backup: not operational. Guest disks: uncovered.\n"
-                   "Local exports do not verify current recovery controls or restore readiness."}
+    return {"state": state if state in {"not_configured", "local_staging_only"} else "unknown",
+            "local_export": state,
+            "external_coverage": external,
+            "recovery_readiness": "not_established",
+            "last_local_capture_ns": stamp if type(stamp) is int and stamp > 0 else None,
+            "backup_operational": False,
+            "summary": "\n".join((
+                f"Local export: {state}",
+                f"External coverage: {external}",
+                "Recovery readiness: not established",
+                "External encrypted backup: not operational. Guest disks: uncovered.",
+                "A verified repository copy is not key custody, an old-owner fence, or restore readiness."))}
 
 
 def login_view(item, *, include_url=False):

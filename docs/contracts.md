@@ -421,10 +421,12 @@ background operations; desktop closure never cancels them. See the
 native acceptance.
 
 [Scoped recovery](restricted-recovery.md) adds public journal capture
-interfaces, an inert `RecoveryView`, and a local `RecoveryControls` ledger.
-Current authority is required for private archive reads. The ledger does not
-make that authority durable or fence the previous owner, and restored data
-cannot dispatch work.
+interfaces, an inert `RecoveryView`, a local `RecoveryControls` ledger, and
+`ExternalBackup` for a caller-sealed repository directory outside the live
+profile. Current authority is required for private archive reads. The ledger
+does not make that authority durable or fence the previous owner. The sealed
+directory does not delete old copies, claim off-host durability, or establish
+recovery readiness. Restored data cannot dispatch work.
 
 ## Core activity admission
 
