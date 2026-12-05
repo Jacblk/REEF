@@ -29,7 +29,9 @@ def parser():
                                             "run", "resume", "interrupt", "allocate", "start", "stop",
                                             "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
                                             "login_start", "login_status", "login_cancel", "resources",
-                                            "resource_events", "activity_stop"))
+                                            "resource_events", "activity_stop", "conversation_open",
+                                            "conversations", "conversation_history", "conversation_send",
+                                            "conversation_lookup"))
     service.add_argument("--member", dest="member_id")
     service.add_argument("--operation-id")
     service.add_argument("--target-operation-id", help="Original active service request to interrupt")
@@ -38,6 +40,10 @@ def parser():
     service.add_argument("--alias")
     service.add_argument("--expected-version", type=int)
     service.add_argument("--cursor", help="JSON event cursor from a service snapshot or event response")
+    service.add_argument("--conversation", dest="conversation_id")
+    service.add_argument("--body-file", type=Path, help="UTF-8 private message file, at most 8192 bytes")
+    service.add_argument("--before", type=int)
+    service.add_argument("--limit", type=int)
     measured = commands.add_parser("measure-resources", help="Record a finite worker envelope from host CPU supply")
     measured.add_argument("--operation-id", required=True)
     evidence = commands.add_parser("observe-resources", help="Import verified operator route evidence from a private JSON file")
@@ -133,10 +139,22 @@ def parser():
 def run(options):
     if options.action == "service":
         arguments = {name: getattr(options, name) for name in (
-            "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version")
-            if getattr(options, name) is not None}
+            "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
+            "conversation_id", "before", "limit")
+            if getattr(options, name, None) is not None}
         if options.cursor is not None:
-            arguments["cursor"] = options.cursor if options.command == "accounts" else json.loads(options.cursor)
+            arguments["cursor"] = options.cursor if options.command in {"accounts", "conversations"} else json.loads(options.cursor)
+        if options.command == "conversations":
+            arguments.setdefault("cursor", "")
+        if options.command == "conversation_history":
+            arguments.setdefault("before", 0)
+            arguments.setdefault("limit", 32)
+        if getattr(options, "body_file", None) is not None:
+            with options.body_file.open("rb") as stream:
+                body = stream.read(8193)
+            if len(body) > 8192:
+                raise ValueError("Private message exceeds its byte limit")
+            arguments["body"] = body.decode("utf-8")
         return CoreServiceClient(options.root).request(options.command, **arguments)
     if options.action == "serve":
         stop = threading.Event()

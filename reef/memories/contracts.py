@@ -30,3 +30,35 @@ class SyntheticMemoryProfile:
                                (self.max_operations, 1024)):
             if type(value) is not int or not 1 <= value <= maximum:
                 raise ValueError("Invalid synthetic memory capacity")
+
+
+@dataclass(frozen=True)
+class OrdinaryMemoryProfile:
+    """Finite member and pool custody for explicitly selected conversation memory.
+
+    Retained revisions, sources, receipts and attributed bookkeeping all count.
+    Withdrawal changes eligibility, never custody or consumed capacity.
+    """
+
+    max_member_bytes: int
+    max_bytes: int
+    max_physical_bytes: int
+    reserve_bytes: int
+    max_member_records: int = 128
+    max_records: int = 4096
+    max_member_operations: int = 4096
+    max_operations: int = 32768
+
+    def __post_init__(self):
+        for value, minimum, maximum in (
+                (self.max_member_bytes, 1024, 1024 ** 3),
+                (self.max_bytes, 1024, 16 * 1024 ** 3),
+                (self.max_physical_bytes, 65536, 64 * 1024 ** 3),
+                (self.reserve_bytes, 0, 1024 ** 4),
+                (self.max_member_records, 1, 128), (self.max_records, 1, 65536),
+                (self.max_member_operations, 1, 65536), (self.max_operations, 1, 1048576)):
+            if type(value) is not int or not minimum <= value <= maximum:
+                raise ValueError("Invalid ordinary memory capacity")
+        if (self.max_member_bytes > self.max_bytes or self.max_member_records > self.max_records
+                or self.max_member_operations > self.max_operations):
+            raise ValueError("Member capacity exceeds the memory pool")

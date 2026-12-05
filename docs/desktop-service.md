@@ -1,12 +1,12 @@
 # Core service and local desktop
 
 The desktop provides one background execution owner and a private local control
-interface. Conversations is the home screen with an explicit unavailable state.
+interface. Conversations is the home screen with continuing private chats.
 Members and Core status show scoped metadata. The second slice adds
 [system-browser account sign-in and binding](browser-signin.md). The third adds
 [resource observations, account ownership and activity stopping](activity-admission.md).
-Chat sending, group management, ordinary memory and backup deployment remain
-later slices.
+The fourth adds [private messages and ordinary selected memory](private-chat.md).
+Group management and operational backup deployment remain later slices.
 
 The `reef` package still uses only the Python standard library. The Tk desktop
 and console launcher live in `tools/`; they are not installed with `reef` and do
@@ -100,7 +100,7 @@ records. Confirmed terminal receipts and transport events are eligible for
 cleanup after 30 days; unresolved receipts remain accounted for. Storage
 exhaustion refuses new admission and never authorizes deleting unresolved
 evidence. This is a control-record storage bound, not a model-call allowance or
-the future per-member 1 GiB chat-history budget.
+the separately enforced per-member 1 GiB chat-history budget.
 
 After an interrupted service process, accepted or running receipts become
 `unknown`. Startup does not replay them, start guests or resume member tasks.
@@ -117,7 +117,8 @@ fresh snapshot. Neither the read path nor reconnect initiates model requests or
 credential refresh. Accounts and resources separates provider accounts from local
 resource evidence; unknown allowance and unverified experiment enforcement remain
 visible. The panel does not claim hardware reservation or implemented chat/memory
-quotas.
+quotas on profiles that have not enabled ordinary conversations. Enabled profiles
+show charged chat history and ordinary memory custody separately.
 
 ## Boot startup
 

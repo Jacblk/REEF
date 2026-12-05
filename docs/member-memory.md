@@ -1,4 +1,4 @@
-# Synthetic member memory: local continuity
+# Member memory: selected continuity
 
 The memory-continuity milestones support durable retention through
 Core/Harness, explicit adoption and selection, immutable revisions, withdrawal
@@ -7,9 +7,56 @@ working context and summaries. They also provide bounded request preparation,
 recoverable required-memory holds, independent operator repair and normal model
 switching after a completed turn. A new generation assembles selected exact
 records without inheriting dialogue or provider-private state.
-This remains an isolated synthetic-data profile, disabled by default. The local
-acceptance boundary covers the connected flow and combined process failures;
-it does not enable ordinary member rollout or replace real-source integration.
+These original milestones remain an isolated synthetic-data profile, disabled
+by default. Their local acceptance covers the connected flow and combined
+process failures. The separate ordinary integration below uses real authorized
+conversation sources and its own finite custody profile.
+
+## Ordinary conversation memory
+
+Opening the first private conversation on an ordinary Core explicitly provisions
+`OrdinaryMemoryProfile`; an isolated synthetic Core rejects that transition.
+The same `MemoryStore` and member-bound capability retain immutable revisions,
+adoption, selection, withdrawal and original receipts. The store format and
+profile validation keep the two custody regimes separate. Synthetic source
+limits and declarations are not relaxed to accept real chat data.
+
+Ordinary records cite `conversation:<conversation_id>:<message_id>` with an
+immutable revision and content digest. Core validates the member's current
+readable copy when committing retention. An acquired member-owned source grant
+contains no transcript body and permits the selected judgment to remain usable
+after short-term history expires. Expiry does not permit a new record to cite an
+unreadable message or restore another participant's copy. Restrictions on the
+retained grant and explicit withdrawal still withhold the memory from use.
+
+Member and global ceilings count retained revisions, operation receipts, source
+grants and attributed metadata/index bytes together in the writer transaction.
+Superseding or withdrawing a record does not free its retained bytes. Physical
+SQLite growth and temporary journal headroom have separate finite admission
+checks. `MemoryStore.capacity(context)` returns authorized body-free accounting;
+Core projects it in the member resource view. Routine initial limits derive
+from available storage and persist independently of the member's provider
+account. Full details are in [private conversations](private-chat.md).
+
+Ordinary growth reserves bounded bytes and receipt slots inside the configured
+ceilings for withdrawal, clearing use and restricting existing source grants.
+Control receipts remain charged and can exhaust their reserve; synthetic
+capacity behavior is unchanged.
+
+Ordinary request preparation combines explicitly selected memory and bounded
+currently authorized chat input. Exact chat dependencies pass through model,
+tool and summary lineage and are rechecked at final disclosure. Expired or
+evicted transient input is removed without silently erasing selected memory.
+Ordinary transcript maintenance retains minimum original-effect evidence while
+removing expired bodies. It does not authorize replay of unknown effects.
+
+Ordinary ChatGPT turns retain the no-total-token-budget policy and do not add the
+unsupported transport output-token cap. Synthetic profiles continue to use the
+explicit input/output budget contract described below. Native desktop/provider
+acceptance and H2 external encrypted backup/restore coverage remain unverified.
+
+The remaining sections document the preserved synthetic contract unless they
+explicitly say otherwise.
 
 ## Trusted configuration
 
@@ -430,10 +477,9 @@ input. Reef transfers only its own admitted member memory across this boundary.
 The [combined acceptance record](member-memory-acceptance.md) maps the complete
 flow and real local process exits to their observable recovery evidence.
 
-Ordinary rollout remains closed.
-No claim is made about general information-flow tracking, external copies,
-automatic conversation expiry, physical erasure, native QEMU or live-provider
-operation.
+The synthetic acceptance record does not establish the ordinary integration's
+coverage. No claim is made about general information-flow tracking, external
+copies, physical erasure, native QEMU or live-provider operation.
 
 ## Local acceptance
 
@@ -441,6 +487,7 @@ Commands run from the repository root:
 
 ```sh
 python -B -m unittest tests.memories.test_store tests.memories.test_sources
+python -B -m unittest tests.memories.test_ordinary tests.core.test_ordinary_memory tests.core.test_ordinary_chat_memory
 python -B -m unittest tests.core.test_runtime tests.core.test_memory_versions tests.core.test_memory_sources tests.core.test_memory_admission
 python -B -m unittest tests.core.test_memory_holds tests.brains.test_input_budget
 python -B -m unittest tests.core.test_memory_switching tests.brains.test_manager

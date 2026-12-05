@@ -31,6 +31,8 @@ _MUTATIONS = {"run", "resume", "interrupt", "activity_stop", "allocate", "start"
 _CONTROLS = {"interrupt", "activity_stop"}
 _ACCOUNT_MUTATIONS = {"account_register", "account_bind", "account_verify", "account_refresh",
                       "login_start", "login_cancel"}
+_CONVERSATIONS = {"conversation_open", "conversations", "conversation_history",
+                  "conversation_send", "conversation_lookup"}
 
 
 def _reply(status, result=None, reason=None):
@@ -82,6 +84,7 @@ class CoreService:
         self._closing = False
         self._epoch = uuid4().hex
         self._started_ns = time.time_ns()
+        self._retention = {"state": "not_checked"}
 
     @contextmanager
     def _database(self):
@@ -142,6 +145,10 @@ class CoreService:
             from .sign_in import CoreSignIn
             self._sign_in = CoreSignIn(folder / "sign_in", access_for_account=self.core.account_access,
                                        on_success=self.core.verify_account)
+            if (self.root / "conversations").exists():
+                from .chat import store
+                store(self.core).recover_wakes()
+            self._retention = self.core.maintain_conversations()
             self._opened = True
             return self
         except BaseException:
@@ -185,6 +192,11 @@ class CoreService:
             "activity_stop": {"member_id", "operation_id", "target_operation_id"},
             "allocate": {"member_id", "operation_id"}, "start": {"member_id", "operation_id"},
             "stop": {"member_id", "operation_id"},
+            "conversation_open": {"member_id", "operation_id"},
+            "conversations": {"cursor"},
+            "conversation_history": {"conversation_id", "before", "limit"},
+            "conversation_send": {"conversation_id", "body", "operation_id"},
+            "conversation_lookup": {"operation_id"},
             "accounts": set(), "account_register": {"alias", "operation_id"},
             "account_bind": {"member_id", "account_id", "expected_version", "operation_id"},
             "account_verify": {"account_id", "operation_id"},
@@ -204,9 +216,20 @@ class CoreService:
             raise ValueError("Invalid command fields")
         if len(canonical(arguments).encode("ascii")) > FRAME_BYTES // 2:
             raise ValueError("Command is too large")
-        for name in ("member_id", "account_id", "operation_id", "target_operation_id"):
+        for name in ("member_id", "account_id", "operation_id", "target_operation_id", "conversation_id"):
             if name in arguments and (type(arguments[name]) is not str or not _ID.fullmatch(arguments[name])):
                 raise ValueError("Invalid identifier")
+        if action == "conversations" and (type(arguments["cursor"]) is not str
+                or arguments["cursor"] and not _ID.fullmatch(arguments["cursor"])):
+            raise ValueError("Invalid conversation cursor")
+        if action == "conversation_history" and (type(arguments["before"]) is not int
+                or arguments["before"] < 0 or type(arguments["limit"]) is not int
+                or not 1 <= arguments["limit"] <= 32):
+            raise ValueError("Invalid history page")
+        if action == "conversation_send" and (type(arguments["body"]) is not str
+                or not arguments["body"].strip() or len(arguments["body"].encode("utf-8")) > 8192
+                or len(canonical(arguments["body"]).encode("ascii")) > 16384):
+            raise ValueError("Invalid message body")
         if "alias" in arguments and (type(arguments["alias"]) is not str
                 or not 1 <= len(arguments["alias"]) <= 80 or not arguments["alias"].strip()
                 or not arguments["alias"].isprintable()):
@@ -233,6 +256,10 @@ class CoreService:
                 return self._submit(action, arguments)
             with self._lock:
                 self._sync_sign_ins()
+                if action in _CONVERSATIONS:
+                    from .chat import handle
+                    self._retention = self.core.maintain_conversations()
+                    return handle(self, action, arguments)
                 if action in _ACCOUNT_MUTATIONS:
                     return self._account_command(action, arguments)
                 if action == "accounts":
@@ -451,8 +478,8 @@ class CoreService:
         resources = self.core.resource_snapshot()
         return _reply("known", self._snapshot_projection({"service": {"state": "stopping" if self._closing else "ready",
                       "started_at_ns": self._started_ns, "epoch": self._epoch,
-                      "instance_id": self._epoch, "pid": os.getpid()},
-                      "members": members, "conversations": [], "conversations_available": False,
+                      "instance_id": self._epoch, "pid": os.getpid(), "retention": self._retention},
+                      "members": members, "conversations": [], "conversations_available": True,
                       "accounts": accounts["accounts"], "account_bindings": accounts["bindings"],
                       "resources": {"revision": resources["revision"], "occupancy": resources["occupancy"],
                                     "limits": resources["limits"]},
@@ -633,6 +660,13 @@ class CoreService:
                 try:
                     with self._database() as db:
                         self._update(db, op, member, state, summary)
+                    if action in {"run", "resume"} and self.core.profile.get("ordinary_memory") is not None:
+                        from .chat import store
+                        phase = summary.get("operation_state")
+                        observed_state = phase if phase in {"completed", "failed", "cancelled", "held",
+                            "auth_required", "waiting_permission"} else "unknown"
+                        store(self.core).observe_activity(member, summary.get("turn_id") or op,
+                                                          observed_state, reason=summary.get("reason"))
                 except (OSError, sqlite3.Error):
                     # The previous durable receipt remains unresolved on restart.
                     pass
@@ -667,7 +701,14 @@ class CoreService:
             identity = (path.stat().st_dev, path.stat().st_ino)
             listener.listen(16)
             listener.settimeout(.2)
+            next_maintenance = time.monotonic()
             while not stop_event.is_set():
+                if time.monotonic() >= next_maintenance:
+                    try:
+                        self._retention = self.core.maintain_conversations()
+                    except (OSError, ValueError, sqlite3.Error):
+                        self._retention = {"state": "unavailable", "reason": "retention_storage_unavailable"}
+                    next_maintenance = time.monotonic() + 60
                 try:
                     peer, _ = listener.accept()
                 except TimeoutError:

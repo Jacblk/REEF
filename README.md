@@ -1,6 +1,6 @@
 # REEF
 
-The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a Linux desktop with system-browser account sign-in, resource observations and original-activity stopping. See [the desktop service guide](docs/desktop-service.md), [account sign-in](docs/browser-signin.md) and [activity admission](docs/activity-admission.md) for setup and current limits. Real subscription activity remains blocked when its required spending evidence is unavailable.
+The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a Linux desktop with system-browser account sign-in, resource observations, original-activity stopping and continuing private conversations. See [the desktop service guide](docs/desktop-service.md), [account sign-in](docs/browser-signin.md), [activity admission](docs/activity-admission.md) and [private chat with selected memory](docs/private-chat.md) for setup and current limits. Real subscription activity remains blocked when its required spending evidence is unavailable.
 
 ## Run the member registry
 
@@ -59,7 +59,8 @@ Setup for that loop is in [the agent guide](docs/reef-agent.md).
 - [Core background service and local desktop](docs/desktop-service.md)
 - [Whole-turn account ownership and resource admission](docs/activity-admission.md)
 - [Core local decision adapter and CPU inference](docs/local-decisions.md)
-- [Synthetic member-memory milestones](docs/member-memory.md)
+- [Private conversations and ordinary selected memory](docs/private-chat.md)
+- [Member memory and preserved synthetic milestones](docs/member-memory.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 
 ## Repository layout
@@ -68,7 +69,7 @@ Setup for that loop is in [the agent guide](docs/reef-agent.md).
 | --- | --- |
 | `reef/capabilities/` | Authorized discovery, execution and original-operation lookup |
 | `reef/members/` | Durable registration and one fixed local first activity |
-| `reef/memories/` | Synthetic immutable revisions, explicit adoption/selection, source eligibility, ordered disclosure and original receipts |
+| `reef/memories/` | Ordinary and synthetic immutable revisions, explicit adoption/selection, finite custody, source eligibility and original receipts |
 | `reef/brains/` | Member-bound connections, durable turns, input budgets and recoverable preparation holds |
 | `reef/habitats/` | Independent member QEMU allocations and original-runtime observation |
 | `reef/core/` | OAuth ownership, member orchestration, guest-tool mediation, model switching and authorized memory repair |
