@@ -6,10 +6,11 @@ can stop a selected original activity. Closing the desktop does not release an
 account, stop a turn, or refresh provider information.
 
 This is the first active allocation slice for work in an already running Habitat.
-It does not implement live RAM/vCPU resizing, ordinary-memory quotas, chat storage,
-automatic Habitat creation, or a background source of autonomous opportunities.
-The selected chat policy remains 1 GiB per member and seven days, with enforcement
-belonging to the later conversation implementation.
+It does not implement live RAM/vCPU resizing, automatic Habitat creation, or a
+background source of autonomous opportunities. Ordinary-memory custody and chat
+storage are provided by the separate conversation slice.
+The [private conversation implementation](private-chat.md) enforces the selected
+1 GiB per member and seven-day chat policy separately from activity accounting.
 
 ## Admission and original identity
 

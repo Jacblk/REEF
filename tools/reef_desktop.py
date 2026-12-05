@@ -7,6 +7,7 @@ Core interface; closing it never requests Core or member shutdown.
 import argparse
 import errno
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -92,8 +93,8 @@ class AccountActions:
                 reply = self.client_factory(self.root).request(action, **arguments)
         except Exception:
             reply = {"status": "unknown", "reason": "service_reply_unknown", "result": None}
-        # A public URL is needed only by the browser worker, never in its result.
-        result_arguments = {key: value for key, value in arguments.items() if key != "url"}
+        # The worker consumes bodies and browser URLs; receipts need identifiers only.
+        result_arguments = {key: value for key, value in arguments.items() if key not in {"url", "body"}}
         with self._lock:
             self._busy = False
             if not self._closed:
@@ -108,12 +109,264 @@ class AccountActions:
     def close(self):
         with self._lock:
             self._closed = True
+            self.take_result()
 
 
 def label(value, fallback="Unknown", limit=120):
     if not isinstance(value, str) or not value:
         return fallback
     return "".join(char if char.isprintable() else " " for char in value)[:limit]
+
+
+def conversation_history_view(response, conversation_id, *, now_ns=None):
+    """Keep only the selected viewer's bounded, unexpired chat page."""
+    result = response.get("result") if type(response) is dict else None
+    if (type(response) is not dict or response.get("status") != "known" or type(result) is not dict
+            or result.get("conversation_id") != conversation_id
+            or type(result.get("messages")) is not list or len(result["messages"]) > 32
+            or type(result.get("human_id")) is not str):
+        raise ValueError("Conversation history is unavailable")
+    now = time.time_ns() if now_ns is None else now_ns
+    messages = []
+    for item in result["messages"]:
+        if (type(item) is not dict or type(item.get("body")) is not str
+                or len(item["body"].encode("utf-8")) > 8192
+                or type(item.get("message_id")) is not str or type(item.get("author_id")) is not str
+                or type(item.get("accepted_ns")) is not int or item["accepted_ns"] < 0
+                or type(item.get("expires_ns")) is not int
+                or item["expires_ns"] <= item["accepted_ns"]):
+            raise ValueError("Invalid conversation history")
+        expires = min(item["expires_ns"], item["accepted_ns"] + 604800 * 1_000_000_000)
+        if expires <= now:
+            continue
+        wake = item.get("wake") or {}
+        messages.append({"message_id": item["message_id"], "author_id": item["author_id"],
+                         "body": item["body"], "accepted_ns": item["accepted_ns"], "expires_ns": expires,
+                         "wake": {"state": label(wake.get("state"), "not_requested"),
+                                  "reason": label(wake.get("reason"), "")}})
+    usage = result.get("usage") or {}
+    cursor = result.get("next_cursor", 0)
+    if type(cursor) is not int or cursor < 0:
+        raise ValueError("Invalid conversation cursor")
+    return {"conversation_id": conversation_id, "messages": messages, "human_id": result["human_id"],
+            "next_cursor": cursor, "usage": {key: value for key in
+                ("used_bytes", "limit_bytes", "max_age_seconds")
+                if type(value := usage.get(key)) is int and value >= 0}}
+
+
+class ConversationController:
+    """A bounded chat view; uncertain sends are only inspected by their original ID."""
+
+    def __init__(self, actions):
+        self.actions = actions
+        self.connected = self.closed = self.clear_draft = False
+        self.conversations = []
+        self.list_cursor = self.next_list_cursor = ""
+        self.selected = self.selected_member = None
+        self.messages, self.usage = [], {}
+        self.human_id = None
+        self.before = self.next_cursor = 0
+        self.pending = None
+        self.inflight = False
+        self.next_poll = 0.0
+        self.want_list = True
+        self.notice = ("Connect to Core to open a private conversation." if actions is not None
+                       else "Messaging is not connected yet.")
+
+    def set_connected(self, connected):
+        if connected != self.connected:
+            self.connected = connected
+            self.next_poll = 0.0
+            self.want_list = True
+        if not connected:
+            self.messages = []
+
+    def refresh(self):
+        self.next_poll = 0.0
+        self.want_list = True
+
+    def select(self, conversation_id):
+        if self.pending or self.closed:
+            return False
+        if type(conversation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", conversation_id) is None:
+            return False
+        self.selected = conversation_id
+        self.selected_member = next((item["member_id"] for item in self.conversations
+                                     if item["conversation_id"] == conversation_id), None)
+        self.messages, self.usage = [], {}
+        self.before = self.next_cursor = 0
+        self.next_poll = 0.0
+        return True
+
+    def open_member(self, member_id):
+        if not self.connected or self.pending or self.actions is None or self.closed:
+            return False
+        operation = uuid4().hex
+        if not self.actions.submit("conversation_open", member_id=member_id, operation_id=operation):
+            return False
+        self.pending = {"kind": "open", "operation_id": operation, "member_id": member_id}
+        self.inflight = True
+        self.notice = "Opening this member's continuing private conversation..."
+        return True
+
+    def send(self, body):
+        if not self.connected or not self.selected or self.pending or self.actions is None or self.closed:
+            return False
+        try:
+            valid = (type(body) is str and bool(body.strip()) and len(body.encode("utf-8")) <= 8192
+                     and len(json.dumps(body, ensure_ascii=True).encode("ascii")) <= 16384)
+        except UnicodeError:
+            valid = False
+        if not valid:
+            self.notice = "Enter a nonempty message. Long messages may need to be split into smaller parts."
+            return False
+        operation = uuid4().hex
+        if not self.actions.submit("conversation_send", conversation_id=self.selected,
+                                   body=body, operation_id=operation):
+            self.notice = "The conversation is being refreshed. Please send again shortly."
+            return False
+        self.pending = {"kind": "send", "operation_id": operation, "conversation_id": self.selected}
+        self.inflight = True
+        self.clear_draft = False
+        self.notice = "Saving message and checking whether the member can wake..."
+        return True
+
+    def older(self):
+        if self.next_cursor and not self.pending:
+            self.before = self.next_cursor
+            self.messages = []
+            self.next_poll = 0.0
+
+    def latest(self):
+        if not self.pending:
+            self.before = 0
+            self.messages = []
+            self.next_poll = 0.0
+
+    def more_conversations(self):
+        if self.next_list_cursor and not self.pending:
+            self.list_cursor = self.next_list_cursor
+            self.want_list = True
+            self.next_poll = 0.0
+
+    def apply_result(self, event):
+        self.inflight = False
+        action, arguments, reply = event["action"], event["arguments"], event["reply"]
+        if type(reply) is not dict:
+            reply = {"status": "unknown", "result": None}
+        result = reply.get("result")
+        if action in {"conversation_open", "conversation_send", "conversation_lookup"}:
+            pending = self.pending
+            if not pending or arguments.get("operation_id") != pending["operation_id"]:
+                return
+            if reply.get("status") == "rejected":
+                self.notice = "Chat action refused: " + label(reply.get("reason"))
+                self.pending = None
+            elif reply.get("status") == "known" and type(result) is dict:
+                if pending["kind"] == "open" and result.get("member_id") == pending["member_id"]:
+                    identifier = result.get("conversation_id")
+                    if type(identifier) is str and re.fullmatch(r"[0-9a-f]{32}", identifier):
+                        self.pending = None
+                        self.select(identifier)
+                        self.selected_member = result["member_id"]
+                        self.list_cursor = ""
+                        self.notice = "Continuing private conversation."
+                        self.want_list = True
+                elif (pending["kind"] == "send" and result.get("conversation_id") == pending["conversation_id"]
+                      and (type(result.get("saved")) is bool or result.get("expired") is True)):
+                    wake = result.get("wake") or {}
+                    self.notice = ("The original message record has expired." if result.get("expired") is True else
+                                   "Message saved." if result["saved"] else "Message was not saved.")
+                    state = wake.get("state")
+                    if state == "admitted":
+                        self.notice += " Member wake accepted. The member decides whether to reply."
+                    elif state == "refused":
+                        self.notice += " Wake failed: " + label(wake.get("reason")).replace("_", " ") + ". This wake will not be retried."
+                    elif state == "unknown":
+                        self.notice += " Wake outcome is unknown; the original activity needs inspection."
+                    elif state == "ended":
+                        self.notice += " The original activity has ended."
+                    elif state == "running":
+                        self.notice += " The member is active. It decides whether to reply."
+                    elif state == "held":
+                        self.notice += " The original activity is held; inspect the member's activity."
+                    else:
+                        self.notice += " No member wake was requested."
+                    retention = result.get("retention") or {}
+                    own = retention.get("human") or {}
+                    if own.get("state") in {"expired", "evicted", "unavailable"}:
+                        self.notice += " This message is no longer in your retained history."
+                    self.clear_draft = result.get("saved") is True or result.get("expired") is True
+                    self.pending = None
+                    self.before = 0
+            if self.pending:
+                self.notice = "Chat action result unknown. Checking the original operation; no replacement will be sent."
+            if self.pending is None:
+                self.next_poll = 0.0
+            return
+        if action == "conversations":
+            if reply.get("status") == "known" and type(result) is dict and type(result.get("conversations")) is list:
+                entries = []
+                for item in result["conversations"][:128]:
+                    if (type(item) is not dict or type(item.get("conversation_id")) is not str
+                            or re.fullmatch(r"[0-9a-f]{32}", item["conversation_id"]) is None
+                            or type(item.get("member_id")) is not str):
+                        self.notice = "Conversation list is unavailable."
+                        return
+                    entries.append({"conversation_id": item["conversation_id"], "member_id": item["member_id"],
+                                    "name": label(item.get("name"), item["member_id"][:12])})
+                self.conversations = entries
+                cursor = result.get("next_cursor", "")
+                self.next_list_cursor = cursor if type(cursor) is str else ""
+                self.want_list = False
+                if self.selected is None and entries:
+                    self.select(entries[0]["conversation_id"])
+            else:
+                self.notice = "Conversation list is unavailable."
+            return
+        if action == "conversation_history":
+            if arguments.get("conversation_id") != self.selected or arguments.get("before", 0) != self.before:
+                return
+            if not self.connected:
+                return
+            try:
+                view = conversation_history_view(reply, self.selected)
+            except (ValueError, TypeError, UnicodeError, AttributeError):
+                self.messages = []
+                self.notice = "Conversation history is unavailable. Reconnect to refresh."
+                return
+            self.messages, self.usage = view["messages"], view["usage"]
+            self.human_id, self.next_cursor = view["human_id"], view["next_cursor"]
+
+    def tick(self, *, now=None, now_ns=None):
+        if self.closed:
+            return
+        clock = time.monotonic() if now is None else now
+        wall = time.time_ns() if now_ns is None else now_ns
+        self.messages = [item for item in self.messages if item["expires_ns"] > wall]
+        if self.actions is None:
+            return
+        event = self.actions.take_result()
+        if event is not None:
+            self.apply_result(event)
+        if not self.connected or self.inflight or clock < self.next_poll:
+            return
+        if self.pending:
+            action, arguments = "conversation_lookup", {"operation_id": self.pending["operation_id"]}
+        elif self.want_list or self.selected is None:
+            action, arguments = "conversations", {"cursor": self.list_cursor}
+        else:
+            action, arguments = "conversation_history", {"conversation_id": self.selected,
+                                                         "before": self.before, "limit": 32}
+        if self.actions.submit(action, **arguments):
+            self.inflight = True
+            self.next_poll = clock + POLL_SECONDS
+
+    def close(self):
+        self.closed = True
+        self.messages = []
+        if self.actions is not None:
+            self.actions.close()
 
 
 def _number(value):
@@ -353,12 +606,14 @@ def acquire_session_lock(scope, *, uid=None):
 class ReefDesktop:
     """Widgets stay on the Tk thread; reads, commands and browser launch do not."""
 
-    def __init__(self, window, poller, *, fullscreen=False, maximized=False, actions=None):
+    def __init__(self, window, poller, *, fullscreen=False, maximized=False, actions=None, chat_actions=None):
         import tkinter as tk
         from tkinter import ttk
 
         self.window, self.poller = window, poller
         self.actions = actions
+        self.chat = ConversationController(chat_actions)
+        self.chat_rendered = None
         self.connected = False
         self.attempts = {}
         self.login_operation = self.auto_open_operation = self.pending_lookup = None
@@ -434,16 +689,68 @@ class ReefDesktop:
                      background="#f2f5f3", anchor="w").pack(fill="x", pady=(0, 22))
 
         conversation_page = self.pages["Conversations"]
-        card = tk.Frame(conversation_page, background="white", padx=32, pady=36)
-        card.pack(fill="both", expand=True)
-        tk.Label(card, text="A place for your conversations", background="white", foreground="#214d3f",
-                 font=("sans-serif", 18, "bold"), anchor="w").pack(fill="x", pady=(12, 14))
-        self.conversation_message = tk.StringVar(value=(
-            "Messaging is not connected yet.\n\n"
-            "This desktop shows member and Core status.\n"
-            "Private chats and groups will appear here when messaging is available."))
-        tk.Label(card, textvariable=self.conversation_message, background="white", foreground="#61746b",
-                 font=("sans-serif", 12), justify="left", anchor="nw", wraplength=510).pack(fill="both")
+        chat_open_row = tk.Frame(conversation_page, background="#f2f5f3")
+        chat_open_row.pack(fill="x", pady=(0, 12))
+        self.chat_member = tk.StringVar()
+        self.chat_member_picker = ttk.Combobox(chat_open_row, textvariable=self.chat_member, state="readonly")
+        self.chat_member_picker.pack(side="left", fill="x", expand=True)
+        self.chat_open_button = ttk.Button(chat_open_row, text="Open private chat", command=self.open_chat)
+        self.chat_open_button.pack(side="left", padx=(10, 0))
+        panes = ttk.Panedwindow(conversation_page, orient="horizontal")
+        panes.pack(fill="both", expand=True)
+        conversation_list = tk.Frame(panes, background="white", width=200)
+        conversation_detail = tk.Frame(panes, background="white", padx=16, pady=12)
+        panes.add(conversation_list, weight=1)
+        panes.add(conversation_detail, weight=4)
+        tk.Label(conversation_list, text="PRIVATE CHATS", background="white", foreground="#61746b",
+                 font=("sans-serif", 9, "bold"), anchor="w", padx=12, pady=12).pack(fill="x")
+        self.chat_table = ttk.Treeview(conversation_list, columns=("name",), show="tree",
+                                      style="Reef.Treeview", selectmode="browse")
+        self.chat_table.column("#0", width=180, minwidth=110)
+        self.chat_table.pack(fill="both", expand=True)
+        self.chat_table.bind("<<TreeviewSelect>>", lambda event: self.select_chat())
+        list_controls = tk.Frame(conversation_list, background="white")
+        list_controls.pack(fill="x", pady=8)
+        ttk.Button(list_controls, text="First page", command=self.first_chats).pack(side="left", padx=4)
+        self.chat_more_button = ttk.Button(list_controls, text="More", command=self.chat.more_conversations)
+        self.chat_more_button.pack(side="right", padx=4)
+        self.chat_title = tk.StringVar(value="Choose a member to begin")
+        tk.Label(conversation_detail, textvariable=self.chat_title, background="white", foreground="#214d3f",
+                 font=("sans-serif", 16, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
+        self.chat_usage = tk.StringVar(value="History lasts up to 7 days, within your 1 GiB allowance.")
+        tk.Label(conversation_detail, textvariable=self.chat_usage, background="white", foreground="#61746b",
+                 font=("sans-serif", 9), anchor="w", wraplength=520).pack(fill="x", pady=(0, 12))
+        transcript_frame = tk.Frame(conversation_detail, background="white")
+        transcript_frame.pack(fill="both", expand=True)
+        self.chat_transcript = tk.Text(transcript_frame, wrap="word", state="disabled", relief="flat",
+                                       background="#f7faf8", foreground="#214d3f", padx=14, pady=12,
+                                       font=("sans-serif", 11), width=32, height=8)
+        transcript_scroll = ttk.Scrollbar(transcript_frame, command=self.chat_transcript.yview)
+        self.chat_transcript.configure(yscrollcommand=transcript_scroll.set)
+        transcript_scroll.pack(side="right", fill="y")
+        self.chat_transcript.pack(side="left", fill="both", expand=True)
+        self.chat_transcript.tag_configure("author", font=("sans-serif", 10, "bold"), spacing1=10)
+        self.chat_transcript.tag_configure("outcome", foreground="#61746b", font=("sans-serif", 9), spacing3=8)
+        history_controls = tk.Frame(conversation_detail, background="white")
+        history_controls.pack(fill="x", pady=(8, 10))
+        self.chat_older_button = ttk.Button(history_controls, text="Older", command=self.chat.older)
+        self.chat_older_button.pack(side="left")
+        ttk.Button(history_controls, text="Latest", command=self.chat.latest).pack(side="left", padx=6)
+        ttk.Button(history_controls, text="View member activity", command=self.chat_activity).pack(side="right")
+        self.chat_composer = tk.Text(conversation_detail, wrap="word", height=3, width=32,
+                                     font=("sans-serif", 11), relief="solid", borderwidth=1,
+                                     padx=10, pady=8, background="white", foreground="#214d3f")
+        self.chat_composer.pack(fill="x")
+        self.chat_composer.bind("<Control-Return>", lambda event: self.send_chat() or "break")
+        send_row = tk.Frame(conversation_detail, background="white")
+        send_row.pack(fill="x", pady=(8, 0))
+        tk.Label(send_row, text="Ctrl+Enter to send · 8 KiB maximum", background="white", foreground="#61746b",
+                 font=("sans-serif", 9)).pack(side="left")
+        self.chat_send_button = ttk.Button(send_row, text="Send", command=self.send_chat)
+        self.chat_send_button.pack(side="right")
+        self.conversation_message = tk.StringVar(value=self.chat.notice)
+        tk.Label(conversation_page, textvariable=self.conversation_message, background="#f2f5f3", foreground="#345b4d",
+                 font=("sans-serif", 10), justify="left", anchor="w", wraplength=720).pack(fill="x", pady=(10, 0))
 
         member_page = self.pages["Members"]
         self.member_summary = tk.StringVar(value="Waiting for Core...")
@@ -471,6 +778,7 @@ class ReefDesktop:
         self.stop_button = ttk.Button(activity_row, text="Stop current activity", command=self.stop_activity,
                                       state="disabled")
         self.stop_button.pack(side="right", padx=(12, 0))
+        ttk.Button(activity_row, text="Open chat", command=self.open_selected_member_chat).pack(side="right", padx=(8, 0))
 
         account_container = self.pages["Accounts"]
         account_tabs = ttk.Notebook(account_container)
@@ -574,10 +882,114 @@ class ReefDesktop:
             page.pack_forget()
             self.navigation[page_name].configure(background="#24564a" if name == page_name else "#123c33")
         self.pages[name].pack(fill="both", expand=True)
+        if name == "Conversations":
+            self.chat.refresh()
+
+    def open_chat(self):
+        member_id = self.member_choices.get(self.chat_member.get())
+        if member_id:
+            self.chat.open_member(member_id)
+            self.render_chat()
+
+    def open_selected_member_chat(self):
+        selection = self.member_table.selection()
+        if selection:
+            self.show_page("Conversations")
+            self.chat.open_member(selection[0])
+            self.render_chat()
+
+    def first_chats(self):
+        if not self.chat.pending:
+            self.chat.list_cursor = ""
+            self.chat.refresh()
+
+    def select_chat(self):
+        selection = self.chat_table.selection()
+        if selection and selection[0] != self.chat.selected:
+            if self.chat.select(selection[0]):
+                self.chat_composer.delete("1.0", "end")
+                self.render_chat()
+
+    def send_chat(self):
+        if self.chat.send(self.chat_composer.get("1.0", "end-1c")):
+            self.render_chat()
+        else:
+            self.conversation_message.set(self.chat.notice)
+        return "break"
+
+    def chat_activity(self):
+        member_id = self.chat.selected_member
+        if member_id and self.member_table.exists(member_id):
+            self.member_table.selection_set(member_id)
+            self.show_member_activity()
+            self.show_page("Members")
+
+    def render_chat(self):
+        chat = self.chat
+        if self.chat_rendered is not None and self.chat_rendered[0] != chat.selected and not chat.pending:
+            self.chat_composer.configure(state="normal")
+            self.chat_composer.delete("1.0", "end")
+        self.conversation_message.set(chat.notice)
+        names = {item["member_id"]: item["display_name"] for item in (self.last_snapshot or {}).get("members", [])}
+        entries = [(item["conversation_id"], names.get(item["member_id"], item["name"]))
+                   for item in chat.conversations]
+        current = [(row, self.chat_table.item(row, "text")) for row in self.chat_table.get_children()]
+        if entries != current:
+            for row in self.chat_table.get_children():
+                self.chat_table.delete(row)
+            for identifier, name in entries:
+                self.chat_table.insert("", "end", iid=identifier, text=name)
+        if chat.selected and self.chat_table.exists(chat.selected):
+            self.chat_table.selection_set(chat.selected)
+        selected_name = next((name for identifier, name in entries if identifier == chat.selected),
+                             names.get(chat.selected_member, "Private conversation"))
+        self.chat_title.set(selected_name if chat.selected else "Choose a member to begin")
+        usage = chat.usage
+        used = usage.get("used_bytes")
+        self.chat_usage.set((f"Your history: {used / 1048576:.2f} MiB / 1 GiB · up to 7 days"
+                             if used is not None else "History lasts up to 7 days, within your 1 GiB allowance.") +
+                            " · across all conversations")
+        view = (chat.selected, chat.connected, chat.human_id, repr(chat.messages), chat.before)
+        if self.chat_rendered != view:
+            self.chat_rendered = view
+            self.chat_transcript.configure(state="normal")
+            self.chat_transcript.delete("1.0", "end")
+            if not chat.connected:
+                self.chat_transcript.insert("end", "Reconnect to read your available conversation history.")
+            elif not chat.selected:
+                self.chat_transcript.insert("end", "Open a member's private chat to begin.")
+            elif not chat.messages:
+                self.chat_transcript.insert("end", "No retained messages are available on this page.")
+            for item in chat.messages:
+                author = "You" if item["author_id"] == chat.human_id else names.get(item["author_id"], "Member")
+                self.chat_transcript.insert("end", author + "\n", "author")
+                self.chat_transcript.insert("end", item["body"] + "\n")
+                if item["author_id"] == chat.human_id:
+                    wake = item["wake"]
+                    state = wake["state"]
+                    text = {"admitted": "Wake accepted", "refused": "Wake failed",
+                            "unknown": "Wake outcome unknown", "not_requested": "No wake requested",
+                            "running": "Member is active", "held": "Activity is held", "ended": "Activity ended"}.get(state, state)
+                    if wake["reason"]:
+                        text += ": " + wake["reason"].replace("_", " ")
+                    self.chat_transcript.insert("end", text + "\n", "outcome")
+            self.chat_transcript.configure(state="disabled")
+            self.chat_transcript.see("end")
+        enabled = chat.connected and chat.actions is not None and not chat.pending
+        self.chat_open_button.configure(state="normal" if enabled and self.member_choices else "disabled")
+        self.chat_send_button.configure(state="normal" if enabled and chat.selected else "disabled")
+        self.chat_older_button.configure(state="normal" if enabled and chat.next_cursor else "disabled")
+        self.chat_more_button.configure(state="normal" if enabled and chat.next_list_cursor else "disabled")
+        self.chat_composer.configure(state="normal" if not chat.pending else "disabled")
+        if chat.clear_draft:
+            self.chat_composer.delete("1.0", "end")
+            chat.clear_draft = False
 
     def apply_update(self, update):
         if not update["connected"]:
             self.connected = False
+            self.chat.set_connected(False)
+            self.render_chat()
             self.auto_open_operation = None
             self.update_account_controls()
             self.stop_button.configure(state="disabled")
@@ -590,6 +1002,7 @@ class ReefDesktop:
             return
         snapshot = update["snapshot"]
         self.connected = True
+        self.chat.set_connected(True)
         self.last_snapshot = snapshot
         self.connection.set("Connected to Core - bounded status window" if snapshot.get("snapshot_truncated")
                             else "Connected to Core")
@@ -630,6 +1043,10 @@ class ReefDesktop:
         self.member_picker.configure(values=list(self.member_choices))
         if self.binding_member.get() not in self.member_choices:
             self.binding_member.set(next(iter(self.member_choices), ""))
+        self.chat_member_picker.configure(values=list(self.member_choices))
+        if self.chat_member.get() not in self.member_choices:
+            self.chat_member.set(next(iter(self.member_choices), ""))
+        self.render_chat()
         self.show_binding()
         for attempt in snapshot["login_attempts"]:
             previous = self.attempts.get(attempt["operation_id"], {})
@@ -986,6 +1403,8 @@ class ReefDesktop:
                     self.actions.submit("lookup", operation_id=self.pending_lookup)
                 elif self.attempts.get(self.login_operation, {}).get("state") in {"starting", "waiting", "unknown"}:
                     self.actions.submit("login_status", operation_id=self.login_operation)
+        self.chat.tick()
+        self.render_chat()
         self.after_id = self.window.after(100, self.schedule_update)
 
     def close(self):
@@ -993,6 +1412,7 @@ class ReefDesktop:
             return
         self.closed = True
         self.poller.close()
+        self.chat.close()
         if self.actions is not None:
             self.actions.close()
         self.attempts.clear()
@@ -1033,7 +1453,8 @@ def main(argv=None):
             print("Reef could not open the local graphical display.", file=sys.stderr)
             return 1
         app = ReefDesktop(window, SnapshotPoller(args.root), fullscreen=args.fullscreen,
-                          maximized=args.maximized, actions=AccountActions(args.root))
+                          maximized=args.maximized, actions=AccountActions(args.root),
+                          chat_actions=AccountActions(args.root))
         try:
             window.mainloop()
         finally:

@@ -1,0 +1,160 @@
+"""Ordinary memory custody and authorization of transient chat context."""
+
+from contextlib import contextmanager
+import json
+import re
+import shutil
+
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
+from reef.capabilities.contracts import json_copy
+from reef.memories import OrdinaryMemoryProfile
+
+from .memory_context import SyntheticMemoryContext
+
+
+def derive_ordinary_memory_profile(root, max_members):
+    """Choose finite initial custody from observed disk supply, without a grant."""
+    if type(max_members) is not int or max_members < 1:
+        raise ValueError("A positive registered member capacity is required")
+    free = shutil.disk_usage(root).free
+    pool = min(64 * 1024 ** 2, free // 128)
+    member = min(2 * 1024 ** 2, pool // max_members)
+    if member < 1024:
+        raise ValueError("Insufficient storage for ordinary memory custody")
+    return OrdinaryMemoryProfile(max_member_bytes=member, max_bytes=pool,
+        max_physical_bytes=4 * pool + 4 * 1024 ** 2,
+        reserve_bytes=max(16 * 1024 ** 2, free // 64))
+
+
+class OrdinaryMemoryContext(SyntheticMemoryContext):
+    """Selected memories and bounded, revocable chat input share final checks.
+
+    Chat segments are transient projection items, never memory-store commits.
+    The root supplies current participant-scoped source observations; retained
+    memory has its own independently acquired member-owned source grant.
+    """
+
+    def __init__(self, core, disclose=None):
+        super().__init__(core, disclose or (lambda context, recipient, payload, manifest: True))
+
+    @staticmethod
+    def chat_dependency(reference):
+        identity = reference["source_id"]
+        token = "chat:" + identity.removeprefix("conversation:") + ":" + reference["revision"] + ":" + reference["content_sha256"]
+        if OrdinaryMemoryContext.chat_reference(token) != reference:
+            raise ValueError("An exact conversation source is required")
+        return token
+
+    @staticmethod
+    def chat_reference(token):
+        if type(token) is not str or re.fullmatch(r"chat:[0-9a-f]{32}:[0-9a-f]{32}:[A-Za-z0-9._-]{1,128}:[0-9a-f]{64}", token) is None:
+            return None
+        _, conversation, message, revision, content = token.split(":")
+        return {"source_id": "conversation:" + conversation + ":" + message,
+                "revision": revision, "content_sha256": content}
+
+    def _source_available(self, member, reference):
+        observed = self.core.conversation_source(member, reference["source_id"])
+        return (type(observed) is dict
+                and all(observed.get(key) == value for key, value in reference.items()))
+
+    def transcript_deadline(self, call, session, dependencies):
+        """Bound working evidence by the earliest retained source, in seconds."""
+        deadline = None
+        for token in dependencies:
+            reference = self.chat_reference(token)
+            if reference is None:
+                continue
+            observed = self.core.conversation_source(call.member_id, reference["source_id"])
+            if (type(observed) is not dict or any(observed.get(key) != value for key, value in reference.items())
+                    or type(observed.get("expires_ns")) is not int):
+                return 0
+            source_deadline = observed["expires_ns"] / 1_000_000_000
+            deadline = source_deadline if deadline is None else min(deadline, source_deadline)
+        return deadline
+
+    def prepare(self, call, session):
+        return self.prepare_for_context(call, session, [])
+
+    @contextmanager
+    def admission(self, call, session):
+        """Hold source and selected-memory authority through dispatch permission."""
+        with self.core.memories.admission(session.context):
+            with self.core.conversation_admission(call.member_id):
+                yield
+
+    def prepare_for_context(self, call, session, dependencies):
+        with self.admission(call, session):
+            return self._prepare_chat(call, session, dependencies)
+
+    def _prepare_chat(self, call, session, dependencies):
+        if session.context.principal != call.member_id or session.context.scope != call.context.scope:
+            raise PermissionError("Conversation context belongs to another member")
+        prepared = super()._prepare(call, session)
+        manifest = prepared["manifest"]
+        # A bounded selection is sufficient for context; older history remains
+        # explicitly retrievable through the participant-scoped capability.
+        messages = self.core.conversation_context(call.member_id, call.turn_id)
+        if type(messages) is not list or len(messages) > 32:
+            raise ValueError("Conversation context must be bounded")
+        eligible = set(manifest["eligible_dependencies"])
+        for token in dependencies:
+            reference = self.chat_reference(token)
+            if reference is not None and self._source_available(call.member_id, reference):
+                eligible.add(token)
+        for message in messages:
+            reference = message.get("source", message.get("source_ref"))
+            token = self.chat_dependency(reference)
+            if not self._source_available(call.member_id, reference):
+                continue
+            body = message.get("body")
+            if type(body) is not str:
+                raise ValueError("Conversation context requires message text")
+            projected = {key: message[key] for key in ("body", "author_id", "accepted_ns", "created_ns") if key in message}
+            projected["source"] = reference
+            prepared["items"].append({"role": "user", "content": json.dumps(
+                {"type": "conversation_message", **projected}, sort_keys=True)})
+            manifest["selection"].append({"mode": "exact", "requirement": "optional",
+                "record_id": reference["source_id"].split(":")[2], "revision": reference["revision"],
+                "dependencies": [token]})
+            eligible.add(token)
+        manifest["eligible_dependencies"] = sorted(eligible)
+        return prepared
+
+    def _check(self, call, session, payload, manifest):
+        with self.core.conversation_admission(call.member_id):
+            return self._check_chat(call, session, payload, manifest)
+
+    def _check_chat(self, call, session, payload, manifest):
+        self.core._current()
+        if any(manifest.get(key) != value for key, value in self._binding(call).items()):
+            return False
+        dependencies = manifest.get("dependencies")
+        if (manifest.get("purpose") not in {"inference", "compaction", "summary_install"}
+                or type(dependencies) is not list or any(type(value) is not str for value in dependencies)):
+            return False
+        fresh = self._prepare_chat(call, session, dependencies)
+        observed = fresh["manifest"]
+        if (not set(dependencies) <= set(observed["eligible_dependencies"])
+                or any(manifest.get(name) != observed[name] for name in (
+                    "head", "source_epoch", "records", "selection", "required_unavailable"))
+                or observed["required_unavailable"]):
+            return False
+        if manifest["purpose"] != "compaction" and any(
+                selected["requirement"] == "required" and item not in payload["input_items"]
+                for selected, item in zip(observed["selection"], fresh["items"])):
+            return False
+        return self.disclose(session.context, json_copy(manifest["recipient"]),
+            json_copy(payload, MODEL_REQUEST_MAX_BYTES), json_copy(manifest, 262144)) is True
+
+    def dependencies(self, call, session, binding, arguments, outcome):
+        if binding.get("capability") == "conversations" and binding.get("action") in {"history", "read"}:
+            if outcome.get("status") != "known":
+                return []
+            result = outcome.get("result") or {}
+            messages = result.get("messages", [result["message"]] if "message" in result else [])
+            if not messages and {"source_id", "revision", "content_sha256", "body"} <= set(result):
+                messages = [{"source_ref": {key: result[key]
+                    for key in ("source_id", "revision", "content_sha256")}}]
+            return sorted({self.chat_dependency(message.get("source", message.get("source_ref"))) for message in messages})
+        return super().dependencies(call, session, binding, arguments, outcome)

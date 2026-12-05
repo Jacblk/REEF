@@ -1,10 +1,11 @@
 """Immutable retained revisions and atomic current-use changes with original receipts."""
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict
 import json
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -12,12 +13,13 @@ import time
 from reef._foundation import canonical, digest, safe_directory
 from reef.capabilities import Context
 from reef.capabilities.contracts import Outcome, json_copy
-from reef.memories.contracts import SyntheticMemoryProfile
+from reef.memories.contracts import OrdinaryMemoryProfile, SyntheticMemoryProfile
 from .capability import MemoriesAdapter
 from . import sources
 
 
 FORMAT = "reef-synthetic-memories-v1"
+ORDINARY_FORMAT = "reef-ordinary-memories-v1"
 ID = re.compile(r"[0-9a-f]{32}")
 HASH = re.compile(r"[0-9a-f]{64}")
 _ADMISSIONS = threading.local()
@@ -26,8 +28,8 @@ _ADMISSIONS = threading.local()
 class MemoryStore:
     @classmethod
     def provision(cls, root, *, profile, scope):
-        if not isinstance(profile, SyntheticMemoryProfile):
-            raise ValueError("An explicit synthetic memory profile is required")
+        if type(profile) not in (SyntheticMemoryProfile, OrdinaryMemoryProfile):
+            raise ValueError("An explicit memory custody profile is required")
         Context("profile-validation", scope, "00000000-0000-0000-0000-000000000000")
         root = Path(root).absolute()
         safe_directory(root.parent)
@@ -55,24 +57,33 @@ class MemoryStore:
                 PRAGMA user_version=3;
             """)
             db.execute("INSERT INTO configuration VALUES (1, ?)",
-                (canonical({"format": FORMAT, "scope": scope, "profile": asdict(profile)}),))
+                (canonical({"format": ORDINARY_FORMAT if type(profile) is OrdinaryMemoryProfile else FORMAT,
+                            "scope": scope, "profile": asdict(profile)}),))
             db.commit()
         return root
 
-    def __init__(self, root, *, authorize, clock=time.time_ns, checkpoint=None):
+    def __init__(self, root, *, authorize, clock=time.time_ns, checkpoint=None, source_authority=None,
+                 source_admission=None):
         if not callable(authorize) or not callable(clock):
             raise ValueError("Trusted current authority and clock are required")
         self.root = safe_directory(root)
         self.path = self.root / "memories.sqlite"
         self.authorize, self.clock = authorize, clock
+        self.source_authority = source_authority
+        self.source_admission = source_admission
         self.checkpoint = checkpoint or (lambda event: None)
         with self._connect() as db:
             if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3):
                 raise ValueError("Unknown memory store version")
             self.config = json.loads(db.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
-            if self.config.get("format") != FORMAT:
+            if self.config.get("format") not in (FORMAT, ORDINARY_FORMAT):
                 raise ValueError("Unknown memory profile")
-            self.profile = SyntheticMemoryProfile(**self.config["profile"])
+            profile_type = OrdinaryMemoryProfile if self.config["format"] == ORDINARY_FORMAT else SyntheticMemoryProfile
+            self.profile = profile_type(**self.config["profile"])
+
+    @property
+    def ordinary(self):
+        return type(self.profile) is OrdinaryMemoryProfile
 
     @contextmanager
     def _connect(self, *, write=False):
@@ -86,6 +97,9 @@ class MemoryStore:
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=EXTRA")
+            if hasattr(self, "profile") and self.ordinary:
+                page = db.execute("PRAGMA page_size").fetchone()[0]
+                db.execute("PRAGMA max_page_count=" + str(self.profile.max_physical_bytes // page))
             # A catalog's head, references and selections belong to one read
             # snapshot even when a different connection commits concurrently.
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -102,10 +116,74 @@ class MemoryStore:
     def _allowed(self, context, action, arguments, operation_id=None):
         try:
             return (isinstance(context, Context) and ID.fullmatch(context.principal) is not None
-                and context.scope == self.config["scope"] and self.clock() < self.profile.expires_ns
+                and context.scope == self.config["scope"]
+                and (self.ordinary or self.clock() < self.profile.expires_ns)
                 and self.authorize(context, "memories", action, json_copy(arguments), operation_id) is True)
         except Exception:
             return False
+
+    @staticmethod
+    def _ordinary_usage(db, member=None):
+        suffix = " WHERE member_id=?" if member is not None else ""
+        parameters = (member,) if member is not None else ()
+        records, record_bytes = db.execute("SELECT COUNT(*), COALESCE(SUM(LENGTH(envelope)+384),0) FROM records"
+                                          + suffix, parameters).fetchone()
+        operations, receipt_bytes = db.execute("SELECT COUNT(*), COALESCE(SUM(LENGTH(receipt)+384),0) FROM operations"
+                                               + suffix, parameters).fetchone()
+        source_bytes = db.execute("SELECT COALESCE(SUM(LENGTH(observation)+LENGTH(source_id)+256),0) FROM sources"
+                                  + suffix, parameters).fetchone()[0]
+        collection_bytes = db.execute("SELECT COALESCE(SUM(LENGTH(current_ref)+LENGTH(initial_refs)+256),0) FROM collections"
+                                      + suffix, parameters).fetchone()[0]
+        return {"used_bytes": record_bytes + receipt_bytes + source_bytes + collection_bytes,
+                "records": records, "operations": operations}
+
+    def _ordinary_capacity(self, db, member, *, added_bytes=0, added_records=0, added_operations=0,
+                           control=False):
+        local, total = self._ordinary_usage(db, member), self._ordinary_usage(db)
+        member_reserve = min(16384, self.profile.max_member_bytes // 8)
+        pool_reserve = min(65536, self.profile.max_bytes // 8)
+        member_limit = self.profile.max_member_bytes - (0 if control else member_reserve)
+        pool_limit = self.profile.max_bytes - (0 if control else pool_reserve)
+        member_operations = self.profile.max_member_operations - (
+            0 if control else min(16, self.profile.max_member_operations // 8))
+        pool_operations = self.profile.max_operations - (
+            0 if control else min(64, self.profile.max_operations // 8))
+        if (local["used_bytes"] + added_bytes > member_limit
+                or total["used_bytes"] + added_bytes > pool_limit
+                or local["records"] + added_records > self.profile.max_member_records
+                or total["records"] + added_records > self.profile.max_records
+                or local["operations"] + added_operations > member_operations
+                or total["operations"] + added_operations > pool_operations):
+            return "memory_capacity_exhausted"
+        size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+        growth = max(0, added_bytes) * 4 + 65536
+        physical_limit = self.profile.max_physical_bytes - (
+            0 if control else min(65536, self.profile.max_physical_bytes // 8))
+        if size + growth > physical_limit:
+            return "memory_physical_capacity_exhausted"
+        # A rollback journal may temporarily duplicate existing pages. Reserve
+        # the full database plus conservative growth before any mutation.
+        if shutil.disk_usage(self.root).free < self.profile.reserve_bytes + size + growth:
+            return "memory_storage_headroom_unavailable"
+        return None
+
+    def capacity(self, context):
+        """Body-free member accounting; global totals require trusted authority."""
+        if not self.ordinary or not self._allowed(context, "capacity", {}):
+            return Outcome("rejected", reason="not_authorized")
+        with self._connect() as db:
+            if not self._allowed(context, "capacity", {}):
+                return Outcome("rejected", reason="not_authorized")
+            member, total = self._ordinary_usage(db, context.principal), self._ordinary_usage(db)
+            return Outcome("known", {"member_id": context.principal,
+                "member_used_bytes": member["used_bytes"], "member_records": member["records"],
+                "member_operations": member["operations"], "member_ceiling_bytes": self.profile.max_member_bytes,
+                "member_control_reserve_bytes": min(16384, self.profile.max_member_bytes // 8),
+                "global_used_bytes": total["used_bytes"], "global_records": total["records"],
+                "global_operations": total["operations"], "global_ceiling_bytes": self.profile.max_bytes,
+                "global_control_reserve_bytes": min(65536, self.profile.max_bytes // 8),
+                "physical_bytes": self.path.stat().st_size, "physical_ceiling_bytes": self.profile.max_physical_bytes,
+                "reserve_bytes": self.profile.reserve_bytes, "observed_ns": self.clock()})
 
     @classmethod
     def _collection(cls, db, member):
@@ -223,24 +301,37 @@ class MemoryStore:
         """
         if not self._allowed(context, "admission", {}):
             raise PermissionError("Memory admission is not authorized")
+        if self._admitting():
+            if not self.ordinary:
+                raise PermissionError("A memory admission cannot mutate its observed state")
+            if getattr(_ADMISSIONS, "contexts", {}).get(self.path) != context:
+                raise PermissionError("Nested memory admission changed its member context")
+            yield
+            if not self._allowed(context, "admission", {}):
+                raise PermissionError("Memory admission authority changed")
+            return
         with self._connect(write=True):
             if not self._allowed(context, "admission", {}):
                 raise PermissionError("Memory admission is not authorized")
             paths = getattr(_ADMISSIONS, "paths", set())
             _ADMISSIONS.paths = paths
             paths.add(self.path)
+            contexts = getattr(_ADMISSIONS, "contexts", {})
+            _ADMISSIONS.contexts = contexts
+            contexts[self.path] = context
             try:
                 yield
                 if not self._allowed(context, "admission", {}):
                     raise PermissionError("Memory admission authority changed")
             finally:
+                del contexts[self.path]
                 paths.remove(self.path)
 
     def update_source(self, context, source_id, observation, *, expected_epoch):
         """Record trusted synthetic evidence; never exposed as a member tool."""
         try:
-            source_id = sources.source_id(source_id)
-            observation = sources.observation(source_id, json_copy(observation, 32768))
+            source_id = sources.source_id(source_id, ordinary=self.ordinary)
+            observation = sources.observation(source_id, json_copy(observation, 32768), ordinary=self.ordinary)
             if type(expected_epoch) is not int or expected_epoch < 0:
                 raise ValueError("An expected source epoch is required")
         except (ValueError, TypeError, KeyError, RecursionError):
@@ -254,6 +345,14 @@ class MemoryStore:
             if not self._allowed(context, "update_source", arguments):
                 return Outcome("rejected", reason="not_authorized")
             epoch, observed = self._source_state(db, context.principal)
+            # Ordinary grants are acquired only with a real readable source at
+            # retention. This maintenance route can restrict an existing grant;
+            # it cannot mint source authority or replace its exact evidence.
+            if self.ordinary:
+                existing = observed.get(source_id)
+                if (existing is None or any(existing[key] != observation[key]
+                        for key in ("revision", "content_sha256"))):
+                    return Outcome("rejected", reason="source_unavailable")
             if epoch != expected_epoch:
                 return Outcome("rejected", reason="stale_source_epoch")
             encoded = canonical(observation)
@@ -265,7 +364,13 @@ class MemoryStore:
             used += db.execute("SELECT COALESCE(SUM(LENGTH(envelope)),0) FROM records").fetchone()[0]
             used += db.execute("SELECT COALESCE(SUM(LENGTH(receipt)),0) FROM operations").fetchone()[0]
             added = len(encoded) - (len(canonical(existing)) if existing else 0)
-            if (count + (existing is None) > self.profile.max_records or used + added > self.profile.max_bytes):
+            if self.ordinary:
+                restriction = all(existing[key] or not observation[key]
+                                  for key in ("current", "readable", "use_allowed"))
+                reason = self._ordinary_capacity(db, context.principal, added_bytes=added, control=restriction)
+                if reason:
+                    return Outcome("rejected", reason=reason)
+            elif (count + (existing is None) > self.profile.max_records or used + added > self.profile.max_bytes):
                 return Outcome("rejected", reason="memory_capacity_exhausted")
             self._upgrade_sources(db)
             db.execute("INSERT OR REPLACE INTO sources VALUES (?, ?, ?)", (context.principal, source_id, encoded))
@@ -282,7 +387,7 @@ class MemoryStore:
                 raise ValueError("Source references must be a list")
             if len(references) > 32:
                 return Outcome("rejected", reason="source_evaluation_incomplete")
-            references = [sources.reference(item) for item in json_copy(references, 16384)]
+            references = [sources.reference(item, ordinary=self.ordinary) for item in json_copy(references, 16384)]
             destination = sources.recipient(recipient) if recipient is not None else None
         except (ValueError, TypeError, KeyError, RecursionError):
             return Outcome("rejected", reason="invalid_arguments")
@@ -295,7 +400,8 @@ class MemoryStore:
             epoch, observed = self._source_state(db, context.principal)
             projected = []
             for reference in references:
-                reason = sources.eligibility(reference, observed.get(reference["source_id"]), destination)
+                reason = sources.eligibility(reference, observed.get(reference["source_id"]),
+                    None if self.ordinary else destination)
                 projected.append({"source": reference, "eligible": reason is None, "reason": reason})
             return Outcome("known", {"epoch": epoch, "complete": True, "observations": projected})
 
@@ -304,8 +410,7 @@ class MemoryStore:
         return db.execute("SELECT * FROM operations WHERE member_id=? AND operation_id=?",
                           (member, operation_id)).fetchone()
 
-    @staticmethod
-    def _record(record, member):
+    def _record(self, record, member):
         if type(record) is not dict or set(record) != {"record_id", "kind", "body", "source"}:
             raise ValueError("Invalid record envelope")
         if (type(record["record_id"]) is not str or ID.fullmatch(record["record_id"]) is None
@@ -313,14 +418,7 @@ class MemoryStore:
                 or type(record["body"]) is not str or not record["body"].strip()
                 or len(record["body"].encode("utf-8")) > 4096):
             raise ValueError("Invalid memory content")
-        source = record["source"]
-        if (type(source) is not dict or set(source) != {"source_id", "revision", "content_sha256"}
-                or type(source["source_id"]) is not str or not source["source_id"].startswith("synthetic:")
-                or not 11 <= len(source["source_id"]) <= 128 or not source["source_id"].isprintable()
-                or type(source["revision"]) is not str or not source["revision"].strip()
-                or len(source["revision"]) > 128 or not source["revision"].isprintable()
-                or type(source["content_sha256"]) is not str or HASH.fullmatch(source["content_sha256"]) is None):
-            raise ValueError("An exact synthetic source reference is required")
+        sources.reference(record["source"], ordinary=self.ordinary)
         envelope = {"member_id": member, **record}
         return {**envelope, "revision": digest(envelope)}
 
@@ -390,7 +488,9 @@ class MemoryStore:
             return Outcome("rejected", reason="admission_in_progress")
         member, request_hash = context.principal, digest(arguments)
         reference = {"record_id": record["record_id"], "revision": record["revision"]} if record else None
-        with self._connect(write=True) as db:
+        source_guard = (self.source_admission(context) if self.ordinary and callable(self.source_admission)
+                        else nullcontext())
+        with self._connect(write=True) as db, source_guard:
             if not self._allowed(context, "commit", arguments, operation_id):
                 return Outcome("rejected", reason="not_authorized")
             original = self._operation(db, member, operation_id)
@@ -402,6 +502,24 @@ class MemoryStore:
                 return Outcome("rejected", reason="stale_head")
             records = self._records(db, member)
             existing = records.get((record["record_id"], record["revision"])) if record else None
+            source_grant = None
+            if self.ordinary and record and not existing:
+                try:
+                    authorized = (callable(self.source_authority)
+                        and self.source_authority(context, json_copy(record["source"])) is True)
+                except Exception:
+                    authorized = False
+                if not authorized:
+                    return Outcome("rejected", reason="source_unavailable")
+                source = record["source"]
+                source_grant = {key: source[key] for key in ("revision", "content_sha256")}
+                source_grant.update(current=True, readable=True, use_allowed=True, recipients=[])
+                epoch, observations = self._source_state(db, member)
+                previous_source = observations.get(source["source_id"])
+                if previous_source is not None:
+                    if previous_source != source_grant:
+                        return Outcome("rejected", reason="source_unavailable")
+                    source_grant = None
             if record:
                 if existing and existing["withdrawn"]:
                     return Outcome("rejected", reason="record_withdrawn")
@@ -447,10 +565,34 @@ class MemoryStore:
             if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
                 used += db.execute("SELECT COALESCE(SUM(LENGTH(observation)),0) FROM sources").fetchone()[0]
             added = len(encoded_receipt) + (len(encoded_record) if record and not existing else 0)
-            if (record_count + (1 if record and not existing else 0) > self.profile.max_records
+            if self.ordinary:
+                # ASCII canonical payloads have exact byte lengths. Fixed
+                # attribution covers row keys, collection and B-tree indexes;
+                # a separate physical bound covers actual SQLite growth.
+                added += 384 + (384 if record and not existing else 0)
+                if source_grant is not None:
+                    added += len(canonical(source_grant)) + len(record["source"]["source_id"]) + 256
+                old_collection = db.execute("SELECT current_ref,initial_refs FROM collections WHERE member_id=?",
+                                            (member,)).fetchone()
+                added += len(canonical(current)) + len(canonical(selection)) + 256
+                if old_collection is not None:
+                    added -= len(old_collection[0]) + len(old_collection[1]) + 256
+                reason = self._ordinary_capacity(db, member, added_bytes=added,
+                    added_records=int(bool(record and not existing)), added_operations=1,
+                    control=(record is None and not arguments.get("current")
+                        and not arguments.get("selection") and not arguments.get("adopt")
+                        and bool(arguments.get("withdraw") or "selection" in arguments or "current" in arguments)))
+                if reason:
+                    return Outcome("rejected", reason=reason)
+            elif (record_count + (1 if record and not existing else 0) > self.profile.max_records
                     or operation_count + 1 > self.profile.max_operations or used + added > self.profile.max_bytes):
                 return Outcome("rejected", reason="memory_capacity_exhausted")
             self._upgrade(db)
+            if source_grant is not None:
+                self._upgrade_sources(db)
+                db.execute("INSERT INTO sources VALUES (?, ?, ?)",
+                           (member, record["source"]["source_id"], canonical(source_grant)))
+                db.execute("INSERT OR REPLACE INTO source_epochs VALUES (?, ?)", (member, epoch + 1))
             if record and not existing:
                 db.execute("INSERT INTO records VALUES (?, ?, ?, ?, 0)",
                            (member, record["record_id"], record["revision"], encoded_record))
@@ -462,8 +604,15 @@ class MemoryStore:
             db.execute("INSERT INTO operations VALUES (?, ?, ?, ?)",
                        (member, operation_id, request_hash, encoded_receipt))
             self.checkpoint("memory_before_commit")
+            if self.ordinary and record and not existing:
+                if self.source_authority(context, json_copy(record["source"])) is not True:
+                    raise PermissionError("Conversation source authority changed before retention")
             if not self._allowed(context, "commit", arguments, operation_id):
                 raise PermissionError("Memory authority changed before commit")
+            if self.ordinary:
+                # Commit while the source guard remains held. Its release must
+                # not let cleanup/revocation precede durable retention.
+                db.commit()
         self.checkpoint("memory_committed")
         return Outcome("known", receipt)
 

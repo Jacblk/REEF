@@ -4,7 +4,7 @@ No credential, principal, adapter, or operation identity is accepted from a mode
 The journal records intent before dispatch; uncertain work is never replayed.
 """
 
-from contextlib import contextmanager, closing
+from contextlib import contextmanager, closing, nullcontext
 from dataclasses import asdict
 import json
 import math
@@ -20,6 +20,7 @@ from reef.brains._impl.compaction import (accept_summary, build_plan, context_to
                                          replacement, request_bytes, summary_request)
 from reef.brains._impl import memory_context as lineage
 from reef.brains._impl import input_budget as capacity
+from reef.brains._impl import transcripts
 from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, MODEL_REQUEST_MAX_BYTES,
                                   InputBudgetPolicy, ModelStepError)
 from reef.capabilities import Session
@@ -71,6 +72,46 @@ class ReefAgentBackend:
     """
 
     capabilities = frozenset({"resume", "interrupt", "usage"})
+
+    @classmethod
+    def expire_transcripts(cls, root, *, now=None, source_valid=None):
+        """Scrub expired ordinary transcripts; never invoke a model or tool."""
+        now = time.time() if now is None else now
+        with transcripts.database(root, "harness.sqlite") as db:
+            rows = db.execute("SELECT turn_key,identity,document FROM turns").fetchall()
+            invalid = set()
+            for row in rows:
+                document = json.loads(row["document"])
+                if "transcript_expires" not in document:
+                    continue
+                identity = json.loads(row["identity"])
+                if source_valid is not None and not document.get("transcript_expired"):
+                    try:
+                        if any(source_valid(identity[2], token) is not True
+                               for token in document.get("transcript_sources", [])):
+                            invalid.add(row["turn_key"])
+                    except Exception:
+                        invalid.add(row["turn_key"])
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                expired = []
+                for row in db.execute("SELECT turn_key,identity,document FROM turns").fetchall():
+                    document = json.loads(row["document"])
+                    if "transcript_expires" not in document or (not document.get("transcript_expired")
+                            and (document["transcript_expires"] is None or document["transcript_expires"] > now)
+                            and row["turn_key"] not in invalid):
+                        continue
+                    identity = json.loads(row["identity"])
+                    expired.append({"member_id": identity[2], "operation_id": identity[-1]})
+                    if not document.get("transcript_expired"):
+                        transcripts.scrub(document, terminal=document["state"])
+                        db.execute("UPDATE turns SET state=?,document=? WHERE turn_key=?",
+                                   (document["state"], canonical(document), row["turn_key"]))
+                db.commit()
+                return expired
+            except BaseException:
+                db.rollback()
+                raise
 
     @classmethod
     def provision(cls, root):
@@ -159,6 +200,12 @@ class ReefAgentBackend:
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
+            db.execute("PRAGMA secure_delete=ON")
+            if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ordinary_transcripts'").fetchone()
+                    and db.execute("SELECT 1 FROM ordinary_transcripts LIMIT 1").fetchone()):
+                page_size = db.execute("PRAGMA page_size").fetchone()[0]
+                db.execute("PRAGMA max_page_count=" + str(
+                    (transcripts.HARNESS_BYTES + transcripts.HARNESS_RESERVE_BYTES) // page_size))
             if write:
                 db.execute("BEGIN IMMEDIATE")
             yield db
@@ -219,6 +266,15 @@ class ReefAgentBackend:
                    max(.01, elapsed_limit - (self.clock() - document["created"])))
 
     def _admit_dispatch(self, call, kind, operation_id):
+        key = self._turn_key(call)
+        document = self._read(key)
+        if document is not None and "transcript_expires" in document:
+            if document.get("transcript_expired"):
+                return False
+            self._tighten_transcript(call, document, self._session(call))
+            self._save(key, document)
+            if document.get("transcript_expired"):
+                return False
         if self.dispatch_admission is None:
             return True
         try:
@@ -283,12 +339,53 @@ class ReefAgentBackend:
     def _read(self, key):
         with self._db() as db:
             row = db.execute("SELECT document FROM turns WHERE turn_key=?", (key,)).fetchone()
-            return json.loads(row[0]) if row else None
+            document = json.loads(row[0]) if row else None
+        if (document is not None and "transcript_expires" in document
+                and not document.get("transcript_expired") and document["transcript_expires"] is not None
+                and document["transcript_expires"] <= self.clock()):
+            self._save(key, document)
+        return document
 
     def _save(self, key, document):
         with self._db(write=True) as db:
+            previous_row = db.execute("SELECT document FROM turns WHERE turn_key=?", (key,)).fetchone()
+            previous = json.loads(previous_row[0]) if previous_row else {}
+            if "transcript_expires" in previous:
+                deadlines = [value for value in (previous["transcript_expires"], document.get("transcript_expires"))
+                             if value is not None]
+                document["transcript_expires"] = min(deadlines) if deadlines else None
+                document["transcript_sources"] = sorted(set(previous.get("transcript_sources", [])
+                    + document.get("transcript_sources", [])))
+                if previous.get("transcript_expired") or (document["transcript_expires"] is not None
+                                                          and document["transcript_expires"] <= self.clock()):
+                    terminal = previous.get("transcript_terminal_state") if previous.get("transcript_expired") else previous["state"]
+                    transcripts.scrub(document, terminal=terminal)
+                elif len(canonical(document).encode("ascii")) > document["settings"]["max_journal_bytes"]:
+                    transcripts.scrub(document, terminal=previous["state"], reason="transcript_storage_unavailable")
             db.execute("UPDATE turns SET state=?,document=? WHERE turn_key=?",
                        (document["state"], canonical(document), key))
+
+    def _retained(self, key, document):
+        saved = self._read(key)
+        if saved is not None and saved.get("transcript_expired"):
+            document.clear()
+            document.update(saved)
+            return False
+        return True
+
+    def _tighten_transcript(self, call, document, session):
+        callback = getattr(self.memory_context, "transcript_deadline", None)
+        dependencies = lineage.dependencies(document.get("context_segments", []))
+        dependencies = sorted(set(dependencies + document.get("transcript_sources", [])))
+        try:
+            value = callback(call, session, dependencies) if callable(callback) else 0
+        except Exception:
+            value = 0
+        value = transcripts.deadline(value, self.clock())
+        deadlines = [item for item in (document.get("transcript_expires"), value) if item is not None]
+        document["transcript_expires"] = min(deadlines) if deadlines else None
+        document["transcript_sources"] = sorted(set(document.get("transcript_sources", [])
+            + [token for token in dependencies if token.startswith("chat:")]))
 
     def inspect(self, call):
         """Read a private journal for trusted auditing; never dispatch or renew auth."""
@@ -328,6 +425,7 @@ class ReefAgentBackend:
                 return False
             document = self._read(key)
             if (document is None or document["state"] != "held"
+                    or document.get("transcript_expired")
                     or digest(asdict(call.connection)) not in {
                         document["connection_hash"], *(digest(item["connection"])
                         for item in document.get("repairs", []))}
@@ -366,14 +464,18 @@ class ReefAgentBackend:
                 return json_copy(candidate["context"], limit), candidate.get("context_usage")
         return json_copy(list(call.history), limit), None
 
-    def _prepare_memory(self, call, session, limit):
-        prepared = json_copy(self.memory_context.prepare(call, session), limit)
+    def _prepare_memory(self, call, session, limit, dependencies=None):
+        prepare = getattr(self.memory_context, "prepare_for_context", None)
+        value = (prepare(call, session, dependencies) if dependencies is not None and callable(prepare)
+                 else self.memory_context.prepare(call, session))
+        prepared = json_copy(value, limit)
         return lineage.validate(prepared)
 
     def _refresh_memory(self, call, key, document, session, settings):
         try:
             prepared = self._prepare_memory(call, session,
-                settings["max_context_bytes"] + settings["max_response_bytes"] + 1048576)
+                settings["max_context_bytes"] + settings["max_response_bytes"] + 1048576,
+                lineage.dependencies(document["context_segments"]))
             budget = self._input_budget(document)
             def select(segments):
                 tools = _catalog(session)[0]
@@ -389,7 +491,11 @@ class ReefAgentBackend:
                 document["memory_omitted"] = [segment["dependencies"] for segment in omitted]
                 return selected
             lineage.rebuild(document, prepared, select if budget is not None else None)
+            if "transcript_expires" in document:
+                self._tighten_transcript(call, document, session)
             self._save(key, document)
+            if document.get("transcript_expired"):
+                return False
             if prepared["manifest"]["required_unavailable"]:
                 self._hold(key, document, "required_memory_unavailable")
                 return False
@@ -403,6 +509,10 @@ class ReefAgentBackend:
             return self.memory_context.check(call, session, payload, manifest) is True
         except Exception:
             return False
+
+    def _memory_admission(self, call, session):
+        admission = getattr(self.memory_context, "admission", None)
+        return admission(call, session) if callable(admission) else nullcontext()
 
     @staticmethod
     def _input_budget(document):
@@ -442,7 +552,7 @@ class ReefAgentBackend:
         """Bind memory admission again after a provider serializes its tools."""
         rejection = {}
         def checked(actual, serialized_bytes=None, output_limit=None):
-            def allowed(action, arguments):
+            def evaluate(action, arguments):
                 if self._interrupted(key) or not self._allowed(guard, action, arguments):
                     return False
                 budget = self._input_budget(document)
@@ -465,6 +575,9 @@ class ReefAgentBackend:
                     rejection["reason"] = "dispatch_admission_denied"
                     return False
                 return True
+            def allowed(action, arguments):
+                with self._memory_admission(call, session):
+                    return evaluate(action, arguments)
             return allowed
 
         allowed = checked(payload)
@@ -590,11 +703,24 @@ class ReefAgentBackend:
                     document["input_budget"] = asdict(self.input_budget)
                 # Persist absence of limits as explicitly as finite legacy limits.
                 document["settings"] = settings
+                if callable(getattr(self.memory_context, "transcript_deadline", None)):
+                    self._tighten_transcript(call, document, self._session(call))
                 if len(canonical(document).encode("utf-8")) + 32768 > settings["max_journal_bytes"]:
                     return BackendResult("failed", reason="turn_storage_unavailable")
                 with self._db(write=True) as db:
+                    if "transcript_expires" in document:
+                        used = sum(transcripts.charge(json.loads(row[0])) for row in db.execute("SELECT document FROM turns"))
+                        if used + transcripts.charge(document) > transcripts.HARNESS_BYTES:
+                            return BackendResult("failed", reason="transcript_storage_unavailable")
+                        if document["transcript_expires"] is not None and document["transcript_expires"] <= self.clock():
+                            transcripts.scrub(document)
+                        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+                        db.execute("PRAGMA max_page_count=" + str(
+                            (transcripts.HARNESS_BYTES + transcripts.HARNESS_RESERVE_BYTES) // page_size))
+                        db.execute("CREATE TABLE IF NOT EXISTS ordinary_transcripts (turn_key TEXT PRIMARY KEY)")
+                        db.execute("INSERT INTO ordinary_transcripts(turn_key) VALUES (?)", (key,))
                     db.execute("INSERT INTO turns(turn_key,identity,state,document) VALUES (?,?,?,?)",
-                               (key, canonical(identity), "running", canonical(document)))
+                               (key, canonical(identity), document["state"], canonical(document)))
                 self.checkpoint("turn_created")
             elif document["prompt_hash"] != digest(prompt):
                 return BackendResult("failed", reason="operation_conflict")
@@ -611,6 +737,8 @@ class ReefAgentBackend:
             document = self._read(key)
             if document is None:
                 return BackendResult("unknown", reason="original_turn_unavailable")
+            if document.get("transcript_expired"):
+                return self._result(call, document, confirms=True)
             self._restore_dispatch_results(call, key, document)
             if document["state"] == "held":
                 if self._interrupted(key):
@@ -625,11 +753,15 @@ class ReefAgentBackend:
     def _emit_final(self, key, document, emit):
         # Stable item IDs let BrainManager deduplicate a crash between emit and return.
         for index, offset in enumerate(range(0, len(document["final"]), 1000)):
+            if not self._retained(key, document):
+                return
             emit({"kind": "output", "text": document["final"][offset:offset + 1000],
                   "item_id": key + "-" + str(index)})
         self.checkpoint("output_emitted")
 
     def _run(self, call, key, document, emit, guard, *, confirms=False):
+        if not self._retained(key, document):
+            return self._result(call, document, confirms=confirms)
         repair = next((item for item in reversed(document.get("repairs", []))
                        if digest(item["connection"]) == digest(asdict(call.connection))), None)
         pending_repair = repair is not None and repair["operation_id"] != document.get("applied_repair")
@@ -675,6 +807,8 @@ class ReefAgentBackend:
             document["settings"] = settings
             self._save(key, document)
         while True:
+            if not self._retained(key, document):
+                return self._result(call, document, confirms=confirms)
             if document["state"] == "held":
                 return self._result(call, document, confirms=confirms)
             if document["state"] in {"completed", "failed", "cancelled"}:
@@ -1179,6 +1313,8 @@ class ReefAgentBackend:
         else:
             document["context"].append(result)
         document.update(state="running", phase="ready", reason=None)
+        if "transcript_expires" in document and not document.get("transcript_expired"):
+            self._tighten_transcript(call, document, session)
         self._save(key, document)
         self.checkpoint("tool_saved")
 
@@ -1204,18 +1340,28 @@ class ReefAgentBackend:
         command = {"version": binding["version"], "action": binding["action"], "arguments": arguments}
         if binding["mutating"]:
             command["operation_id"] = item["operation_id"]
-        if self._interrupted(key) or not self._allowed(guard, "tool", guard_arguments):
-            # This runner still knows dispatch has not happened; recovery cannot
-            # infer that fact from an intent left by a dead process.
-            self._record_tool(key, document, item, response("rejected", "dispatch_cancelled"), call, session)
-            return True
-        if not self._admit_dispatch(call, "tool", item["operation_id"]):
-            item["phase"] = "queued"
-            document["tool_calls"] -= 1
-            self._hold(key, document, "dispatch_admission_denied")
-            return False
-        item["dispatch_admitted"] = True
-        self._save(key, document)
+        with self._memory_admission(call, session):
+            if self._interrupted(key) or not self._allowed(guard, "tool", guard_arguments):
+                # This runner still knows dispatch has not happened; recovery cannot
+                # infer that fact from an intent left by a dead process.
+                self._record_tool(key, document, item, response("rejected", "dispatch_cancelled"), call, session)
+                return True
+            if callable(getattr(self.memory_context, "admission", None)):
+                payload = {"input_items": document["context"], "tools": _catalog(session)[0]}
+                if not self._memory_allowed(call, session, payload, lineage.payload_manifest(document, "inference")):
+                    item["phase"] = "queued"
+                    document["tool_calls"] -= 1
+                    self._hold(key, document, "memory_disclosure_denied")
+                    return False
+            if not self._admit_dispatch(call, "tool", item["operation_id"]):
+                item["phase"] = "queued"
+                document["tool_calls"] -= 1
+                self._hold(key, document, "dispatch_admission_denied")
+                return False
+            item["dispatch_admitted"] = True
+            self._save(key, document)
+            if not self._retained(key, document):
+                return False
         outcome = session.execute(binding["capability"], command)
         self.checkpoint("tool_returned")
         if outcome["status"] == "unknown" or (outcome["status"] == "known" and
@@ -1258,6 +1404,21 @@ class ReefAgentBackend:
             if not acquired:
                 return BackendResult("running", reason="interruption_requested")
             document = self._read(key)
+            if document.get("transcript_expired"):
+                if document["state"] in transcripts.TERMINAL:
+                    return self._result(call, document, confirms=True)
+                # Replaying a local settlement notification is permitted; model
+                # and tool work is never resumed after the body was removed.
+                self._restore_dispatch_results(call, key, document)
+                with self._db(write=True) as db:
+                    saved = db.execute("SELECT document FROM turns WHERE turn_key=?", (key,)).fetchone()
+                    document = json.loads(saved[0])
+                    if transcripts.settled(document):
+                        document["transcript_terminal_state"] = "cancelled"
+                        transcripts.scrub(document, terminal="cancelled")
+                        db.execute("UPDATE turns SET state=?,document=? WHERE turn_key=?",
+                                   (document["state"], canonical(document), key))
+                return self._result(call, document, confirms=True)
             if document["phase"] in {"model_pending", "model_unknown", "compaction_pending", "compaction_unknown"} or any(
                     item["phase"] == "dispatched" for item in document["calls"]):
                 return BackendResult("unknown", reason="original_turn_unresolved")

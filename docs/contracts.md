@@ -132,8 +132,8 @@ original receipts, and unauthorized repairs are rejected.
 `Core.rebind_model` supports normal completed-turn switching through the existing
 public brain binding operation. A new generation/session starts from permitted
 member memory; provider-private session state and reasoning are not transferred.
-Required recipient or capacity failures retain the hold/repair contract. Ordinary
-memory rollout and automatic content cleanup remain outside these milestones.
+Required recipient or capacity failures retain the hold/repair contract. The
+separate ordinary integration below does not widen these synthetic milestones.
 The [combined local acceptance](member-memory-acceptance.md) checks this contract
 across real subprocess exits as well as ordinary reopen. A caller's missing reply
 does not imply rollback: original lookup and exact replay recover committed
@@ -143,6 +143,53 @@ be revalidated after restart; retained journals cannot restore ineligible contex
 These checks cover local process loss, not host loss or external provider effects.
 See the
 [memory contract and acceptance scope](member-memory.md).
+
+## Ordinary memory and private conversations
+
+`reef.memories` additionally exports `OrdinaryMemoryProfile`. The first explicit
+private-chat opening provisions this separate custody regime for an ordinary
+Core; an existing synthetic profile is not converted. Records use the same
+member-bound catalog/read/commit/lookup interface, but accept only actual
+conversation sources verified by Core against the member's current readable
+copy. Retention atomically acquires a source grant containing identity and digest
+without preserving a second transcript. Subsequent chat expiry does not erase
+an already selected judgment or revoke that acquired grant. Source restrictions
+and memory withdrawal remain effective.
+
+Both member and global memory ceilings cover retained revisions, receipts,
+sources and attributed metadata/index bytes. Withdrawn revisions remain charged.
+Physical SQLite capacity and filesystem headroom checks are independent of the
+logical limits. New growth is serialized with these checks; failed growth leaves
+previously accepted memory unchanged. Ordinary context preparation preserves
+selected-memory lineage and separately rechecks transient chat sources at final
+model disclosure. Ordinary turns do not inherit the synthetic total-token or
+unsupported output-token-cap contract.
+
+Core's authenticated local interface exposes `conversation_open`,
+`conversations`, `conversation_history`, `conversation_send` and
+`conversation_lookup`. It maps the one human to a stable local principal and
+does not accept a caller-selected author. The agent capability `conversations`
+offers member-bound `list`, `history`, `read` and `send`. Stable human-agent IDs
+uniquely identify a continuing private chat. Account/model changes do not change
+that identity or authorize a different member to read the records.
+
+A message is stored before a direct human wake is attempted. Each participant's
+retention and the target's wake outcome are independent. Busy or unavailable
+admission is terminal for that original wake, even when conditions later improve.
+Unknown handoffs remain unknown; lookup and reconnect do not resubmit. Agent
+messages and final activity summaries do not acquire human authorship or force
+replies. Group management and autonomous opportunity generation remain later
+stages.
+
+Each member has 1 GiB of logical history across conversations, with a maximum
+age of 168 hours from first durable acceptance. Every retained association is
+charged the full serialized envelope plus attributed metadata/index bytes.
+Capacity cleanup affects only that member's oldest eligible associations;
+another member's shared copy cannot recreate an evicted one. Physical storage,
+control receipts and necessary unresolved-effect evidence have separate finite
+admission. Ordinary transcript expiry removes bodies while preserving minimum
+original-effect facts and never authorizes replay. See
+[the private-chat contract and verification scope](private-chat.md).
 
 ## Brains
 

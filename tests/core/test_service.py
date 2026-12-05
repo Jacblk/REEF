@@ -67,7 +67,7 @@ class CoreServiceTests(unittest.TestCase):
             self.assertEqual(result["status"], "known", result)
             self.assertEqual(result["result"]["members"][0]["member_id"], member_id)
             self.assertEqual(result["result"]["conversations"], [])
-            self.assertFalse(result["result"]["conversations_available"])
+            self.assertTrue(result["result"]["conversations_available"])
             self.assertNotIn("Private member note", str(result))
             self.assertEqual(self.model_requests, [])
 

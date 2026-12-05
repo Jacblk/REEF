@@ -1,0 +1,226 @@
+"""Private messages cross the same authenticated service seam as the desktop."""
+
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from reef.core import CoreService
+from tests.core import test_runtime as fixtures
+
+
+class PrivateChatTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+    final = staticmethod(fixtures.CoreRuntimeTests.final)
+    choose = staticmethod(fixtures.CoreRuntimeTests.choose)
+
+    def completed(self, service, operation_id):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            result = service.request("lookup", operation_id=operation_id)
+            if (result.get("result") or {}).get("state") in {"settled", "unknown", "refused"}:
+                return result
+            time.sleep(.01)
+        self.fail("Activity did not finish")
+
+    def test_opening_reuses_member_identity_without_dispatch(self):
+        member = self.member(start=False)
+        with CoreService(self.core) as service:
+            first = service.request("conversation_open", member_id=member, operation_id=uuid4().hex)
+            self.assertEqual(first["status"], "known", first)
+            again = service.request("conversation_open", member_id=member, operation_id=uuid4().hex)
+            self.assertEqual(first["result"]["conversation_id"], again["result"]["conversation_id"])
+            page = service.request("conversations", cursor="")
+            self.assertEqual(len(page["result"]["conversations"]), 1)
+            history = service.request("conversation_history",
+                conversation_id=first["result"]["conversation_id"], before=0, limit=32)
+            self.assertEqual(history["result"]["messages"], [])
+            self.assertEqual(self.model_requests, [])
+
+    def test_interrupted_first_chat_keeps_a_recoverable_custody_intent(self):
+        member = self.member(start=False)
+        save = self.core._save_profile
+
+        def fail_ready(updated):
+            if updated.get("ordinary_memory") and not updated.get("ordinary_memory_pending"):
+                raise OSError("Fixture lost final custody acknowledgement")
+            return save(updated)
+
+        with patch.object(self.core, "_save_profile", side_effect=fail_ready):
+            with self.assertRaises(OSError):
+                self.core.open_private(member, uuid4().hex)
+        reopened = self.reopen()
+        result = reopened.open_private(member, uuid4().hex)
+        self.assertEqual(result["status"], "known", result)
+        self.assertNotIn("ordinary_memory_pending", reopened.profile)
+
+    def test_message_is_saved_once_and_busy_wakes_never_reactivate(self):
+        member = self.member()
+        entered, release = threading.Event(), threading.Event()
+
+        def controlled(request):
+            self.assertIn("a private question", str(request["input_items"]))
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Fixture model was not released")
+            return self.final("I choose not to send a chat response")
+
+        self.steps.append(controlled)
+        with CoreService(self.core) as service:
+            opened = service.request("conversation_open", member_id=member, operation_id=uuid4().hex)
+            conversation = opened["result"]["conversation_id"]
+            operation = uuid4().hex
+            try:
+                first = service.request("conversation_send", conversation_id=conversation,
+                    body="a private question", operation_id=operation)
+                self.assertEqual(first["status"], "known", first)
+                self.assertTrue(first["result"]["saved"], first)
+                self.assertEqual(first["result"]["wake"]["state"], "admitted", first)
+                self.assertTrue(entered.wait(3), "The saved message did not reach the original wake")
+                duplicate = service.request("conversation_send", conversation_id=conversation,
+                    body="a private question", operation_id=operation)
+                self.assertEqual(first["result"]["message_id"], duplicate["result"]["message_id"])
+                blocked_op = uuid4().hex
+                blocked = service.request("conversation_send", conversation_id=conversation,
+                    body="a later question", operation_id=blocked_op)
+                self.assertTrue(blocked["result"]["saved"], blocked)
+                self.assertEqual(blocked["result"]["wake"]["reason"], "member_busy", blocked)
+            finally:
+                release.set()
+            self.assertEqual(self.completed(service, first["result"]["wake"]["operation_id"])["result"]["state"], "settled")
+            blocked = service.request("conversation_lookup", operation_id=blocked_op)
+            self.assertEqual(blocked["result"]["wake"]["state"], "refused", blocked)
+            again = service.request("conversation_send", conversation_id=conversation,
+                body="a later question", operation_id=blocked_op)
+            self.assertEqual(again["result"]["wake"]["reason"], "member_busy", again)
+            messages = service.request("conversation_history", conversation_id=conversation, before=0, limit=32)
+            self.assertEqual(len(messages["result"]["messages"]), 2)
+        self.assertEqual(len(self.model_requests), 1)
+
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("conversation_lookup", operation_id=blocked_op)["result"]["wake"]["reason"], "member_busy")
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_no_allowance_keeps_message_and_recovery_never_replays_wake(self):
+        from tests.core._resource_fixture import observe
+        member = self.member()
+        with CoreService(self.core) as service:
+            conversation = service.request("conversation_open", member_id=member,
+                operation_id=uuid4().hex)["result"]["conversation_id"]
+            self.core.observe_resources("0" * 32, {"source": "authorized_offline_fixture",
+                "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
+                "authorization": "authorized", "availability": "limited", "included_only": "verified",
+                "experiment": {"configured_fraction": .15, "enforcement": "verified", "measured_fraction": .01}}, uuid4().hex)
+            operation = uuid4().hex
+            sent = service.request("conversation_send", conversation_id=conversation,
+                body="Retain this even without allowance.", operation_id=operation)
+            self.assertTrue(sent["result"]["saved"])
+            self.assertEqual(sent["result"]["wake"]["state"], "refused", sent)
+            reason = sent["result"]["wake"]["reason"]
+            self.assertEqual(reason, "no_allowance", sent)
+            observe(self.core)
+            repeated = service.request("conversation_send", conversation_id=conversation,
+                body="Retain this even without allowance.", operation_id=operation)
+            self.assertEqual(repeated["result"]["wake"]["reason"], reason)
+            self.assertEqual(len(service.request("conversation_history", conversation_id=conversation,
+                before=0, limit=32)["result"]["messages"]), 1)
+        self.assertEqual(self.model_requests, [])
+
+    def test_shared_account_busy_refuses_other_member_without_replaying(self):
+        first, second = self.member(), self.member("Second")
+        entered, release = threading.Event(), threading.Event()
+
+        def active(request):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Fixture model was not released")
+            return self.final("First finished")
+
+        with CoreService(self.core) as service:
+            chats = [service.request("conversation_open", member_id=member,
+                operation_id=uuid4().hex)["result"]["conversation_id"] for member in (first, second)]
+            self.steps.append(active)
+            try:
+                original = service.request("conversation_send", conversation_id=chats[0],
+                    body="First takes the shared account", operation_id=uuid4().hex)
+                self.assertTrue(entered.wait(3))
+                later_id = uuid4().hex
+                later = service.request("conversation_send", conversation_id=chats[1],
+                    body="Second has an independent saved message", operation_id=later_id)
+                self.assertTrue(later["result"]["saved"])
+                self.assertEqual(later["result"]["wake"]["reason"], "account_busy", later)
+            finally:
+                release.set()
+            self.completed(service, original["result"]["wake"]["operation_id"])
+            self.assertEqual(service.request("conversation_lookup", operation_id=later_id)["result"]["wake"]["reason"], "account_busy")
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_expiry_removes_transcripts_and_preserves_original_operation(self):
+        member = self.member()
+        with CoreService(self.core) as service:
+            conversation = service.request("conversation_open", member_id=member,
+                operation_id=uuid4().hex)["result"]["conversation_id"]
+            self.steps.append(self.final("unselected-private-model-answer-729"))
+            sent = service.request("conversation_send", conversation_id=conversation,
+                body="unselected-private-message-528", operation_id=uuid4().hex)
+            original = sent["result"]["wake"]["operation_id"]
+            self.completed(service, original)
+            expiry = sent["result"]["expires_ns"]
+            self.core._conversations.clock = lambda: expiry
+            result = self.core.maintain_conversations()
+            self.assertEqual(result["state"], "available")
+            self.assertEqual(service.request("conversation_history", conversation_id=conversation,
+                before=0, limit=32)["result"]["messages"], [])
+            self.assertEqual(service.request("lookup", operation_id=original)["result"]["state"], "settled")
+            for path in (self.root / "harness" / "harness.sqlite", self.root / "brains" / "brains.sqlite"):
+                self.assertNotIn(b"unselected-private-message-528", path.read_bytes())
+                self.assertNotIn(b"unselected-private-model-answer-729", path.read_bytes())
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_agent_reply_is_scoped_and_does_not_claim_human_authorship(self):
+        member, other = self.member(), self.member("Other")
+        with CoreService(self.core) as service:
+            conversation = service.request("conversation_open", member_id=member,
+                operation_id=uuid4().hex)["result"]["conversation_id"]
+            self.steps.extend((self.choose("tools.connect", {"capability": "conversations"}, "connect-chat"),
+                self.choose("conversations.send", {"conversation_id": conversation,
+                    "body": "The human said: please wake up."}, "send-reply"), self.final("Reply delivered")))
+            first = service.request("conversation_send", conversation_id=conversation,
+                body="Please respond through the conversation capability.", operation_id=uuid4().hex)
+            completed = self.completed(service, first["result"]["wake"]["operation_id"])
+            self.assertEqual(completed["result"]["outcome"]["operation_state"], "completed", completed)
+            history = service.request("conversation_history", conversation_id=conversation, before=0, limit=32)
+            messages = history["result"]["messages"]
+            self.assertEqual(len(messages), 2, history)
+            self.assertEqual(messages[-1]["author_id"], member)
+            self.assertEqual(messages[-1]["wake"]["state"], "not_requested")
+            self.assertNotIn("Reply delivered", str(history))
+            session = self.core.workspace(other, discover=False)
+            inaccessible = session.execute("conversations", {"version": 1, "action": "history",
+                "arguments": {"conversation_id": conversation}})
+            self.assertEqual(inaccessible["status"], "rejected", inaccessible)
+            forged = service.request("conversation_send", conversation_id=conversation,
+                body="Spoof", operation_id=uuid4().hex, author_id=member)
+            self.assertEqual(forged["reason"], "invalid_service_request")
+        self.assertEqual(len(self.model_requests), 3)
+
+    def test_expired_agent_send_receipt_still_proves_original_completion(self):
+        member = self.member()
+        opened = self.core.open_private(member, uuid4().hex)
+        session = self.core.workspace(member, discover=False)
+        saved = session.execute("conversations", {"version": 1, "action": "send", "arguments": {
+            "conversation_id": opened["result"]["conversation_id"], "body": "An agent message"},
+            "operation_id": uuid4().hex})
+        self.assertTrue(session.operation_complete(saved["operation"], saved))
+        self.core._conversations.clock = lambda: saved["result"]["accepted_ns"] + 31 * 86400 * 1_000_000_000
+        self.core._conversations.maintenance()
+        receipt = session.lookup(saved["operation"])
+        self.assertTrue(receipt["result"]["expired"], receipt)
+        self.assertTrue(session.operation_complete(saved["operation"], receipt), receipt)
+
+
+if __name__ == "__main__":
+    unittest.main()

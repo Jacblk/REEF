@@ -13,6 +13,7 @@ from uuid import uuid4
 from reef.capabilities.contracts import Outcome, json_copy
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains.contracts import BackendCall, BackendResult, BrainConnection, TERMINAL
+from reef.brains._impl import transcripts
 
 
 class BrainManager:
@@ -54,13 +55,18 @@ class BrainManager:
         return root
 
     def __init__(self, root, *, members, connections, protocols, authorize,
-                 checkpoint=None, clock=time.time_ns):
+                 checkpoint=None, clock=time.time_ns, transcript_retention_seconds=None):
         if not callable(authorize):
             raise ValueError("An explicit authorization policy is required")
         self.root = safe_directory(root)
         self.path = self.root / "brains.sqlite"
         self.members, self.protocols, self.authorize = members, protocols, authorize
         self.clock, self.checkpoint = clock, checkpoint or (lambda event: None)
+        if (transcript_retention_seconds is not None and not callable(transcript_retention_seconds)
+                and (type(transcript_retention_seconds) not in (int, float)
+                     or not 0 < transcript_retention_seconds <= transcripts.MAX_AGE_SECONDS)):
+            raise ValueError("Invalid ordinary transcript retention")
+        self.transcript_retention_seconds = transcript_retention_seconds
         self.instance = uuid4().hex
         self.connections = {}
         for connection in connections:
@@ -71,9 +77,10 @@ class BrainManager:
                 raise ValueError("Duplicate connection revision")
             protocols.resolve(connection)
             self.connections[key] = connection
-        with self._connect() as db:
+        with self._connect(write=True) as db:
             if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise ValueError("Unknown brain store version")
+            transcripts.manager_schema(db)
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="reef-brain")
         # Permission replies and cancellation must not queue behind blocked prompts.
         self._controls = ThreadPoolExecutor(max_workers=4, thread_name_prefix="reef-brain-control")
@@ -85,6 +92,20 @@ class BrainManager:
         self._pool.shutdown(wait=wait)
         self._controls.shutdown(wait=wait)
 
+    @classmethod
+    def expire_transcripts(cls, root, operations=(), *, now=None):
+        """Remove eligible ordinary bodies without ending unresolved effects."""
+        with transcripts.database(root, "brains.sqlite") as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                transcripts.manager_schema(db)
+                result = transcripts.expire_manager(db, operations, time.time() if now is None else now)
+                db.commit()
+                return result
+            except BaseException:
+                db.rollback()
+                raise
+
     @contextmanager
     def _connect(self, write=False):
         safe_directory(self.root)
@@ -95,8 +116,19 @@ class BrainManager:
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
+            db.execute("PRAGMA secure_delete=ON")
             if write:
                 db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcript_retention'").fetchone():
+                if db.execute("SELECT 1 FROM transcript_retention LIMIT 1").fetchone():
+                    page_size = db.execute("PRAGMA page_size").fetchone()[0]
+                    db.execute("PRAGMA max_page_count=" + str(
+                        (transcripts.MANAGER_BYTES + transcripts.MANAGER_RESERVE_BYTES) // page_size))
+                if not write:
+                    db.execute("BEGIN IMMEDIATE")
+                transcripts.expire_manager(db, (), self.clock() / 1_000_000_000)
+                if not write:
+                    db.commit()
             yield db
             if write:
                 db.commit()
@@ -280,13 +312,30 @@ class BrainManager:
             if action not in {"open", "submit", "interrupt", "respond", "resume"}:
                 return Outcome("rejected", reason="invalid_action")
             target = binding["active_key"] if action in {"interrupt", "respond", "resume"} else None
+            if target and action != "interrupt" and transcripts.manager_expired(db, target):
+                return Outcome("rejected", reason="transcript_expired")
             if target and db.execute("SELECT 1 FROM operations WHERE target_key=? AND "
                     "action=? AND phase!='settled'", (target, action)).fetchone():
                 return Outcome("rejected", reason="control_operation_pending")
+            seconds = None
+            if action == "submit" and self.transcript_retention_seconds is not None:
+                seconds = (self.transcript_retention_seconds(member_id)
+                           if callable(self.transcript_retention_seconds) else self.transcript_retention_seconds)
+                if seconds is not None:
+                    if type(seconds) not in (int, float) or not 0 < seconds <= transcripts.MAX_AGE_SECONDS:
+                        raise ValueError("Invalid ordinary transcript retention")
+                    if transcripts.manager_charge(db) + transcripts.MANAGER_TURN_BYTES > transcripts.MANAGER_BYTES:
+                        return Outcome("rejected", reason="transcript_storage_unavailable")
+                    page_size = db.execute("PRAGMA page_size").fetchone()[0]
+                    db.execute("PRAGMA max_page_count=" + str(
+                        (transcripts.MANAGER_BYTES + transcripts.MANAGER_RESERVE_BYTES) // page_size))
             db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 key, context.principal, context.scope, operation_id, action, digest(arguments),
                 member_id, binding["generation"], "queued", "queued", None, target,
                 arguments.get("prompt"), None, None))
+            if seconds is not None:
+                db.execute("INSERT INTO transcript_retention(operation_key,expires) VALUES (?,?)",
+                           (key, self.clock() / 1_000_000_000 + seconds))
             if action == "respond":
                 db.execute("UPDATE permissions SET resolved=1 WHERE member_id=? AND generation=? AND request_id=?",
                            (member_id, binding["generation"], arguments["request_id"]))
@@ -474,6 +523,9 @@ class BrainManager:
             operation = self._operation(db, self._key(context, operation_id))
             if operation is None or operation["phase"] != "dispatched" or operation["state"] in TERMINAL:
                 return False
+            if (transcripts.manager_expired(db, operation["target_key"] or operation["operation_key"])
+                    and not (action == "interrupt" and check_action == "interrupt")):
+                return False
             if action in {"open", "submit"} and binding["active_key"] != operation["operation_key"]:
                 return False
             if action in {"respond", "interrupt"}:
@@ -501,7 +553,7 @@ class BrainManager:
             connection = self._profile(binding)
             history = []
             for row in db.execute("SELECT prompt,answer FROM operations WHERE member_id=? AND generation=? "
-                "AND action='submit' AND state='completed' ORDER BY rowid", (operation["member_id"], generation)):
+                "AND action='submit' AND state='completed' AND prompt IS NOT NULL ORDER BY rowid", (operation["member_id"], generation)):
                 history.extend(({"role": "user", "content": row["prompt"]},
                                 {"role": "assistant", "content": row["answer"] or ""}))
             turn_id = binding["turn_id"]
@@ -573,6 +625,8 @@ class BrainManager:
                 operation = self._operation(db, source["target_key"]) if source["target_key"] else None
             if operation is None:
                 raise PermissionError("Missing original turn")
+            if transcripts.manager_expired(db, operation["operation_key"]):
+                return
             binding = self._binding(db, operation["member_id"])
             key = operation["operation_key"]
             if binding["generation"] != generation or binding["active_key"] != key:
@@ -613,6 +667,12 @@ class BrainManager:
             target = operation["target_key"]
             controls = operation["action"] in {"respond", "interrupt", "resume"}
             original = self._operation(db, target) if target else None
+            if (transcripts.manager_expired(db, target or key)
+                    and not (operation["action"] == "interrupt" and result.state == "cancelled" and result.confirms_turn)):
+                retained = original or operation
+                result = BackendResult(retained["state"] if retained["state"] in TERMINAL else "held",
+                    session_id=result.session_id, turn_id=result.turn_id, usage=result.usage,
+                    reason="transcript_expired", confirms_turn=result.confirms_turn)
             if (operation["action"] == "resume" and original and original["action"] == "submit"
                     and original["state"] not in TERMINAL | {"auth_required"} and result.state == "ready"):
                 result = BackendResult("unknown", session_id=result.session_id, turn_id=result.turn_id,

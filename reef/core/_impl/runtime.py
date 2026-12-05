@@ -21,7 +21,7 @@ from reef.capabilities import Context, Session
 from reef.capabilities.contracts import json_copy
 from reef.habitats import HabitatsAdapter, QemuManager
 from reef.members import MemberRegistry, MembersAdapter
-from reef.memories import MemoryStore, MemoriesAdapter, SyntheticMemoryProfile
+from reef.memories import MemoryStore, MemoriesAdapter, SyntheticMemoryProfile, OrdinaryMemoryProfile
 from .guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
 from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
@@ -153,6 +153,7 @@ class Core:
         self._brain_sessions = {}
         self._activity_instance = uuid4().hex
         self._brain_sessions_lock = threading.RLock()
+        self._conversation_lock = threading.RLock()
         self._accounts = AccountStore(self.root)
         self.profile = _profile(self.root)
         if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
@@ -181,8 +182,11 @@ class Core:
                     or self.memories.config["scope"] != self.context.scope):
                 raise ValueError("Synthetic memory profile differs from its original store")
             self._memory_context = SyntheticMemoryContext(self, memory_disclosure)
+        elif self.profile.get("ordinary_memory") is not None:
+            with _configuration_lock(self.root):
+                self._open_ordinary_memory()
         elif (self.root / "memories").exists():
-            raise ValueError("A memory store cannot lose its synthetic profile")
+            raise ValueError("A memory store cannot lose its custody profile")
         self.models = model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
             members=self.members, context=self.context,
             models=(self.profile["model"],), timeout_seconds=self.profile["budgets"]["timeout_seconds"])
@@ -193,6 +197,125 @@ class Core:
             HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
         from .resources import CoreResources
         self._resources = CoreResources(self.root, decision_model=decision_model)
+
+    @owned_mutation
+    def open_private(self, member_id, operation_id):
+        """Resolve the authenticated operator's continuing chat with one member."""
+        from .chat import store
+
+        self._current()
+        identifier(member_id)
+        identifier(operation_id)
+        if not self._member_available(member_id):
+            return account_reply("rejected", reason="member_unavailable")
+        self.enable_conversations()
+        conversations = store(self)
+        return conversations.open_private(conversations.human_id, member_id, operation_id)
+
+    def _ordinary_source_authority(self, context, reference):
+        observed = self.conversation_source(context.principal, reference["source_id"])
+        return isinstance(observed, dict) and all(observed.get(key) == value
+                                                 for key, value in reference.items())
+
+    def _open_ordinary_memory(self):
+        from .ordinary_memory import OrdinaryMemoryContext
+
+        configuration = self.profile["ordinary_memory"]
+        if type(configuration) is not dict or configuration.get("version") != 1:
+            raise ValueError("Invalid ordinary memory custody")
+        profile = OrdinaryMemoryProfile(**{key: value for key, value in configuration.items() if key != "version"})
+        if self.profile.get("ordinary_memory_pending") is True and not (self.root / "memories").exists():
+            MemoryStore.provision(self.root / "memories", profile=profile, scope=self.context.scope)
+        self.memories = MemoryStore(self.root / "memories", authorize=self._memory_authority,
+                                   source_authority=self._ordinary_source_authority,
+                                   source_admission=lambda ctx: self.conversation_admission(ctx.principal))
+        if (asdict(self.memories.profile) != asdict(profile)
+                or self.memories.config["scope"] != self.context.scope):
+            raise ValueError("Ordinary memory differs from its original custody")
+        self._memory_context = OrdinaryMemoryContext(self)
+        if self.profile.get("ordinary_memory_pending") is True:
+            # The intent predates creation. Only an exact, fully provisioned
+            # store completes it; an unrelated or partial directory is refused.
+            self._save_profile({key: value for key, value in self.profile.items()
+                                if key != "ordinary_memory_pending"})
+
+    @owned_mutation
+    def enable_conversations(self):
+        """Prospectively provision ordinary custody on the first private chat.
+
+        Synthetic profiles retain their isolated declarations. This operation
+        neither converts old records nor starts a model, guest or backup job.
+        """
+        from .ordinary_memory import derive_ordinary_memory_profile
+
+        with _configuration_lock(self.root):
+            self._current()
+            if self.profile.get("ordinary_memory") is not None:
+                return
+            if self.memories is not None or self.profile.get("synthetic_memory") is not None:
+                raise ValueError("An isolated synthetic profile cannot accept ordinary chat")
+            with self._brain_sessions_lock:
+                if self._brain_sessions or any(item["state"] != "ended"
+                        for item in self._resources.snapshot()["activities"]):
+                    raise PermissionError("Finish existing execution before enabling ordinary custody")
+            if (self.root / "memories").exists():
+                raise ValueError("An existing memory directory requires its original custody profile")
+            profile = derive_ordinary_memory_profile(self.root, self.profile["max_members"])
+            self._save_profile({**self.profile, "ordinary_memory": {"version": 1, **asdict(profile)},
+                                "ordinary_memory_pending": True})
+            self._open_ordinary_memory()
+
+    def conversation_source(self, member_id, source_id):
+        """Read an exact authorized chat source, never another retained copy."""
+        from .chat import store
+
+        self._current()
+        if (not self._member_available(member_id) or type(source_id) is not str
+                or re.fullmatch(r"conversation:[0-9a-f]{32}:[0-9a-f]{32}", source_id) is None):
+            return None
+        _, conversation, message = source_id.split(":")
+        result = store(self).source(member_id, message)
+        if (result.get("result") or {}).get("conversation_id") != conversation:
+            return None
+        value = result["result"]
+        return {**value, **value.get("source_ref", value.get("source", {}))}
+
+    def conversation_context(self, member_id, turn_id):
+        from .chat import store
+
+        if self.profile.get("ordinary_memory") is None or not turn_id:
+            return []
+        result = store(self).context(member_id, turn_id)
+        return (result.get("result") or {}).get("messages", [])
+
+    def conversation_admission(self, member_id):
+        from .chat import store
+
+        self._current()
+        return store(self).admission(member_id)
+
+    @owned_mutation
+    def maintain_conversations(self):
+        """Expire transient text without dispatching or resolving original effects."""
+        if self.profile.get("ordinary_memory") is None:
+            return {"state": "not_enabled"}
+        from .chat import store
+        from .ordinary_memory import OrdinaryMemoryContext
+
+        conversations = store(self)
+        reclaimed = conversations.maintenance()
+
+        def source_valid(member_id, token):
+            reference = OrdinaryMemoryContext.chat_reference(token)
+            if reference is None:
+                return True
+            source = self.conversation_source(member_id, reference["source_id"])
+            return source is not None and all(source.get(key) == value for key, value in reference.items())
+
+        expired = ReefAgentBackend.expire_transcripts(self.root / "harness", source_valid=source_valid)
+        brain = BrainManager.expire_transcripts(self.root / "brains", expired)
+        return {"state": "available", "observed_at_ns": time.time_ns(),
+                "history": reclaimed, "expired_turns": len(brain)}
 
     @owned_mutation
     def configure_resources(self, supply, operation_id):
@@ -232,6 +355,21 @@ class Core:
                              "used_bytes": None, "state": "not_implemented"}
         result["lasting_memory"] = {"used_bytes": None, "member_ceiling_bytes": None,
                                     "global_ceiling_bytes": None, "state": "not_implemented"}
+        if self.profile.get("ordinary_memory") is not None:
+            from .chat import store
+            conversations = store(self)
+            usage = conversations.snapshot_usage(member_id or conversations.human_id)
+            if usage["status"] == "known":
+                result["history"].update(usage["result"], state="available")
+            if member_id is not None:
+                memory = self.memories.capacity(Context(member_id, self.context.scope, self.context.guest_boot))
+                if memory.status == "known":
+                    result["lasting_memory"].update(memory.result,
+                        used_bytes=memory.result["member_used_bytes"], state="available")
+            else:
+                result["lasting_memory"].update(state="member_scoped",
+                    member_ceiling_bytes=self.memories.profile.max_member_bytes,
+                    global_ceiling_bytes=self.memories.profile.max_bytes)
         result["turn_policy"] = {"max_elapsed_seconds": None, "max_model_steps": None,
                                   "request_timeout_seconds": self.profile["budgets"]["timeout_seconds"]}
         if member_id is not None:
@@ -990,6 +1128,8 @@ class Core:
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
                      or capability == "workspace" and action in {"list", "read", "write", "run", "lookup"}
                      or capability == "resources" and action in {"read", "events"}
+                     or capability == "conversations" and self.profile.get("ordinary_memory") is not None
+                        and action in {"list", "history", "read", "send", "lookup"}
                      or capability == "memories" and self.memories is not None
                         and memory_authority(ctx, capability, action, arguments, operation_id)))
 
@@ -997,9 +1137,14 @@ class Core:
             self._current()
             from .activity import ResourceViewAdapter
             adapters = [GuestWorkspaceAdapter(bound, channel), ResourceViewAdapter(bound, self)]
+            if self.profile.get("ordinary_memory") is not None:
+                from .chat import ConversationAdapter
+                adapters.append(ConversationAdapter(bound, self))
             if self.memories is not None:
                 store = MemoryStore(self.root / "memories", authorize=memory_authority,
-                                    checkpoint=self.memories.checkpoint)
+                                    checkpoint=self.memories.checkpoint,
+                                    source_authority=self._ordinary_source_authority,
+                                    source_admission=lambda ctx: self.conversation_admission(ctx.principal))
                 adapters.append(MemoriesAdapter(bound, store))
             return adapters
 
@@ -1009,7 +1154,7 @@ class Core:
     def _memory_authority(self, context, capability, action, arguments, operation_id, *, generation=None):
         allowed = (self.memories is not None and context.scope == self.context.scope
                 and capability == "memories" and action in {
-                    "catalog", "read", "commit", "lookup", "source_snapshot", "admission"}
+                    "catalog", "read", "commit", "lookup", "source_snapshot", "admission", "capacity"}
                 and self._member_available(context.principal))
         if allowed and action == "commit" and generation is not None:
             current = self._read_brain(context.principal)
@@ -1060,7 +1205,9 @@ class Core:
                 and self._memory_authority(ctx, capability, action, arguments, operation_id,
                                           generation=generation))
 
-        store = MemoryStore(self.root / "memories", authorize=authority, checkpoint=self.memories.checkpoint)
+        store = MemoryStore(self.root / "memories", authorize=authority, checkpoint=self.memories.checkpoint,
+                            source_authority=self._ordinary_source_authority,
+                            source_admission=lambda ctx: self.conversation_admission(ctx.principal))
         return OwnedSession(context, [MemoriesAdapter(context, store)], authorize=authority,
                             ownership=self._execution)
 
@@ -1186,7 +1333,7 @@ class Core:
         policy = selected[0] if selected else None
         execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
             "max_total_tokens": None, "max_model_steps": None, "max_elapsed_seconds": None}}
-        if self._memory_context is not None:
+        if self.profile.get("synthetic_memory") is not None:
             execution["execution_limits"]["max_total_tokens"] = self.profile["budgets"]["max_total_tokens"]
             # This isolated profile has an explicit finite local ceiling even
             # without provider metadata. It does not certify a provider window.
@@ -1208,8 +1355,15 @@ class Core:
         protocols = ProtocolRegistry()
         protocols.register("reef_agent", "1", "reef_loop", backend)
         connections = [self._brain_connection(name) for name in ("reef-core", *self.profile.get("connections", {}))]
+        transcript_seconds = None
+        if self.profile.get("ordinary_memory") is not None:
+            from .chat import store
+            owner = self._resources.owner(member_id)
+            if owner and store(self).wake_source_valid(member_id, owner["operation_id"]) is not None:
+                transcript_seconds = 604800
         manager = BrainManager(self.root / "brains", members=self.members, connections=connections,
-                               protocols=protocols, authorize=authority)
+                               protocols=protocols, authorize=authority,
+                               transcript_retention_seconds=transcript_seconds)
         session = Session(self.context, [BrainsAdapter(self.context, manager)], authorize=authority)
         return manager, session, connection_id
 
@@ -1268,6 +1422,8 @@ class Core:
     def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
               generation=None, wait_seconds=None, target_operation_id=None):
         """Use the shared admission ledger for each ChatGPT member activity."""
+        if action == "events" and self.profile.get("ordinary_memory") is not None:
+            self.maintain_conversations()
         from .activity import operate
         return operate(self, member_id, action, operation_id=operation_id, objective=objective,
                        cursor=cursor, generation=generation, wait_seconds=wait_seconds,
@@ -1275,6 +1431,14 @@ class Core:
 
     def _activity_dispatch(self, call, kind, operation_id):
         from .activity import dispatch
+        if self.profile.get("ordinary_memory") is not None:
+            from .chat import store
+            original = call.original_operation_id or call.turn_id or call.operation_id
+            conversations = store(self)
+            with conversations.admission(call.member_id):
+                if conversations.wake_source_valid(call.member_id, original) is False:
+                    return False
+                return dispatch(self, call, kind, operation_id)
         return dispatch(self, call, kind, operation_id)
 
     def _activity_dispatch_result(self, call, kind, operation_id, state):

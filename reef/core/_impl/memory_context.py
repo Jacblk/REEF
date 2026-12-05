@@ -30,7 +30,9 @@ class SyntheticMemoryContext:
     def _catalog(self, session):
         """Never combine pages from different heads into a complete observation."""
         first, records, cursor = None, [], 0
-        for _ in range(4):
+        page_count = (self.core.memories.profile.max_member_records // 8 + 1
+                      if self.core.memories.ordinary else 4)
+        for _ in range(page_count):
             arguments = {"cursor": cursor, "limit": 8}
             if first is not None:
                 arguments["expected_head"] = first["head"]
@@ -63,11 +65,15 @@ class SyntheticMemoryContext:
                 raise ValueError("Memory source observation changed")
             record = result["record"]
             records[(record["record_id"], record["revision"])] = record
-        snapshot = self.core.memories.source_snapshot(session.context,
-            [record["source"] for record in records.values()], recipient=self._binding(call)["recipient"])
-        if snapshot.status != "known" or snapshot.result.get("complete") is not True:
-            raise ValueError("Memory source evaluation is incomplete")
-        observed = snapshot.result
+        references = [record["source"] for record in records.values()]
+        observed = {"epoch": catalog["source_epoch"], "observations": []}
+        for start in range(0, max(1, len(references)), 32):
+            snapshot = self.core.memories.source_snapshot(session.context,
+                references[start:start + 32], recipient=self._binding(call)["recipient"])
+            if (snapshot.status != "known" or snapshot.result.get("complete") is not True
+                    or snapshot.result["epoch"] != observed["epoch"]):
+                raise ValueError("Memory source evaluation is incomplete")
+            observed["observations"].extend(snapshot.result["observations"])
         if (observed["epoch"] != catalog["source_epoch"]
                 or len(observed["observations"]) != len(records)):
             raise ValueError("Memory source observation changed")
