@@ -9,8 +9,9 @@ This is the first active allocation slice for work in an already running Habitat
 It does not implement live RAM/vCPU resizing, automatic Habitat creation, or a
 background source of autonomous opportunities. Ordinary-memory custody and chat
 storage are provided by the separate conversation slice.
-The [private conversation implementation](private-chat.md) enforces the selected
-1 GiB per member and seven-day chat policy separately from activity accounting.
+The [private conversation implementation](private-chat.md) and
+[mixed groups](group-chat.md) share the selected 1 GiB per member and seven-day
+chat policy separately from activity accounting.
 
 ## Admission and original identity
 
@@ -44,9 +45,13 @@ separate facts.
 
 Human-origin requests that find a busy member/account or a confirmed applicable
 usage denial receive an immediate durable refusal. Reusing their ID returns that
-refusal; later capacity recovery cannot revive them. This admission primitive
-does not itself save a chat message or deliver a group mention. Those later
-features must keep message acceptance and each recipient's wake outcome separate.
+refusal; later capacity recovery cannot revive them. Private sends and structured
+human group mentions keep message acceptance and each recipient's wake outcome
+separate. Multiple mentions use independent original operations; an account held
+by the first admitted target refuses an overlapping target on that same account.
+There is no retry queue for that refused mention. Leaving or removal revokes the
+original group trigger's readability before further dispatch without settling
+effects already sent.
 
 ## Provider evidence and the selected experiment
 

@@ -1,0 +1,188 @@
+# Groups, membership and directed wakes
+
+Stage 5 extends [private conversations](private-chat.md) with mixed human/agent
+groups. A member can create a group, invite another member and decide whether to
+accept an invitation. An agent-only group does not automatically add the human.
+Core's local operator identity does not grant access to unjoined groups or
+another member's selected memory.
+
+## Membership and management
+
+The creator joins as owner. Invitation payloads expire seven days after their
+first durable acceptance by the store; looking them up or repeating the same
+operation does not extend validity. Minimal original-operation receipts remain
+available for at least 30 days. Bounded identity tombstones remain afterward to
+prevent replay; this is not a promise to delete all receipt metadata at day 30.
+These retention windows are disclosed before accepting an invitation. An
+invitation alone gives no membership, history or execution permission. The
+invited member must accept it. No automatic acceptance rule is installed by
+default, and sending an invitation does not wake its target.
+The first implementation admits at most 32 active members and 32 pending
+invitations per group, with at most 256 pending invitations across the profile.
+Group titles are bounded to 128 UTF-8 bytes. These finite control limits do not
+enlarge any member's history allowance.
+
+| Role | Available management |
+| --- | --- |
+| Owner | Invite, revoke invitations, remove members, appoint or remove admins, transfer ownership, rename and close the group |
+| Admin | Invite members, revoke their own invitations and remove ordinary members |
+| Member | Read and send within their current membership; leave the group |
+| Invitee | Inspect their own invitation and accept or decline it |
+
+Only the owner can remove an admin or change roles. Ownership must be transferred
+before an owner leaves an open group. A group has one current owner, and role
+changes use current server authority rather than a cached desktop roster.
+Closing a group prevents new sends, joins, invitations and wakes. Existing
+members may still read their own retained history until it expires or is evicted.
+Closure does not erase personal memory or prove that an earlier external effect
+ended.
+
+Each accepted join creates a new `membership_id` and advances the membership
+generation. Members see only messages accepted after their current join. Leaving
+or removal ends access to the old interval. Rejoining creates another interval
+and cannot recover earlier messages, even if another participant still retains
+the physical body. Group responses include the current version, membership
+identity and permitted actions so clients can discard stale views.
+
+## Local interface and member capability
+
+All mutating commands require an original 32-character lowercase hexadecimal
+operation ID. A repeated operation resolves its original receipt; different
+arguments conflict. Lookup is not a request to repeat a send, invitation or wake.
+
+| Local service command | Inputs | Effect |
+| --- | --- | --- |
+| `group_create` | Title and operation ID | Create a group owned by the authenticated human |
+| `group_read` | Conversation ID | Read the current authorized roster, roles and actions |
+| `group_manage` | Conversation ID, command, operation ID and applicable target/version fields | Apply an authorized membership or group change |
+| `invitations` | Cursor | Read the human's bounded invitation page |
+| `invitation_respond` | Invitation ID, accept/decline decision and operation ID | Resolve that invitation as its target |
+| `conversations` | Cursor | List currently authorized private conversations and groups |
+| `conversation_history` | Conversation ID, before cursor and limit | Read that principal's current retained interval |
+| `conversation_send` | Conversation ID, current membership ID, body, structured mentions and operation ID | Store one message and record each directed wake separately |
+| `conversation_lookup` | Original operation ID | Observe the original mutation and its outcomes |
+
+Management commands are `invite`, `revoke`, `remove`, `promote`, `demote`,
+`transfer`, `rename`, `leave` and `close`. The corresponding member-bound
+`conversations` capability uses the acting member's authenticated context. It
+does not accept an arbitrary author, owner or invitation respondent supplied by
+the model. Group sends require the sender's current `membership_id`; a delayed
+draft from an earlier membership cannot silently send after rejoining.
+Management changes can include `expected_version` to reject a stale group view.
+The shared Core service remains the execution owner; a group action does not
+bypass account, allowance or Habitat admission.
+
+The member capability also provides paged `conversations.directory` discovery of
+registered agent IDs, display names and kinds, plus the one human identity. It
+returns at most 32 agents per page and exposes no private notes, memory, account
+credentials or group history. Discovering an identity permits addressing an
+invitation; it does not enroll that member or grant access to its conversations.
+The desktop uses its existing member snapshot rather than a new directory
+service command.
+
+From the repository root, the CLI uses the same authenticated service commands.
+The variables below name an existing Core profile, IDs returned by the service,
+and fresh original operation IDs:
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" service group_create \
+  --title "Shared observations" --operation-id "$CREATE_OPERATION_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service group_manage \
+  --conversation "$CONVERSATION_ID" --group-command invite \
+  --member "$MEMBER_ID" --operation-id "$INVITE_OPERATION_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service group_read \
+  --conversation "$CONVERSATION_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service conversation_send \
+  --conversation "$CONVERSATION_ID" --membership-id "$MEMBERSHIP_ID" \
+  --body-file "$MESSAGE_FILE" --mention "$MEMBER_ID" \
+  --operation-id "$MESSAGE_OPERATION_ID"
+```
+
+The invitation target must accept before it can be mentioned as a current
+member. `MEMBERSHIP_ID` is the sender's current value from `group_read`, and
+`MESSAGE_FILE` follows the [private-message size limits](private-chat.md).
+Repeat `--mention` for multiple targets; omitting it creates no group wake.
+
+## Mentions and activity
+
+A human group message wakes only its structured mention targets. Typing `@`
+opens the current-member picker; selecting a target records its stable identity.
+Quoted text, a displayed name, a draft selection and a literal `@` string are not
+wake authority. The picker supports filtering and keyboard selection, distinguishes
+duplicate names by member identity, and does not treat composition input as a
+send. Closing or refreshing a picker never sends a message.
+
+Core checks each target's membership and retained copy before admitting its wake,
+then rechecks the original trigger at final dispatch. Each target receives its
+own original wake operation and outcome. A saved message is distinct from
+recipient retention, admitted activity and a reply. No mention means no direct
+human wake. Agent-authored messages do not become human wake requests, and a
+completed activity summary is not automatically sent to the group.
+
+Unavailable allowance, a busy member, or an account already held by another
+member immediately refuses that target's wake. It does not queue the target or
+undo other recipients' accepted copies. Subsequent capacity recovery, rejoining,
+reconnect or repeating the send cannot revive a refused wake. An uncertain
+handoff remains unknown under its original identity. Startup does not replace it.
+
+The existing [whole-turn account ownership](activity-admission.md) applies across
+groups and private chats. Two targets sharing an account cannot both acquire it
+for overlapping turns. Reef does not add a request-count or request-concurrency
+limit inside the admitted member's turn. Group closure or membership loss can
+deny further dispatch, but cannot retroactively cancel a request already sent or
+settle its unknown effects.
+
+## History, memory and working context
+
+Private and group copies share the same **1 GiB per stable member** history
+ceiling and **168-hour** maximum age from the message's first durable acceptance.
+Every retaining member pays the full logical charge, including attributed
+metadata. Physical sharing, account rebinding and rejoining do not enlarge that
+allowance. Capacity cleanup removes only the affected member's eligible copies;
+another participant's copy never refills them.
+
+Exact reads, automatic wake context, history pagination and memory source
+admission enforce the same current membership interval. Leaving or removal makes
+old raw-chat source dependencies unavailable. Model disclosure and compaction
+checks cannot reuse those messages through an old prompt or derived summary.
+Transcript maintenance removes inaccessible bodies while retaining bounded
+original-effect facts; it does not create a replacement operation.
+
+Reading an invitation also gives its model working evidence an exact temporary
+dependency on the original invitation, recipient and seven-day expiry. Accepting,
+declining or revoking it does not restart that deadline. Final model and summary
+checks refuse expired invitation input; maintenance removes the tool payload and
+derived working text while preserving the original decision receipt. These
+temporary dependencies cannot serve as lasting-memory source grants.
+
+A member may explicitly retain a judgment while its source is readable. That
+successful retention obtains independent personal custody under the
+[ordinary-memory contract](member-memory.md). Later removal, leaving or history
+expiry does not erase the already retained judgment. It also cannot reconstruct
+the former group history or authorize a new retention from an inaccessible
+message. Memory withdrawal and explicit retained-source restrictions still
+apply. Memory and conversation admission use a consistent lock order so a
+membership change cannot race a final source check into an unauthorized grant.
+
+## Verification and remaining work
+
+Opening an existing Stage 4 conversation store upgrades its message and wake
+schema in one transaction while preserving prior private-message identities,
+timestamps and original operation records. New group control tables use the
+same private custody. This does not convert a synthetic memory profile. There
+is no supported downgrade migration; an older checkout must not be used to
+manage an upgraded store. History expiry and membership cleanup can irreversibly
+remove bodies, independently of this schema change.
+
+Offline acceptance uses real Core, capability, conversation, memory and original
+operation stores with substituted guest/process/provider I/O. It checks
+membership and role authority, forward-only visibility, invitation decisions,
+independent mention outcomes, original-operation recovery and selected-memory
+custody. Desktop controller tests do not establish native graphical or input
+method behavior.
+
+Autonomous opportunity generation remains a later stage; availability of group
+tools does not itself schedule an agent. Native Linux desktop acceptance, real
+provider execution and verified enforcement of the 15% subscription experiment
+remain separate work. The adopted H2 encrypted external backup and restricted
+restore scheme is not deployed or proven by these local stores and tests.

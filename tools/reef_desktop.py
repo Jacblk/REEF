@@ -118,6 +118,86 @@ def label(value, fallback="Unknown", limit=120):
     return "".join(char if char.isprintable() else " " for char in value)[:limit]
 
 
+def wake_view(item):
+    if type(item) is not dict:
+        raise ValueError("Invalid wake observation")
+    return {"member_id": label(item.get("member_id"), ""),
+            "state": label(item.get("state"), "not_requested"),
+            "reason": label(item.get("reason"), "")}
+
+
+def wake_label(wake):
+    text = {"admitted": "Wake accepted", "refused": "Wake failed", "unknown": "Wake outcome unknown",
+            "not_requested": "No wake requested", "running": "Member is active", "held": "Activity is held",
+            "ended": "Activity ended", "pending": "Wake outcome pending"}.get(wake["state"], wake["state"])
+    return text + (": " + wake["reason"].replace("_", " ") if wake["reason"] else "")
+
+
+def conversation_entry(item):
+    if (type(item) is not dict or type(item.get("conversation_id")) is not str
+            or re.fullmatch(r"[0-9a-f]{32}", item["conversation_id"]) is None):
+        raise ValueError("Invalid conversation")
+    kind = item.get("kind", "private")
+    result = {"conversation_id": item["conversation_id"], "kind": kind}
+    if kind == "private" and type(item.get("member_id")) is str:
+        result.update(member_id=item["member_id"], name=label(item.get("name"), item["member_id"][:12]))
+    elif (kind == "group" and item.get("state") in {"open", "closed"}
+          and type(item.get("version")) is int and item["version"] > 0
+          and type(item.get("membership_id")) is str
+          and re.fullmatch(r"[0-9a-f]{32}", item["membership_id"]) is not None
+          and type(item.get("membership_generation")) is int and item["membership_generation"] > 0):
+        result.update(member_id=None, name=label(item.get("title"), "Group", 128),
+            title=label(item.get("title"), "Group", 128), state=item["state"], version=item["version"],
+            membership_id=item["membership_id"], membership_generation=item["membership_generation"],
+            role=label(item.get("role"), "member"))
+    else:
+        raise ValueError("Invalid conversation membership")
+    return result
+
+
+def group_view(item):
+    result = conversation_entry(item)
+    if result["kind"] != "group" or type(item.get("members")) is not list or len(item["members"]) > 32:
+        raise ValueError("Invalid group details")
+    members = []
+    for member in item["members"]:
+        if (type(member) is not dict or type(member.get("member_id")) is not str
+                or member.get("role") not in {"owner", "admin", "member"}):
+            raise ValueError("Invalid group member")
+        members.append({"member_id": member["member_id"], "role": member["role"],
+                        "joined_ns": member.get("joined_ns") if type(member.get("joined_ns")) is int else None,
+                        "membership_id": member.get("membership_id")})
+    result.update(members=members, owner_id=label(item.get("owner_id"), ""),
+                  permitted_actions=[name for name in item.get("permitted_actions", []) if name in {
+                      "invite", "revoke", "remove", "promote", "demote", "transfer", "rename", "leave", "close"}],
+                  invitations=[invitation_view(value) for value in item.get("invitations", [])[:32]])
+    return result
+
+
+def invitation_view(item):
+    if (type(item) is not dict or type(item.get("invitation_id")) is not str
+            or re.fullmatch(r"[0-9a-f]{32}", item["invitation_id"]) is None):
+        raise ValueError("Invalid invitation")
+    return {key: label(item.get(key), "", 128) for key in (
+        "invitation_id", "conversation_id", "title", "inviter_id", "recipient_id", "state")}
+
+
+def chat_time_label(timestamp_ns):
+    """Show an original timestamp, falling back explicitly when zone data is absent."""
+    if type(timestamp_ns) is not int:
+        return "time unavailable"
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        zone, caption = ZoneInfo("America/New_York"), "America/New_York"
+    except ZoneInfoNotFoundError:
+        zone, caption = timezone.utc, "UTC"
+    try:
+        return datetime.fromtimestamp(timestamp_ns / 1_000_000_000, zone).strftime("%Y-%m-%d %H:%M:%S") + " " + caption
+    except (ValueError, OverflowError, OSError):
+        return "time unavailable"
+
+
 def conversation_history_view(response, conversation_id, *, now_ns=None):
     """Keep only the selected viewer's bounded, unexpired chat page."""
     result = response.get("result") if type(response) is dict else None
@@ -139,16 +219,17 @@ def conversation_history_view(response, conversation_id, *, now_ns=None):
         expires = min(item["expires_ns"], item["accepted_ns"] + 604800 * 1_000_000_000)
         if expires <= now:
             continue
-        wake = item.get("wake") or {}
         messages.append({"message_id": item["message_id"], "author_id": item["author_id"],
                          "body": item["body"], "accepted_ns": item["accepted_ns"], "expires_ns": expires,
-                         "wake": {"state": label(wake.get("state"), "not_requested"),
-                                  "reason": label(wake.get("reason"), "")}})
+                         "wake": wake_view(item.get("wake") or {}),
+                         "wakes": [wake_view(wake) for wake in item.get("wakes", [])[:32]]})
     usage = result.get("usage") or {}
     cursor = result.get("next_cursor", 0)
     if type(cursor) is not int or cursor < 0:
         raise ValueError("Invalid conversation cursor")
     return {"conversation_id": conversation_id, "messages": messages, "human_id": result["human_id"],
+            "kind": result.get("kind", "private"), "membership_id": result.get("membership_id"),
+            "membership_generation": result.get("membership_generation"),
             "next_cursor": cursor, "usage": {key: value for key in
                 ("used_bytes", "limit_bytes", "max_age_seconds")
                 if type(value := usage.get(key)) is int and value >= 0}}
@@ -163,6 +244,17 @@ class ConversationController:
         self.conversations = []
         self.list_cursor = self.next_list_cursor = ""
         self.selected = self.selected_member = None
+        self.selected_kind = "private"
+        self.group = None
+        self.group_min_version = 0
+        self.membership = None
+        self.selection_revision = 0
+        self.history_request_revision = self.group_request_revision = None
+        self.want_group = False
+        self.reset_draft = False
+        self.invitations = []
+        self.invitation_cursor = self.next_invitation_cursor = ""
+        self.next_invitation_poll = 0.0
         self.messages, self.usage = [], {}
         self.human_id = None
         self.before = self.next_cursor = 0
@@ -175,15 +267,20 @@ class ConversationController:
 
     def set_connected(self, connected):
         if connected != self.connected:
+            self.selection_revision += 1
             self.connected = connected
             self.next_poll = 0.0
             self.want_list = True
         if not connected:
             self.messages = []
+            self.group = None
+            self.reset_draft = True
 
     def refresh(self):
         self.next_poll = 0.0
         self.want_list = True
+        self.want_group = self.selected_kind == "group"
+        self.next_invitation_poll = 0.0
 
     def select(self, conversation_id):
         if self.pending or self.closed:
@@ -191,8 +288,16 @@ class ConversationController:
         if type(conversation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", conversation_id) is None:
             return False
         self.selected = conversation_id
-        self.selected_member = next((item["member_id"] for item in self.conversations
-                                     if item["conversation_id"] == conversation_id), None)
+        entry = next((item for item in self.conversations if item["conversation_id"] == conversation_id), {})
+        self.selected_member = entry.get("member_id")
+        self.selected_kind = entry.get("kind", "private")
+        self.membership = ((entry.get("membership_id"), entry.get("membership_generation"))
+                           if self.selected_kind == "group" else None)
+        self.group = None
+        self.group_min_version = entry.get("version", 0)
+        self.want_group = self.selected_kind == "group"
+        self.selection_revision += 1
+        self.reset_draft = True
         self.messages, self.usage = [], {}
         self.before = self.next_cursor = 0
         self.next_poll = 0.0
@@ -209,7 +314,7 @@ class ConversationController:
         self.notice = "Opening this member's continuing private conversation..."
         return True
 
-    def send(self, body):
+    def send(self, body, mentions=()):
         if not self.connected or not self.selected or self.pending or self.actions is None or self.closed:
             return False
         try:
@@ -220,16 +325,85 @@ class ConversationController:
         if not valid:
             self.notice = "Enter a nonempty message. Long messages may need to be split into smaller parts."
             return False
+        options = {}
+        if self.selected_kind == "group":
+            if self.group is None or self.group["state"] != "open":
+                self.notice = "Refresh your current group membership before sending."
+                return False
+            current = {item["member_id"] for item in self.group["members"]}
+            if len(mentions) > 32 or any(member not in current for member in mentions):
+                self.notice = "A selected mention is no longer a current member. Please update it."
+                return False
+            options = {"mentions": sorted(set(mentions)), "membership_id": self.group["membership_id"]}
         operation = uuid4().hex
         if not self.actions.submit("conversation_send", conversation_id=self.selected,
-                                   body=body, operation_id=operation):
+                                   body=body, operation_id=operation, **options):
             self.notice = "The conversation is being refreshed. Please send again shortly."
             return False
-        self.pending = {"kind": "send", "operation_id": operation, "conversation_id": self.selected}
+        self.pending = {"kind": "send", "operation_id": operation, "conversation_id": self.selected,
+                        "membership": self.membership}
         self.inflight = True
         self.clear_draft = False
         self.notice = "Saving message and checking whether the member can wake..."
         return True
+
+    def group_command(self, action, **arguments):
+        if not self.connected or self.pending or self.actions is None or self.closed:
+            return False
+        if action == "group_manage":
+            if self.group is None or arguments.get("command") not in self.group["permitted_actions"]:
+                self.notice = "This group action is not currently permitted."
+                return False
+            arguments.update(conversation_id=self.selected, expected_version=self.group["version"])
+        if action == "group_create" or arguments.get("command") == "rename":
+            title = arguments.get("title")
+            if type(title) is not str or not title.strip() or len(title.encode("utf-8")) > 128:
+                self.notice = "Enter a group name of up to 128 UTF-8 bytes."
+                return False
+        operation = uuid4().hex
+        if not self.actions.submit(action, operation_id=operation, **arguments):
+            self.notice = "A chat action is in progress. Please try again shortly."
+            return False
+        self.pending = {"kind": action, "operation_id": operation, **arguments}
+        self.inflight = True
+        self.notice = "Waiting for the original group action..."
+        return True
+
+    def invitation_page(self, *, first=False):
+        if not self.pending:
+            self.invitation_cursor = "" if first else self.next_invitation_cursor
+            self.next_invitation_poll = 0.0
+            self.next_poll = 0.0
+
+    def observe_group(self, value):
+        observed = group_view(value)
+        if observed["conversation_id"] != self.selected:
+            return
+        if observed["version"] < self.group_min_version:
+            return
+        membership = observed["membership_id"], observed["membership_generation"]
+        if self.membership != membership:
+            self.messages, self.usage = [], {}
+            self.before = self.next_cursor = 0
+            self.reset_draft = True
+            self.selection_revision += 1
+        if observed["state"] == "closed":
+            self.reset_draft = True
+        self.membership = membership
+        self.group = observed
+        self.group_min_version = observed["version"]
+        self.selected_kind = "group"
+        self.want_group = False
+
+    def lose_group_access(self):
+        self.group = None
+        self.membership = None
+        self.messages, self.usage = [], {}
+        self.before = self.next_cursor = 0
+        self.reset_draft = True
+        self.selection_revision += 1
+        self.want_group = True
+        self.notice = "Group access is unavailable. Rejoining starts a new history interval."
 
     def older(self):
         if self.next_cursor and not self.pending:
@@ -255,7 +429,8 @@ class ConversationController:
         if type(reply) is not dict:
             reply = {"status": "unknown", "result": None}
         result = reply.get("result")
-        if action in {"conversation_open", "conversation_send", "conversation_lookup"}:
+        if action in {"conversation_open", "conversation_send", "conversation_lookup", "group_create",
+                      "group_manage", "invitation_respond"}:
             pending = self.pending
             if not pending or arguments.get("operation_id") != pending["operation_id"]:
                 return
@@ -263,7 +438,32 @@ class ConversationController:
                 self.notice = "Chat action refused: " + label(reply.get("reason"))
                 self.pending = None
             elif reply.get("status") == "known" and type(result) is dict:
-                if pending["kind"] == "open" and result.get("member_id") == pending["member_id"]:
+                if pending["kind"] in {"group_create", "group_manage", "invitation_respond"}:
+                    self.pending = None
+                    self.want_list = True
+                    self.next_invitation_poll = 0.0
+                    self.want_group = self.selected_kind == "group"
+                    if result.get("state") == "refused":
+                        self.notice = "Group action refused: " + label(result.get("reason")).replace("_", " ")
+                        self.next_poll = 0.0
+                        return
+                    if pending["kind"] == "group_create":
+                        if self.select(result.get("conversation_id")):
+                            try:
+                                self.observe_group(result)
+                            except ValueError:
+                                self.selected_kind, self.want_group = "group", True
+                    elif pending["kind"] == "invitation_respond" and pending["decision"] == "accept":
+                        if self.select(result.get("conversation_id")):
+                            self.selected_kind, self.want_group = "group", True
+                            self.membership = (result.get("membership_id"), result.get("membership_generation"))
+                    elif pending.get("command") == "leave":
+                        self.lose_group_access()
+                        self.selected = None
+                        self.selected_kind = "private"
+                    self.notice = ("Group action confirmed. Invitations require acceptance; they do not wake members."
+                                   if not result.get("expired") else "The original group action is recorded; its details have expired.")
+                elif pending["kind"] == "open" and result.get("member_id") == pending["member_id"]:
                     identifier = result.get("conversation_id")
                     if type(identifier) is str and re.fullmatch(r"[0-9a-f]{32}", identifier):
                         self.pending = None
@@ -292,6 +492,15 @@ class ConversationController:
                         self.notice += " The original activity is held; inspect the member's activity."
                     else:
                         self.notice += " No member wake was requested."
+                    if type(result.get("wakes")) is list:
+                        self.notice = ("The original message record has expired." if result.get("expired") else
+                                       "Message saved." if result.get("saved") else "Message was not saved.")
+                        outcomes = [wake_view(item) for item in result["wakes"][:32]]
+                        if outcomes:
+                            self.notice += "\n" + "\n".join(item["member_id"][:12] + ": " + wake_label(item)
+                                                              for item in outcomes)
+                        else:
+                            self.notice += " No members were mentioned; no wake was requested."
                     retention = result.get("retention") or {}
                     own = retention.get("human") or {}
                     if own.get("state") in {"expired", "evicted", "unavailable"}:
@@ -307,15 +516,22 @@ class ConversationController:
         if action == "conversations":
             if reply.get("status") == "known" and type(result) is dict and type(result.get("conversations")) is list:
                 entries = []
-                for item in result["conversations"][:128]:
-                    if (type(item) is not dict or type(item.get("conversation_id")) is not str
-                            or re.fullmatch(r"[0-9a-f]{32}", item["conversation_id"]) is None
-                            or type(item.get("member_id")) is not str):
-                        self.notice = "Conversation list is unavailable."
-                        return
-                    entries.append({"conversation_id": item["conversation_id"], "member_id": item["member_id"],
-                                    "name": label(item.get("name"), item["member_id"][:12])})
+                try:
+                    entries = [conversation_entry(item) for item in result["conversations"][:128]]
+                except ValueError:
+                    self.notice = "Conversation list is unavailable."
+                    return
                 self.conversations = entries
+                selected = next((item for item in entries if item["conversation_id"] == self.selected), None)
+                if selected and selected["kind"] == "group":
+                    membership = selected["membership_id"], selected["membership_generation"]
+                    if membership != self.membership:
+                        self.lose_group_access()
+                        self.membership = membership
+                    if selected["version"] >= self.group_min_version:
+                        self.group_min_version = selected["version"]
+                        self.want_group = True
+                    self.selected_kind = "group"
                 cursor = result.get("next_cursor", "")
                 self.next_list_cursor = cursor if type(cursor) is str else ""
                 self.want_list = False
@@ -324,19 +540,52 @@ class ConversationController:
             else:
                 self.notice = "Conversation list is unavailable."
             return
+        if action == "invitations":
+            if reply.get("status") == "known" and type(result) is dict:
+                try:
+                    self.invitations = [invitation_view(item) for item in result["invitations"][:32]]
+                    self.next_invitation_cursor = result.get("next_cursor") or ""
+                except (ValueError, KeyError, TypeError):
+                    self.invitations = []
+            else:
+                self.invitations = []
+            return
+        if action == "group_read":
+            if not self.connected or arguments.get("conversation_id") != self.selected or (
+                    self.group_request_revision is not None and self.group_request_revision != self.selection_revision):
+                return
+            if reply.get("status") != "known" or type(result) is not dict:
+                self.lose_group_access()
+                return
+            try:
+                self.observe_group(result)
+            except (ValueError, TypeError, KeyError):
+                self.lose_group_access()
+            return
         if action == "conversation_history":
             if arguments.get("conversation_id") != self.selected or arguments.get("before", 0) != self.before:
                 return
             if not self.connected:
                 return
+            if self.history_request_revision is not None and self.history_request_revision != self.selection_revision:
+                return
             try:
                 view = conversation_history_view(reply, self.selected)
             except (ValueError, TypeError, UnicodeError, AttributeError):
+                if self.selected_kind == "group":
+                    self.lose_group_access()
+                    return
                 self.messages = []
                 self.notice = "Conversation history is unavailable. Reconnect to refresh."
                 return
+            if self.selected_kind == "group" and (self.group is None or view["kind"] != "group"
+                    or (view["membership_id"], view["membership_generation"]) != self.membership):
+                self.messages = []
+                self.want_group = True
+                return
             self.messages, self.usage = view["messages"], view["usage"]
             self.human_id, self.next_cursor = view["human_id"], view["next_cursor"]
+            self.want_group = self.selected_kind == "group"
 
     def tick(self, *, now=None, now_ns=None):
         if self.closed:
@@ -354,13 +603,24 @@ class ConversationController:
         if self.pending:
             action, arguments = "conversation_lookup", {"operation_id": self.pending["operation_id"]}
         elif self.want_list or self.selected is None:
-            action, arguments = "conversations", {"cursor": self.list_cursor}
+            if not self.want_list and clock >= self.next_invitation_poll:
+                action, arguments = "invitations", {"cursor": self.invitation_cursor}
+            else:
+                action, arguments = "conversations", {"cursor": self.list_cursor}
+        elif clock >= self.next_invitation_poll:
+            action, arguments = "invitations", {"cursor": self.invitation_cursor}
+        elif self.selected_kind == "group" and self.want_group:
+            action, arguments = "group_read", {"conversation_id": self.selected}
+            self.group_request_revision = self.selection_revision
         else:
             action, arguments = "conversation_history", {"conversation_id": self.selected,
                                                          "before": self.before, "limit": 32}
+            self.history_request_revision = self.selection_revision
         if self.actions.submit(action, **arguments):
             self.inflight = True
             self.next_poll = clock + POLL_SECONDS
+            if action == "invitations":
+                self.next_invitation_poll = clock + 10
 
     def close(self):
         self.closed = True
@@ -614,6 +874,10 @@ class ReefDesktop:
         self.actions = actions
         self.chat = ConversationController(chat_actions)
         self.chat_rendered = None
+        self.mention_tags = {}
+        self.mention_popup = self.group_window = self.invitation_window = None
+        self.mention_candidates = []
+        self.group_rendered = self.invitations_rendered = None
         self.connected = False
         self.attempts = {}
         self.login_operation = self.auto_open_operation = self.pending_lookup = None
@@ -696,13 +960,17 @@ class ReefDesktop:
         self.chat_member_picker.pack(side="left", fill="x", expand=True)
         self.chat_open_button = ttk.Button(chat_open_row, text="Open private chat", command=self.open_chat)
         self.chat_open_button.pack(side="left", padx=(10, 0))
+        self.chat_create_button = ttk.Button(chat_open_row, text="New group", command=self.create_group)
+        self.chat_create_button.pack(side="left", padx=(6, 0))
+        self.chat_invitations_button = ttk.Button(chat_open_row, text="Invitations", command=self.show_invitations)
+        self.chat_invitations_button.pack(side="left", padx=(6, 0))
         panes = ttk.Panedwindow(conversation_page, orient="horizontal")
         panes.pack(fill="both", expand=True)
         conversation_list = tk.Frame(panes, background="white", width=200)
         conversation_detail = tk.Frame(panes, background="white", padx=16, pady=12)
         panes.add(conversation_list, weight=1)
         panes.add(conversation_detail, weight=4)
-        tk.Label(conversation_list, text="PRIVATE CHATS", background="white", foreground="#61746b",
+        tk.Label(conversation_list, text="CONVERSATIONS", background="white", foreground="#61746b",
                  font=("sans-serif", 9, "bold"), anchor="w", padx=12, pady=12).pack(fill="x")
         self.chat_table = ttk.Treeview(conversation_list, columns=("name",), show="tree",
                                       style="Reef.Treeview", selectmode="browse")
@@ -737,14 +1005,21 @@ class ReefDesktop:
         self.chat_older_button.pack(side="left")
         ttk.Button(history_controls, text="Latest", command=self.chat.latest).pack(side="left", padx=6)
         ttk.Button(history_controls, text="View member activity", command=self.chat_activity).pack(side="right")
+        self.chat_group_button = ttk.Button(history_controls, text="Group details", command=self.show_group)
+        self.chat_group_button.pack(side="right", padx=6)
         self.chat_composer = tk.Text(conversation_detail, wrap="word", height=3, width=32,
                                      font=("sans-serif", 11), relief="solid", borderwidth=1,
                                      padx=10, pady=8, background="white", foreground="#214d3f")
         self.chat_composer.pack(fill="x")
         self.chat_composer.bind("<Control-Return>", lambda event: self.send_chat() or "break")
+        self.chat_composer.bind("<KeyRelease>", self.update_mentions)
+        self.chat_composer.bind("<Tab>", self.choose_mention)
+        self.chat_composer.bind("<Down>", self.focus_mentions)
+        self.chat_composer.bind("<Escape>", lambda event: self.hide_mentions())
+        self.chat_composer.bind("<FocusOut>", lambda event: self.window.after_idle(self.hide_unfocused_mentions))
         send_row = tk.Frame(conversation_detail, background="white")
         send_row.pack(fill="x", pady=(8, 0))
-        tk.Label(send_row, text="Ctrl+Enter to send · 8 KiB maximum", background="white", foreground="#61746b",
+        tk.Label(send_row, text="Ctrl+Enter to send · @ to mention · 8 KiB", background="white", foreground="#61746b",
                  font=("sans-serif", 9)).pack(side="left")
         self.chat_send_button = ttk.Button(send_row, text="Send", command=self.send_chat)
         self.chat_send_button.pack(side="right")
@@ -911,11 +1186,320 @@ class ReefDesktop:
                 self.render_chat()
 
     def send_chat(self):
-        if self.chat.send(self.chat_composer.get("1.0", "end-1c")):
+        if self.chat.send(self.chat_composer.get("1.0", "end-1c"), self.selected_mentions()):
+            self.hide_mentions()
             self.render_chat()
         else:
             self.conversation_message.set(self.chat.notice)
         return "break"
+
+    def member_names(self):
+        return {item["member_id"]: item["display_name"] for item in (self.last_snapshot or {}).get("members", [])}
+
+    def member_caption(self, member_id):
+        return f"{self.member_names().get(member_id, 'Member')} · {member_id}"
+
+    def clear_chat_draft(self):
+        self.chat_composer.configure(state="normal")
+        self.chat_composer.delete("1.0", "end")
+        for tag in self.mention_tags:
+            self.chat_composer.tag_delete(tag)
+        self.mention_tags.clear()
+        self.hide_mentions()
+
+    def selected_mentions(self):
+        """Only intact, explicitly selected tags authorize a structured mention."""
+        current = {member["member_id"] for member in (self.chat.group or {}).get("members", [])}
+        selected = set()
+        for tag, (member_id, text) in list(self.mention_tags.items()):
+            spans = self.chat_composer.tag_ranges(tag)
+            if len(spans) == 2 and self.chat_composer.get(spans[0], spans[1]) == text:
+                selected.add(member_id)
+                self.chat_composer.tag_configure(tag, background="#d5ebdd" if member_id in current else "#f8d8d3")
+            else:
+                self.chat_composer.tag_delete(tag)
+                del self.mention_tags[tag]
+        return sorted(selected)
+
+    def hide_mentions(self):
+        if self.mention_popup is not None:
+            self.mention_popup.destroy()
+            self.mention_popup = None
+        self.mention_candidates = []
+        return "break"
+
+    def hide_unfocused_mentions(self):
+        if self.closed:
+            return
+        focused = self.window.focus_get()
+        if focused not in (self.chat_composer, getattr(self, "mention_list", None)):
+            self.hide_mentions()
+
+    def update_mentions(self, event=None):
+        self.selected_mentions()
+        if event is not None and event.keysym == "Escape":
+            return
+        if (self.chat.selected_kind != "group" or not self.chat.group
+                or self.chat.group["state"] != "open" or self.chat.pending):
+            self.hide_mentions()
+            return
+        prefix = self.chat_composer.get("insert linestart", "insert")
+        match = re.search(r"@([^@\s]*)$", prefix)
+        if not match:
+            self.hide_mentions()
+            return
+        query = match.group(1).casefold()
+        start = self.chat_composer.index(f"insert - {len(match.group(1)) + 1} chars")
+        if any(tag in self.mention_tags for tag in self.chat_composer.tag_names(start)):
+            self.hide_mentions()
+            return
+        candidates = [member["member_id"] for member in self.chat.group["members"]
+                      if query in self.member_caption(member["member_id"]).casefold()]
+        import tkinter as tk
+        if self.mention_popup is None:
+            self.mention_popup = tk.Toplevel(self.window)
+            self.mention_popup.overrideredirect(True)
+            self.mention_popup.transient(self.window)
+            self.mention_list = tk.Listbox(self.mention_popup, exportselection=False, height=6, width=52,
+                                          background="#eff8f2", foreground="#214d3f", activestyle="none")
+            self.mention_list.pack(fill="both", expand=True)
+            self.mention_list.bind("<ButtonRelease-1>", self.choose_mention)
+            self.mention_list.bind("<Return>", self.choose_mention)
+            self.mention_list.bind("<Tab>", self.choose_mention)
+            self.mention_list.bind("<Escape>", lambda event: self.hide_mentions())
+            self.mention_list.bind("<FocusOut>", lambda event: self.window.after_idle(self.hide_unfocused_mentions))
+        self.mention_start = start
+        self.mention_candidates = candidates
+        self.mention_list.delete(0, "end")
+        for member_id in candidates:
+            self.mention_list.insert("end", self.member_caption(member_id))
+        if candidates:
+            self.mention_list.selection_set(0)
+            self.mention_list.activate(0)
+        else:
+            self.mention_list.insert("end", "No matching current members")
+        self.mention_popup.geometry(f"+{self.chat_composer.winfo_rootx()}+{self.chat_composer.winfo_rooty() - 135}")
+
+    def focus_mentions(self, event=None):
+        if self.mention_popup is not None:
+            self.mention_list.focus_set()
+            return "break"
+        return None
+
+    def choose_mention(self, event=None):
+        if self.mention_popup is None:
+            return None
+        selected = self.mention_list.curselection()
+        if not selected or selected[0] >= len(self.mention_candidates):
+            return "break"
+        member_id = self.mention_candidates[selected[0]]
+        current = {member["member_id"] for member in (self.chat.group or {}).get("members", [])}
+        if member_id not in current:
+            return self.hide_mentions()
+        text = "@" + self.member_names().get(member_id, "Member")
+        start = self.mention_start
+        self.chat_composer.delete(start, "insert")
+        self.chat_composer.insert(start, text + " ")
+        tag = "mention_" + uuid4().hex
+        self.chat_composer.tag_add(tag, start, f"{start} + {len(text)} chars")
+        self.chat_composer.tag_configure(tag, background="#d5ebdd", foreground="#123c33")
+        self.mention_tags[tag] = member_id, text
+        self.chat_composer.mark_set("insert", f"{start} + {len(text) + 1} chars")
+        self.hide_mentions()
+        self.chat_composer.focus_set()
+        return "break"
+
+    def create_group(self):
+        from tkinter import simpledialog
+        title = simpledialog.askstring("New group", "Group name (up to 128 UTF-8 bytes):", parent=self.window)
+        if title is not None:
+            self.chat.group_command("group_create", title=title)
+            self.render_chat()
+
+    def show_group(self):
+        if self.chat.selected_kind != "group":
+            return
+        import tkinter as tk
+        from tkinter import ttk
+        if self.group_window is not None and self.group_window.winfo_exists():
+            self.group_window.lift()
+            return
+        self.group_window = tk.Toplevel(self.window)
+        self.group_window.title("Group details")
+        self.group_window.geometry("700x600")
+        self.group_window.transient(self.window)
+        frame = ttk.Frame(self.group_window, padding=16)
+        frame.pack(fill="both", expand=True)
+        self.group_summary = tk.StringVar()
+        ttk.Label(frame, textvariable=self.group_summary, wraplength=650).pack(fill="x", pady=(0, 10))
+        self.group_roster = ttk.Treeview(frame, columns=("role",), show="tree headings", height=7, selectmode="browse")
+        self.group_roster.heading("#0", text="Current members")
+        self.group_roster.heading("role", text="Role")
+        self.group_roster.column("#0", width=430)
+        self.group_roster.column("role", width=80)
+        self.group_roster.pack(fill="both", expand=True)
+        self.group_roster.bind("<<TreeviewSelect>>", lambda event: self.render_group_controls())
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=8)
+        self.group_buttons = {}
+        for command in ("remove", "promote", "demote", "transfer"):
+            button = ttk.Button(row, text=command.title(), command=lambda command=command: self.manage_group(command))
+            button.pack(side="left", padx=(0, 6))
+            self.group_buttons[command] = button
+        invite_row = ttk.Frame(frame)
+        invite_row.pack(fill="x", pady=8)
+        self.group_invitee = tk.StringVar()
+        self.group_invitee_picker = ttk.Combobox(invite_row, textvariable=self.group_invitee, state="readonly")
+        self.group_invitee_picker.pack(side="left", fill="x", expand=True)
+        self.group_buttons["invite"] = ttk.Button(invite_row, text="Invite", command=lambda: self.manage_group("invite"))
+        self.group_buttons["invite"].pack(side="left", padx=(8, 0))
+        self.group_pending = ttk.Treeview(frame, show="tree", height=3, selectmode="browse")
+        self.group_pending.pack(fill="x")
+        self.group_pending.bind("<<TreeviewSelect>>", lambda event: self.render_group_controls())
+        footer = ttk.Frame(frame)
+        footer.pack(fill="x", pady=10)
+        for command, caption in (("revoke", "Revoke invitation"), ("rename", "Rename"), ("leave", "Leave"), ("close", "Close group")):
+            button = ttk.Button(footer, text=caption, command=lambda command=command: self.manage_group(command))
+            button.pack(side="left", padx=(0, 6))
+            self.group_buttons[command] = button
+        ttk.Label(frame, text="Invitations need acceptance. New members see only messages from their current membership.",
+                  wraplength=650).pack(fill="x", pady=8)
+        self.group_rendered = None
+        self.chat.want_group = True
+        self.chat.next_poll = 0.0
+        self.render_group_controls()
+
+    def manage_group(self, command):
+        from tkinter import messagebox, simpledialog
+        arguments = {"command": command}
+        if command in {"remove", "promote", "demote", "transfer"}:
+            selection = self.group_roster.selection()
+            if not selection:
+                return
+            arguments["member_id"] = selection[0]
+        elif command == "invite":
+            member_id = self.group_invitee_choices.get(self.group_invitee.get())
+            if member_id is None:
+                return
+            arguments["member_id"] = member_id
+        elif command == "revoke":
+            selection = self.group_pending.selection()
+            if not selection:
+                return
+            arguments["invitation_id"] = selection[0]
+        elif command == "rename":
+            title = simpledialog.askstring("Rename group", "New group name:", parent=self.group_window)
+            if title is None:
+                return
+            arguments["title"] = title
+        if command in {"leave", "close", "transfer", "remove"} and not messagebox.askyesno(
+                "Confirm group action", {"leave": "Leave this group? Rejoining starts a new history interval.",
+                    "close": "Close this group? Retained history stays available; no further messages can be sent.",
+                    "transfer": "Transfer ownership to the selected member?", "remove": "Remove the selected member?"}[command],
+                parent=self.group_window):
+            return
+        self.chat.group_command("group_manage", **arguments)
+        self.render_chat()
+
+    def render_group_controls(self):
+        if self.group_window is None or not self.group_window.winfo_exists():
+            return
+        group = self.chat.group
+        value = repr((group, self.member_names()))
+        if value != self.group_rendered:
+            self.group_rendered = value
+            current = next((member for member in (group or {}).get("members", [])
+                            if member.get("membership_id") == (group or {}).get("membership_id")), {})
+            interval = ("\nCurrent membership #" + str(group["membership_generation"]) + " · joined " +
+                        chat_time_label(current.get("joined_ns")) + ". Only messages from this membership are visible.") if group else ""
+            self.group_summary.set((f"{group['title']} · {group['state']} · Your role: {group['role']}" + interval
+                                    if group else "Group details unavailable. Refreshing current membership..."))
+            for table in (self.group_roster, self.group_pending):
+                table.delete(*table.get_children())
+            for member in (group or {}).get("members", []):
+                self.group_roster.insert("", "end", iid=member["member_id"], text=self.member_caption(member["member_id"]),
+                                         values=(member["role"],))
+            for invitation in (group or {}).get("invitations", []):
+                self.group_pending.insert("", "end", iid=invitation["invitation_id"],
+                                          text="Pending: " + self.member_caption(invitation["recipient_id"]))
+            current = {member["member_id"] for member in (group or {}).get("members", [])}
+            self.group_invitee_choices = {self.member_caption(member): member for member in self.member_names() if member not in current}
+            self.group_invitee_picker.configure(values=list(self.group_invitee_choices))
+            if self.group_invitee.get() not in self.group_invitee_choices:
+                self.group_invitee.set(next(iter(self.group_invitee_choices), ""))
+        permitted = (group or {}).get("permitted_actions", [])
+        selected = self.group_roster.selection()
+        target = next((member for member in (group or {}).get("members", []) if selected and member["member_id"] == selected[0]), {})
+        for command, button in self.group_buttons.items():
+            allowed = self.chat.connected and not self.chat.pending and command in permitted
+            if command in {"remove", "promote", "demote", "transfer"}:
+                allowed = allowed and bool(target) and target.get("role") != "owner"
+                if command == "promote":
+                    allowed = allowed and target.get("role") == "member"
+                if command == "demote":
+                    allowed = allowed and target.get("role") == "admin"
+                if command == "remove" and (group or {}).get("role") == "admin":
+                    allowed = allowed and target.get("role") == "member"
+            elif command == "invite":
+                allowed = allowed and bool(self.group_invitee_choices)
+            elif command == "revoke":
+                allowed = allowed and bool(self.group_pending.selection())
+            button.configure(state="normal" if allowed else "disabled")
+
+    def show_invitations(self):
+        import tkinter as tk
+        from tkinter import ttk
+        if self.invitation_window is not None and self.invitation_window.winfo_exists():
+            self.invitation_window.lift()
+            return
+        self.invitation_window = tk.Toplevel(self.window)
+        self.invitation_window.title("Incoming group invitations")
+        self.invitation_window.geometry("640x360")
+        self.invitation_window.transient(self.window)
+        frame = ttk.Frame(self.invitation_window, padding=16)
+        frame.pack(fill="both", expand=True)
+        self.invitation_disclosure = ("Joining is voluntary. Invitation payloads last 7 days. Decision receipts remain for at least 30 days; "
+                                      "bounded identity records can remain longer to prevent replay. "
+                                      "You see only messages after joining. Accepting does not wake members.")
+        ttk.Label(frame, text=self.invitation_disclosure,
+                  wraplength=600).pack(fill="x", pady=(0, 12))
+        self.invitation_table = ttk.Treeview(frame, show="tree", selectmode="browse")
+        self.invitation_table.pack(fill="both", expand=True)
+        self.invitation_table.bind("<<TreeviewSelect>>", lambda event: self.render_invitations())
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=10)
+        ttk.Button(row, text="First page / Refresh", command=lambda: self.chat.invitation_page(first=True)).pack(side="left")
+        self.invitation_more = ttk.Button(row, text="More", command=self.chat.invitation_page)
+        self.invitation_more.pack(side="left", padx=6)
+        self.invitation_buttons = {}
+        for decision in ("accept", "decline"):
+            button = ttk.Button(row, text=decision.title(), command=lambda decision=decision: self.respond_invitation(decision))
+            button.pack(side="right", padx=4)
+            self.invitation_buttons[decision] = button
+        self.invitations_rendered = None
+        self.chat.invitation_page(first=True)
+        self.render_invitations()
+
+    def respond_invitation(self, decision):
+        selected = self.invitation_table.selection()
+        if selected:
+            self.chat.group_command("invitation_respond", invitation_id=selected[0], decision=decision)
+            self.render_chat()
+
+    def render_invitations(self):
+        if self.invitation_window is None or not self.invitation_window.winfo_exists():
+            return
+        value = repr(self.chat.invitations)
+        if value != self.invitations_rendered:
+            self.invitations_rendered = value
+            self.invitation_table.delete(*self.invitation_table.get_children())
+            for item in self.chat.invitations:
+                self.invitation_table.insert("", "end", iid=item["invitation_id"],
+                    text=item["title"] + " · from " + self.member_caption(item["inviter_id"]))
+        enabled = self.chat.connected and not self.chat.pending
+        self.invitation_more.configure(state="normal" if enabled and self.chat.next_invitation_cursor else "disabled")
+        for button in self.invitation_buttons.values():
+            button.configure(state="normal" if enabled and self.invitation_table.selection() else "disabled")
 
     def chat_activity(self):
         member_id = self.chat.selected_member
@@ -926,12 +1510,16 @@ class ReefDesktop:
 
     def render_chat(self):
         chat = self.chat
-        if self.chat_rendered is not None and self.chat_rendered[0] != chat.selected and not chat.pending:
-            self.chat_composer.configure(state="normal")
-            self.chat_composer.delete("1.0", "end")
+        if chat.reset_draft or chat.clear_draft or (self.chat_rendered is not None and
+                self.chat_rendered[0] != chat.selected and not chat.pending):
+            self.clear_chat_draft()
+            chat.reset_draft = chat.clear_draft = False
+        self.selected_mentions()
         self.conversation_message.set(chat.notice)
-        names = {item["member_id"]: item["display_name"] for item in (self.last_snapshot or {}).get("members", [])}
-        entries = [(item["conversation_id"], names.get(item["member_id"], item["name"]))
+        names = self.member_names()
+        entries = [(item["conversation_id"], ("[Group] " + item["title"] +
+                    (" (closed)" if item["state"] == "closed" else "") if item["kind"] == "group" else
+                    names.get(item["member_id"], item["name"])))
                    for item in chat.conversations]
         current = [(row, self.chat_table.item(row, "text")) for row in self.chat_table.get_children()]
         if entries != current:
@@ -943,6 +1531,8 @@ class ReefDesktop:
             self.chat_table.selection_set(chat.selected)
         selected_name = next((name for identifier, name in entries if identifier == chat.selected),
                              names.get(chat.selected_member, "Private conversation"))
+        if chat.selected_kind == "group":
+            selected_name = ((chat.group["title"] + " · " + chat.group["state"]) if chat.group else "Group · refreshing membership")
         self.chat_title.set(selected_name if chat.selected else "Choose a member to begin")
         usage = chat.usage
         used = usage.get("used_bytes")
@@ -957,33 +1547,37 @@ class ReefDesktop:
             if not chat.connected:
                 self.chat_transcript.insert("end", "Reconnect to read your available conversation history.")
             elif not chat.selected:
-                self.chat_transcript.insert("end", "Open a member's private chat to begin.")
+                self.chat_transcript.insert("end", "Open a private chat, create a group, or accept an invitation.")
             elif not chat.messages:
                 self.chat_transcript.insert("end", "No retained messages are available on this page.")
             for item in chat.messages:
                 author = "You" if item["author_id"] == chat.human_id else names.get(item["author_id"], "Member")
                 self.chat_transcript.insert("end", author + "\n", "author")
                 self.chat_transcript.insert("end", item["body"] + "\n")
+                if chat.selected_kind == "group":
+                    self.chat_transcript.insert("end", "Original expiry: " + chat_time_label(item["expires_ns"]) + "\n", "outcome")
                 if item["author_id"] == chat.human_id:
-                    wake = item["wake"]
-                    state = wake["state"]
-                    text = {"admitted": "Wake accepted", "refused": "Wake failed",
-                            "unknown": "Wake outcome unknown", "not_requested": "No wake requested",
-                            "running": "Member is active", "held": "Activity is held", "ended": "Activity ended"}.get(state, state)
-                    if wake["reason"]:
-                        text += ": " + wake["reason"].replace("_", " ")
+                    if chat.selected_kind == "group":
+                        text = "\n".join(names.get(wake["member_id"], wake["member_id"]) + ": " + wake_label(wake)
+                                         for wake in item.get("wakes", [])) or "No wake requested"
+                    else:
+                        text = wake_label(item["wake"])
                     self.chat_transcript.insert("end", text + "\n", "outcome")
             self.chat_transcript.configure(state="disabled")
             self.chat_transcript.see("end")
         enabled = chat.connected and chat.actions is not None and not chat.pending
+        can_send = enabled and chat.selected and (chat.selected_kind != "group" or
+                    (chat.group is not None and chat.group["state"] == "open"))
         self.chat_open_button.configure(state="normal" if enabled and self.member_choices else "disabled")
-        self.chat_send_button.configure(state="normal" if enabled and chat.selected else "disabled")
+        self.chat_create_button.configure(state="normal" if enabled else "disabled")
+        self.chat_invitations_button.configure(state="normal" if enabled else "disabled")
+        self.chat_group_button.configure(state="normal" if chat.selected_kind == "group" else "disabled")
+        self.chat_send_button.configure(state="normal" if can_send else "disabled")
         self.chat_older_button.configure(state="normal" if enabled and chat.next_cursor else "disabled")
         self.chat_more_button.configure(state="normal" if enabled and chat.next_list_cursor else "disabled")
-        self.chat_composer.configure(state="normal" if not chat.pending else "disabled")
-        if chat.clear_draft:
-            self.chat_composer.delete("1.0", "end")
-            chat.clear_draft = False
+        self.chat_composer.configure(state="normal" if can_send else "disabled")
+        self.render_group_controls()
+        self.render_invitations()
 
     def apply_update(self, update):
         if not update["connected"]:

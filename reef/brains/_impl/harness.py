@@ -385,7 +385,7 @@ class ReefAgentBackend:
         deadlines = [item for item in (document.get("transcript_expires"), value) if item is not None]
         document["transcript_expires"] = min(deadlines) if deadlines else None
         document["transcript_sources"] = sorted(set(document.get("transcript_sources", [])
-            + [token for token in dependencies if token.startswith("chat:")]))
+            + [token for token in dependencies if token.startswith(("chat:", "invitation:"))]))
 
     def inspect(self, call):
         """Read a private journal for trusted auditing; never dispatch or renew auth."""

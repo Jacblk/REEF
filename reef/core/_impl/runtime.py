@@ -217,6 +217,20 @@ class Core:
         return isinstance(observed, dict) and all(observed.get(key) == value
                                                  for key, value in reference.items())
 
+    @owned_mutation
+    def create_group(self, title, operation_id):
+        """Create the authenticated operator's group with ordinary custody."""
+        from .chat import store
+
+        self._current()
+        identifier(operation_id)
+        if (type(title) is not str or not title.strip() or not title.isprintable()
+                or len(title.encode("utf-8")) > 128):
+            raise ValueError("Invalid group title")
+        self.enable_conversations()
+        conversations = store(self)
+        return conversations.create_group(conversations.human_id, title, operation_id)
+
     def _open_ordinary_memory(self):
         from .ordinary_memory import OrdinaryMemoryContext
 
@@ -241,7 +255,7 @@ class Core:
 
     @owned_mutation
     def enable_conversations(self):
-        """Prospectively provision ordinary custody on the first private chat.
+        """Prospectively provision ordinary custody on the first conversation.
 
         Synthetic profiles retain their isolated declarations. This operation
         neither converts old records nor starts a model, guest or backup job.
@@ -288,6 +302,15 @@ class Core:
         result = store(self).context(member_id, turn_id)
         return (result.get("result") or {}).get("messages", [])
 
+    def conversation_invitation_valid(self, member_id, invitation_id, expires_ns):
+        """Verify the original recipient and lifetime of observed invitation data."""
+        from .chat import store
+
+        self._current()
+        if not self._member_available(member_id):
+            return False
+        return store(self).invitation_valid(member_id, invitation_id, expires_ns)
+
     def conversation_admission(self, member_id):
         from .chat import store
 
@@ -306,6 +329,10 @@ class Core:
         reclaimed = conversations.maintenance()
 
         def source_valid(member_id, token):
+            invitation = OrdinaryMemoryContext.invitation_reference(token)
+            if invitation is not None:
+                return (invitation["member_id"] == member_id and self.conversation_invitation_valid(
+                    member_id, invitation["invitation_id"], invitation["expires_ns"]))
             reference = OrdinaryMemoryContext.chat_reference(token)
             if reference is None:
                 return True
@@ -1129,7 +1156,8 @@ class Core:
                      or capability == "workspace" and action in {"list", "read", "write", "run", "lookup"}
                      or capability == "resources" and action in {"read", "events"}
                      or capability == "conversations" and self.profile.get("ordinary_memory") is not None
-                        and action in {"list", "history", "read", "send", "lookup"}
+                        and action in {"list", "directory", "history", "read", "send", "lookup", "group_create",
+                                       "group_read", "group_manage", "invitations", "invitation_respond"}
                      or capability == "memories" and self.memories is not None
                         and memory_authority(ctx, capability, action, arguments, operation_id)))
 
