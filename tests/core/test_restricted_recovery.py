@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from reef.core import Core, RecoveryView, CoreService
+from reef.core import Core, RecoveryControls, RecoveryView, CoreService
 from reef.core._impl.chat import store
 from tests.core import test_runtime as fixtures
 
@@ -279,6 +279,44 @@ os._exit(75)
         self.assertEqual(self.core.recovery_status()["state"], "not_configured")
         self.assertEqual(self.core.export_recovery(target, operation, members=[],
                           authorize=lambda *args: False), result)
+
+    def test_archive_reads_follow_external_controls_and_cannot_self_authorize(self):
+        member = self.member(start=False)
+        view = self.restored(policy=lambda *args: True)
+        profile = view.status()["profile_id"]
+        with self.assertRaises(ValueError):
+            RecoveryView(view.root, controls=RecoveryControls(view.root / "ledger", view.root / "witness"),
+                         acknowledged=1)
+        controls = RecoveryControls(self.folder / "ledger", self.folder / "witness")
+        established = controls.establish(profile, uuid4().hex)
+        self.assertEqual(established["status"], "known", established)
+        with self.assertRaises(ValueError):
+            RecoveryView(view.root, controls=controls)
+        withheld = RecoveryView(view.root, authorize=lambda *args: True, controls=controls,
+                                acknowledged=established["result"]["sequence"])
+        self.assertEqual(withheld.member(member)["status"], "rejected")
+        granted = controls.grant(profile, member, "identity", uuid4().hex)
+        opened = RecoveryView(view.root, authorize=lambda *args: True, controls=controls,
+                              acknowledged=granted["result"]["sequence"])
+        self.assertEqual(opened.member(member)["status"], "known")
+        self.assertEqual(RecoveryView(view.root, authorize=lambda *args: False, controls=controls,
+                                      acknowledged=granted["result"]["sequence"]).member(member)["status"],
+                         "rejected")
+        revoked = controls.revoke(profile, uuid4().hex)
+        self.assertEqual(RecoveryView(view.root, authorize=lambda *args: True, controls=controls,
+                                      acknowledged=granted["result"]["sequence"]).member(member)["status"],
+                         "rejected")
+        current = RecoveryView(view.root, authorize=lambda *args: True, controls=controls,
+                               acknowledged=revoked["result"]["sequence"])
+        self.assertEqual(current.member(member)["status"], "rejected")
+        status = current.status()
+        self.assertFalse(status["dispatch_enabled"])
+        self.assertFalse(status["old_owner_fenced"])
+        self.assertTrue(status["controls_bound"])
+        self.assertTrue(status["controls_consistent"])
+        self.assertIn("current_independent_controls", status["uncovered"])
+        self.assertIn("old_execution_owner_fence", status["uncovered"])
+        self.assertFalse(hasattr(current, "resume"))
 
 
 if __name__ == "__main__":

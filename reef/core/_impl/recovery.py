@@ -276,12 +276,13 @@ def recovery_status(core):
 
 
 class RecoveryView:
-    """An inert archive; a current external policy authorizes every private read.
+    """An inert archive. Current authority is external and checked on every read.
 
-    authorize(profile_id, member_id, action, reference) must consult independently
-    retained current controls, including termination, withdrawal and access.
-    Snapshot grants are historical evidence, never the current policy. Missing
-    authority denies access. There is deliberately no activation method.
+    When a RecoveryControls ledger is supplied, it lives outside this directory
+    and must allow the read at the exact acknowledged sequence. A supplied
+    callback must also return literal True. Snapshot grants and files inside
+    this archive are not current authority. Missing authority denies access.
+    There is deliberately no activation method.
     """
 
     @classmethod
@@ -311,11 +312,17 @@ class RecoveryView:
         _sync(destination.parent)
         return receipt
 
-    def __init__(self, root, *, authorize=None, clock=time.time_ns):
-        if authorize is not None and not callable(authorize) or not callable(clock):
+    def __init__(self, root, *, authorize=None, controls=None, acknowledged=None, clock=time.time_ns):
+        from .recovery_controls import RecoveryControls
+        if (authorize is not None and not callable(authorize) or not callable(clock)
+                or controls is None and acknowledged is not None
+                or controls is not None and (not isinstance(controls, RecoveryControls)
+                                              or type(acknowledged) is not int or acknowledged < 1)):
             raise ValueError("Invalid current recovery authority")
         self.root = safe_directory(root)
-        self.authorize, self.clock = authorize, clock
+        if controls is not None and (self._contains(controls.root) or self._contains(controls.witness)):
+            raise ValueError("Current recovery controls must stay outside the archive")
+        self.authorize, self.controls, self.acknowledged, self.clock = authorize, controls, acknowledged, clock
         self.receipt = _json(_read(self.root / "restore.json", 4096))
         if (set(self.receipt) != {"format", "operation_id", "bundle_digest", "dispatch_enabled"}
                 or self.receipt["format"] != "reef-restricted-view-v1"
@@ -332,6 +339,8 @@ class RecoveryView:
                 "captured_at_ns": self._manifest["captured_at_ns"],
                 "checkpoint_age_ns": age, "read_window_expired": age >= MAX_AGE_NS,
                 "current_controls": "required_on_every_read", "old_owner_fenced": False,
+                "controls_bound": self.controls is not None,
+                "controls_consistent": bool(self.controls and self.controls.status()["consistent"]),
                 "account_authorization": "required", "excluded": list(EXCLUDED),
                 "uncovered": list(UNCOVERED)}
 
@@ -340,10 +349,18 @@ class RecoveryView:
         if self.clock() < self._manifest["captured_at_ns"] or self.status()["read_window_expired"]:
             return False
         try:
-            return self.authorize is not None and self.authorize(
-                self._manifest["profile_id"], member, action, reference) is True
+            if self.controls is not None and (
+                    self.controls.agrees(self.acknowledged) is not True
+                    or self.controls.allows(self._manifest["profile_id"], member, action, reference) is not True):
+                return False
+            if self.authorize is None:
+                return self.controls is not None
+            return self.authorize(self._manifest["profile_id"], member, action, reference) is True
         except Exception:
             return False
+
+    def _contains(self, path):
+        return path == self.root or self.root in path.parents
 
     def member(self, member_id):
         if not self._allowed(member_id, "identity"):
