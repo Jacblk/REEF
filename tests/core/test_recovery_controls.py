@@ -61,14 +61,18 @@ class RecoveryControlTests(unittest.TestCase):
         return ({path.name: path.read_bytes() for path in folder.iterdir()},
                 (controls.witness / "acknowledgement.json").read_bytes())
 
+    def _put(self, path, payload):
+        path.write_bytes(payload)
+        path.chmod(0o600)
+
     def _restore(self, controls, saved, *, witness=True):
         folder = controls.root / "records"
         for path in folder.iterdir():
             path.unlink()
         for name, payload in saved[0].items():
-            (folder / name).write_bytes(payload)
+            self._put(folder / name, payload)
         if witness:
-            (controls.witness / "acknowledgement.json").write_bytes(saved[1])
+            self._put(controls.witness / "acknowledgement.json", saved[1])
 
     def test_gaps_and_rollbacks_cannot_revive_a_grant(self):
         controls, profile, member = self.opened()
@@ -90,7 +94,7 @@ class RecoveryControlTests(unittest.TestCase):
         self.assertFalse(reopened.status()["durable"])
         self.assertEqual(reopened.execution(profile, 1)["reason"], "old_owner_not_fenced")
         self._restore(reopened, saved, witness=False)
-        (reopened.witness / "acknowledgement.json").write_bytes(retained)
+        self._put(reopened.witness / "acknowledgement.json", retained)
         self.assertFalse(reopened.allows(profile, member, "identity"))
         self.assertFalse(RecoveryControls(controls.root, controls.witness).allows(profile, member, "identity"))
         fresh, fresh_profile, fresh_member = self.opened()
