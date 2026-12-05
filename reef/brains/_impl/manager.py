@@ -18,6 +18,13 @@ from reef.brains._impl import transcripts
 
 class BrainManager:
     @classmethod
+    def recovery_snapshot(cls, root, context, *, members, authorize):
+        """Hold a journal barrier and export metadata without creating a manager."""
+        from reef.brains._impl.recovery import snapshot
+
+        return snapshot(root, context, members=members, authorize=authorize)
+
+    @classmethod
     def provision(cls, root):
         root = Path(root).absolute()
         safe_directory(root.parent)

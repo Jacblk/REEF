@@ -14,13 +14,24 @@ import warnings
 from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
 from reef.core._impl.runtime import Core
 from reef.core._impl.service import CoreService, CoreServiceClient
-from reef.core import LocalDecisionAdapter
+from reef.core import LocalDecisionAdapter, RecoveryView
 
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--root", type=Path, required=True, help="Private core profile; keep the path short for UNIX sockets")
     commands = result.add_subparsers(dest="action", required=True)
+    restore = commands.add_parser("recovery-stage", help="Stage a verified bundle as an inert read-only archive")
+    restore.add_argument("--bundle", type=Path, required=True)
+    restore.add_argument("--digest", required=True, help="Independently retained manifest SHA-256")
+    restore.add_argument("--operation-id", required=True)
+    commands.add_parser("recovery-view", help="Inspect restricted archive coverage without opening Core")
+    commands.add_parser("recovery-status", help="Inspect local staging separately from external backup coverage")
+    lookup_recovery = commands.add_parser("recovery-lookup", help="Read an original export receipt")
+    lookup_recovery.add_argument("--operation-id", required=True)
+    export = commands.add_parser("recovery-export-metadata", help="Capture control metadata without member memory bodies")
+    export.add_argument("--destination", type=Path, required=True)
+    export.add_argument("--operation-id", required=True)
     serve = commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
     serve.add_argument("--decision-endpoint", default=os.environ.get("REEF_DECISION_ENDPOINT"),
                        help="Existing local Laya endpoint; omission uses deterministic allocation")
@@ -32,8 +43,10 @@ def parser():
                                             "resource_events", "activity_stop", "conversation_open",
                                             "conversations", "conversation_history", "conversation_send",
                                             "conversation_lookup", "group_create", "group_read", "group_manage",
-                                            "invitations", "invitation_respond"))
+                                            "invitations", "invitation_respond", "recovery_status",
+                                            "recovery_lookup", "recovery_export_metadata"))
     service.add_argument("--member", dest="member_id")
+    service.add_argument("--destination", help="New private local recovery staging directory")
     service.add_argument("--operation-id")
     service.add_argument("--target-operation-id", help="Original active service request to interrupt")
     service.add_argument("--objective")
@@ -145,8 +158,14 @@ def parser():
 
 
 def run(options):
+    if options.action == "recovery-stage":
+        return {"status": "known", "result": RecoveryView.stage(options.bundle, options.root,
+            options.operation_id, expected_digest=options.digest)}
+    if options.action == "recovery-view":
+        return {"status": "known", "result": RecoveryView(options.root).status()}
     if options.action == "service":
         arguments = {name: getattr(options, name) for name in (
+            "destination",
             "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id")
             if getattr(options, name, None) is not None}
@@ -187,6 +206,13 @@ def run(options):
             disk_mb=options.disk_mb, oauth_profile=options.oauth_profile)
         return {"status": "known", "result": {"initialized": True}}
     core = Core(options.root)
+    if options.action == "recovery-status":
+        return {"status": "known", "result": core.recovery_status()}
+    if options.action == "recovery-lookup":
+        return core.lookup_recovery(options.operation_id)
+    if options.action == "recovery-export-metadata":
+        return core.export_recovery(options.destination, options.operation_id, members=[],
+                                    authorize=lambda member: False)
     if options.action == "resources":
         return {"status": "known", "result": core.resource_snapshot(options.member)}
     if options.action == "measure-resources":

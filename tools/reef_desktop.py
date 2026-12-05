@@ -748,10 +748,23 @@ def snapshot_view(response):
         "members": members,
         "accounts": accounts, "account_bindings": bindings, "login_attempts": attempts,
         "resources": resource_view(result.get("resources")),
+        "recovery": recovery_view(result.get("recovery")),
         "operation_count": len(result.get("operations", [])),
         "snapshot_truncated": {name: value for name, value in result.get("snapshot_truncated", {}).items()
                                if name in {"members", "accounts", "account_bindings", "operations", "login_attempts"}},
     }
+
+
+def recovery_view(value):
+    """Local export success is never presented as an operational backup."""
+    value = value if isinstance(value, dict) else {}
+    stamp = value.get("last_local_capture_ns")
+    return {"state": value.get("state") if value.get("state") in (
+        "not_configured", "local_staging_only") else "unknown",
+        "last_local_capture_ns": stamp if type(stamp) is int and stamp > 0 else None,
+        "backup_operational": False,
+        "summary": "External encrypted backup: not operational. Guest disks: uncovered.\n"
+                   "Local exports do not verify current recovery controls or restore readiness."}
 
 
 def login_view(item, *, include_url=False):
@@ -1642,6 +1655,7 @@ class ReefDesktop:
             f"Service state: {service['state']}\nProcess ID: {service['pid']}\n"
             f"Service instance: {service['instance_id']}\n\n"
             f"Registered members: {len(members)}\nObserved operations: {snapshot['operation_count']}\n\n"
+            f"Recovery: {snapshot['recovery']['state']}\n{snapshot['recovery']['summary']}\n\n"
             "Account sign-in and binding are available under Accounts.\n"
             "No model request or member activity is started by viewing this desktop.")
         selected = self.selected_account()

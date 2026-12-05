@@ -1,0 +1,285 @@
+"""Recovery staging never reconstructs an executable Core profile."""
+
+import json
+import hashlib
+from contextlib import closing
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from reef.core import Core, RecoveryView, CoreService
+from reef.core._impl.chat import store
+from tests.core import test_runtime as fixtures
+
+
+class RestrictedRecoveryTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+
+    def export(self, *, members=(), authorize=lambda *args: False):
+        destination = self.folder / uuid4().hex
+        operation = uuid4().hex
+        result = self.core.export_recovery(destination, operation, members=list(members), authorize=authorize)
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["state"], "complete", result)
+        return destination, operation, result["result"]["bundle_digest"]
+
+    def restored(self, *, members=(), authorize=lambda *args: False, policy=None, clock=time.time_ns):
+        bundle, _, digest = self.export(members=members, authorize=authorize)
+        target = self.folder / uuid4().hex
+        RecoveryView.stage(bundle, target, uuid4().hex, expected_digest=digest)
+        return RecoveryView(target, authorize=policy, clock=clock)
+
+    def test_export_is_scoped_and_staged_without_creating_an_executor(self):
+        member = self.member(start=False)
+        destination = self.folder / "bundle"
+        operation = uuid4().hex
+        result = self.core.export_recovery(destination, operation, members=[],
+                                           authorize=lambda *args: False)
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["state"], "complete")
+        encoded = (destination / "critical.json").read_text(encoding="ascii")
+        self.assertNotIn("Private member note", encoded)
+        restored = self.folder / "restored"
+        RecoveryView.stage(destination, restored, uuid4().hex,
+                           expected_digest=result["result"]["bundle_digest"])
+        view = RecoveryView(restored, authorize=lambda *args: False)
+        status = view.status()
+        self.assertFalse(status["dispatch_enabled"])
+        self.assertFalse(status["backup_operational"])
+        self.assertIn("guest_disks", status["uncovered"])
+        self.assertEqual(view.member(member)["status"], "rejected")
+        self.assertFalse((restored / "core.json").exists())
+        with self.assertRaises((OSError, ValueError, PermissionError)):
+            Core(restored, principal=self.principal, host_boot=self.host_boot)
+        self.assertEqual(self.model_requests, [])
+        self.assertEqual(self.driver.launches, [])
+
+    def test_original_capture_retry_never_takes_a_new_checkpoint(self):
+        bundle, operation, original_digest = self.export()
+        member = self.member(start=False)
+        retry = self.core.export_recovery(bundle, operation, members=[], authorize=lambda *args: False)
+        self.assertEqual(retry["result"]["bundle_digest"], original_digest)
+        self.assertNotIn(member, (bundle / "critical.json").read_text())
+        conflict = self.core.export_recovery(self.folder / "another", operation,
+                                             members=[], authorize=lambda *args: False)
+        self.assertEqual(conflict["reason"], "operation_conflict")
+        self.core = self.reopen()
+        self.assertEqual(self.core.lookup_recovery(operation), retry)
+
+    def test_missing_current_controls_and_post_checkpoint_revocation_deny_reads(self):
+        member = self.member(start=False)
+        permitted = True
+        calls = []
+        def policy(profile, selected, action, reference):
+            calls.append((profile, selected, action, reference))
+            return permitted
+        view = self.restored(policy=policy)
+        self.assertEqual(view.member(member)["status"], "known")
+        permitted = False
+        self.assertEqual(view.member(member)["status"], "rejected")
+        self.assertEqual(view.lookup(member, uuid4().hex)["status"], "rejected")
+        view.authorize = lambda *args: 1
+        self.assertEqual(view.member(member)["status"], "rejected")
+        self.assertEqual(len(calls), 3)
+
+    def test_absence_in_checkpoint_never_authorizes_replacement_execution(self):
+        member = self.member(start=False)
+        view = self.restored(policy=lambda *args: True)
+        result = view.lookup(member, uuid4().hex)
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["reason"], "not_in_checkpoint_not_proof_of_nonexecution")
+        self.assertFalse(view.status()["dispatch_enabled"])
+        self.assertFalse(hasattr(view, "resume"))
+
+    def test_partial_or_tampered_bundle_cannot_be_staged(self):
+        bundle, _, digest = self.export()
+        content = bundle / "critical.json"
+        content.write_bytes(content.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            RecoveryView.stage(bundle, self.folder / "bad", uuid4().hex, expected_digest=digest)
+        self.assertFalse((self.folder / "bad").exists())
+
+    def test_restore_retry_is_original_and_conflicting_digest_is_rejected(self):
+        bundle, _, digest = self.export()
+        target, operation = self.folder / "restored", uuid4().hex
+        first = RecoveryView.stage(bundle, target, operation, expected_digest=digest)
+        self.assertEqual(first, RecoveryView.stage(bundle, target, operation, expected_digest=digest))
+        with self.assertRaises(ValueError):
+            RecoveryView.stage(bundle, target, uuid4().hex, expected_digest=digest)
+        with self.assertRaises(ValueError):
+            RecoveryView.stage(bundle, self.folder / "wrong", uuid4().hex, expected_digest="0" * 64)
+        moved = self.folder / "moved-bundle"
+        bundle.rename(moved)
+        self.assertEqual(first, RecoveryView.stage(bundle, target, operation, expected_digest=digest))
+
+    def test_expired_snapshot_and_clock_rollback_cannot_renew_read_rights(self):
+        member = self.member(start=False)
+        view = self.restored(policy=lambda *args: True)
+        captured = view.status()["captured_at_ns"]
+        view.clock = lambda: captured + 30 * 86400 * 10 ** 9
+        self.assertTrue(view.status()["read_window_expired"])
+        self.assertEqual(view.member(member)["status"], "rejected")
+        view.clock = lambda: captured - 1
+        self.assertEqual(view.member(member)["status"], "rejected")
+
+    def test_busy_capture_keeps_original_unknown_and_does_not_publish(self):
+        operation, target = uuid4().hex, self.folder / "busy"
+        database = sqlite3.connect(self.root / "brains" / "brains.sqlite", isolation_level=None)
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            result = self.core.export_recovery(target, operation, members=[], authorize=lambda *args: False)
+        finally:
+            database.rollback()
+            database.close()
+        self.assertEqual(result["result"]["state"], "unknown")
+        self.assertFalse(target.exists())
+        self.assertEqual(self.core.export_recovery(target, operation, members=[],
+                          authorize=lambda *args: False), result)
+        self.assertEqual(self.core.lookup_recovery(operation), result)
+        self.export()
+
+    def test_explicit_member_export_rights_and_current_read_policy_are_separate(self):
+        member = self.member(start=False)
+        opened = self.core.open_private(member, uuid4().hex)["result"]
+        conversations = store(self.core)
+        saved = conversations.send(conversations.human_id, opened["conversation_id"],
+                                   "TRANSIENT CHAT MUST NOT SURVIVE", uuid4().hex)
+        source = conversations.source(member, saved["result"]["message_id"])["result"]["source_ref"]
+        session = self.core.memory_maintenance(member)
+        operation = uuid4().hex
+        retained = session.execute("memories", {"version": 1, "action": "commit", "operation_id": operation,
+            "arguments": {"expected_head": 0, "record": {"record_id": uuid4().hex,
+                "kind": "experience", "body": "SELECTED LASTING MEMORY", "source": source},
+                "adopt": True, "initial": "required"}})
+        self.assertEqual(retained["status"], "known", retained)
+        denied = self.core.export_recovery(self.folder / "denied", uuid4().hex,
+                                           members=[member], authorize=lambda *args: False)
+        self.assertEqual(denied["status"], "rejected")
+        self.assertFalse((self.folder / "denied").exists())
+        bundle, _, digest = self.export(members=[member], authorize=lambda selected: selected == member)
+        text = (bundle / "critical.json").read_text()
+        self.assertIn("SELECTED LASTING MEMORY", text)
+        self.assertNotIn("TRANSIENT CHAT MUST NOT SURVIVE", text)
+        target = self.folder / "memory-restore"
+        RecoveryView.stage(bundle, target, uuid4().hex, expected_digest=digest)
+        view = RecoveryView(target)
+        reference = retained["result"]["record"]
+        self.assertEqual(view.memory(member, reference)["status"], "rejected")
+        view.authorize = lambda *args: True
+        self.assertEqual(view.memory(member, reference)["result"]["body"], "SELECTED LASTING MEMORY")
+        self.assertEqual(view.lookup(member, operation)["status"], "known")
+        view.authorize = lambda *args: False
+        self.assertEqual(view.memory(member, reference)["status"], "rejected")
+
+    def test_capture_through_existing_service_owner_does_not_start_activity(self):
+        self.member(start=False)
+        with CoreService(self.core) as service:
+            before = service.request("snapshot")
+            self.export()
+            after = service.request("snapshot")
+            self.assertEqual(before["result"]["operations"], after["result"]["operations"])
+        self.assertEqual(self.model_requests, [])
+
+    def test_account_binding_original_receipt_is_scoped_to_its_member(self):
+        member, other = self.member(start=False), self.member("Moss", start=False)
+        operation = uuid4().hex
+        result = self.core.bind_account(member, "0" * 32, 0, operation)
+        self.assertEqual(result["status"], "known", result)
+        view = self.restored(policy=lambda *args: True)
+        self.assertEqual(view.lookup(member, operation)["status"], "known")
+        self.assertEqual(view.lookup(other, operation)["status"], "unknown")
+
+    def test_linked_sqlite_sidecar_is_rejected_before_opening_source(self):
+        outside = self.folder / "other-data"
+        outside.write_bytes(b"")
+        journal = self.root / "brains" / "brains.sqlite-journal"
+        os.link(outside, journal)
+        try:
+            result = self.core.export_recovery(self.folder / "linked", uuid4().hex,
+                                               members=[], authorize=lambda *args: False)
+            self.assertEqual(result["result"]["state"], "unknown")
+            self.assertFalse((self.folder / "linked").exists())
+            self.assertTrue(outside.exists())
+        finally:
+            journal.unlink(missing_ok=True)
+
+    def test_hot_journal_capture_cannot_repair_or_change_source(self):
+        from reef._foundation import recovery_read
+        path = self.folder / "hot.sqlite"
+        with closing(sqlite3.connect(path)) as database:
+            database.execute("CREATE TABLE data(value BLOB)")
+            database.executemany("INSERT INTO data VALUES (?)", [(b"a" * 4096,)] * 30)
+            database.commit()
+        path.chmod(0o600)
+        crashed = subprocess.run([sys.executable, "-I", "-B", "-c", """
+import os, sqlite3, sys
+database = sqlite3.connect(sys.argv[1], isolation_level=None)
+database.execute('PRAGMA cache_size=1')
+database.execute('BEGIN IMMEDIATE')
+database.execute('UPDATE data SET value=?', (b'b' * 4096,))
+os._exit(75)
+""", str(path)], capture_output=True, timeout=10)
+        self.assertEqual(crashed.returncode, 75)
+        journal = path.with_name(path.name + "-journal")
+        self.assertTrue(journal.is_file())
+        journal.chmod(0o600)
+        before = (hashlib.sha256(path.read_bytes()).hexdigest(), journal.read_bytes())
+        with self.assertRaises(sqlite3.Error):
+            with recovery_read(path):
+                self.fail("Hot recovery source cannot be captured")
+        self.assertEqual((hashlib.sha256(path.read_bytes()).hexdigest(), journal.read_bytes()), before)
+
+    def test_cli_staging_and_status_do_not_construct_core(self):
+        bundle, _, digest = self.export()
+        destination = self.folder / "cli-restore"
+        def command(*arguments):
+            completed = subprocess.run([sys.executable, "-B", "-m", "reef.core", "--root",
+                str(destination), *arguments], capture_output=True, text=True, timeout=10)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            return json.loads(completed.stdout)
+        staged = command("recovery-stage", "--bundle", str(bundle), "--digest", digest,
+                         "--operation-id", uuid4().hex)
+        self.assertFalse(staged["result"]["dispatch_enabled"])
+        result = command("recovery-view")
+        self.assertEqual(result["result"]["state"], "restricted")
+
+    def test_service_metadata_export_and_status_preserve_separate_coverage(self):
+        operation = uuid4().hex
+        with CoreService(self.core) as service:
+            result = service.request("recovery_export_metadata", destination=str(self.folder / "service-export"),
+                                      operation_id=operation)
+            self.assertEqual(result["result"]["state"], "complete", result)
+            self.assertEqual(result, service.request("recovery_lookup", operation_id=operation))
+            status = service.request("recovery_status")["result"]
+            self.assertEqual(status["state"], "local_staging_only")
+            self.assertFalse(status["backup_operational"])
+            self.assertIsNone(status["external_checkpoint_age_ns"])
+            self.assertEqual(service.request("snapshot")["result"]["recovery"], status)
+
+    def test_failed_publication_remains_unknown_without_automatic_cleanup_or_replay(self):
+        operation, target = uuid4().hex, self.folder / "interrupted"
+        from reef.core._impl import recovery
+        write = recovery._write
+        def fail_manifest(path, value):
+            if path.name == "manifest.json":
+                raise OSError("Interrupted publication")
+            return write(path, value)
+        with patch.object(recovery, "_write", side_effect=fail_manifest):
+            result = self.core.export_recovery(target, operation, members=[], authorize=lambda *args: False)
+        self.assertEqual(result["result"]["state"], "unknown")
+        self.assertTrue((target / "critical.json").exists())
+        self.assertFalse((target / "manifest.json").exists())
+        self.assertEqual(self.core.recovery_status()["state"], "not_configured")
+        self.assertEqual(self.core.export_recovery(target, operation, members=[],
+                          authorize=lambda *args: False), result)
+
+
+if __name__ == "__main__":
+    unittest.main()

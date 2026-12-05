@@ -85,6 +85,16 @@ class MemoryStore:
     def ordinary(self):
         return type(self.profile) is OrdinaryMemoryProfile
 
+    def recovery_snapshot(self, contexts, *, export_authorize=None):
+        """Hold selected custody under current export-only authority.
+
+        A trusted ``export_authorize(context)`` hook applies only to this cut;
+        it does not change ordinary reads, writes or member capability grants.
+        Without it, the store's existing authority must grant recovery_export.
+        """
+        from .recovery import snapshot
+        return snapshot(self, contexts, export_authorize=export_authorize)
+
     @contextmanager
     def _connect(self, *, write=False):
         if write and self._admitting():

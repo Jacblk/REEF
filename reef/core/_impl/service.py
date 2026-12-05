@@ -214,6 +214,8 @@ class CoreService:
 
     def _validate(self, action, arguments):
         fields = {
+            "recovery_status": set(), "recovery_lookup": {"operation_id"},
+            "recovery_export_metadata": {"destination", "operation_id"},
             "snapshot": set(), "events": {"cursor"}, "lookup": {"operation_id"},
             "read": {"member_id"}, "habitat": {"member_id"},
             "run": {"member_id", "operation_id", "objective"},
@@ -268,6 +270,9 @@ class CoreService:
             raise ValueError("Invalid command fields")
         if len(canonical(arguments).encode("ascii")) > FRAME_BYTES // 2:
             raise ValueError("Command is too large")
+        if "destination" in arguments and (type(arguments["destination"]) is not str
+                or not arguments["destination"] or len(arguments["destination"]) > 4096):
+            raise ValueError("Invalid recovery destination")
         for name in ("member_id", "account_id", "operation_id", "target_operation_id", "conversation_id", "invitation_id", "membership_id"):
             if name in arguments and (type(arguments[name]) is not str or not _ID.fullmatch(arguments[name])):
                 raise ValueError("Invalid identifier")
@@ -319,6 +324,13 @@ class CoreService:
                 return self._submit(action, arguments)
             with self._lock:
                 self._sync_sign_ins()
+                if action == "recovery_status":
+                    return _reply("known", self.core.recovery_status())
+                if action == "recovery_lookup":
+                    return self.core.lookup_recovery(arguments["operation_id"])
+                if action == "recovery_export_metadata":
+                    return self.core.export_recovery(arguments["destination"], arguments["operation_id"],
+                                                     members=[], authorize=lambda member: False)
                 if action in _CONVERSATIONS:
                     from .chat import handle
                     self._retention = self.core.maintain_conversations()
@@ -548,6 +560,7 @@ class CoreService:
                       "accounts": accounts["accounts"], "account_bindings": accounts["bindings"],
                       "resources": {"revision": resources["revision"], "occupancy": resources["occupancy"],
                                     "limits": resources["limits"]},
+                      "recovery": self.core.recovery_status(),
                       "login_attempts": self._sign_in.snapshot(),
                       "operations": [self._view(row) for row in rows],
                       "cursor": {"epoch": self._epoch, "after": sequence}}))
