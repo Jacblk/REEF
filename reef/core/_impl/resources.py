@@ -96,8 +96,10 @@ class CoreResources:
         _private(self.path)
         for suffix in ("-journal", "-wal", "-shm"):
             path = Path(str(self.path) + suffix)
-            if path.exists() or path.is_symlink():
+            try:
                 _private(path)
+            except FileNotFoundError:
+                pass
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
@@ -201,6 +203,7 @@ class CoreResources:
             else:
                 self._set(db, "supply", supply)
                 revision = self._event(db, "supply_changed", operation_id=operation_id)
+                self._set(db, "supply_revision", revision)
                 response = _reply("known", {"supply": supply, "revision": revision})
             return self._record(db, operation_id, request, response)
 
@@ -722,6 +725,33 @@ class CoreResources:
         with self._database() as db:
             return self._preview(db, requests)
 
+    def opportunity(self, account_ref, route_id):
+        """Project only allowance, authorization and supply facts for autonomy.
+
+        Allocation, dispatch and release events deliberately do not change this
+        source. Refreshing an unchanged observation changes its dated validity,
+        but not the version of the facts a member may choose to react to.
+        """
+        if account_ref is None:
+            return None
+        _account(account_ref)
+        _identifier(route_id)
+        with self._database() as db:
+            row = db.execute("SELECT data FROM observations WHERE account_ref=? AND route_id=?",
+                             (account_ref, route_id)).fetchone()
+            supply = self._setting(db, "supply")
+            if row is None or supply is None:
+                return None
+            observation = json.loads(row[0])
+            facts = {key: observation[key] for key in
+                     ("authorization", "availability", "included_only", "experiment")}
+            facts["supply"] = {key: supply[key] for key in ("worker_slots", "reserve_slots")}
+            return {"kind": "resource", "source_id": digest([account_ref, route_id])[:32],
+                "version": digest(facts), "sequence": max(observation["revision"],
+                    self._setting(db, "supply_revision", 0)),
+                "expires_ns": observation["observed_at_ns"]
+                    + int(observation["valid_for_seconds"] * 1_000_000_000)}
+
     @staticmethod
     def _allocation_request(requests, request_hash):
         if request_hash is None:
@@ -740,19 +770,25 @@ class CoreResources:
             prior = self._prior(db, operation_id, request)
             return _reply("unknown", reason="operation_unknown") if prior is None else prior
 
-    def allocate(self, requests, operation_id, *, commit_guard=None, request_hash=None):
+    def allocate(self, requests, operation_id, *, commit_guard=None, request_hash=None, commit_claim=None):
         """Select a future worker grant, then recheck current state before committing.
 
         The caller provides independently authorized autonomous opportunities;
         this method creates no queue and cannot revive failed human wakes.
         A trusted commit guard rechecks external authority and keeps its lock
-        until the ledger transaction has committed. It must not call this ledger.
+        until the ledger transaction has committed. It is entered before the
+        ledger writer, so callers can order their authority locks consistently.
+        An optional claim callback runs only after current admission succeeds,
+        inside the resource transaction and the caller's already held custody
+        transaction. Failure rolls back both; it never consumes a waiting source.
         The optional digest identifies the original caller request independently
         of the derived account, binding and Habitat observations in candidates.
         """
         _identifier(operation_id)
         if commit_guard is not None and not callable(commit_guard):
             raise ValueError("An allocation commit guard must be callable")
+        if commit_claim is not None and not callable(commit_claim):
+            raise ValueError("An allocation claim callback must be callable")
         requests = self._requests(requests)
         if operation_id in {request["operation_id"] for request in requests}:
             raise ValueError("Allocation and activity operations must be distinct")
@@ -785,7 +821,15 @@ class CoreResources:
                     decision["state"] = "laya"
             except Exception:
                 decision["reason"] = "decision_unavailable"
-        with ExitStack() as guards, self._database(write=True) as db:
+        with ExitStack() as guards:
+            chosen = (preview["eligible"][int(selected.removeprefix("admit_"))]
+                      if selected is not None and selected != "wait" else None)
+            authorized = (True if chosen is None or commit_guard is None else
+                          guards.enter_context(commit_guard(dict(chosen))))
+            # Authority locks precede the resource writer. They remain held
+            # through commit, including when a concurrent admission changed the
+            # snapshot while the decision model was running.
+            db = guards.enter_context(self._database(write=True))
             prior = self._prior(db, operation_id, request)
             if prior is not None:
                 return prior
@@ -800,14 +844,14 @@ class CoreResources:
             elif selected == "wait":
                 response = _reply("known", {"grant": None, "state": "deferred", "decision": decision})
             else:
-                chosen = preview["eligible"][int(selected.removeprefix("admit_"))]
-                authorized = True if commit_guard is None else guards.enter_context(commit_guard(dict(chosen)))
                 if authorized is True:
                     result = self._admit(db, chosen["member_id"], chosen["account_ref"],
                         chosen["operation_id"], chosen["binding_version"], "autonomous", chosen.get("demand_hash"), chosen.get("route_id"))
                 else:
                     result = _reply("rejected", reason="allocation_authority_changed")
                 if result["status"] == "known":
+                    if commit_claim is not None and commit_claim(dict(chosen)) is not True:
+                        raise PermissionError("Autonomous claim was not committed")
                     for item in preview["opportunities"]:
                         if item["member_id"] != chosen["member_id"]:
                             db.execute("""INSERT INTO rotation VALUES (?,0,1) ON CONFLICT(member_id)

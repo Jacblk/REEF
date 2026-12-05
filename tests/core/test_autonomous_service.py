@@ -1,0 +1,344 @@
+"""Autonomous service activity uses member rules and original execution receipts."""
+
+import time
+import threading
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from reef.core import CoreService
+from reef.brains import AuthRequired, ModelStepError
+from tests.core import test_runtime as fixtures
+
+
+class AutonomousServiceTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+    final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def configure(self, member, *, wake_at_ns=None, wake_on=(), version=0):
+        session = self.core.workspace(member, discover=False)
+        result = session.execute("autonomy", {"version": 1, "action": "configure",
+            "arguments": {"expected_version": version, "policy": {
+                "wake_on": list(wake_on), "not_before_ns": 0, "wake_at_ns": wake_at_ns}},
+            "operation_id": uuid4().hex})
+        self.assertEqual(result["status"], "known", result)
+        return result
+
+    def wait_for(self, observe, predicate):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            value = observe()
+            if predicate(value):
+                return value
+            time.sleep(.01)
+        self.fail("Expected original activity evidence was not observed")
+
+    def test_default_rest_and_status_reads_never_create_model_activity(self):
+        member = self.member()
+        with CoreService(self.core) as service:
+            for _ in range(2):
+                service.poll_autonomy()
+                snapshot = service.request("snapshot")
+                self.assertEqual(snapshot["status"], "known", snapshot)
+                status = next(item for item in snapshot["result"]["members"]
+                              if item["member_id"] == member)["autonomy"]
+                self.assertEqual(status["state"], "resting")
+                self.assertIsNone(status["next_at_ns"])
+                self.assertIsNone(status["operation_id"])
+        self.assertEqual(self.model_requests, [])
+
+    def test_member_timer_runs_once_without_a_desktop_and_does_not_replay_after_restart(self):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+        self.steps.append(self.final("I choose to remain silent"))
+        with CoreService(self.core) as service:
+            self.wait_for(lambda: service.request("snapshot"), lambda value:
+                any(item["action"] == "run" and item["state"] == "settled"
+                    for item in value["result"]["operations"]))
+            receipt = service.request("snapshot")["result"]["operations"][0]
+            original = receipt["operation_id"]
+            service.poll_autonomy()
+            self.assertEqual(len(self.model_requests), 1,
+                             service.request("lookup", operation_id=original))
+            self.assertEqual(self.core.resource_snapshot()["activities"][0]["request_kind"], "autonomous")
+        with CoreService(self.reopen()) as service:
+            service.poll_autonomy()
+            observed = service.request("lookup", operation_id=original)
+            self.assertEqual(observed["result"]["state"], "settled")
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_scheduler_start_failure_closes_service_and_releases_execution_ownership(self):
+        service = CoreService(self.core)
+        start = threading.Thread.start
+
+        def fail_scheduler(thread):
+            if thread.name == "reef-autonomy":
+                raise RuntimeError("Fixture thread could not start")
+            return start(thread)
+
+        with patch.object(threading.Thread, "start", fail_scheduler):
+            with self.assertRaises(RuntimeError):
+                service.__enter__()
+        with self.assertRaises(RuntimeError):
+            service.request("snapshot")
+        with CoreService(self.reopen()) as replacement:
+            self.assertEqual(replacement.request("snapshot")["status"], "known")
+
+    def test_stopping_a_held_original_allows_a_new_independent_timer(self):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+
+        def require_auth(request):
+            raise AuthRequired("credential_required")
+
+        self.steps.append(require_auth)
+        with CoreService(self.core) as service:
+            submitted = service.poll_autonomy()
+            original = submitted["result"]["operation_id"]
+            self.wait_for(lambda: service.request("lookup", operation_id=original),
+                          lambda value: value["result"]["state"] == "settled")
+            self.configure(member, wake_at_ns=time.time_ns(), version=1)
+            service.poll_autonomy()
+            self.assertEqual(len(self.model_requests), 1)
+            stop = uuid4().hex
+            service.request("activity_stop", member_id=member, operation_id=stop,
+                            target_operation_id=original)
+            self.wait_for(lambda: service.request("lookup", operation_id=stop),
+                          lambda value: value["result"]["state"] == "settled")
+            self.steps.append(self.final("A newly scheduled activity"))
+            next_activity = service.poll_autonomy()
+            later = next_activity["result"]["operation_id"]
+            self.assertNotEqual(later, original)
+            self.wait_for(lambda: service.request("lookup", operation_id=later),
+                          lambda value: value["result"]["state"] == "settled")
+        self.assertEqual(len(self.model_requests), 2)
+
+    def test_laya_selection_does_not_block_status_or_override_a_new_human_activity(self):
+        entered, release, model_entered, model_release = (threading.Event() for _ in range(4))
+
+        class Decision:
+            def evaluate(self, projection, candidates, **bindings):
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("Decision fixture was not released")
+                return {"status": "selected", "candidate_id": candidates[0]["id"]}
+
+        self.factories["decision_model"] = Decision()
+        self.core = self.reopen()
+        first, second = self.member(), self.member("Moss")
+        for member in (first, second):
+            self.configure(member, wake_at_ns=time.time_ns())
+
+        def human_work(request):
+            model_entered.set()
+            if not model_release.wait(5):
+                raise AssertionError("Human fixture was not released")
+            return self.final("Only the independently admitted human activity ran")
+
+        self.steps.append(human_work)
+        result = []
+        with CoreService(self.core) as service:
+            selector = threading.Thread(target=lambda: result.append(service.poll_autonomy()))
+            selector.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                snapshot = []
+                reader = threading.Thread(target=lambda: snapshot.append(service.request("snapshot")))
+                reader.start()
+                reader.join(1)
+                self.assertFalse(reader.is_alive(), "Status must remain available while Laya is pending")
+                self.assertEqual(snapshot[0]["status"], "known")
+                accepted = service.request("run", member_id=first, operation_id=uuid4().hex,
+                                           objective="An independent human activity")
+                self.assertEqual(accepted["status"], "known", accepted)
+                self.assertTrue(model_entered.wait(2))
+                release.set()
+                selector.join(3)
+                self.assertFalse(selector.is_alive())
+                self.assertIsNone((result[0].get("result") or {}).get("selected"))
+                self.assertEqual(len(self.model_requests), 1)
+            finally:
+                release.set()
+                model_release.set()
+                selector.join(5)
+
+    def test_unknown_model_effect_blocks_new_opportunities_across_restart(self):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+
+        def uncertain(request):
+            raise ModelStepError("model_timeout", uncertain=True)
+
+        self.steps.append(uncertain)
+        with CoreService(self.core) as service:
+            original = service.poll_autonomy()["result"]["operation_id"]
+            self.wait_for(lambda: service.request("lookup", operation_id=original),
+                          lambda value: value["result"]["state"] == "unknown")
+            self.configure(member, wake_at_ns=time.time_ns(), version=1)
+            service.poll_autonomy()
+            self.assertEqual(len(self.model_requests), 1)
+        with CoreService(self.reopen()) as service:
+            service.poll_autonomy()
+            snapshot = service.request("snapshot")
+            state = snapshot["result"]["members"][0]["autonomy"]
+            self.assertEqual(state["state"], "recovery_needed", state)
+            self.assertEqual(state["operation_id"], original)
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_activity_worker_start_failure_releases_only_the_unused_grant(self):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+        start = threading.Thread.start
+
+        def fail_activity(thread):
+            if thread.name.startswith("reef-operation-"):
+                raise RuntimeError("Fixture worker could not start")
+            return start(thread)
+
+        with CoreService(self.core) as service:
+            with patch.object(threading.Thread, "start", fail_activity):
+                outcome = service.poll_autonomy()
+            self.assertEqual(outcome["result"]["state"], "settled", outcome)
+            self.assertEqual(outcome["result"]["outcome"]["reason"], "worker_unavailable")
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+            service.poll_autonomy()
+        self.assertEqual(self.model_requests, [])
+
+    def test_startup_reconciles_a_proven_unused_grant_without_replaying_its_timer(self):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+        with CoreService(self.core) as service:
+            # Fault at the worker-entry seam: the original accepted receipt and
+            # resource grant survive, but execution never begins or acknowledges.
+            with patch.object(service, "_perform", return_value=None):
+                original = service.poll_autonomy()["result"]["operation_id"]
+        self.core = self.reopen()
+        with CoreService(self.core) as service:
+            service.poll_autonomy()
+            self.assertEqual(self.model_requests, [])
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+            self.assertEqual(self.core._autonomy.lookup(member, original)["result"]["state"], "ended")
+            self.assertEqual(service.request("lookup", operation_id=original)["result"]["state"], "settled")
+            self.configure(member, wake_at_ns=time.time_ns(), version=1)
+            self.steps.append(self.final("A new independently scheduled activity"))
+            result = service.poll_autonomy()
+            later = result["result"]["operation_id"]
+            self.assertNotEqual(later, original)
+            self.wait_for(lambda: service.request("lookup", operation_id=later),
+                          lambda value: value["result"]["state"] == "settled")
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_interrupted_original_resume_requires_explicit_recovery_and_then_allows_new_work(self):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+
+        def require_auth(request):
+            raise AuthRequired("credential_required")
+
+        self.steps.append(require_auth)
+        with CoreService(self.core) as service:
+            original = service.poll_autonomy()["result"]["operation_id"]
+            self.wait_for(lambda: service.request("lookup", operation_id=original),
+                          lambda value: value["result"]["state"] == "settled")
+        # A restart after the original resource reacquisition, before a worker
+        # resumes the held brain. This is a real durable grant, not a new turn.
+        acquired = self.core._resources.resume(original, uuid4().hex)
+        self.assertEqual(acquired["status"], "known", acquired)
+        self.core = self.reopen()
+        with CoreService(self.core) as service:
+            service.poll_autonomy()
+            grant = self.core._resources.lookup(original)["result"]
+            self.assertEqual(grant["state"], "unknown")
+            self.assertFalse(grant["worker"])
+            self.assertEqual(len(self.model_requests), 1)
+            self.steps.append(self.final("Finish the original activity"))
+            resume = uuid4().hex
+            service.request("resume", member_id=member, operation_id=resume)
+            self.wait_for(lambda: service.request("lookup", operation_id=resume),
+                          lambda value: value["result"]["state"] == "settled")
+            self.assertEqual(self.core._resources.lookup(original)["result"]["state"], "ended")
+            self.configure(member, wake_at_ns=time.time_ns(), version=1)
+            self.steps.append(self.final("A later independent activity"))
+            later = service.poll_autonomy()["result"]["operation_id"]
+            self.wait_for(lambda: service.request("lookup", operation_id=later),
+                          lambda value: value["result"]["state"] == "settled")
+        self.assertEqual(len(self.model_requests), 3)
+
+    def lost_control_acknowledgement(self, action):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+
+        def require_auth(request):
+            raise AuthRequired("credential_required")
+
+        self.steps.append(require_auth)
+        lost = uuid4().hex
+        with CoreService(self.core) as service:
+            original = service.poll_autonomy()["result"]["operation_id"]
+            self.wait_for(lambda: service.request("lookup", operation_id=original),
+                          lambda value: value["result"]["state"] == "settled")
+            target = {"target_operation_id": original} if action == "activity_stop" else {}
+            with patch.object(service, "_perform", return_value=None):
+                accepted = service.request(action, member_id=member, operation_id=lost, **target)
+                self.assertEqual(accepted["status"], "known", accepted)
+        self.core = self.reopen()
+        with CoreService(self.core) as service:
+            if action == "resume":
+                self.steps.append(self.final("Finish the original activity"))
+            recovery = uuid4().hex
+            service.request(action, member_id=member, operation_id=recovery, **target)
+            self.wait_for(lambda: service.request("lookup", operation_id=recovery),
+                          lambda value: value["result"]["state"] == "settled")
+            self.assertEqual(self.core._resources.lookup(original)["result"]["state"], "ended")
+            self.assertEqual(service.request("lookup", operation_id=lost)["result"]["state"], "settled")
+            self.configure(member, wake_at_ns=time.time_ns(), version=1)
+            self.steps.append(self.final("A new independently authorized activity"))
+            later = service.poll_autonomy()["result"]["operation_id"]
+            self.wait_for(lambda: service.request("lookup", operation_id=later),
+                          lambda value: value["result"]["state"] == "settled")
+
+    def test_lost_resume_ack_is_settled_by_the_exact_original_turn(self):
+        self.lost_control_acknowledgement("resume")
+
+    def test_lost_stop_ack_does_not_become_a_permanent_autonomy_pause(self):
+        self.lost_control_acknowledgement("activity_stop")
+
+    def test_refused_resume_preserves_the_held_original_for_later_explicit_recovery(self):
+        from tests.core._resource_fixture import observe
+
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+
+        def require_auth(request):
+            raise AuthRequired("credential_required")
+
+        self.steps.append(require_auth)
+        with CoreService(self.core) as service:
+            original = service.poll_autonomy()["result"]["operation_id"]
+            self.wait_for(lambda: service.request("lookup", operation_id=original),
+                          lambda value: value["result"]["state"] == "settled")
+            self.core.observe_resources("0" * 32, {
+                "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns(),
+                "valid_for_seconds": 3600, "authorization": "authorized", "availability": "limited",
+                "included_only": "verified", "experiment": {"configured_fraction": .15,
+                    "enforcement": "verified", "measured_fraction": .15}}, uuid4().hex)
+            denied = uuid4().hex
+            service.request("resume", member_id=member, operation_id=denied)
+            self.wait_for(lambda: service.request("lookup", operation_id=denied),
+                          lambda value: value["result"]["state"] == "settled")
+            self.assertEqual(self.core._autonomy.lookup(member, original)["result"]["state"], "held")
+            self.assertEqual(observe(self.core)["status"], "known")
+            self.steps.append(self.final("Resume the same held turn after evidence is restored"))
+            resume = uuid4().hex
+            service.request("resume", member_id=member, operation_id=resume)
+            self.wait_for(lambda: service.request("lookup", operation_id=resume),
+                          lambda value: value["result"]["state"] == "settled")
+            self.assertEqual(self.core._resources.lookup(original)["result"]["state"], "ended")
+        self.assertEqual(len(self.model_requests), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

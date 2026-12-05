@@ -61,6 +61,7 @@ Setup for that loop is in [the agent guide](docs/reef-agent.md).
 - [Core local decision adapter and CPU inference](docs/local-decisions.md)
 - [Private conversations and ordinary selected memory](docs/private-chat.md)
 - [Mixed groups, membership and directed mention wakes](docs/group-chat.md)
+- [Member-authorized autonomous activity](docs/autonomous-activity.md)
 - [Member memory and preserved synthetic milestones](docs/member-memory.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 

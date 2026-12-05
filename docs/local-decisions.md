@@ -11,8 +11,9 @@ This is the first implementation slice of the
 The separate [activity admission implementation](activity-admission.md) now
 supplies whole-turn account ownership, local worker permits, feasible candidate
 selection, final resource rechecks and unresolved-effect accounting. The
-`evaluate_decision` operation below remains read-only. Ordinary member execution
-does not become autonomous merely because a decision dependency is configured.
+`evaluate_decision` operation below remains read-only. The separate
+[autonomous scheduler](autonomous-activity.md) requires member-owned wake rules;
+configuring a decision dependency alone does not wake a resting member.
 
 ## Operator interface
 

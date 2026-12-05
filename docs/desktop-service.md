@@ -8,8 +8,8 @@ Members and Core status show scoped metadata. The second slice adds
 [resource observations, account ownership and activity stopping](activity-admission.md).
 The fourth adds [private messages and ordinary selected memory](private-chat.md).
 The fifth adds [groups, invitations, roles and directed mention wakes](group-chat.md).
-Operational backup deployment and autonomous opportunity generation remain later
-work.
+The sixth adds [member-authorized autonomous activity](autonomous-activity.md).
+Operational backup deployment remains separate work.
 
 The `reef` package still uses only the Python standard library. The Tk desktop
 and console launcher live in `tools/`; they are not installed with `reef` and do

@@ -70,6 +70,10 @@ def operate(core, member_id, action, **options):
         _settle(core, target, original)
         return result
     if action == "resume":
+        expected = options.get("target_operation_id")
+        current = owner["operation_id"] if owner else observed["result"]["brain"].get("turn_id")
+        if expected is not None and current != expected:
+            return reply("rejected", reason="target_activity_changed")
         if owner is None:
             # A trusted, known-held pre-ledger/API turn may have been explicitly
             # repaired onto OAuth. Its first subscription use still needs all
@@ -114,6 +118,8 @@ def operate(core, member_id, action, **options):
             core._resources.finish(original_id, "ended", reason=claimed.get("reason"), worker_quiescent=True)
         return claimed
     try:
+        if action == "resume":
+            core._resume_autonomous(member_id, original_id)
         result = core._operate_brain(member_id, action, **options)
         current = core._resources.lookup(original_id)
         grant = current.get("result") or {}

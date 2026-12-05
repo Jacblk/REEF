@@ -179,8 +179,9 @@ admission is terminal for that original wake, even when conditions later improve
 Unknown handoffs remain unknown; lookup and reconnect do not resubmit. Agent
 messages and final activity summaries do not acquire human authorship or force
 replies. Groups extend the same retention and original-operation contracts with
-current membership intervals and separate directed wake outcomes. Autonomous
-opportunity generation remains a later stage.
+current membership intervals and separate directed wake outcomes. The
+[autonomous activity layer](autonomous-activity.md) separately applies each
+member's explicit wake rules to ordinary events without reviving direct wakes.
 
 Each member has 1 GiB of logical history across conversations, with a maximum
 age of 168 hours from first durable acceptance. Every retained association is
@@ -445,8 +446,9 @@ resume, and acceptance does not prove prior effects ended.
 The allocator admits supported one-worker grants for preauthorized work in
 running Habitats. Candidate feasibility, persistent rotation, final revision
 checks and durable accounting remain Core responsibilities when Laya selects an
-option. This is not hardware reservation, live resizing, ordinary-memory quota
-enforcement or an autonomous opportunity source. See
+option. This is not hardware reservation or live resizing. The
+[autonomous opportunity source](autonomous-activity.md) reuses this allocator;
+ordinary-memory quota enforcement remains in the memory store. See
 [activity policy, evidence and migration](activity-admission.md).
 
 ## Core local judgments

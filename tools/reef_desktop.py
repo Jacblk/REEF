@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 POLL_SECONDS = 2.0
 REQUEST_TIMEOUT_SECONDS = 3.0
 LOGIN_STATES = frozenset({"starting", "waiting", "succeeded", "cancelled", "timed_out", "failed", "unknown"})
+AUTONOMY_STATES = ("resting", "eligible", "blocked", "running", "recovery_needed", "unavailable")
 
 
 def core_client(root):
@@ -696,6 +697,19 @@ def elapsed_label(started_at_ns, now_ns=None):
     return (f"{hours}h " if hours else "") + f"{minutes}m {seconds}s elapsed"
 
 
+def autonomy_view(value):
+    """Keep scheduling observations separate from authority to stop a live turn."""
+    value = value if type(value) is dict else {}
+    state = value.get("state")
+    reason = value.get("reason")
+    operation = value.get("operation_id")
+    return {"state": state if type(state) is str and state in AUTONOMY_STATES else "unavailable",
+            "reason": reason if type(reason) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,127}", reason) else "",
+            "operation_id": operation if type(operation) is str and re.fullmatch(r"[0-9a-f]{32}", operation) else None,
+            **{key: value[key] if type(value.get(key)) is int and 0 <= value[key] <= 2**63 - 1 else None
+               for key in ("next_at_ns", "updated_at_ns")}}
+
+
 def snapshot_view(response):
     """Keep only the public fields this desktop renders, never credential data."""
     if not isinstance(response, dict) or response.get("status") != "known":
@@ -709,8 +723,9 @@ def snapshot_view(response):
     for member in result["members"]:
         if not isinstance(member, dict) or not isinstance(member.get("member_id"), str):
             raise ValueError("snapshot_invalid")
-        members.append({field: label(member.get(field)) for field in (
-            "member_id", "display_name", "identity_state", "brain_state", "habitat_state")})
+        members.append({**{field: label(member.get(field)) for field in (
+            "member_id", "display_name", "identity_state", "brain_state", "habitat_state")},
+            "autonomy": autonomy_view(member.get("autonomy"))})
     accounts, bindings, attempts = [], [], []
     for item in result.get("accounts", []):
         if type(item) is not dict or re.fullmatch(r"[0-9a-f]{32}", item.get("account_id", "")) is None:
@@ -1033,10 +1048,10 @@ class ReefDesktop:
                  font=("sans-serif", 11), anchor="w").pack(fill="x", pady=(0, 14))
         table_frame = tk.Frame(member_page)
         table_frame.pack(fill="both", expand=True)
-        columns = ("name", "identity", "brain", "habitat")
+        columns = ("name", "identity", "brain", "habitat", "autonomy")
         self.member_table = ttk.Treeview(table_frame, columns=columns, show="headings",
                                          style="Reef.Treeview", selectmode="browse")
-        for column, title in zip(columns, ("Member", "Identity", "Brain", "Habitat")):
+        for column, title in zip(columns, ("Member", "Identity", "Brain", "Habitat", "Autonomy")):
             self.member_table.heading(column, text=title)
             self.member_table.column(column, width=160, minwidth=100, stretch=True)
         scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.member_table.yview)
@@ -1044,6 +1059,9 @@ class ReefDesktop:
         scroll.pack(side="right", fill="y")
         self.member_table.pack(fill="both", expand=True)
         self.member_table.bind("<<TreeviewSelect>>", lambda event: self.show_member_activity())
+        self.autonomy_notice = tk.StringVar(value="Autonomous activity status is unavailable.")
+        tk.Label(member_page, textvariable=self.autonomy_notice, foreground="#345b4d", background="#f2f5f3",
+                 font=("sans-serif", 10), justify="left", anchor="w", wraplength=680).pack(fill="x", pady=(12, 0))
         activity_row = tk.Frame(member_page, background="#f2f5f3")
         activity_row.pack(fill="x", pady=(14, 0))
         self.activity_notice = tk.StringVar(value="Select a member to inspect its activity.")
@@ -1584,6 +1602,10 @@ class ReefDesktop:
             self.connected = False
             self.chat.set_connected(False)
             self.render_chat()
+            for row in self.member_table.get_children():
+                self.member_table.set(row, "autonomy", "Unavailable")
+            self.show_member_activity()
+            self.show_resources()
             self.auto_open_operation = None
             self.update_account_controls()
             self.stop_button.configure(state="disabled")
@@ -1608,7 +1630,7 @@ class ReefDesktop:
         for member in members:
             name = member["display_name"] if member["display_name"] != "Unknown" else member["member_id"]
             self.member_table.insert("", "end", iid=member["member_id"], values=(name, member["identity_state"], member["brain_state"],
-                                                       member["habitat_state"]))
+                member["habitat_state"], member.get("autonomy", {}).get("state", "unavailable").replace("_", " ").capitalize()))
         if selected_member and self.member_table.exists(selected_member[0]):
             self.member_table.selection_set(selected_member[0])
         elif members:
@@ -1654,13 +1676,25 @@ class ReefDesktop:
         return selection[0] if selection else None
 
     def show_resources(self):
+        members = (self.last_snapshot or {}).get("members", [])
+        autonomy = ["Autonomous activity (visible member window)"]
+        if self.connected:
+            autonomy.extend(state.replace("_", " ").capitalize() + ": " + str(sum(
+                member.get("autonomy", {}).get("state", "unavailable") == state for member in members))
+                for state in AUTONOMY_STATES)
+        else:
+            autonomy.append("Autonomous activity status is unavailable while disconnected.")
+        if "members" in (self.last_snapshot or {}).get("snapshot_truncated", {}):
+            autonomy.append("Member status is truncated; these counts do not cover every member.")
+        autonomy.append("Eligible members still require admission; status reads do not schedule work.")
+        autonomy.extend(["", ""])
         resources = (self.last_snapshot or {}).get("resources")
         if resources is None:
-            self.resource_summary.set("Resource observations are unavailable.\n\n"
+            self.resource_summary.set("\n".join(autonomy) + "Resource observations are unavailable.\n\n"
                 "Provider allowance: Unknown\nMachine capacity: Unknown")
             return
         supply, occupancy = resources["supply"], resources["occupancy"]
-        lines = ["Local execution", ""]
+        lines = autonomy + ["Local execution", ""]
         if supply:
             lines.extend([f"Authorized permits: {supply['worker_slots']}",
                 f"Protected permits: {supply['reserve_slots']}", f"Supply source: {supply['source']}"])
@@ -1713,10 +1747,30 @@ class ReefDesktop:
         self.resource_summary.set("\n".join(lines))
 
     def show_member_activity(self):
+        selection = self.member_table.selection()
+        member = next((member for member in (self.last_snapshot or {}).get("members", [])
+                       if selection and member["member_id"] == selection[0]), {})
+        autonomy = member.get("autonomy") or autonomy_view(None)
+        if not self.connected:
+            autonomy = autonomy_view(None)
+        state = autonomy["state"]
+        description = {"resting": "The member has no activity admitted at present.",
+                       "eligible": "Eligible for admission; execution has not been promised.",
+                       "blocked": "Admission is blocked by the observed condition.",
+                       "running": "An autonomous activity is running.",
+                       "recovery_needed": "The original activity needs recovery; it will not be restarted here.",
+                       "unavailable": "No current autonomous status was provided."}[state]
+        if not self.connected:
+            description = "Current status is unavailable while disconnected."
+        lines = ["Autonomy: " + state.replace("_", " ").capitalize() + " · " + description,
+                 "Next self-chosen time: " + ("Unavailable" if state == "unavailable" else chat_time_label(autonomy["next_at_ns"])
+                     if autonomy["next_at_ns"] is not None else "Not scheduled")]
+        if autonomy["reason"]:
+            lines.append("Reason: " + autonomy["reason"].replace("_", " "))
+        self.autonomy_notice.set("\n".join(lines))
         if self.pending_stop:
             self.stop_button.configure(state="disabled")
             return
-        selection = self.member_table.selection()
         resources = (self.last_snapshot or {}).get("resources") or {}
         activities = [item for item in resources.get("activities", [])
                       if selection and item["member_id"] == selection[0] and item["state"] != "ended"]
