@@ -160,8 +160,11 @@ class ConversationStore:
         _private(self.path)
         for suffix in ("-journal", "-wal", "-shm"):
             sidecar = Path(str(self.path) + suffix)
-            if sidecar.exists() or sidecar.is_symlink():
+            try:
                 _private(sidecar)
+            except FileNotFoundError:
+                # Another SQLite connection may remove its journal on commit.
+                pass
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:

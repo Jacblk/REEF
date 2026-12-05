@@ -3,8 +3,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
+import os
+from pathlib import Path
 import sqlite3
+import threading
 import unittest
+from unittest.mock import patch
 
 from tests.core import test_conversations as fixtures
 
@@ -196,6 +200,86 @@ class GroupConversationTests(unittest.TestCase):
             claimed = list(executor.map(lambda _: self.store.claim_wake(message["message_id"], message["wakes"][0]["operation_id"]), range(4)))
         self.assertEqual(1, sum(item["result"]["claimed"] for item in claimed))
         self.assertEqual(2, len(self.store.group(self.human, group)["result"]["members"]))
+
+    def test_group_read_tolerates_another_sqlite_writer_removing_its_journal(self):
+        group = self.create()
+        journal = Path(str(self.store.path) + "-journal")
+        inspecting, committed = threading.Event(), threading.Event()
+        original_lstat = Path.lstat
+
+        def inspect_after_commit(path, *args, **kwargs):
+            if path == journal and not inspecting.is_set():
+                inspecting.set()
+                if not committed.wait(3):
+                    raise AssertionError("The concurrent writer did not commit")
+            return original_lstat(path, *args, **kwargs)
+
+        with closing(sqlite3.connect(self.store.path, isolation_level=None)) as writer:
+            self.assertEqual("delete", writer.execute("PRAGMA journal_mode").fetchone()[0])
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("UPDATE groups SET title=? WHERE conversation_id=?", ("Committed group", group))
+            self.assertTrue(journal.exists())
+            with patch.object(Path, "lstat", inspect_after_commit), ThreadPoolExecutor(max_workers=1) as executor:
+                pending = executor.submit(self.store.group, self.human, group)
+                try:
+                    self.assertTrue(inspecting.wait(3), "The reader did not inspect the active journal")
+                    writer.commit()
+                    self.assertFalse(journal.exists())
+                finally:
+                    writer.rollback()
+                    committed.set()
+                observed = pending.result(timeout=3)
+        self.assertEqual("known", observed["status"], observed)
+        self.assertEqual("Committed group", observed["result"]["title"])
+
+    def test_optional_sidecars_still_reject_unsafe_existing_paths(self):
+        group = self.create()
+        marker = self.root / "private-marker"
+        descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(descriptor)
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = Path(str(self.store.path) + suffix)
+            with self.subTest(suffix=suffix, kind="directory"):
+                sidecar.mkdir(mode=0o700)
+                try:
+                    with self.assertRaises(PermissionError):
+                        self.store.group(self.human, group)
+                finally:
+                    sidecar.rmdir()
+            with self.subTest(suffix=suffix, kind="hardlink"):
+                os.link(marker, sidecar)
+                try:
+                    with self.assertRaises(PermissionError):
+                        self.store.group(self.human, group)
+                finally:
+                    sidecar.unlink()
+            if os.name == "posix":
+                with self.subTest(suffix=suffix, kind="dangling_symlink"):
+                    sidecar.symlink_to(self.root / "absent")
+                    try:
+                        with self.assertRaises(PermissionError):
+                            self.store.group(self.human, group)
+                    finally:
+                        sidecar.unlink()
+                with self.subTest(suffix=suffix, kind="public_mode"):
+                    descriptor = os.open(sidecar, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    os.close(descriptor)
+                    sidecar.chmod(0o644)
+                    try:
+                        with self.assertRaises(PermissionError):
+                            self.store.group(self.human, group)
+                    finally:
+                        sidecar.unlink()
+
+    def test_missing_required_database_is_not_treated_as_an_optional_sidecar(self):
+        group = self.create()
+        original = self.store.path.with_name("held.sqlite3")
+        self.store.path.rename(original)
+        try:
+            with self.assertRaises(FileNotFoundError):
+                self.store.group(self.human, group)
+        finally:
+            original.rename(self.store.path)
 
     def test_legacy_private_database_migrates_without_changing_original_message_or_wake(self):
         conversation = self.store.open_private(self.human, self.alice, ident(100))["result"]["conversation_id"]
