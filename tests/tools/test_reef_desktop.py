@@ -235,6 +235,35 @@ class DefaultModelViewTests(unittest.TestCase):
         view = desktop.snapshot_view(payload)
         self.assertEqual(desktop.default_model_label(view["default_model"]),
                          "Default model: deepseek-flash via deepseek-flash")
+        self.assertEqual(view["default_model"]["auth_method"], "api_credentials")
+
+    def test_accounts_keep_chatgpt_copy_and_prompt_for_an_api_key(self):
+        self.assertEqual(desktop.CHATGPT_SIGN_IN_BUTTON, "Continue with ChatGPT")
+        self.assertEqual(desktop.CHATGPT_ACCOUNT_NOTICE, "Connect a ChatGPT account using your system browser.")
+        payload = response()
+        payload["result"]["default_model"] = {"state": "configured", "connection_id": "deepseek-flash",
+                                               "provider": "DeepSeek", "auth_method": "api_credentials",
+                                               "model": "deepseek-flash"}
+        payload["result"]["members"][0]["connection"] = {
+            "connection_id": "paid-route", "provider": "DeepSeek",
+            "auth_method": "api_credentials", "model": "deepseek-flash",
+            "endpoint": "https://api.deepseek.com/responses", "api_key": "reef-test-api-key-value"}
+        view = desktop.snapshot_view(payload)
+        self.assertEqual(view["members"][0]["connection"], {
+            "connection_id": "paid-route", "provider": "DeepSeek",
+            "auth_method": "api_credentials", "model": "deepseek-flash"})
+        text = desktop.account_connection_copy(view)
+        self.assertIn(desktop.CHATGPT_ACCOUNT_NOTICE, text)
+        self.assertIn("Current default connection: deepseek-flash (DeepSeek, deepseek-flash, api_credentials).", text)
+        self.assertIn("`python -B -m reef.core set-api-key --connection <id>` for deepseek-flash, paid-route", text)
+        self.assertNotIn("reef-test-api-key-value", text)
+        self.assertNotIn("api.deepseek.com", text)
+        oauth = desktop.account_connection_copy({"default_model": {
+            "state": "configured", "connection_id": "reef-core", "provider": "OpenAI",
+            "auth_method": "oauth", "model": "gpt-6.1-sol"}, "members": []})
+        self.assertIn("Current default connection: reef-core (OpenAI, gpt-6.1-sol, oauth).", oauth)
+        self.assertNotIn("set-api-key", oauth)
+        self.assertTrue(oauth.startswith(desktop.CHATGPT_ACCOUNT_NOTICE))
 
 
 if __name__ == "__main__":

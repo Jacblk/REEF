@@ -710,6 +710,16 @@ def autonomy_view(value):
                for key in ("next_at_ns", "updated_at_ns")}}
 
 
+CHATGPT_SIGN_IN_BUTTON = "Continue with ChatGPT"
+CHATGPT_ACCOUNT_NOTICE = "Connect a ChatGPT account using your system browser."
+_AUTH_METHODS = {"oauth", "api_credentials"}
+
+
+def _auth_method(value):
+    auth = value.get("auth_method") if type(value) is dict else None
+    return auth if auth in _AUTH_METHODS else ""
+
+
 def default_model_view(value):
     """Keep the saved default visible. Never fill in a model name."""
     value = value if type(value) is dict else {}
@@ -719,13 +729,66 @@ def default_model_view(value):
         usable = type(reason) is str and re.fullmatch(r"[a-z0-9_]{1,100}", reason)
         return {"state": "not_configured",
                 "reason": reason if usable else "model_not_configured",
-                "connection_id": "", "provider": "", "model": ""}
+                "connection_id": "", "provider": "", "auth_method": "", "model": ""}
     if state == "configured":
         return {"state": "configured", "reason": "",
                 "connection_id": label(value.get("connection_id"), fallback=""),
                 "provider": label(value.get("provider"), fallback=""),
+                "auth_method": _auth_method(value),
                 "model": label(value.get("model"), fallback="")}
-    return {"state": "unknown", "reason": "", "connection_id": "", "provider": "", "model": ""}
+    return {"state": "unknown", "reason": "", "connection_id": "", "provider": "",
+            "auth_method": "", "model": ""}
+
+
+def member_connection_view(value):
+    """Public route fields only. Credentials and endpoints stay out of the desktop."""
+    if type(value) is not dict or _auth_method(value) == "":
+        return None
+    return {"connection_id": label(value.get("connection_id"), fallback=""),
+            "provider": label(value.get("provider"), fallback=""),
+            "auth_method": _auth_method(value),
+            "model": label(value.get("model"), fallback="")}
+
+
+def account_connection_copy(snapshot):
+    """ChatGPT sign-in copy, the saved default, and the API-key command.
+
+    The ChatGPT button remains the OpenAI OAuth action. An API-key member does
+    not sign in through it; the operator installs that key with set-api-key.
+    """
+    snapshot = snapshot if type(snapshot) is dict else {}
+    lines = [CHATGPT_ACCOUNT_NOTICE]
+    model = snapshot.get("default_model") if type(snapshot.get("default_model")) is dict else {}
+    if model.get("state") == "configured" and model.get("connection_id"):
+        lines.append("Current default connection: {connection_id} ({provider}, {name}, {auth}).".format(
+            connection_id=model.get("connection_id"),
+            provider=model.get("provider") or "unknown",
+            name=model.get("model") or "unknown",
+            auth=model.get("auth_method") or "unknown"))
+    elif model.get("state") == "not_configured":
+        lines.append("Current default connection: not configured.")
+    api_key_ids = []
+    for member in snapshot.get("members") or []:
+        if type(member) is not dict:
+            continue
+        connection = member.get("connection") if type(member.get("connection")) is dict else None
+        if connection and connection.get("auth_method") == "api_credentials":
+            api_key_ids.append(connection.get("connection_id") or "the member connection")
+    if model.get("auth_method") == "api_credentials" and model.get("connection_id") not in api_key_ids:
+        api_key_ids.insert(0, model["connection_id"])
+    safe_ids = []
+    for connection_id in dict.fromkeys(api_key_ids):
+        if type(connection_id) is str and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id):
+            safe_ids.append(connection_id)
+    if api_key_ids:
+        if len(safe_ids) == 1:
+            command = "`python -B -m reef.core set-api-key --connection " + safe_ids[0] + "`"
+        elif safe_ids:
+            command = "`python -B -m reef.core set-api-key --connection <id>` for " + ", ".join(safe_ids)
+        else:
+            command = "`python -B -m reef.core set-api-key --connection <id>`"
+        lines.append("API-key members do not sign in with ChatGPT. Install a key with " + command + ".")
+    return "\n".join(lines)
 
 
 def default_model_label(model):
@@ -753,9 +816,13 @@ def snapshot_view(response):
     for member in result["members"]:
         if not isinstance(member, dict) or not isinstance(member.get("member_id"), str):
             raise ValueError("snapshot_invalid")
-        members.append({**{field: label(member.get(field)) for field in (
+        viewed = {**{field: label(member.get(field)) for field in (
             "member_id", "display_name", "identity_state", "brain_state", "habitat_state")},
-            "autonomy": autonomy_view(member.get("autonomy"))})
+            "autonomy": autonomy_view(member.get("autonomy"))}
+        connection = member_connection_view(member.get("connection"))
+        if connection is not None:
+            viewed["connection"] = connection
+        members.append(viewed)
     accounts, bindings, attempts = [], [], []
     for item in result.get("accounts", []):
         if type(item) is not dict or re.fullmatch(r"[0-9a-f]{32}", item.get("account_id", "")) is None:
@@ -1162,7 +1229,8 @@ class ReefDesktop:
             scrollregion=account_canvas.bbox("all")))
         account_canvas.bind("<Configure>", lambda event: account_canvas.itemconfigure(
             account_window, width=event.width))
-        self.account_notice = tk.StringVar(value="Connect a ChatGPT account using your system browser.")
+        self.account_notice = tk.StringVar(value=CHATGPT_ACCOUNT_NOTICE)
+        self.connection_notice = tk.StringVar(value=account_connection_copy({}))
         tk.Label(account_page, textvariable=self.account_notice, foreground="#61746b", background="#f2f5f3",
                  font=("sans-serif", 10), justify="left", anchor="w", wraplength=660).pack(fill="x", pady=(0, 12))
         registration = tk.Frame(account_page, background="#f2f5f3")
@@ -1190,9 +1258,11 @@ class ReefDesktop:
         tk.Label(account_page, text="A verified saved account does not guarantee available model allowance.",
                  foreground="#61746b", background="#f2f5f3", font=("sans-serif", 9),
                  anchor="w", wraplength=620).pack(fill="x", pady=(8, 0))
+        tk.Label(account_page, textvariable=self.connection_notice, foreground="#345b4d", background="#f2f5f3",
+                 font=("sans-serif", 10), justify="left", anchor="w", wraplength=660).pack(fill="x", pady=(8, 0))
         login_actions = tk.Frame(account_page, background="#f2f5f3")
         login_actions.pack(fill="x", pady=12)
-        self.sign_in_button = ttk.Button(login_actions, text="Continue with ChatGPT", command=self.start_login)
+        self.sign_in_button = ttk.Button(login_actions, text=CHATGPT_SIGN_IN_BUTTON, command=self.start_login)
         self.sign_in_button.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 8))
         self.browser_button = ttk.Button(login_actions, text="Open browser", command=self.open_browser)
         self.browser_button.grid(row=0, column=1, sticky="w", padx=(0, 8), pady=(0, 8))
@@ -1698,6 +1768,7 @@ class ReefDesktop:
         self.show_resources()
         self.show_member_activity()
         service = snapshot["service"]
+        self.connection_notice.set(account_connection_copy(snapshot))
         self.core_status.set(
             f"Service state: {service['state']}\nProcess ID: {service['pid']}\n"
             f"Service instance: {service['instance_id']}\n\n"
@@ -1914,7 +1985,7 @@ class ReefDesktop:
                 text += "\nReason: " + attempt["reason"]
             self.login_message.set(text + "\nAttempt: " + attempt["operation_id"])
         else:
-            self.login_message.set("Select Continue with ChatGPT to open your system browser.")
+            self.login_message.set("Select " + CHATGPT_SIGN_IN_BUTTON + " to open your system browser.")
         self.update_account_controls()
 
     def update_account_controls(self):
