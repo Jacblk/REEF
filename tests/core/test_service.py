@@ -71,6 +71,21 @@ class CoreServiceTests(unittest.TestCase):
             self.assertNotIn("Private member note", str(result))
             self.assertEqual(self.model_requests, [])
 
+    def test_snapshot_names_an_api_key_connection_without_the_key(self):
+        member_id = self.member(start=False)
+        self.core.register_deepseek("paid-route")
+        self.core.bind_model(member_id, "paid-route")
+        secret = "reef-test-api-key-value"
+        self.core.model_access("paid-route").set_key(secret)
+        with CoreService(self.core) as service:
+            result = service.request("snapshot")
+        self.assertEqual(result["status"], "known", result)
+        connection = result["result"]["members"][0]["connection"]
+        self.assertEqual(connection, {"connection_id": "paid-route", "provider": "DeepSeek",
+                                      "auth_method": "api_credentials", "model": "deepseek-flash"})
+        self.assertNotIn(secret, str(result))
+        self.assertNotIn("endpoint", connection)
+
     def test_service_does_not_admit_a_metered_api_member(self):
         member_id = self.member(start=False)
         self.core.register_deepseek("paid-route")

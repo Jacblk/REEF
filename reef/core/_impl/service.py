@@ -538,13 +538,21 @@ class CoreService:
                 return _reply(page["status"], reason=page.get("reason"))
             for item in page["result"]["members"]:
                 member = item["member_id"]
-                brain = _summary(self.core.brain(member, "read"))
+                observed = self.core.brain(member, "read")
+                brain = _summary(observed)
                 habitat = _summary(self.core.execute("habitats", "read", {"member_id": member}))
-                members.append({"member_id": member, "display_name": item["name"],
+                row = {"member_id": member, "display_name": item["name"],
                     "identity_state": item["identity_state"],
                     "brain_state": brain["brain_state"] or brain["reason"] or "unavailable",
                     "habitat_state": habitat["habitat_state"] or habitat["reason"] or "unavailable",
-                    "autonomy": self.core.autonomous_snapshot(member)})
+                    "autonomy": self.core.autonomous_snapshot(member)}
+                route = None
+                if observed["status"] == "known":
+                    route = self.core._route(member, (observed.get("result") or {}).get("brain") or {})
+                if isinstance(route, dict):
+                    row["connection"] = {key: route[key] for key in
+                                         ("connection_id", "provider", "auth_method", "model")}
+                members.append(row)
             cursor = page["result"]["next_cursor"]
             if not cursor:
                 break
