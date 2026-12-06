@@ -1,8 +1,10 @@
 # REEF Topic Conclusion Package | D01: Who May Create and Who May Terminate
 
+> Later ruling, 2026-12-06: [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) decides the birth commit, creator rights after commit, and the termination procedure that this package left open. This package remains the source for who may create and who may terminate.
+
 - Topic: D01 | Individual identity, birth, and lifecycle.
 - Handoff version: H4, dated 2026-12-06.
-- Status: two authority questions confirmed. The birth procedure and the termination procedure remain open.
+- Status: two authority questions confirmed. This round left the birth procedure and the termination procedure open. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) decides them.
 - Confirmation: D01-002 revises B04. D01-003 revises B06. No new baseline identifier is added.
 - Basis: Michael's explicit rulings on 2026-12-06. For now, only human members may create members. Member-managing-members is not accepted. Only humans may terminate members. A member may not apply to end itself; Michael rejected self-termination as too bizarre.
 - Design source: `7ada2fc15d03d27bf1fa986904cf6dd09d3732f3`, shared baseline H21, decision register H91, and D01/H1–H3.
@@ -16,7 +18,7 @@
 
 This supersedes the confirmed wording, carried from M00/H1 through baseline H21, that Agent birth uses `both`: a human or an existing Agent may initiate it. That earlier confirmation remains in the preserved H21 text. It is no longer current.
 
-A creation request still does not confer unlimited resources. Inheritance, the powers of a creator, and responsibility for resources remain open. The point at which a birth is formally committed (Q13) remains open. This decision does not define the request fields, the commit steps, or what a human member must supply.
+A creation request still does not confer unlimited resources. Inheritance and responsibility for resources remain open. This package left the powers of a creator and the birth commit (Q13) open. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) closes both: creator rights cover only the creation request and end at commit, and birth is the atomic commit of the identity record and the minimum starting state. This decision still does not define the request fields or what a human member must supply.
 
 ### D01-003 / B06: Only a human may terminate a member
 
@@ -33,7 +35,7 @@ Operational intervention and a resource shortage still grant no right to termina
 | Item | Meaning confirmed on 2026-12-06 | What remains open |
 | --- | --- | --- |
 | Who may create a member | For now, only a human member. An existing member may not initiate another member's birth. | Creator powers, inheritance, resource responsibility, and the birth commit (Q10, Q13). |
-| Who may terminate a member | Only a human. A member may not apply to end itself. | Which human acts, how the decision is committed and verified, withdrawal before finality, and data handling (Q08, Q12, Q16, Q17). |
+| Who may terminate a member | Only a human. A member may not apply to end itself. | This package left which human acts, how the decision is committed and verified, withdrawal before finality, and data handling open. D01/H5 decides those points. Off-host proof and retention periods remain open. |
 | Stop, suspension, and isolation | These remain separate from formal identity termination. Infrastructure may still stop execution in the specified cases. | The procedure for those operational stops. This ruling does not define it. |
 | After a valid formal termination | B17 stands. The original identity cannot be restored. | B17 does not itself choose who may terminate or how termination is carried out. |
 
@@ -41,7 +43,7 @@ B08's hybrid authority to initiate action is a different decision. This round do
 
 ## 2. What this round does not decide
 
-No termination protocol is adopted. Commit steps, verification, waiting, review, and data handling stay open. No birth protocol is adopted. H1's two-stage termination candidate, H2's paper traces, and T04 are not approved by these rulings.
+This round adopted no termination protocol and no birth protocol. It left commit steps, verification, waiting, review, and data handling open. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) later decides those points. H1's two-stage termination candidate, H2's paper traces, and T04 are not approved by these H4 rulings, and H5 does not adopt them as its protocol.
 
 T04, "A initiates B", assumed that an existing member initiates another member's birth. That premise is not accepted. The trace remains a historical candidate. It is not a current path, and this package does not replace it with a human-initiated procedure.
 

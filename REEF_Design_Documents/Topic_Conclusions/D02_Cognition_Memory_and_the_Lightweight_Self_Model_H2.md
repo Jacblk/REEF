@@ -132,7 +132,7 @@ These roles can be assumed by the same entity. There is no requirement for five 
 
 **The key issue that remains to be decided by Q20:** When a new individual has not yet completed its first cognition, who can grant it the minimum authority to access external backend resources? It is recommended to explicitly define limited startup rights in D01/D08. It cannot be assumed that an individual has this authority simply because they initiated the creation process.
 
-The conditions for the order of newborns in this round continue to follow the candidate proposed in D01, which states that "the submission of newborns should be separated from first cognition." If a different order is chosen in Q13 in the future, the qualifications and participants during the preparation phase need to be re-evaluated accordingly. It is not possible to secretly close Q13 using this table.
+The conditions for the order of newborns in this round continue to follow the candidate proposed in D01, which states that "the submission of newborns should be separated from first cognition." Superseded on 2026-12-06 by [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md): Q13 is closed. Birth is the atomic commit of the identity record and the minimum starting state. First cognition is afterward and is not birth. This table does not reopen that choice.
 
 #### 3.3.2 The first set of candidate ranges entered
 

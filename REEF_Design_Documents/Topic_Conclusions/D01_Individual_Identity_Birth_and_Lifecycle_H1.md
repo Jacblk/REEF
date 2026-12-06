@@ -2,7 +2,7 @@
 
 > Publication correction: This copy includes editorial corrections. The original handoff is preserved; see [publication notes](../../PUBLICATION_NOTES.md).
 >
-> Later ruling, 2026-12-06: [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) supersedes this package where it says a human or an existing Agent may initiate birth, and where it recommends that an Agent may request its own termination. Only a human member may create a member. Only a human may terminate a member. A member may not apply to end itself. The text below remains the 2026-11-12 record.
+> Later ruling, 2026-12-06: [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) supersedes this package where it says a human or an existing Agent may initiate birth, and where it recommends that an Agent may request its own termination. Only a human member may create a member. Only a human may terminate a member. A member may not apply to end itself. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) supersedes this package where it leaves the birth commit, creator rights, the termination procedure, member forks, or total state loss open, and where it recommends an independent fork as a current path. The text below remains the 2026-11-12 record.
 
 - Topic: D01 | Individual identity, birth, and lifecycle.
 - Handoff Version: H1. This is the first-phase candidate design. It does not indicate that the architecture has been finalized, nor that all details have been settled.
@@ -107,17 +107,17 @@ Minimum conditions required before a suggestion can be proposed:
 
 When a new individual first engages in activities, they should be able to understand their sources of information, current resources and limitations, basic ways to seek help, as well as options for rest and exiting. The initial name, interests, or collaboration opportunities can be proposed by the initiator; they should not be secretly turned into unchangeable lifelong goals.
 
-“Empty initial state” refers to a situation where there are no inherited personal experiences or historical memories. This does not indicate a lack of necessary initialization instructions, identity verification, authorization data, state attribution, or approved startup paths. After the individual loses all of its private status, the newly created empty state cannot be considered as the original blank state at birth. Its continued eligibility is still determined according to the special recovery rules specified in Q15.
+“Empty initial state” refers to a situation where there are no inherited personal experiences or historical memories. This does not indicate a lack of necessary initialization instructions, identity verification, authorization data, state attribution, or approved startup paths. After the individual loses all of its private status, the newly created empty state cannot be considered as the original blank state at birth. Superseded on 2026-12-06 for what follows: [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) says the same member continues, the loss is disclosed, and the loss is not termination and not a new birth. This sentence's reference to Q15 as an open special recovery rule is not the current rule.
 
 Individuales that have not yet been born cannot give consent in advance. Therefore, initial guidance and the use of information must come from clear infrastructure/creation rules. After the first activity, individuals are allowed to check and modify their own configurations within existing boundaries. The concept of "no objection at the first time" should not be considered as a confirmation of all initial terms.
 
 After the submission is completed, even if the model service is unavailable, the status should still be displayed as “Submitted but not yet completed.” This state allows for further processing steps such as retention and recovery. If the new instance refuses the initial task or chooses to take a break, it cannot be claimed to have never been submitted at all.
 
-**Alternatives and Costs:** It is also possible to set the first cognition as the birth point. However, this will introduce a criterion for determining what constitutes a "cognition," and it will also lead to a coupling between model failures and identity registration. The current recommendation is to submit the identity information first, followed by recording the first activities. This remains subject to confirmation.
+**Alternatives and Costs:** It is also possible to set the first cognition as the birth point. However, this will introduce a criterion for determining what constitutes a "cognition," and it will also lead to a coupling between model failures and identity registration. This package recommended submitting the identity information first, followed by recording the first activities, and left that subject to confirmation. Superseded on 2026-12-06 by [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md): birth is the atomic commit of the identity record and the minimum starting state. First cognition is recorded afterward and is not part of birth. Setting first cognition as the birth point is not accepted.
 
 ### 3.3 D01-P03: Establish a separation between relationships, powers, and responsibilities related to funding.
 
-The register P02 in this section has not been upgraded to the baseline level.
+This package said the register P02 in this section had not been upgraded to the baseline. Superseded on 2026-12-06 by [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md): creator rights cover only the creation request and end at commit. There is no standing special access afterward. Inheritance and resource responsibility remain open.
 
 | Characters | Recommended behaviors | The powers that are automatically granted to the character |
 | --- | --- | --- |
@@ -156,7 +156,7 @@ Fork recommendations must be followed:
 5. Cooperation obligations, relationships, and financial support do not automatically transfer upon the replication of memories. The parties agree to accept these arrangements as part of the agreement outlined in D07.
 6. The bifurcation does not automatically terminate the original identity; the original individual continues to exist or ends according to its own life cycle rules.
 
-Whether a "copy counts as a new individual" cannot be determined solely by whether a second process is running. It is recommended that the registration process be designed based on whether the branch has independent and sustainable development capabilities, the ability to participate independently, and the intention to maintain its identity over time. The specific boundaries and how to handle situations where independent intentions arise unexpectedly should be left for D05/D08 to discuss further.
+Whether a "copy counts as a new individual" cannot be determined solely by whether a second process is running. This package recommended designing registration around an independent branch. Superseded for the first version on 2026-12-06 by [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md): there is no copying or forking of members, and a member cannot authorize a copy of itself. That recommendation is not a current path.
 
 Attaching the labels "tool" and "sub-process" to it does not automatically circumvent individual rules. Conversely, calling a parallel model or launching a shell does not automatically generate new registered individuals. This candidate does not claim to be able to prove whether computation has consciousness through system detection.
 
@@ -301,7 +301,7 @@ It is recommended to adopt two verifiable stages. The specific waiting and revie
 
 **Stage A: Finalizes the acceptance process and closes any additional activities that were initiated.**
 
-The record includes authorized end requests and boundaries; stops new awakenings, new representative authorizations, and new entrustments. The current instance is limited by existing permissions. Save the minimum information required for authorization, and verify pending actions. An individual's decision to end itself does not presuppose completing all tasks, handing over all memories, or repaying all resources. As of 2026-12-06 a member may not apply to end itself, so this candidate must not be read as accepting self-termination. The two-stage procedure remains unconfirmed and is not a termination protocol.
+The record includes authorized end requests and boundaries; stops new awakenings, new representative authorizations, and new entrustments. The current instance is limited by existing permissions. Save the minimum information required for authorization, and verify pending actions. An individual's decision to end itself does not presuppose completing all tasks, handing over all memories, or repaying all resources. As of 2026-12-06 a member may not apply to end itself, so this candidate must not be read as accepting self-termination. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) confirms a two-stage procedure with no waiting period. This H1 text is not that protocol.
 
 **Stage B: Persistently store final identity records, and verify the convergence results separately.**
 

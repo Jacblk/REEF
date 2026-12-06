@@ -86,7 +86,7 @@ Uploading involves the processes of receiving, copying, and storing the files. I
 
 The first-person output of the model does not automatically become adopted; the explicit state update path of D02 can be directly expressed using the existing cognitive model, without the need for additional models or iterative human review. Mechanical recovery does not require waking up the Agent first before obtaining the recovery context. What is needed are appropriate permissions and sufficient evidence. There should be no circular dependencies between these elements. [A4 §3.1—3.2]
 
-Initialization, normal operation, saving, and mechanical restoration all involve actions based on their respective types. H3 does not replace the submission of Q13, nor does it handle situations where the private state is completely lost, as described in Q15. It also does not involve single-instance representations as candidates.
+Initialization, normal operation, saving, and mechanical restoration all involve actions based on their respective types. H3 does not itself decide Q13 or Q15. Superseded on 2026-12-06 by [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md): birth is the atomic commit, and total state loss continues the same member. This package still does not define that procedure. It also does not involve single-instance representations as candidates.
 
 ### 3.5 Concept interfaces are associated with data.
 
