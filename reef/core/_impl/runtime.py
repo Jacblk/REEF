@@ -22,6 +22,8 @@ from reef.capabilities.contracts import json_copy
 from reef.habitats import HabitatsAdapter, QemuManager
 from reef.members import MemberRegistry, MembersAdapter
 from reef.memories import MemoryStore, MemoriesAdapter, SyntheticMemoryProfile, OrdinaryMemoryProfile
+from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, api_key_adapter,
+                           effort_accepted, find_provider, model_accepted, validate_catalog)
 from .guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
 from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
@@ -173,9 +175,12 @@ class Core:
     def __init__(self, root, *, principal=None, host_boot=None,
                  model_access_factory=CoreModelAccess, habitat_factory=QemuManager,
                  image_builder=build_guest_image, channel_factory=GuestChannel,
-                 api_model_access_factory=None, memory_disclosure=None, decision_model=None):
+                 api_model_access_factory=None, memory_disclosure=None, decision_model=None,
+                 api_key_providers=None):
         if decision_model is not None and not callable(getattr(decision_model, "evaluate", None)):
             raise ValueError("A trusted decision model adapter is required")
+        self._api_key_providers = validate_catalog(
+            API_KEY_PROVIDERS if api_key_providers is None else api_key_providers)
         self._decision_model = decision_model
         if principal is None or host_boot is None:
             actual_principal, actual_boot = linux_identity()
@@ -197,6 +202,7 @@ class Core:
         self._compaction_policies()
         self._compaction_overrides()
         self._principal, self._image_builder, self._channel_factory = principal, image_builder, channel_factory
+        self._builtin_api_access = api_model_access_factory is None
         if api_model_access_factory is None:
             from .api_keys import CoreApiKeyAccess
             api_model_access_factory = CoreApiKeyAccess
@@ -996,14 +1002,32 @@ class Core:
                 self.habitats.max_habitats = updated["max_members"]
             return {"status": outcome.status, "reason": outcome.reason, "result": outcome.result}
 
+    def register_deepseek(self, connection_id="deepseek-flash", *, model=None, reasoning_effort="max"):
+        """Register the built-in DeepSeek row. The default model remains deepseek-flash."""
+        return self.register_api_key(connection_id, "DeepSeek", model=model, reasoning_effort=reasoning_effort)
+
     @owned_mutation
-    def register_deepseek(self, connection_id="deepseek-flash", *, reasoning_effort="max"):
-        """Register the official API route without reading or requiring a key."""
-        if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
-                or connection_id == "reef-core" or reasoning_effort not in {"none", "low", "high", "max"}):
+    def register_api_key(self, connection_id, provider, *, model=None, reasoning_effort="max"):
+        """Register one table row without reading a key or calling the provider.
+
+        ``model=None`` stores that row's default model. Any other id is stored
+        only when the row accepts it, and is never replaced with the default.
+        The endpoint always comes from the row.
+        """
+        if (type(connection_id) is not str or _CONNECTION_ID.fullmatch(connection_id) is None
+                or connection_id == "reef-core"):
             raise ValueError("Invalid core provider configuration")
-        configured = {"provider": "DeepSeek", "auth_method": "api_credentials", "model": "deepseek-flash",
-            "endpoint": "https://api.deepseek.com/responses", "reasoning_effort": reasoning_effort}
+        row = find_provider(provider, self._api_key_providers)
+        if row is None:
+            raise ApiKeyRegistrationError("unknown_api_provider", "Unknown API provider")
+        if model is None:
+            model = row.default_model
+        if not model_accepted(row, model):
+            raise ApiKeyRegistrationError("invalid_api_model", "Invalid API model name")
+        if not effort_accepted(row, reasoning_effort):
+            raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning effort")
+        configured = {"provider": row.provider, "auth_method": "api_credentials", "model": model,
+            "endpoint": row.endpoint, "reasoning_effort": reasoning_effort}
         with _configuration_lock(self.root):
             self._current()
             connections = dict(self.profile.get("connections", {}))
@@ -1117,15 +1141,16 @@ class Core:
         if (not isinstance(configured, dict)
                 or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None):
             raise PermissionError("Registered model connection unavailable")
-        deepseek = (configured.get("provider") == "DeepSeek"
-            and configured.get("auth_method") == "api_credentials" and configured.get("model") == "deepseek-flash"
-            and configured.get("endpoint") == "https://api.deepseek.com/responses"
-            and configured.get("reasoning_effort") in {"none", "low", "high", "max"})
+        row = find_provider(configured.get("provider"), self._api_key_providers)
+        api_key = (row is not None and configured.get("auth_method") == "api_credentials"
+            and configured.get("endpoint") == row.endpoint
+            and model_accepted(row, configured.get("model"))
+            and effort_accepted(row, configured.get("reasoning_effort")))
         openai = (configured.get("provider") == "OpenAI" and configured.get("auth_method") == "oauth"
             and configured.get("endpoint") == "" and type(configured.get("model")) is str
             and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", configured["model"]) is not None
             and configured.get("reasoning_effort") in {"none", "minimal", "low", "medium", "high", "xhigh", "max"})
-        if not (deepseek or openai):
+        if not (api_key or openai):
             raise PermissionError("Registered model connection unavailable")
         return {"connection_id": connection_id, **configured}
 
@@ -1355,10 +1380,21 @@ class Core:
                 members=self.members, context=self.context, models=(configured["model"],),
                 timeout_seconds=self.profile["budgets"]["timeout_seconds"],
                 reasoning_effort=configured["reasoning_effort"])
-        return self._api_model_access_factory(self.root / "credentials" / connection_id,
-            members=self.members, context=self.context, models=(configured["model"],),
-            timeout_seconds=self.profile["budgets"]["timeout_seconds"],
-            reasoning_effort=configured["reasoning_effort"])
+        adapter = api_key_adapter(configured["provider"])
+        if adapter is None:
+            raise PermissionError("API provider request adapter is not registered")
+        arguments = {"members": self.members, "context": self.context,
+            "models": (configured["model"],),
+            "timeout_seconds": self.profile["budgets"]["timeout_seconds"],
+            "reasoning_effort": configured["reasoning_effort"]}
+        # Injected test factories choose their own client. The built-in factory
+        # uses the table adapter, so a later vendor does not inherit DeepSeek.
+        if self._builtin_api_access:
+            arguments["model_factory"] = adapter
+        access = self._api_model_access_factory(self.root / "credentials" / connection_id, **arguments)
+        if self._builtin_api_access:
+            access.endpoint = adapter.endpoint
+        return access
 
     @owned_mutation
     def rename_member(self, member_id, name, operation_id):

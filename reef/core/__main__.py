@@ -12,6 +12,7 @@ import threading
 import warnings
 
 from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
+from reef.core._impl.api_providers import ApiKeyRegistrationError
 from reef.core._impl.runtime import Core, ModelNotConfigured
 from reef.core._impl.service import CoreService, CoreServiceClient
 from reef.core import LocalDecisionAdapter, RecoveryView
@@ -96,9 +97,20 @@ def parser():
     window = compaction.add_mutually_exclusive_group()
     window.add_argument("--context-window-tokens", type=int, help="Persist a window override across catalog refreshes")
     window.add_argument("--clear-context-window", action="store_true", help="Return this model to its catalog window")
-    provider = commands.add_parser("register-deepseek", help="Register the official DeepSeek API route without a key")
+    provider = commands.add_parser("register-deepseek",
+        help="Register the built-in DeepSeek API-key route without a key")
     provider.add_argument("--connection", default="deepseek-flash")
+    provider.add_argument("--model", default=None,
+        help="Model id to store and send unchanged (default: deepseek-flash)")
     provider.add_argument("--reasoning-effort", choices=("none", "low", "high", "max"), default="max")
+    shared = commands.add_parser("register-api-key",
+        help="Register a built-in API-key provider from the provider table, without a key")
+    shared.add_argument("--provider", required=True)
+    shared.add_argument("--connection", required=True)
+    shared.add_argument("--model", default=None,
+        help="Model id to store and send unchanged (default: that provider row's default model)")
+    shared.add_argument("--reasoning-effort", default="max",
+        help="Reasoning effort the provider row allows (DeepSeek: none, low, high, or max)")
     provider = commands.add_parser("register-openai", help="Register an immutable model profile using the core OAuth account")
     provider.add_argument("--connection", required=True)
     provider.add_argument("--model", required=True)
@@ -161,6 +173,15 @@ def parser():
     lookup.add_argument("--capability", choices=("members", "habitats"), required=True)
     lookup.add_argument("--operation-id", required=True)
     return result
+
+
+def _register_api_key(core, connection_id, provider, model, reasoning_effort):
+    try:
+        registered = core.register_api_key(connection_id, provider, model=model,
+            reasoning_effort=reasoning_effort)
+    except ApiKeyRegistrationError as error:
+        return {"status": "rejected", "reason": error.reason}
+    return {"status": "known", "result": registered}
 
 
 def run(options):
@@ -242,8 +263,10 @@ def run(options):
     if options.action == "expand-capacity":
         return core.expand_capacity(options.max_members, options.operation_id)
     if options.action == "register-deepseek":
-        return {"status": "known", "result": core.register_deepseek(options.connection,
-            reasoning_effort=options.reasoning_effort)}
+        return _register_api_key(core, options.connection, "DeepSeek", options.model, options.reasoning_effort)
+    if options.action == "register-api-key":
+        return _register_api_key(core, options.connection, options.provider, options.model,
+            options.reasoning_effort)
     if options.action == "register-openai":
         return {"status": "known", "result": core.register_openai(options.connection,
             model=options.model, reasoning_effort=options.reasoning_effort)}

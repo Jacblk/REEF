@@ -3,6 +3,9 @@
 The native Responses route uses flat function definitions and plain reasoning
 content in the full input history. Requests explicitly select the trusted
 owner's reasoning effort, defaulting to max for the new DeepSeek member.
+The caller supplies the model id. A well-formed id is sent unchanged on the
+official endpoint; a malformed id is rejected before a credential or request
+is used. Another id is never replaced with deepseek-flash.
 The default server output budget is 8192 tokens, including reasoning tokens.
 See https://api-docs.deepseek.com/guides/responses_api/ and
 https://api-docs.deepseek.com/api/create-response/ for the wire contract.
@@ -18,6 +21,15 @@ from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_n
 from reef.brains._impl.responses_model import OpenAIResponsesModel, _StreamTerminal, _context_metadata
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
 from reef.capabilities.contracts import json_copy
+
+
+_MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
+
+
+def _require_model_name(model):
+    """Reject a malformed id before any credential or provider request."""
+    if type(model) is not str or _MODEL_NAME.fullmatch(model) is None:
+        raise ModelStepError("model_request_invalid")
 
 
 def _contains_secret(value, secret):
@@ -59,8 +71,7 @@ class DeepSeekResponsesModel:
     def context_limits(self, model, *, credential_ref=None):
         """Read the provider catalog with the owner's fixed API credential."""
         del credential_ref
-        if model != "deepseek-flash":
-            raise ModelStepError("model_request_invalid")
+        _require_model_name(model)
         lease = self.broker.acquire(self.credential_ref, "api_credentials")
         headers = {"Authorization": "Bearer " + lease.access_token, "Accept": "application/json"}
         try:
@@ -99,7 +110,8 @@ class DeepSeekResponsesModel:
              max_output_tokens=None):
         # The shared harness argument cannot redirect the owner's API credential.
         del credential_ref
-        if (model != "deepseek-flash" or type(input_items) is not list or type(tools) is not list
+        _require_model_name(model)
+        if (type(input_items) is not list or type(tools) is not list
                 or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                 or not .05 <= timeout_seconds <= 120
                 or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
