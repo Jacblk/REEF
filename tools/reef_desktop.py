@@ -1005,49 +1005,55 @@ def acquire_session_lock(scope, *, uid=None):
     return lock
 
 
-# Visual theme tokens for the local desktop UI (offline, standard-library Tk).
+# Visual theme tokens: Swiss Editorial (Warm Cream Paper, Carbon Ink, Signal Vermilion & Cobalt).
 _THEME = {
-    "rail_bg": "#132a27",
-    "rail_hover": "#1c3b36",
-    "rail_active": "#214a43",
-    "rail_accent": "#5eead4",
-    "rail_divider": "#1f3f3a",
-    "rail_fg": "#d7e7e2",
+    "rail_bg": "#141311",
+    "rail_hover": "#24211d",
+    "rail_active": "#e84828",
+    "rail_accent": "#e84828",
+    "rail_divider": "#2c2823",
+    "rail_fg": "#e5dccb",
     "rail_fg_active": "#ffffff",
-    "rail_muted": "#82a59d",
-    "rail_close_bg": "#1b3833",
-    "rail_close_hover": "#264c45",
-    "canvas_bg": "#f4f6f5",
-    "surface": "#ffffff",
-    "surface_subtle": "#f7f9f8",
-    "surface_transcript": "#fafcfb",
-    "border": "#dde4e1",
-    "border_input": "#c8d4cf",
-    "primary": "#0f6b5c",
-    "primary_hover": "#0c574b",
-    "primary_pressed": "#09443b",
-    "primary_soft": "#e6f4f1",
-    "primary_disabled": "#b8cdc8",
-    "danger": "#b9382c",
-    "danger_bg": "#fdf0ee",
-    "danger_hover": "#fae0dc",
-    "danger_border": "#e5b4ae",
-    "text": "#162623",
-    "text_secondary": "#4b615b",
-    "text_muted": "#6b7f79",
-    "text_disabled": "#9aa9a4",
-    "status_ok": "#10b981",
-    "status_ok_bg": "#e6f4f1",
-    "status_ok_fg": "#0f594c",
+    "rail_muted": "#9c9182",
+    "rail_close_bg": "#1f1c19",
+    "rail_close_hover": "#302b26",
+    "canvas_bg": "#f6f1e7",
+    "sand_bg": "#ede5d6",
+    "sand_hover": "#e4dac7",
+    "surface": "#fffdf8",
+    "surface_subtle": "#f3ece0",
+    "surface_transcript": "#fffdf8",
+    "ink": "#141311",
+    "border": "#d4c8b4",
+    "border_strong": "#141311",
+    "border_input": "#141311",
+    "primary": "#e84828",
+    "primary_hover": "#cf381b",
+    "primary_pressed": "#b02d14",
+    "primary_soft": "#fdebe7",
+    "primary_disabled": "#d9b7ad",
+    "cobalt": "#1d4ed8",
+    "cobalt_soft": "#e8eefc",
+    "danger": "#991b1b",
+    "danger_bg": "#fef2f2",
+    "danger_hover": "#fee2e2",
+    "danger_border": "#991b1b",
+    "text": "#141311",
+    "text_secondary": "#4a443b",
+    "text_muted": "#786f62",
+    "text_disabled": "#a69c8e",
+    "status_ok": "#15803d",
+    "status_ok_bg": "#fffdf8",
+    "status_ok_fg": "#141311",
     "status_warn": "#d97706",
-    "status_warn_bg": "#fef3e2",
-    "status_warn_fg": "#92400e",
-    "mention_bg": "#daf0e9",
-    "mention_fg": "#0f4f44",
-    "mention_stale_bg": "#fbe2df",
-    "mention_stale_fg": "#992b21",
-    "scroll_thumb": "#c2cfca",
-    "scroll_hover": "#9eb0a9",
+    "status_warn_bg": "#fef3c7",
+    "status_warn_fg": "#78350f",
+    "mention_bg": "#e8eefc",
+    "mention_fg": "#1e3a8a",
+    "mention_stale_bg": "#fee2e2",
+    "mention_stale_fg": "#991b1b",
+    "scroll_thumb": "#bfb39f",
+    "scroll_hover": "#8f8370",
 }
 
 
@@ -1062,6 +1068,19 @@ def _ui_font_family(window):
         if candidate in available:
             return candidate
     return "sans-serif"
+
+
+def _mono_font_family(window):
+    """Pick a local monospace font for technical kickers, IDs, and badges."""
+    try:
+        from tkinter import font as tkfont
+        available = set(tkfont.families(window))
+    except Exception:
+        return "monospace"
+    for candidate in ("Noto Mono", "Liberation Mono", "DejaVu Sans Mono"):
+        if candidate in available:
+            return candidate
+    return "monospace"
 
 
 def _bind_wraplength(label_widget, *, pad=8, minimum=200):
@@ -1123,6 +1142,7 @@ class ReefDesktop:
         self.last_snapshot = None
         self.current_page = "Conversations"
         self._font = _ui_font_family(window)
+        self._mono = _mono_font_family(window)
         t = _THEME
 
         window.title("Reef")
@@ -1146,37 +1166,40 @@ class ReefDesktop:
 
         self._configure_styles(window, ttk)
 
-        # Navigation rail
-        rail = tk.Frame(window, background=t["rail_bg"], width=224)
+        # Carbon-black editorial navigation rail
+        rail = tk.Frame(window, background=t["rail_bg"], width=232)
         rail.pack(side="left", fill="y")
         rail.pack_propagate(False)
         brand = tk.Frame(rail, background=t["rail_bg"])
-        brand.pack(fill="x", padx=20, pady=(24, 18))
-        tk.Label(brand, text="REEF", font=(self._font, 19, "bold"),
-                 foreground=t["rail_fg_active"], background=t["rail_bg"], anchor="w").pack(fill="x")
-        tk.Label(brand, text="LOCAL WORKSPACE", font=(self._font, 8, "bold"),
-                 foreground=t["rail_muted"], background=t["rail_bg"], anchor="w").pack(fill="x", pady=(3, 0))
-        tk.Frame(rail, background=t["rail_divider"], height=1).pack(fill="x", padx=18, pady=(0, 14))
+        brand.pack(fill="x", padx=20, pady=(24, 14))
+        brand_row = tk.Frame(brand, background=t["rail_bg"])
+        brand_row.pack(fill="x")
+        tk.Label(brand_row, text="REEF", font=(self._font, 24, "bold"),
+                 foreground=t["rail_fg_active"], background=t["rail_bg"], anchor="w").pack(side="left")
+        tk.Frame(brand_row, background=t["primary"], width=10, height=10).pack(side="left", padx=(8, 0), pady=(10, 0))
+        tk.Label(brand, text="LOCAL CORE // CONSOLE", font=(self._mono, 8, "bold"),
+                 foreground=t["rail_muted"], background=t["rail_bg"], anchor="w").pack(fill="x", pady=(4, 0))
+        tk.Frame(rail, background=t["primary"], height=3).pack(fill="x", padx=20, pady=(0, 18))
 
         self.navigation = {}
         self._nav_indicators = {}
         self._nav_rows = {}
         nav_labels = {
-            "Conversations": "Conversations",
-            "Members": "Members",
-            "Accounts": "Accounts & resources",
-            "Core status": "Core status",
+            "Conversations": "01  Conversations",
+            "Members": "02  Members",
+            "Accounts": "03  Accounts & resources",
+            "Core status": "04  Core status",
         }
         for name in ("Conversations", "Members", "Accounts", "Core status"):
             row = tk.Frame(rail, background=t["rail_bg"])
-            row.pack(fill="x", padx=12, pady=2)
-            indicator = tk.Frame(row, background=t["rail_bg"], width=3)
+            row.pack(fill="x", padx=12, pady=3)
+            indicator = tk.Frame(row, background=t["rail_bg"], width=0)
             indicator.pack(side="left", fill="y")
             button = tk.Button(
                 row, text=nav_labels[name],
                 command=lambda page=name: self.show_page(page),
                 anchor="w", relief="flat", borderwidth=0, highlightthickness=0,
-                padx=14, pady=10, cursor="hand2",
+                padx=14, pady=11, cursor="hand2",
                 font=(self._font, 10), foreground=t["rail_fg"], background=t["rail_bg"],
                 activebackground=t["rail_active"], activeforeground=t["rail_fg_active"],
             )
@@ -1188,49 +1211,58 @@ class ReefDesktop:
             self._nav_rows[name] = row
 
         close_frame = tk.Frame(rail, background=t["rail_bg"])
-        close_frame.pack(side="bottom", fill="x", padx=14, pady=18)
+        close_frame.pack(side="bottom", fill="x", padx=16, pady=18)
         tk.Frame(close_frame, background=t["rail_divider"], height=1).pack(fill="x", pady=(0, 12))
         close_btn = tk.Button(
             close_frame, text="Close desktop", command=self.close,
-            relief="flat", borderwidth=0, highlightthickness=0, cursor="hand2",
-            font=(self._font, 9), background=t["rail_close_bg"], foreground=t["rail_fg"],
+            relief="flat", borderwidth=0, highlightthickness=1, highlightbackground=t["rail_divider"],
+            cursor="hand2", font=(self._mono, 9, "bold"),
+            background=t["rail_close_bg"], foreground=t["rail_fg"],
             activebackground=t["rail_close_hover"], activeforeground=t["rail_fg_active"], pady=9,
         )
         close_btn.pack(fill="x")
         close_btn.bind("<Enter>", lambda e: close_btn.configure(background=t["rail_close_hover"]))
         close_btn.bind("<Leave>", lambda e: close_btn.configure(background=t["rail_close_bg"]))
 
-        # Main workspace container
+        # Main workspace canvas
         workspace = tk.Frame(window, background=t["canvas_bg"])
-        workspace.pack(side="left", fill="both", expand=True, padx=22, pady=(16, 12))
+        workspace.pack(side="left", fill="both", expand=True, padx=24, pady=(16, 12))
 
-        # Compact unified top bar (page title + connection status pill + reconnect)
+        # Bold architectural masthead with 2px ink rule
         header = tk.Frame(workspace, background=t["canvas_bg"])
-        header.pack(fill="x", pady=(0, 14))
+        header.pack(fill="x", pady=(0, 10))
+        title_block = tk.Frame(header, background=t["canvas_bg"])
+        title_block.pack(side="left")
+        self._page_kicker_var = tk.StringVar(value="01 / WORKSPACE")
+        tk.Label(title_block, textvariable=self._page_kicker_var, font=(self._mono, 8, "bold"),
+                 foreground=t["primary"], background=t["canvas_bg"], anchor="w").pack(fill="x")
         self._page_title_var = tk.StringVar(value="Conversations")
-        tk.Label(header, textvariable=self._page_title_var, font=(self._font, 18, "bold"),
-                 foreground=t["text"], background=t["canvas_bg"], anchor="w").pack(side="left")
+        tk.Label(title_block, textvariable=self._page_title_var, font=(self._font, 22, "bold"),
+                 foreground=t["ink"], background=t["canvas_bg"], anchor="w").pack(fill="x")
 
         header_right = tk.Frame(header, background=t["canvas_bg"])
-        header_right.pack(side="right")
-        self._status_pill = tk.Frame(header_right, background=t["status_warn_bg"], padx=10, pady=4)
-        self._status_pill.pack(side="left", padx=(0, 10))
+        header_right.pack(side="right", anchor="s", pady=(0, 4))
+        self._status_pill = tk.Frame(header_right, background=t["status_warn_bg"],
+                                     highlightbackground=t["ink"], highlightthickness=1, padx=10, pady=5)
+        self._status_pill.pack(side="left", padx=(0, 8))
         self._status_dot = tk.Canvas(self._status_pill, width=8, height=8,
                                      background=t["status_warn_bg"], highlightthickness=0)
         self._status_dot.pack(side="left", padx=(0, 6))
-        self._status_dot_id = self._status_dot.create_oval(1, 1, 7, 7, fill=t["status_warn"], outline="")
+        self._status_dot_id = self._status_dot.create_rectangle(1, 1, 7, 7, fill=t["status_warn"], outline="")
         self.connection = tk.StringVar(value="Connecting to Core...")
         self._status_label = tk.Label(self._status_pill, textvariable=self.connection,
                                       background=t["status_warn_bg"], foreground=t["status_warn_fg"],
-                                      font=(self._font, 9), anchor="w")
+                                      font=(self._mono, 8, "bold"), anchor="w")
         self._status_label.pack(side="left")
         ttk.Button(header_right, text="Reconnect", style="Reef.TButton",
                    command=poller.refresh).pack(side="left")
 
+        tk.Frame(workspace, background=t["ink"], height=2).pack(fill="x", pady=(0, 12))
+
         # Footer note pinned at bottom before pages expand
         tk.Label(workspace, text="Closing this window disconnects the desktop. Core keeps running.",
-                 foreground=t["text_muted"], background=t["canvas_bg"], font=(self._font, 8), anchor="w").pack(
-                     side="bottom", fill="x", pady=(10, 0))
+                 foreground=t["text_muted"], background=t["canvas_bg"], font=(self._mono, 8), anchor="w").pack(
+                     side="bottom", fill="x", pady=(8, 0))
 
         self.pages = {}
         for name in self.navigation:
@@ -1239,8 +1271,7 @@ class ReefDesktop:
 
         # --- Conversations page ---
         conversation_page = self.pages["Conversations"]
-        chat_open_row = tk.Frame(conversation_page, background=t["surface"],
-                                 highlightbackground=t["border"], highlightthickness=1, padx=12, pady=8)
+        chat_open_row = tk.Frame(conversation_page, background=t["canvas_bg"])
         chat_open_row.pack(fill="x", pady=(0, 12))
         self.chat_member = tk.StringVar()
         self.chat_member_picker = ttk.Combobox(chat_open_row, textvariable=self.chat_member,
@@ -1248,7 +1279,7 @@ class ReefDesktop:
         self.chat_member_picker.pack(side="left", fill="x", expand=True)
         self.chat_open_button = ttk.Button(chat_open_row, text="Open private chat",
                                            style="Primary.TButton", command=self.open_chat)
-        self.chat_open_button.pack(side="left", padx=(10, 0))
+        self.chat_open_button.pack(side="left", padx=(8, 0))
         self.chat_create_button = ttk.Button(chat_open_row, text="New group",
                                              style="Reef.TButton", command=self.create_group)
         self.chat_create_button.pack(side="left", padx=(6, 0))
@@ -1258,28 +1289,27 @@ class ReefDesktop:
 
         chat_body = tk.Frame(conversation_page, background=t["canvas_bg"])
         chat_body.pack(fill="both", expand=True)
-        chat_body.columnconfigure(0, weight=0, minsize=220)
+        chat_body.columnconfigure(0, weight=0, minsize=224)
         chat_body.columnconfigure(1, weight=1)
         chat_body.rowconfigure(0, weight=1)
 
-        # Left column: conversation list card
-        conversation_list = tk.Frame(chat_body, background=t["surface"], width=220,
-                                     highlightbackground=t["border"], highlightthickness=1)
-        conversation_list.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        # Left column: warm-sand conversation index
+        conversation_list = tk.Frame(chat_body, background=t["sand_bg"], width=224,
+                                     highlightbackground=t["ink"], highlightthickness=1)
+        conversation_list.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
         conversation_list.pack_propagate(False)
         conversation_list.grid_propagate(False)
-        tk.Label(conversation_list, text="CONVERSATIONS", background=t["surface"], foreground=t["text_muted"],
-                 font=(self._font, 8, "bold"), anchor="w", padx=14, pady=10).pack(fill="x")
-        tk.Frame(conversation_list, background=t["border"], height=1).pack(fill="x")
-        list_tree_wrap = tk.Frame(conversation_list, background=t["surface"])
+        tk.Label(conversation_list, text="INDEX", background=t["ink"], foreground=t["surface"],
+                 font=(self._mono, 8, "bold"), anchor="w", padx=12, pady=7).pack(fill="x")
+        list_tree_wrap = tk.Frame(conversation_list, background=t["sand_bg"])
         list_tree_wrap.pack(fill="both", expand=True, padx=4, pady=4)
         self.chat_table = ttk.Treeview(list_tree_wrap, columns=(), show="tree",
-                                       style="Reef.Treeview", selectmode="browse")
-        self.chat_table.column("#0", width=200, minwidth=140, stretch=True)
+                                       style="ChatList.Treeview", selectmode="browse")
+        self.chat_table.column("#0", width=204, minwidth=140, stretch=True)
         self.chat_table.pack(fill="both", expand=True)
         self.chat_table.bind("<<TreeviewSelect>>", lambda event: self.select_chat())
-        tk.Frame(conversation_list, background=t["border"], height=1).pack(fill="x")
-        list_controls = tk.Frame(conversation_list, background=t["surface"], padx=8, pady=8)
+        tk.Frame(conversation_list, background=t["ink"], height=1).pack(fill="x")
+        list_controls = tk.Frame(conversation_list, background=t["sand_bg"], padx=8, pady=7)
         list_controls.pack(fill="x")
         ttk.Button(list_controls, text="First page", style="Ghost.TButton",
                    command=self.first_chats).pack(side="left")
@@ -1287,18 +1317,19 @@ class ReefDesktop:
                                            command=self.chat.more_conversations)
         self.chat_more_button.pack(side="right")
 
-        # Right column: active conversation card
+        # Right column: editorial ivory reading sheet with vermilion top accent
         conversation_detail = tk.Frame(chat_body, background=t["surface"],
-                                       highlightbackground=t["border"], highlightthickness=1)
+                                       highlightbackground=t["ink"], highlightthickness=1)
         conversation_detail.grid(row=0, column=1, sticky="nsew")
+        tk.Frame(conversation_detail, background=t["primary"], height=4).pack(fill="x")
 
-        detail_header = tk.Frame(conversation_detail, background=t["surface"], padx=18, pady=12)
+        detail_header = tk.Frame(conversation_detail, background=t["surface"], padx=18, pady=10)
         detail_header.pack(fill="x")
         header_top = tk.Frame(detail_header, background=t["surface"])
         header_top.pack(fill="x")
         self.chat_title = tk.StringVar(value="Choose a member to begin")
-        tk.Label(header_top, textvariable=self.chat_title, background=t["surface"], foreground=t["text"],
-                 font=(self._font, 14, "bold"), anchor="w").pack(side="left", fill="x", expand=True)
+        tk.Label(header_top, textvariable=self.chat_title, background=t["surface"], foreground=t["ink"],
+                 font=(self._font, 15, "bold"), anchor="w").pack(side="left", fill="x", expand=True)
         ttk.Button(header_top, text="View member activity", style="Ghost.TButton",
                    command=self.chat_activity).pack(side="right")
         self.chat_group_button = ttk.Button(header_top, text="Group details", style="Ghost.TButton",
@@ -1306,7 +1337,7 @@ class ReefDesktop:
         self.chat_group_button.pack(side="right", padx=(0, 6))
         self.chat_usage = tk.StringVar(value="History lasts up to 7 days, within your 1 GiB allowance.")
         usage_label = tk.Label(detail_header, textvariable=self.chat_usage, background=t["surface"],
-                               foreground=t["text_muted"], font=(self._font, 8), anchor="w", justify="left")
+                               foreground=t["text_muted"], font=(self._mono, 8), anchor="w", justify="left")
         usage_label.pack(fill="x", pady=(4, 0))
         _bind_wraplength(usage_label, pad=8, minimum=240)
         tk.Frame(conversation_detail, background=t["border"], height=1).pack(fill="x")
@@ -1317,7 +1348,7 @@ class ReefDesktop:
             transcript_frame, wrap="word", state="disabled", relief="flat", borderwidth=0,
             highlightthickness=0, background=t["surface_transcript"], foreground=t["text"],
             padx=20, pady=14, font=(self._font, 10), width=32, height=8,
-            selectbackground=t["primary_soft"], selectforeground=t["text"],
+            selectbackground=t["cobalt_soft"], selectforeground=t["ink"],
         )
         transcript_scroll = ttk.Scrollbar(transcript_frame, style="Reef.Vertical.TScrollbar",
                                           command=self.chat_transcript.yview)
@@ -1325,21 +1356,21 @@ class ReefDesktop:
         transcript_scroll.pack(side="right", fill="y", padx=(0, 2), pady=4)
         self.chat_transcript.pack(side="left", fill="both", expand=True)
         self.chat_transcript.tag_configure("author", font=(self._font, 10, "bold"),
-                                           foreground=t["text"], spacing1=12, spacing3=2)
+                                           foreground=t["primary_hover"], spacing1=13, spacing3=2)
         self.chat_transcript.tag_configure("author_you", font=(self._font, 10, "bold"),
-                                           foreground=t["primary"], spacing1=12, spacing3=2)
-        self.chat_transcript.tag_configure("body", font=(self._font, 10), foreground=t["text"],
-                                           spacing2=3, spacing3=2, lmargin1=2, lmargin2=2)
+                                           foreground=t["cobalt"], spacing1=13, spacing3=2)
+        self.chat_transcript.tag_configure("body", font=(self._font, 10), foreground=t["ink"],
+                                           spacing2=4, spacing3=3, lmargin1=2, lmargin2=2)
         self.chat_transcript.tag_configure("outcome", foreground=t["text_muted"],
-                                           font=(self._font, 8), spacing3=6, lmargin1=2, lmargin2=2)
+                                           font=(self._mono, 8), spacing3=6, lmargin1=2, lmargin2=2)
         self.chat_transcript.tag_configure("empty", foreground=t["text_muted"],
                                            font=(self._font, 10), spacing1=16)
 
-        tk.Frame(conversation_detail, background=t["border"], height=1).pack(fill="x")
-        composer_area = tk.Frame(conversation_detail, background=t["surface"], padx=16, pady=10)
+        tk.Frame(conversation_detail, background=t["ink"], height=2).pack(fill="x")
+        composer_area = tk.Frame(conversation_detail, background=t["surface_subtle"], padx=16, pady=10)
         composer_area.pack(fill="x")
 
-        history_controls = tk.Frame(composer_area, background=t["surface"])
+        history_controls = tk.Frame(composer_area, background=t["surface_subtle"])
         history_controls.pack(fill="x", pady=(0, 6))
         self.chat_older_button = ttk.Button(history_controls, text="Older", style="Ghost.TButton",
                                             command=self.chat.older)
@@ -1348,21 +1379,21 @@ class ReefDesktop:
                    command=self.chat.latest).pack(side="left", padx=(6, 0))
         self.conversation_message = tk.StringVar(value=self.chat.notice)
         notice_label = tk.Label(composer_area, textvariable=self.conversation_message,
-                                background=t["surface"], foreground=t["text_secondary"],
+                                background=t["surface_subtle"], foreground=t["text_secondary"],
                                 font=(self._font, 9), justify="left", anchor="w")
         notice_label.pack(fill="x", pady=(0, 6))
         _bind_wraplength(notice_label, pad=8, minimum=200)
 
         self._composer_frame = tk.Frame(composer_area, background=t["surface"],
-                                        highlightbackground=t["border_input"],
+                                        highlightbackground=t["ink"],
                                         highlightcolor=t["primary"], highlightthickness=1)
         self._composer_frame.pack(fill="x")
         self.chat_composer = tk.Text(
             self._composer_frame, wrap="word", height=3, width=32,
             font=(self._font, 10), relief="flat", borderwidth=0, highlightthickness=0,
-            padx=10, pady=8, background=t["surface"], foreground=t["text"],
+            padx=10, pady=8, background=t["surface"], foreground=t["ink"],
             insertbackground=t["primary"], spacing2=3,
-            selectbackground=t["primary_soft"], selectforeground=t["text"],
+            selectbackground=t["cobalt_soft"], selectforeground=t["ink"],
         )
         self.chat_composer.pack(fill="x")
         self.chat_composer.bind("<Control-Return>", lambda event: self.send_chat() or "break")
@@ -1371,16 +1402,16 @@ class ReefDesktop:
         self.chat_composer.bind("<Down>", self.focus_mentions)
         self.chat_composer.bind("<Escape>", lambda event: self.hide_mentions())
         self.chat_composer.bind("<FocusIn>", lambda event: self._composer_frame.configure(
-            highlightbackground=t["primary"]))
+            highlightbackground=t["primary"], highlightthickness=2))
         self.chat_composer.bind("<FocusOut>", lambda event: (
-            self._composer_frame.configure(highlightbackground=t["border_input"]),
+            self._composer_frame.configure(highlightbackground=t["ink"], highlightthickness=1),
             self.window.after_idle(self.hide_unfocused_mentions)))
 
-        send_row = tk.Frame(composer_area, background=t["surface"])
+        send_row = tk.Frame(composer_area, background=t["surface_subtle"])
         send_row.pack(fill="x", pady=(8, 0))
         tk.Label(send_row, text="Ctrl+Enter to send · @ to mention · 8 KiB",
-                 background=t["surface"], foreground=t["text_muted"],
-                 font=(self._font, 8)).pack(side="left")
+                 background=t["surface_subtle"], foreground=t["text_muted"],
+                 font=(self._mono, 8)).pack(side="left")
         self.chat_send_button = ttk.Button(send_row, text="Send", style="Primary.TButton",
                                            command=self.send_chat)
         self.chat_send_button.pack(side="right")
@@ -1389,16 +1420,16 @@ class ReefDesktop:
         member_page = self.pages["Members"]
         self.member_summary = tk.StringVar(value="Waiting for Core...")
         tk.Label(member_page, textvariable=self.member_summary, foreground=t["text_secondary"],
-                 background=t["canvas_bg"], font=(self._font, 10), anchor="w").pack(fill="x", pady=(0, 10))
+                 background=t["canvas_bg"], font=(self._mono, 9, "bold"), anchor="w").pack(fill="x", pady=(0, 8))
         table_frame = tk.Frame(member_page, background=t["surface"],
-                               highlightbackground=t["border"], highlightthickness=1)
+                               highlightbackground=t["ink"], highlightthickness=1)
         table_frame.pack(fill="both", expand=True)
         columns = ("name", "identity", "brain", "habitat", "autonomy")
         self.member_table = ttk.Treeview(table_frame, columns=columns, show="headings",
                                          style="Reef.Treeview", selectmode="browse")
         for column, title, width in (
-            ("name", "Member", 200), ("identity", "Identity", 130), ("brain", "Brain", 120),
-            ("habitat", "Habitat", 120), ("autonomy", "Autonomy", 140),
+            ("name", "MEMBER", 200), ("identity", "IDENTITY", 130), ("brain", "BRAIN", 120),
+            ("habitat", "HABITAT", 120), ("autonomy", "AUTONOMY", 140),
         ):
             self.member_table.heading(column, text=title, anchor="w")
             self.member_table.column(column, width=width, minwidth=90, stretch=True, anchor="w")
@@ -1406,32 +1437,35 @@ class ReefDesktop:
                                command=self.member_table.yview)
         self.member_table.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y", padx=(0, 2), pady=4)
-        self.member_table.pack(fill="both", expand=True, padx=4, pady=4)
+        self.member_table.pack(fill="both", expand=True)
         self.member_table.bind("<<TreeviewSelect>>", lambda event: self.show_member_activity())
 
         member_card = tk.Frame(member_page, background=t["surface"],
-                               highlightbackground=t["border"], highlightthickness=1, padx=18, pady=14)
+                               highlightbackground=t["ink"], highlightthickness=1)
         member_card.pack(fill="x", pady=(12, 0))
-        tk.Label(member_card, text="AUTONOMY", foreground=t["text_muted"], background=t["surface"],
-                 font=(self._font, 8, "bold"), anchor="w").pack(fill="x")
+        tk.Frame(member_card, background=t["primary"], height=3).pack(fill="x")
+        member_card_inner = tk.Frame(member_card, background=t["surface"], padx=18, pady=12)
+        member_card_inner.pack(fill="x")
+        tk.Label(member_card_inner, text="AUTONOMY", foreground=t["primary"], background=t["surface"],
+                 font=(self._mono, 8, "bold"), anchor="w").pack(fill="x")
         self.autonomy_notice = tk.StringVar(value="Autonomous activity status is unavailable.")
-        autonomy_label = tk.Label(member_card, textvariable=self.autonomy_notice,
-                                  foreground=t["text"], background=t["surface"],
+        autonomy_label = tk.Label(member_card_inner, textvariable=self.autonomy_notice,
+                                  foreground=t["ink"], background=t["surface"],
                                   font=(self._font, 10), justify="left", anchor="w")
-        autonomy_label.pack(fill="x", pady=(4, 10))
+        autonomy_label.pack(fill="x", pady=(3, 10))
         _bind_wraplength(autonomy_label, pad=12, minimum=300)
-        tk.Frame(member_card, background=t["border"], height=1).pack(fill="x", pady=(0, 10))
-        activity_row = tk.Frame(member_card, background=t["surface"])
+        tk.Frame(member_card_inner, background=t["border"], height=1).pack(fill="x", pady=(0, 10))
+        activity_row = tk.Frame(member_card_inner, background=t["surface"])
         activity_row.pack(fill="x")
         activity_left = tk.Frame(activity_row, background=t["surface"])
         activity_left.pack(side="left", fill="x", expand=True)
-        tk.Label(activity_left, text="CURRENT ACTIVITY", foreground=t["text_muted"], background=t["surface"],
-                 font=(self._font, 8, "bold"), anchor="w").pack(fill="x")
+        tk.Label(activity_left, text="CURRENT ACTIVITY", foreground=t["cobalt"], background=t["surface"],
+                 font=(self._mono, 8, "bold"), anchor="w").pack(fill="x")
         self.activity_notice = tk.StringVar(value="Select a member to inspect its activity.")
         activity_label = tk.Label(activity_left, textvariable=self.activity_notice,
                                   foreground=t["text_secondary"], background=t["surface"],
                                   font=(self._font, 9), justify="left", anchor="w")
-        activity_label.pack(fill="x", pady=(4, 0))
+        activity_label.pack(fill="x", pady=(3, 0))
         _bind_wraplength(activity_label, pad=12, minimum=260)
         activity_actions = tk.Frame(activity_row, background=t["surface"])
         activity_actions.pack(side="right", padx=(14, 0), anchor="s")
@@ -1446,24 +1480,27 @@ class ReefDesktop:
         account_tabs = ttk.Notebook(account_container, style="Reef.TNotebook")
         account_tabs.pack(fill="both", expand=True)
         provider_tab = tk.Frame(account_tabs, background=t["canvas_bg"])
-        resources_container = tk.Frame(account_tabs, background=t["canvas_bg"], padx=2, pady=10)
+        resources_container = tk.Frame(account_tabs, background=t["canvas_bg"], padx=0, pady=10)
         account_tabs.add(provider_tab, text="Provider accounts")
         account_tabs.add(resources_container, text="Resources and activity")
 
         # Resources tab
         self.resource_summary = tk.StringVar(value="Resource observations are unavailable.")
         resource_card = tk.Frame(resources_container, background=t["surface"],
-                                 highlightbackground=t["border"], highlightthickness=1)
+                                 highlightbackground=t["ink"], highlightthickness=1)
         resource_card.pack(fill="both", expand=True)
-        resource_canvas = tk.Canvas(resource_card, background=t["surface"], highlightthickness=0)
-        resource_scroll = ttk.Scrollbar(resource_card, orient="vertical", style="Reef.Vertical.TScrollbar",
+        tk.Frame(resource_card, background=t["ink"], height=3).pack(fill="x")
+        resource_body = tk.Frame(resource_card, background=t["surface"])
+        resource_body.pack(fill="both", expand=True)
+        resource_canvas = tk.Canvas(resource_body, background=t["surface"], highlightthickness=0)
+        resource_scroll = ttk.Scrollbar(resource_body, orient="vertical", style="Reef.Vertical.TScrollbar",
                                         command=resource_canvas.yview)
         resource_canvas.configure(yscrollcommand=resource_scroll.set)
         resource_scroll.pack(side="right", fill="y", padx=(0, 2), pady=4)
         resource_canvas.pack(side="left", fill="both", expand=True)
         resource_inner = tk.Frame(resource_canvas, background=t["surface"], padx=20, pady=16)
         resource_label = tk.Label(resource_inner, textvariable=self.resource_summary,
-                                  foreground=t["text"], background=t["surface"],
+                                  foreground=t["ink"], background=t["surface"],
                                   font=(self._font, 10), justify="left", anchor="nw")
         resource_label.pack(fill="both", expand=True)
         resource_window = resource_canvas.create_window((0, 0), window=resource_inner, anchor="nw")
@@ -1474,14 +1511,14 @@ class ReefDesktop:
             resource_label.configure(wraplength=max(260, event.width - 44))))
         _bind_mousewheel(resource_canvas, resource_card)
 
-        # Provider accounts tab
+        # Provider accounts tab (editorial ruled layout — fewer containers, bold section rules)
         account_canvas = tk.Canvas(provider_tab, background=t["canvas_bg"], highlightthickness=0)
         account_scroll = ttk.Scrollbar(provider_tab, orient="vertical", style="Reef.Vertical.TScrollbar",
                                        command=account_canvas.yview)
         account_canvas.configure(yscrollcommand=account_scroll.set)
-        account_scroll.pack(side="right", fill="y", padx=(4, 0), pady=8)
+        account_scroll.pack(side="right", fill="y", padx=(6, 0), pady=8)
         account_canvas.pack(side="left", fill="both", expand=True)
-        account_page = tk.Frame(account_canvas, background=t["canvas_bg"], pady=6)
+        account_page = tk.Frame(account_canvas, background=t["canvas_bg"], pady=8)
         account_window = account_canvas.create_window((0, 0), window=account_page, anchor="nw")
         account_page.bind("<Configure>", lambda event: account_canvas.configure(
             scrollregion=account_canvas.bbox("all")))
@@ -1491,43 +1528,43 @@ class ReefDesktop:
 
         self.account_notice = tk.StringVar(value=CHATGPT_ACCOUNT_NOTICE)
         self.connection_notice = tk.StringVar(value=account_connection_copy({}))
-        banner = tk.Frame(account_page, background=t["primary_soft"],
-                          highlightbackground="#c5e3dc", highlightthickness=1, padx=14, pady=6)
-        banner.pack(fill="x", pady=(0, 8))
+        banner = tk.Frame(account_page, background=t["surface"],
+                          highlightbackground=t["ink"], highlightthickness=1)
+        banner.pack(fill="x", pady=(0, 10))
+        tk.Frame(banner, background=t["primary"], width=5).pack(side="left", fill="y")
         account_notice_lbl = tk.Label(banner, textvariable=self.account_notice,
-                                      foreground=t["status_ok_fg"], background=t["primary_soft"],
-                                      font=(self._font, 9), justify="left", anchor="w")
-        account_notice_lbl.pack(fill="x")
-        _bind_wraplength(account_notice_lbl, pad=12, minimum=260)
+                                      foreground=t["ink"], background=t["surface"],
+                                      font=(self._font, 9, "bold"), justify="left", anchor="w", padx=12, pady=7)
+        account_notice_lbl.pack(side="left", fill="x", expand=True)
+        _bind_wraplength(account_notice_lbl, pad=20, minimum=260)
 
-        # Card 1: Registered provider accounts
-        accounts_card = tk.Frame(account_page, background=t["surface"],
-                                 highlightbackground=t["border"], highlightthickness=1, padx=14, pady=10)
-        accounts_card.pack(fill="x", pady=(0, 8))
-        registration = tk.Frame(accounts_card, background=t["surface"])
+        # Section 01: Registered accounts
+        tk.Label(account_page, text="01 / REGISTERED ACCOUNTS", foreground=t["primary"],
+                 background=t["canvas_bg"], font=(self._mono, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
+        registration = tk.Frame(account_page, background=t["canvas_bg"])
         registration.pack(fill="x", pady=(0, 8))
-        tk.Label(registration, text="Account label", background=t["surface"], foreground=t["text_secondary"],
+        tk.Label(registration, text="Account label", background=t["canvas_bg"], foreground=t["ink"],
                  font=(self._font, 9, "bold")).pack(side="left", padx=(0, 10))
         self.account_alias = tk.StringVar()
         ttk.Entry(registration, textvariable=self.account_alias, width=26,
-                  style="Reef.TEntry").pack(side="left", padx=(0, 10))
+                  style="Reef.TEntry").pack(side="left", padx=(0, 8))
         self.register_button = ttk.Button(registration, text="Register account",
                                           style="Reef.TButton", command=self.register_account)
         self.register_button.pack(side="left")
 
-        table_wrap = tk.Frame(accounts_card, background=t["surface"],
-                              highlightbackground=t["border"], highlightthickness=1)
+        table_wrap = tk.Frame(account_page, background=t["surface"],
+                              highlightbackground=t["ink"], highlightthickness=1)
         table_wrap.pack(fill="x")
         self.account_table = ttk.Treeview(table_wrap, columns=("alias", "state", "reference"),
                                           show="headings", height=3, style="Reef.Treeview", selectmode="browse")
-        for column, title in (("alias", "Account"), ("state", "Authorization"), ("reference", "Account reference")):
+        for column, title in (("alias", "ACCOUNT"), ("state", "AUTHORIZATION"), ("reference", "ACCOUNT REFERENCE")):
             self.account_table.heading(column, text=title, anchor="w")
             self.account_table.column(column, width=180, minwidth=100, stretch=True, anchor="w")
-        self.account_table.pack(fill="x", padx=2, pady=2)
+        self.account_table.pack(fill="x")
         self.account_table.bind("<<TreeviewSelect>>", lambda event: self.select_account())
 
-        maintenance = tk.Frame(accounts_card, background=t["surface"])
-        maintenance.pack(fill="x", pady=(8, 0))
+        maintenance = tk.Frame(account_page, background=t["canvas_bg"])
+        maintenance.pack(fill="x", pady=(8, 12))
         self.verify_account_button = ttk.Button(maintenance, text="Check saved account", style="Reef.TButton",
                                                 command=lambda: self.maintain_account("account_verify"))
         self.verify_account_button.pack(side="left", padx=(0, 8))
@@ -1536,25 +1573,27 @@ class ReefDesktop:
         self.refresh_account_button.pack(side="left")
         allowance_lbl = tk.Label(maintenance,
                                  text="A verified saved account does not guarantee available model allowance.",
-                                 foreground=t["text_muted"], background=t["surface"],
-                                 font=(self._font, 8), anchor="e", justify="right")
+                                 foreground=t["text_muted"], background=t["canvas_bg"],
+                                 font=(self._mono, 8), anchor="e", justify="right")
         allowance_lbl.pack(side="right", fill="x", expand=True, padx=(12, 0))
         _bind_wraplength(allowance_lbl, pad=12, minimum=180)
 
-        # Card 2: Connections & browser sign-in
-        signin_card = tk.Frame(account_page, background=t["surface"],
-                               highlightbackground=t["border"], highlightthickness=1, padx=14, pady=10)
-        signin_card.pack(fill="x", pady=(0, 8))
-        tk.Label(signin_card, text="CONNECTIONS & SIGN-IN", foreground=t["text_muted"], background=t["surface"],
-                 font=(self._font, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
-        conn_lbl = tk.Label(signin_card, textvariable=self.connection_notice,
-                            foreground=t["text"], background=t["surface"],
+        tk.Frame(account_page, background=t["ink"], height=2).pack(fill="x", pady=(0, 10))
+
+        # Section 02: Connections, browser sign-in, and member binding
+        tk.Label(account_page, text="02 / CONNECTIONS, SIGN-IN & MEMBER BINDING", foreground=t["cobalt"],
+                 background=t["canvas_bg"], font=(self._mono, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
+        signin_sheet = tk.Frame(account_page, background=t["surface"],
+                                highlightbackground=t["ink"], highlightthickness=1, padx=16, pady=12)
+        signin_sheet.pack(fill="x")
+        conn_lbl = tk.Label(signin_sheet, textvariable=self.connection_notice,
+                            foreground=t["ink"], background=t["surface"],
                             font=(self._font, 9), justify="left", anchor="w")
-        conn_lbl.pack(fill="x", pady=(0, 8))
+        conn_lbl.pack(fill="x", pady=(0, 10))
         _bind_wraplength(conn_lbl, pad=12, minimum=260)
 
-        login_actions = tk.Frame(signin_card, background=t["surface"])
-        login_actions.pack(fill="x", pady=(0, 8))
+        login_actions = tk.Frame(signin_sheet, background=t["surface"])
+        login_actions.pack(fill="x", pady=(0, 10))
         self.sign_in_button = ttk.Button(login_actions, text=CHATGPT_SIGN_IN_BUTTON,
                                          style="Primary.TButton", command=self.start_login)
         self.sign_in_button.pack(side="left", padx=(0, 8))
@@ -1569,34 +1608,30 @@ class ReefDesktop:
         self.cancel_login_button.pack(side="left")
 
         self.login_message = tk.StringVar(value="Select an account to sign in or inspect its login attempt.")
-        login_box = tk.Frame(signin_card, background=t["surface_subtle"],
+        login_box = tk.Frame(signin_sheet, background=t["sand_bg"],
                              highlightbackground=t["border"], highlightthickness=1, padx=12, pady=7)
-        login_box.pack(fill="x")
+        login_box.pack(fill="x", pady=(0, 12))
         login_lbl = tk.Label(login_box, textvariable=self.login_message, foreground=t["text_secondary"],
-                             background=t["surface_subtle"], font=(self._font, 9), justify="left", anchor="w")
+                             background=t["sand_bg"], font=(self._mono, 8), justify="left", anchor="w")
         login_lbl.pack(fill="x")
         _bind_wraplength(login_lbl, pad=12, minimum=260)
 
-        # Card 3: Member binding
-        binding_card = tk.Frame(account_page, background=t["surface"],
-                                highlightbackground=t["border"], highlightthickness=1, padx=14, pady=10)
-        binding_card.pack(fill="x")
-        tk.Label(binding_card, text="MEMBER ACCOUNT BINDING", foreground=t["text_muted"], background=t["surface"],
-                 font=(self._font, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
-        binding_row = tk.Frame(binding_card, background=t["surface"])
+        tk.Frame(signin_sheet, background=t["border"], height=1).pack(fill="x", pady=(0, 10))
+
+        binding_row = tk.Frame(signin_sheet, background=t["surface"])
         binding_row.pack(fill="x", pady=(0, 6))
-        tk.Label(binding_row, text="Member", background=t["surface"], foreground=t["text_secondary"],
+        tk.Label(binding_row, text="Member", background=t["surface"], foreground=t["ink"],
                  font=(self._font, 9, "bold")).pack(side="left", padx=(0, 10))
         self.binding_member = tk.StringVar()
         self.member_picker = ttk.Combobox(binding_row, textvariable=self.binding_member,
                                           state="readonly", width=30, style="Reef.TCombobox")
-        self.member_picker.pack(side="left", padx=(0, 10))
+        self.member_picker.pack(side="left", padx=(0, 8))
         self.member_picker.bind("<<ComboboxSelected>>", lambda event: self.show_binding())
         self.bind_button = ttk.Button(binding_row, text="Bind selected account",
                                       style="Primary.TButton", command=self.bind_account)
         self.bind_button.pack(side="left")
         self.binding_summary = tk.StringVar(value="No member bindings received.")
-        binding_lbl = tk.Label(binding_card, textvariable=self.binding_summary,
+        binding_lbl = tk.Label(signin_sheet, textvariable=self.binding_summary,
                                foreground=t["text_secondary"], background=t["surface"],
                                font=(self._font, 9), justify="left", anchor="nw")
         binding_lbl.pack(fill="x")
@@ -1606,14 +1641,17 @@ class ReefDesktop:
         # --- Core status page ---
         status_page = self.pages["Core status"]
         status_card = tk.Frame(status_page, background=t["surface"],
-                               highlightbackground=t["border"], highlightthickness=1, padx=24, pady=20)
+                               highlightbackground=t["ink"], highlightthickness=1)
         status_card.pack(fill="both", expand=True)
-        tk.Label(status_card, text="SERVICE OVERVIEW", foreground=t["text_muted"], background=t["surface"],
-                 font=(self._font, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 10))
-        tk.Frame(status_card, background=t["border"], height=1).pack(fill="x", pady=(0, 14))
+        tk.Frame(status_card, background=t["primary"], height=4).pack(fill="x")
+        status_inner = tk.Frame(status_card, background=t["surface"], padx=24, pady=20)
+        status_inner.pack(fill="both", expand=True)
+        tk.Label(status_inner, text="SERVICE OVERVIEW", foreground=t["primary"], background=t["surface"],
+                 font=(self._mono, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 8))
+        tk.Frame(status_inner, background=t["ink"], height=1).pack(fill="x", pady=(0, 14))
         self.core_status = tk.StringVar(value="Waiting for Core...\n\nThe desktop does not start or stop Core.")
-        status_lbl = tk.Label(status_card, textvariable=self.core_status, justify="left", anchor="nw",
-                              font=(self._font, 10), background=t["surface"], foreground=t["text"])
+        status_lbl = tk.Label(status_inner, textvariable=self.core_status, justify="left", anchor="nw",
+                              font=(self._font, 10), background=t["surface"], foreground=t["ink"])
         status_lbl.pack(fill="both", expand=True)
         _bind_wraplength(status_lbl, pad=16, minimum=300)
 
@@ -1624,6 +1662,7 @@ class ReefDesktop:
     def _configure_styles(self, window, ttk):
         t = _THEME
         f = self._font
+        m = self._mono
         style = ttk.Style(window)
         if "clam" in style.theme_names():
             style.theme_use("clam")
@@ -1632,36 +1671,36 @@ class ReefDesktop:
         style.configure("TFrame", background=t["canvas_bg"])
         style.configure("TLabel", background=t["canvas_bg"], foreground=t["text"], font=(f, 10))
 
-        # Secondary button
+        # Secondary button (sharp ink-bordered editorial button)
         style.configure(
-            "Reef.TButton", font=(f, 9), padding=(12, 5),
-            background=t["surface"], foreground=t["text"],
-            bordercolor=t["border_input"], lightcolor=t["border_input"], darkcolor=t["border_input"],
+            "Reef.TButton", font=(f, 9, "bold"), padding=(12, 5),
+            background=t["surface"], foreground=t["ink"],
+            bordercolor=t["ink"], lightcolor=t["ink"], darkcolor=t["ink"],
             borderwidth=1, relief="solid", focuscolor=t["primary"],
         )
         style.map(
             "Reef.TButton",
-            background=[("disabled", t["surface_subtle"]), ("pressed", "#e4ece9"), ("active", "#eef4f1")],
+            background=[("disabled", t["surface_subtle"]), ("pressed", t["sand_hover"]), ("active", t["sand_bg"])],
             foreground=[("disabled", t["text_disabled"])],
-            bordercolor=[("disabled", t["border"]), ("focus", t["primary"]), ("active", "#9db3ab")],
+            bordercolor=[("disabled", t["border"]), ("focus", t["primary"]), ("active", t["ink"])],
         )
 
-        # Primary button
+        # Primary button (bold Signal Vermilion)
         style.configure(
             "Primary.TButton", font=(f, 9, "bold"), padding=(14, 5),
             background=t["primary"], foreground="#ffffff",
-            bordercolor=t["primary"], lightcolor=t["primary"], darkcolor=t["primary"],
+            bordercolor=t["ink"], lightcolor=t["ink"], darkcolor=t["ink"],
             borderwidth=1, relief="solid", focuscolor="#ffffff",
         )
         style.map(
             "Primary.TButton",
             background=[("disabled", t["primary_disabled"]), ("pressed", t["primary_pressed"]),
                         ("active", t["primary_hover"])],
-            foreground=[("disabled", "#eef4f2")],
-            bordercolor=[("disabled", t["primary_disabled"]), ("active", t["primary_hover"])],
+            foreground=[("disabled", "#f9f3ef")],
+            bordercolor=[("disabled", t["border"]), ("active", t["ink"])],
         )
 
-        # Destructive button
+        # Destructive button (high-contrast Crimson)
         style.configure(
             "Danger.TButton", font=(f, 9, "bold"), padding=(12, 5),
             background=t["danger_bg"], foreground=t["danger"],
@@ -1670,78 +1709,91 @@ class ReefDesktop:
         )
         style.map(
             "Danger.TButton",
-            background=[("disabled", t["surface_subtle"]), ("pressed", "#f6d0cb"), ("active", t["danger_hover"])],
-            foreground=[("disabled", t["text_disabled"])],
+            background=[("disabled", t["surface_subtle"]), ("pressed", "#fecaca"), ("active", t["danger"])],
+            foreground=[("disabled", t["text_disabled"]), ("active", "#ffffff")],
             bordercolor=[("disabled", t["border"]), ("active", t["danger"])],
         )
 
         # Compact subtle button
         style.configure(
-            "Ghost.TButton", font=(f, 9), padding=(10, 4),
-            background=t["surface_subtle"], foreground=t["text_secondary"],
+            "Ghost.TButton", font=(m, 8, "bold"), padding=(10, 4),
+            background=t["surface"], foreground=t["ink"],
             bordercolor=t["border"], lightcolor=t["border"], darkcolor=t["border"],
             borderwidth=1, relief="solid", focuscolor=t["primary"],
         )
         style.map(
             "Ghost.TButton",
-            background=[("disabled", t["surface_subtle"]), ("pressed", "#e2eae7"), ("active", "#e9f0ed")],
-            foreground=[("disabled", t["text_disabled"]), ("active", t["text"])],
-            bordercolor=[("disabled", t["border"]), ("active", "#b3c3bd")],
+            background=[("disabled", t["surface_subtle"]), ("pressed", t["sand_hover"]), ("active", t["sand_bg"])],
+            foreground=[("disabled", t["text_disabled"]), ("active", t["ink"])],
+            bordercolor=[("disabled", t["border"]), ("active", t["ink"])],
         )
 
         # Entry & Combobox
         style.configure(
             "Reef.TEntry", font=(f, 10), padding=(8, 5),
-            fieldbackground=t["surface"], foreground=t["text"],
-            bordercolor=t["border_input"], lightcolor=t["surface"], darkcolor=t["border_input"],
+            fieldbackground=t["surface"], foreground=t["ink"],
+            bordercolor=t["ink"], lightcolor=t["surface"], darkcolor=t["ink"],
             insertcolor=t["primary"],
         )
         style.map("Reef.TEntry", bordercolor=[("focus", t["primary"])])
 
         style.configure(
             "Reef.TCombobox", font=(f, 10), padding=(8, 5),
-            fieldbackground=t["surface"], background=t["surface_subtle"], foreground=t["text"],
-            bordercolor=t["border_input"], arrowcolor=t["text_secondary"], arrowsize=13,
+            fieldbackground=t["surface"], background=t["sand_bg"], foreground=t["ink"],
+            bordercolor=t["ink"], arrowcolor=t["ink"], arrowsize=13,
         )
         style.map(
             "Reef.TCombobox",
             fieldbackground=[("readonly", t["surface"]), ("disabled", t["surface_subtle"])],
-            foreground=[("readonly", t["text"]), ("disabled", t["text_disabled"])],
+            foreground=[("readonly", t["ink"]), ("disabled", t["text_disabled"])],
             bordercolor=[("focus", t["primary"])],
         )
 
-        # Treeview
+        # Main data tables (Carbon-black headers, warm vermilion-tint selection)
         style.layout("Reef.Treeview", [("Reef.Treeview.treearea", {"sticky": "nswe"})])
         style.configure(
-            "Reef.Treeview", rowheight=32, font=(f, 10),
-            background=t["surface"], fieldbackground=t["surface"], foreground=t["text"],
+            "Reef.Treeview", rowheight=34, font=(f, 10),
+            background=t["surface"], fieldbackground=t["surface"], foreground=t["ink"],
             borderwidth=0, relief="flat",
         )
         style.map(
             "Reef.Treeview",
             background=[("selected", t["primary_soft"])],
-            foreground=[("selected", t["status_ok_fg"])],
+            foreground=[("selected", t["ink"])],
         )
         style.configure(
-            "Reef.Treeview.Heading", font=(f, 9, "bold"), padding=(10, 8),
-            background=t["surface_subtle"], foreground=t["text_secondary"],
-            bordercolor=t["border"], relief="flat",
+            "Reef.Treeview.Heading", font=(m, 8, "bold"), padding=(10, 8),
+            background=t["ink"], foreground=t["canvas_bg"],
+            bordercolor=t["ink"], relief="flat",
         )
-        style.map("Reef.Treeview.Heading", background=[("active", "#edf2f0")])
+        style.map("Reef.Treeview.Heading", background=[("active", "#2a2723")])
 
-        # Notebook tabs
+        # Conversation index list (Warm sand with bold inverted carbon selection)
+        style.layout("ChatList.Treeview", [("ChatList.Treeview.treearea", {"sticky": "nswe"})])
+        style.configure(
+            "ChatList.Treeview", rowheight=34, font=(f, 10),
+            background=t["sand_bg"], fieldbackground=t["sand_bg"], foreground=t["ink"],
+            borderwidth=0, relief="flat",
+        )
+        style.map(
+            "ChatList.Treeview",
+            background=[("selected", t["ink"])],
+            foreground=[("selected", t["surface"])],
+        )
+
+        # Notebook tabs (Bold inverted active carbon tab)
         style.configure(
             "Reef.TNotebook", background=t["canvas_bg"], borderwidth=0, tabmargins=(0, 0, 0, 0),
         )
         style.configure(
-            "Reef.TNotebook.Tab", font=(f, 9, "bold"), padding=(16, 8),
-            background="#e7eeeb", foreground=t["text_secondary"],
-            bordercolor=t["border"], lightcolor="#e7eeeb", borderwidth=1,
+            "Reef.TNotebook.Tab", font=(m, 9, "bold"), padding=(16, 8),
+            background=t["sand_bg"], foreground=t["text_secondary"],
+            bordercolor=t["ink"], lightcolor=t["sand_bg"], borderwidth=1,
         )
         style.map(
             "Reef.TNotebook.Tab",
-            background=[("selected", t["surface"]), ("active", "#eef4f1")],
-            foreground=[("selected", t["primary"])],
+            background=[("selected", t["ink"]), ("active", t["sand_hover"])],
+            foreground=[("selected", t["surface"]), ("active", t["ink"])],
         )
 
         # Scrollbar
@@ -1761,7 +1813,6 @@ class ReefDesktop:
         fg = t["rail_fg_active"] if entering else t["rail_fg"]
         self.navigation[page_name].configure(background=bg, foreground=fg)
         self._nav_rows[page_name].configure(background=bg)
-        self._nav_indicators[page_name].configure(background=bg)
 
     def _set_connection_style(self, connected):
         t = _THEME
@@ -1778,12 +1829,14 @@ class ReefDesktop:
         t = _THEME
         self.current_page = name
         titles = {
-            "Conversations": "Conversations",
-            "Members": "Members",
-            "Accounts": "Accounts & resources",
-            "Core status": "Core status",
+            "Conversations": ("01 / WORKSPACE", "Conversations"),
+            "Members": ("02 / DIRECTORY", "Members"),
+            "Accounts": ("03 / PROVIDERS & CAPACITY", "Accounts & resources"),
+            "Core status": ("04 / DAEMON HEALTH", "Core status"),
         }
-        self._page_title_var.set(titles.get(name, name))
+        kicker, heading = titles.get(name, ("", name))
+        self._page_kicker_var.set(kicker)
+        self._page_title_var.set(heading)
         for page_name, page in self.pages.items():
             page.pack_forget()
             active = name == page_name
@@ -1793,8 +1846,6 @@ class ReefDesktop:
             self.navigation[page_name].configure(
                 background=bg, foreground=fg, font=(self._font, 10, weight))
             self._nav_rows[page_name].configure(background=bg)
-            self._nav_indicators[page_name].configure(
-                background=t["rail_accent"] if active else t["rail_bg"])
         self.pages[name].pack(fill="both", expand=True)
         if name == "Conversations":
             self.chat.refresh()
@@ -1905,11 +1956,11 @@ class ReefDesktop:
             self.mention_popup = tk.Toplevel(self.window)
             self.mention_popup.overrideredirect(True)
             self.mention_popup.transient(self.window)
-            self.mention_popup.configure(background=t["border"], padx=1, pady=1)
+            self.mention_popup.configure(background=t["ink"], padx=1, pady=1)
             self.mention_list = tk.Listbox(
                 self.mention_popup, exportselection=False, height=6, width=52,
-                background=t["surface"], foreground=t["text"],
-                selectbackground=t["primary_soft"], selectforeground=t["status_ok_fg"],
+                background=t["surface"], foreground=t["ink"],
+                selectbackground=t["ink"], selectforeground=t["surface"],
                 font=(self._font, 10), relief="flat", borderwidth=0, highlightthickness=0,
                 activestyle="none",
             )
@@ -1985,12 +2036,12 @@ class ReefDesktop:
         frame.pack(fill="both", expand=True)
         self.group_summary = tk.StringVar()
         summary_lbl = tk.Label(frame, textvariable=self.group_summary, background=t["surface"],
-                               foreground=t["text"], font=(self._font, 10), justify="left", anchor="w",
-                               padx=14, pady=10, highlightbackground=t["border"], highlightthickness=1)
+                               foreground=t["ink"], font=(self._font, 10), justify="left", anchor="w",
+                               padx=14, pady=10, highlightbackground=t["ink"], highlightthickness=1)
         summary_lbl.pack(fill="x", pady=(0, 12))
         _bind_wraplength(summary_lbl, pad=24, minimum=300)
         roster_wrap = tk.Frame(frame, background=t["surface"],
-                               highlightbackground=t["border"], highlightthickness=1)
+                               highlightbackground=t["ink"], highlightthickness=1)
         roster_wrap.pack(fill="both", expand=True)
         self.group_roster = ttk.Treeview(roster_wrap, columns=("role",), show="tree headings",
                                          height=7, style="Reef.Treeview", selectmode="browse")
@@ -2139,12 +2190,12 @@ class ReefDesktop:
                                       "bounded identity records can remain longer to prevent replay. "
                                       "You see only messages after joining. Accepting does not wake members.")
         disc_lbl = tk.Label(frame, text=self.invitation_disclosure, background=t["surface"],
-                            foreground=t["text_secondary"], font=(self._font, 9), justify="left", anchor="w",
-                            padx=14, pady=10, highlightbackground=t["border"], highlightthickness=1)
+                            foreground=t["ink"], font=(self._font, 9), justify="left", anchor="w",
+                            padx=14, pady=10, highlightbackground=t["ink"], highlightthickness=1)
         disc_lbl.pack(fill="x", pady=(0, 12))
         _bind_wraplength(disc_lbl, pad=24, minimum=300)
         table_wrap = tk.Frame(frame, background=t["surface"],
-                              highlightbackground=t["border"], highlightthickness=1)
+                              highlightbackground=t["ink"], highlightthickness=1)
         table_wrap.pack(fill="both", expand=True)
         self.invitation_table = ttk.Treeview(table_wrap, show="tree", style="Reef.Treeview", selectmode="browse")
         self.invitation_table.pack(fill="both", expand=True, padx=2, pady=2)
