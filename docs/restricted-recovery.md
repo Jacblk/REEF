@@ -41,6 +41,8 @@ guest, call a model, refresh OAuth or inspect guest disks.
 | Selected memory | Authorized current/selected exact revisions, source restrictions, withdrawal state and minimum original receipts | Unselected bodies, withdrawn bodies and synthetic profiles |
 | Core | Conversation identities/access intervals, invitation metadata with original deadlines, wake outcomes, autonomous rules, allocation commitments, dispatch and service receipts, account binding metadata | Chat/invitation bodies, group titles, OAuth/browser profiles and provider secrets |
 
+Configuration also records a secrets-free connection manifest and the default connection id. Each row has the provider, model, endpoint, auth method, and connection id. `oauth_tokens` and `provider_secrets` stay excluded, so a restored root still needs keys and tokens to be entered again.
+
 Memory references must resolve faithfully. Missing revisions, unsupported
 source forms or missing source-control evidence fail capture. Current ordinary
 memory has no memory-to-memory dependency syntax; this exporter does not invent

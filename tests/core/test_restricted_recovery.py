@@ -36,6 +36,36 @@ class RestrictedRecoveryTests(unittest.TestCase):
         RecoveryView.stage(bundle, target, uuid4().hex, expected_digest=digest)
         return RecoveryView(target, authorize=policy, clock=clock)
 
+    def test_connection_manifest_records_routes_without_secrets(self):
+        secret = "reef-test-api-key-value"
+        self.core.register_deepseek("paid-route")
+        self.core.model_access("paid-route").set_key(secret)
+        self.core.set_default_connection("paid-route")
+        bundle, _, digest = self.export()
+        payload = json.loads((bundle / "critical.json").read_text(encoding="ascii"))
+        rows = {item["connection_id"]: item for item in payload["configuration"]["connection_manifest"]}
+        self.assertEqual(set(rows), {"reef-core", "paid-route"})
+        self.assertEqual(rows["paid-route"], {
+            "connection_id": "paid-route", "provider": "DeepSeek", "model": "deepseek-flash",
+            "endpoint": "https://api.deepseek.com/responses", "auth_method": "api_credentials"})
+        self.assertEqual(rows["reef-core"]["provider"], "OpenAI")
+        self.assertEqual(rows["reef-core"]["auth_method"], "oauth")
+        self.assertEqual(rows["reef-core"]["endpoint"], "")
+        self.assertEqual(payload["configuration"]["default_connection"], "paid-route")
+        encoded = (bundle / "critical.json").read_text(encoding="ascii")
+        self.assertNotIn(secret, encoded)
+        self.assertNotIn("refresh_token", encoded)
+        self.assertNotIn("api_key", encoded)
+        published = json.loads((bundle / "manifest.json").read_text(encoding="ascii"))
+        self.assertIn("oauth_tokens", published["excluded"])
+        self.assertIn("provider_secrets", published["excluded"])
+        restored = self.folder / "restored-connections"
+        RecoveryView.stage(bundle, restored, uuid4().hex, expected_digest=digest)
+        self.assertEqual(list(restored.rglob("api-key.json")), [])
+        self.assertFalse((restored / "core.json").exists())
+        with self.assertRaises((OSError, ValueError, PermissionError)):
+            Core(restored, principal=self.principal, host_boot=self.host_boot)
+
     def test_export_is_scoped_and_staged_without_creating_an_executor(self):
         member = self.member(start=False)
         destination = self.folder / "bundle"
