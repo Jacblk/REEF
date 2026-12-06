@@ -209,6 +209,17 @@ class DeepSeekResponsesTests(unittest.TestCase):
                 self.assertEqual(len(self.requests), before + 1)
                 self.assertNotIn("private-deepseek-fixture-key", str(caught.exception))
 
+    def test_chatgpt_stream_code_is_not_treated_as_subscription_evidence(self):
+        self.data = (b'data: {"type":"response.failed","response":{"error":'
+                     b'{"code":"subscription_sharing_usage_limit_exceeded",'
+                     b'"message":"private-deepseek-fixture-key"}}}\n\n')
+        with self.assertRaises(ModelStepError) as caught:
+            self.step()
+        self.assertEqual(caught.exception.reason, "model_response_failed")
+        self.assertFalse(caught.exception.uncertain)
+        self.assertFalse(hasattr(caught.exception, "provider_observation"))
+        self.assertNotIn("private-deepseek-fixture-key", str(caught.exception))
+
     def test_http_and_socket_failures_are_safe_and_never_retried(self):
         self.data = b'{"error":{"message":"private-deepseek-fixture-key"}}'
         for status, reason in ((400, "model_http_400"), (402, "model_http_402"),
