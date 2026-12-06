@@ -55,6 +55,8 @@ EXTERNAL_CHECKPOINT_CAP = 1024
 CUSTODY_WINDOW_SECONDS = 2592000
 LAYA_MEMORY_MAX_BYTES = 4294967296
 LAYA_CPU_QUOTA_PER_SEC_USEC = 2000000
+DEFAULT_CORE_UNIT = "reef-core.service"
+DEFAULT_LAYA_UNIT = "reef-laya.service"
 
 SHOW_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "User", "Group",
@@ -248,6 +250,145 @@ def parse_uint(value):
     return int(value.strip())
 
 
+# systemd usec_t stops at UINT64_MAX (USEC_INFINITY). A finite quota is below that.
+_USEC_INFINITY = 2**64 - 1
+_USEC = 1
+_MSEC_USEC = 1000 * _USEC
+_SEC_USEC = 1000 * _MSEC_USEC
+_MINUTE_USEC = 60 * _SEC_USEC
+_HOUR_USEC = 60 * _MINUTE_USEC
+_DAY_USEC = 24 * _HOUR_USEC
+_WEEK_USEC = 7 * _DAY_USEC
+# time-util.h: USEC_PER_MONTH is 2629800 seconds (30.4375 days). USEC_PER_YEAR is 365.25 days.
+_MONTH_USEC = 2629800 * _SEC_USEC
+_YEAR_USEC = 31557600 * _SEC_USEC
+_TIMESPAN_SPACE = frozenset(" \t\n\r\v\f")
+# Suffix order matches systemd extract_multiplier so "ms" is not read as minutes
+# and "usec" is not read as "us" plus leftover text.
+_TIMESPAN_SUFFIXES = (
+    ("seconds", _SEC_USEC),
+    ("second", _SEC_USEC),
+    ("sec", _SEC_USEC),
+    ("s", _SEC_USEC),
+    ("minutes", _MINUTE_USEC),
+    ("minute", _MINUTE_USEC),
+    ("min", _MINUTE_USEC),
+    ("months", _MONTH_USEC),
+    ("month", _MONTH_USEC),
+    ("M", _MONTH_USEC),
+    ("msec", _MSEC_USEC),
+    ("ms", _MSEC_USEC),
+    ("m", _MINUTE_USEC),
+    ("hours", _HOUR_USEC),
+    ("hour", _HOUR_USEC),
+    ("hr", _HOUR_USEC),
+    ("h", _HOUR_USEC),
+    ("days", _DAY_USEC),
+    ("day", _DAY_USEC),
+    ("d", _DAY_USEC),
+    ("weeks", _WEEK_USEC),
+    ("week", _WEEK_USEC),
+    ("w", _WEEK_USEC),
+    ("years", _YEAR_USEC),
+    ("year", _YEAR_USEC),
+    ("y", _YEAR_USEC),
+    ("usec", _USEC),
+    ("us", _USEC),
+    ("μs", _USEC),
+    ("µs", _USEC),
+)
+
+
+def _add_usec(total, amount):
+    if amount < 0 or total >= _USEC_INFINITY or amount >= _USEC_INFINITY - total:
+        return None
+    return total + amount
+
+
+def _parse_systemd_timespan(text):
+    """Convert one systemd time span to microseconds. Reject what parse_sec rejects."""
+    length = len(text)
+    index = 0
+    total = 0
+    saw_component = False
+
+    def skip(position):
+        while position < length and text[position] in _TIMESPAN_SPACE:
+            position += 1
+        return position
+
+    while True:
+        index = skip(index)
+        if index >= length:
+            return total if saw_component else None
+        if text[index] == "-":
+            return None
+        if text[index] == "+":
+            index += 1
+            if index >= length or not text[index].isdigit():
+                return None
+        start = index
+        while index < length and text[index].isdigit():
+            index += 1
+        if index == start:
+            return None
+        whole = int(text[start:index])
+        fraction = ""
+        if index < length and text[index] == ".":
+            index += 1
+            fraction_at = index
+            while index < length and text[index].isdigit():
+                index += 1
+            if index == fraction_at:
+                return None
+            fraction = text[fraction_at:index]
+        after_number = index
+        index = skip(index)
+        multiplier = _SEC_USEC
+        for suffix, factor in _TIMESPAN_SUFFIXES:
+            if text.startswith(suffix, index):
+                multiplier = factor
+                index += len(suffix)
+                break
+        else:
+            if index < length and index == after_number:
+                return None
+        if whole >= _USEC_INFINITY // multiplier:
+            return None
+        total = _add_usec(total, whole * multiplier)
+        if total is None:
+            return None
+        scale = multiplier // 10
+        for digit in fraction:
+            if scale <= 0:
+                break
+            total = _add_usec(total, (ord(digit) - 48) * scale)
+            if total is None:
+                return None
+            scale //= 10
+        saw_component = True
+
+
+def parse_systemd_usec(value):
+    """Parse a ``systemctl show`` microsecond property.
+
+    A bare integer is already microseconds. A systemd time span, including the
+    ``2s`` form of ``CPUQuotaPerSecUSec`` for a 200% quota, converts to
+    microseconds the way ``parse_sec`` does. ``infinity`` stays unknown.
+    """
+    if type(value) is not str:
+        return None
+    text = value.strip()
+    if not text or text == "infinity":
+        return None
+    if text.isdigit():
+        number = int(text)
+        if number >= _USEC_INFINITY:
+            return None
+        return number
+    return _parse_systemd_timespan(text)
+
+
 def parse_systemctl_show(text):
     """Keep allowlisted key=value facts from ``systemctl show`` or ``loginctl show-session``.
 
@@ -402,10 +543,17 @@ def boot_ordering(core, session_shows, *, session_list_observed):
 
 
 def _systemd_integer(properties, key):
-    """Parse one systemd numeric property. ``infinity`` and other words stay unknown."""
+    """Parse one systemd byte or count property. ``infinity`` and other words stay unknown."""
     if key not in properties:
         return None
     return parse_uint(properties[key])
+
+
+def _systemd_usec(properties, key):
+    """Parse one systemd microsecond property, including a formatted time span."""
+    if key not in properties:
+        return None
+    return parse_systemd_usec(properties[key])
 
 
 def _room(limit, used):
@@ -414,7 +562,7 @@ def _room(limit, used):
     return limit - used
 
 
-def resource_headroom(memory, core_properties, laya_properties, filesystems):
+def resource_headroom(memory, core_properties, laya_properties, filesystems, *, laya_unit_load_state=None):
     """Report OS, Core, Laya, and filesystem figures side by side."""
     memory = memory or {"source": "unavailable"}
     core_properties = core_properties or {}
@@ -446,7 +594,8 @@ def resource_headroom(memory, core_properties, laya_properties, filesystems):
         "laya_memory_headroom_bytes": _room(laya_max, laya_current),
         "laya_memory_peak_headroom_bytes": _room(laya_max, laya_peak),
         "laya_swap_current_bytes": _systemd_integer(laya_properties, "MemorySwapCurrent"),
-        "laya_cpu_quota_per_sec_usec": _systemd_integer(laya_properties, "CPUQuotaPerSecUSec"),
+        "laya_cpu_quota_per_sec_usec": _systemd_usec(laya_properties, "CPUQuotaPerSecUSec"),
+        "laya_unit_load_state": laya_unit_load_state,
         "filesystem_available_bytes": available,
         "filesystem_available_minus_maximum_staging_bytes": None if available is None else available - staging,
     }
@@ -575,12 +724,34 @@ def _envelope(generated_at, mode):
     }
 
 
-def _unit_view(parsed):
+def _unit_load_state(parsed):
+    """Return the unit LoadState, or why the capture cannot be read.
+
+    ``unavailable`` means the show output was missing. ``not-found`` is systemd's
+    LoadState for a unit that is not installed.
+    """
     if parsed.get("unavailable"):
-        return {"unavailable": True}
+        return "unavailable"
     if parsed.get("ambiguous"):
-        return {"ambiguous": True}
-    return {"ambiguous": False, "properties": dict(parsed.get("properties") or {})}
+        return "ambiguous"
+    state = (parsed.get("properties") or {}).get("LoadState")
+    if not state:
+        return None
+    return state
+
+
+def _unit_view(parsed):
+    state = _unit_load_state(parsed)
+    if parsed.get("unavailable"):
+        return {"unavailable": True, "load_state": state}
+    if parsed.get("ambiguous"):
+        return {"ambiguous": True, "load_state": state}
+    return {
+        "ambiguous": False,
+        "unavailable": state == "not-found",
+        "load_state": state,
+        "properties": dict(parsed.get("properties") or {}),
+    }
 
 
 def assemble(captured, *, generated_at, mode, core_unit, laya_unit, commands, disk_rows=None):
@@ -633,7 +804,9 @@ def assemble(captured, *, generated_at, mode, core_unit, laya_unit, commands, di
                                  for session_id, show in zip(ids or [], shows)}},
         "filesystems": filesystems,
         "disk_usage": disk_rows,
-        "headroom": resource_headroom(memory, core_properties, laya_properties, filesystems),
+        "headroom": resource_headroom(
+            memory, core_properties, laya_properties, filesystems,
+            laya_unit_load_state=_unit_load_state(laya)),
         "contract": published_contract(),
         "history": {"per_member_logical_bytes": HISTORY_LOGICAL_BYTES,
                     "maximum_age_seconds": HISTORY_MAX_AGE_SECONDS,
@@ -643,7 +816,7 @@ def assemble(captured, *, generated_at, mode, core_unit, laya_unit, commands, di
     return report
 
 
-def report_from_offline(directory, generated_at, core_unit="reef-core.service", laya_unit="laya.service"):
+def report_from_offline(directory, generated_at, core_unit=DEFAULT_CORE_UNIT, laya_unit=DEFAULT_LAYA_UNIT):
     directory = Path(directory)
     try:
         info = directory.lstat()
@@ -675,7 +848,7 @@ def report_from_offline(directory, generated_at, core_unit="reef-core.service", 
                     laya_unit=laya_unit, commands=[])
 
 
-def capture_live(*, run, read_file, generated_at, core_unit="reef-core.service", laya_unit="laya.service",
+def capture_live(*, run, read_file, generated_at, core_unit=DEFAULT_CORE_UNIT, laya_unit=DEFAULT_LAYA_UNIT,
                  include_laya=True, disk=()):
     commands = []
 
@@ -803,8 +976,8 @@ def main(argv=None):
                         help="Read this host with the fixed command plan. Does not change Reef.")
     parser.add_argument("--output", type=Path, required=True, help="New report file. An existing file is left untouched.")
     parser.add_argument("--generated-at", help="UTC timestamp YYYY-MM-DDTHH:MM:SSZ. The clock is used when omitted.")
-    parser.add_argument("--core-unit", default="reef-core.service")
-    parser.add_argument("--laya-unit", default="laya.service")
+    parser.add_argument("--core-unit", default=DEFAULT_CORE_UNIT)
+    parser.add_argument("--laya-unit", default=DEFAULT_LAYA_UNIT)
     parser.add_argument("--no-laya", action="store_true", help="Do not query a user Laya unit.")
     parser.add_argument("--disk-path", action="append", default=[], metavar="LABEL=PATH",
                         help="Read-only du of one real directory. Repeat for each label.")

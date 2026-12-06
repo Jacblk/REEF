@@ -46,11 +46,17 @@ python -B tools/linux_acceptance_evidence.py --confirm-live \
 `--dry-run` and `--offline FIXTURE` do not read the host. A dry run may include
 `--disk-path` so the plan shows the `du` command; it does not stat or walk that
 path. `--confirm-live` runs only that fixed read-only plan: `systemctl show`,
-`loginctl`, `ps`, `df`, optional `du`, and three `/proc` files. `--no-laya`
-omits the user-unit query, which is the right choice for a root capture taken
-before `reef-admin` logs in. `--disk-path` may be repeated. The label is a
-short name. On a live run the path must be an existing real directory. An
-existing output file is left untouched.
+`loginctl`, `ps`, `df`, optional `du`, and three `/proc` files. The Laya query
+defaults to the user unit `reef-laya.service` from
+[reef-laya.service.example](../tools/reef-laya.service.example). Pass
+`--laya-unit` only to read a different user unit. `--no-laya` omits the
+user-unit query, which is the right choice for a root capture taken before
+`reef-admin` logs in. When the unit is not installed,
+`headroom.laya_unit_load_state` is `not-found`. When the show output is missing,
+it is `unavailable`. In both cases the `laya_*` numbers stay null.
+`--disk-path` may be repeated. The label is a short name. On a live run the
+path must be an existing real directory. An existing output file is left
+untouched.
 
 Put reports under task-owned evidence, not in the source tree. Do not copy
 sign-in links, tokens, or provider bodies into them.
@@ -476,10 +482,11 @@ not the expected latency. Offline adapter tests are not this item.
 
 ### Steps
 
-1. As `reef-admin`, confirm the user service is active and take a collector
-   report. `laya_memory_max_bytes` is `4294967296`, `laya_swap_current_bytes`
-   is `0`, and `laya_cpu_quota_per_sec_usec` is `2000000` when the example unit
-   is installed unchanged.
+1. As `reef-admin`, confirm `reef-laya.service` is active and take a collector
+   report. `laya_unit_load_state` is `loaded`. `laya_memory_max_bytes` is
+   `4294967296`, `laya_swap_current_bytes` is `0`, and
+   `laya_cpu_quota_per_sec_usec` is `2000000` when the example unit is installed
+   unchanged. systemd shows that 200% CPU quota as `2s`.
 2. While the Habitat remains in contention, run the published benchmark to a
    new output path:
 
@@ -536,8 +543,9 @@ The report shows, separately:
   `/proc/meminfo` when present.
 - Core: `core_memory_current_bytes` and `core_memory_peak_bytes` from the
   system unit. An unlimited `MemoryMax` stays null.
-- Laya: current, peak, max, headroom, and swap. RSS in `processes` is not
-  substituted for these cgroup figures.
+- Laya: current, peak, max, headroom, swap, and `laya_cpu_quota_per_sec_usec`.
+  `laya_unit_load_state` is `loaded`, `not-found`, or `unavailable`. RSS in
+  `processes` is not substituted for these cgroup figures.
 - Recovery filesystem: `filesystem_available_bytes` for `/`, minus the 64 MiB
   plaintext cap plus 8 MiB staging headroom, as
   `filesystem_available_minus_maximum_staging_bytes`. Sealed publication size
