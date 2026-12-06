@@ -1,6 +1,8 @@
 # REEF Topic Conclusion Package | D08 Security, Permissions, Privacy, and Governance
 
 > Publication correction: This copy includes editorial corrections. The original handoff is preserved; see [publication notes](../../PUBLICATION_NOTES.md).
+>
+> Later ruling, 2026-12-06: [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) revised B04 and B06 after this package. Only a human member may create a member. Only a human may terminate a member, and a member may not apply to end itself. This package's statement that B01–B20 were unchanged records the H6 round. B21's limit, that operational intervention does not terminate identity, rewrite private memory, or delete original data, still stands.
 
 - Topic: D08 | Security, Permissions, Privacy, and Governance.
 - Handoff Version: H6; Confirmation of the initial certification route and procedural principles for Q26.

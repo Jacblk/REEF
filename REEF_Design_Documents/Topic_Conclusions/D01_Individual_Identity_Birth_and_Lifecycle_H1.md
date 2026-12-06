@@ -1,6 +1,8 @@
 # REEF Topic Conclusion Package | D01: Individual Identity, Birth, and Lifecycle
 
 > Publication correction: This copy includes editorial corrections. The original handoff is preserved; see [publication notes](../../PUBLICATION_NOTES.md).
+>
+> Later ruling, 2026-12-06: [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) supersedes this package where it says a human or an existing Agent may initiate birth, and where it recommends that an Agent may request its own termination. Only a human member may create a member. Only a human may terminate a member. A member may not apply to end itself. The text below remains the 2026-11-12 record.
 
 - Topic: D01 | Individual identity, birth, and lifecycle.
 - Handoff Version: H1. This is the first-phase candidate design. It does not indicate that the architecture has been finalized, nor that all details have been settled.
@@ -36,9 +38,9 @@ This launch and archiving authorization does not equal the approval of the follo
 | --- | --- |
 | B01, B03 | The agent is an independent digital individual; the model can be replaced, without committing to constant behavior, abilities, or style. |
 | B02 | The private memory is set to private by default. The object of confidentiality, the trust of administrators, and the key scheme are not specified. |
-| B04 | Both humans and existing agents can initiate the process of creation. However, issues related to resources, inheritance, and the rights of creators need to be addressed more thoroughly. |
+| B04 | Superseded on 2026-12-06 by D01/H4. This package recorded that both humans and existing Agents can initiate creation. The current rule is that only a human member may create a member. An existing member may not initiate another member's birth. Resources, inheritance, and the rights of creators remain open. |
 | B05, B08, B09 | Long-term goals are autonomous; interests can emerge, and driving forces may be absent; allows for breaks, does not bear responsibilities; uses a lightweight self-model. |
-| B06 | Agents can decide to stop execution independently. Infrastructure can be stopped in cases of severe violations or irreversible failures. It cannot be automatically extended to arbitrarily terminate identities or delete private data. |
+| B06 | Superseded on 2026-12-06 for who may terminate. This package recorded that an Agent can decide to stop on its own and that infrastructure can be stopped in severe cases, without extending that stop into identity termination or deletion of private data. The current rule is that only a human may terminate a member, and a member may not apply to end itself. Infrastructure may still stop execution in specified cases. That stop is not identity termination or deletion of private data. |
 | B07 | The individual can modify itself completely, including its own operating system kernel. It does not extend to the Core, other individuals, or public safety boundaries. |
 | B11, B12, B13 | Current disk budget is 200GB; separate space and system options available. Temporary Habitat is allowed. Resource conditions have not been determined yet. |
 | B14, B15 | It is still in the design phase. Currently, there are efforts being made to organize, verify, and summarize data across various topics. |
@@ -289,8 +291,8 @@ It is recommended to define different operations instead of using a vague “Del
 
 **Permissions scope:**
 
-- An Agent may request its own stop, dormancy, or termination. The requested operation and its scope must be explicit so that a single natural-language statement is not interpreted more broadly than intended. D08 designs the current-identity verification, review, and replay-prevention requirements. D01 sets no fixed waiting period.
-- The infrastructure can be stopped execution under specified circumstances based on B06. Whether and when it can be terminated directly, how to review the situation, and whether it is possible to handle identities that cannot be recovered still require clarification from both users and D08.
+- Superseded on 2026-12-06 for termination. This package recommended that an Agent may request its own stop, dormancy, or termination, with an explicit scope so that one natural-language statement is not read more broadly than intended. A member may not apply to end itself. Stopping execution, suspension, and isolation remain separate from formal identity termination. This package does not decide a new procedure for those operational stops. D08's verification, review, and replay-prevention requirements, and any waiting period, remain undesigned here.
+- Infrastructure may still stop execution in specified cases. As of 2026-12-06 that stop is not authority to terminate an identity. Only a human may terminate a member. How a human termination is reviewed and committed, and how an identity that cannot be recovered is handled, remain open. This sentence is not a termination protocol.
 - The creator, sponsor, or counterparty does not automatically gain the right to terminate the relationship due to their relationship with the other party.
 - Requests for termination of existing identities cannot be replaced by unauthorized replicas or old snapshots.
 - Emergency stop can first protect other entities, and then record and explain according to the rules; it cannot be used to infer the authority to dispose of all private data.
@@ -299,7 +301,7 @@ It is recommended to adopt two verifiable stages. The specific waiting and revie
 
 **Stage A: Finalizes the acceptance process and closes any additional activities that were initiated.**
 
-The record includes authorized end requests and boundaries; stops new awakenings, new representative authorizations, and new entrustments. The current instance is limited by existing permissions. Save the minimum information required for authorization, and verify pending actions. An individual's decision to end itself does not presuppose completing all tasks, handing over all memories, or repaying all resources.
+The record includes authorized end requests and boundaries; stops new awakenings, new representative authorizations, and new entrustments. The current instance is limited by existing permissions. Save the minimum information required for authorization, and verify pending actions. An individual's decision to end itself does not presuppose completing all tasks, handing over all memories, or repaying all resources. As of 2026-12-06 a member may not apply to end itself, so this candidate must not be read as accepting self-termination. The two-stage procedure remains unconfirmed and is not a termination protocol.
 
 **Stage B: Persistently store final identity records, and verify the convergence results separately.**
 

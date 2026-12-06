@@ -1,5 +1,7 @@
 # REEF Topic Conclusion Package | D01: Individual Identity, Birth, and Lifecycle
 
+> Later ruling, 2026-12-06: [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) does not accept member-initiated birth. Only a human member may create a member. Only a human may terminate a member, and a member may not apply to end itself. §3.5 and T04 below assumed that an existing member initiates another member's birth. They remain historical candidates. They are not a current path and do not define a procedure.
+
 - Topic: D01 | Individual identity, birth, and lifecycle.
 - Handoff Version: H2. Second-phase incremental candidates: conflicts occur at the boundary of identity continuity and lifecycle operations.
 - Date: 2026-11-12.
@@ -107,6 +109,8 @@ There is no requirement that new individuals must have a complete personality, l
 After activation, there should be opportunities for expression choices, including continuing to explore, seeking help, declining the initial invitation, or taking a break. This opportunity itself consumes resources; if it has not been activated yet, it can only be recorded as "no new individual decisions have been made."
 
 ### 3.5 The independence of the branches, along with different authorization mechanisms for resources and funds
+
+Superseded premise, 2026-12-06: "Let A initiate a new individual B" assumed member-initiated birth. [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) does not accept an existing member initiating another member's birth. The independence, funding, and deletion points below remain unconfirmed candidates. They do not authorize that initiation, and this note does not replace them with a human-initiated procedure.
 
 Refine D01-P04/P15. Let A initiate a new individual B, whose initial content consists of approved materials:
 
@@ -297,6 +301,8 @@ Acceptance: The identity of the target does not need to be determined based on d
 Acceptance: Identity continuity and memory integrity are displayed separately. When the capabilities for querying and deduplication are insufficient, certain restrictions must be applied. It is not claimed that this process is executed exactly once.[S2]
 
 ### T04: A initiates B. The end of A coincides with the beginning of B.
+
+Superseded premise, 2026-12-06: T04 assumed that member A initiates member B. That member-initiated birth is not accepted. The trace is kept as the historical candidate. It does not define a birth or termination procedure. Ordering questions about a human-initiated birth remain open and are not decided here.
 
 Branch 1: B has successfully completed the necessary procedures for submission, and then A concludes the process. B retains its own identity and permissions; any future funding provided by A will be handled according to resource rules.
 
