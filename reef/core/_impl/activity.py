@@ -5,10 +5,17 @@ from reef._foundation import digest
 from reef.brains import BrainsAdapter
 
 from .accounts import identifier, reply
+from .routes import api_key_route, subscription_route
 
 
-def _subscription(connection):
-    return connection["provider"] == "OpenAI" and connection["auth_method"] == "oauth"
+def api_key_ready(core, connection):
+    """Local key presence only. This does not call the provider."""
+    from .runtime import ModelNotConfigured
+    try:
+        status = core.model_access(connection["connection_id"]).status()
+    except (PermissionError, OSError, ValueError, KeyError, ModelNotConfigured):
+        return False
+    return type(status) is dict and status.get("state") == "ready"
 
 
 def _connection(core, member_id, observed):
@@ -45,15 +52,18 @@ def operate(core, member_id, action, **options):
     connection = _connection(core, member_id, observed)
     if connection is None:
         return reply("rejected", reason="model_not_configured")
-    subscription = _subscription(connection)
+    subscription = subscription_route(connection)
+    api_key = api_key_route(connection)
     target = options.get("target_operation_id")
     target_grant = core._resources.lookup(target) if action == "interrupt" and target is not None else {}
     managed_target = (target_grant.get("result") or {}).get("member_id") == member_id
     if not subscription and owner is None and not managed_target:
-        # Existing trusted API-key experiments retain their explicit route.
-        # The desktop service separately refuses all non-subscription routes.
+        # Direct calls, including existing API-key experiments, keep their route.
+        # Service run admits a local worker first, so that path has an owner.
         return core._operate_brain(member_id, action, **options)
-    if not subscription and action != "interrupt":
+    if not subscription and action != "interrupt" and not (
+            api_key and owner is not None and owner.get("admission") == "api_key"):
+        # A rotated API-key route cannot replace an unresolved subscription turn.
         return reply("rejected", reason="original_activity_unresolved")
     if action == "interrupt":
         target = options.get("target_operation_id")
@@ -145,31 +155,55 @@ def reserve(core, member_id, operation_id, objective):
     from .runtime import _configuration_lock
     with _configuration_lock(core.root):
         core._current()
+        observed = core._read_brain(member_id)
+        connection = _connection(core, member_id, observed)
+        prior = core._resources.lookup(operation_id)
+        prior_grant = prior.get("result") or {}
+        demand_hash = digest(objective) if objective is not None else None
+        request_kind = prior_grant.get("request_kind", "human")
+        if api_key_route(connection):
+            result = core._resources.admit_api_key(member_id, operation_id,
+                connection_id=connection["connection_id"], demand_hash=demand_hash,
+                request_kind=request_kind)
+            return result, None
         binding = core.member_account(member_id)
         if binding["state"] != "bound":
             return reply("rejected", reason="account_binding_unresolved"), binding
-        prior = core._resources.lookup(operation_id)
-        prior_grant = prior.get("result") or {}
         result = core._resources.admit(member_id, binding.get("account_ref"), operation_id,
-            binding_version=binding["version"], demand_hash=digest(objective) if objective is not None else None,
-            route_id=binding["account_id"], request_kind=prior_grant.get("request_kind", "human"))
+            binding_version=binding["version"], demand_hash=demand_hash,
+            route_id=binding["account_id"], request_kind=request_kind)
         return result, binding
 
 
 def dispatch(core, call, kind, dispatch_id):
-    if call.connection.provider != "OpenAI" or call.connection.auth_method != "oauth":
-        return True
     original = call.original_operation_id or call.turn_id or call.operation_id
+    if subscription_route(call.connection):
+        grant = core._resources.lookup(original)
+        if grant["status"] != "known" or not isinstance(grant.get("result"), dict):
+            return False
+        return _admit_dispatch(core, call, original, grant["result"], kind, dispatch_id)
+    if not api_key_route(call.connection):
+        return True
     grant = core._resources.lookup(original)
     if grant["status"] != "known" or not isinstance(grant.get("result"), dict):
-        return False
-    grant = grant["result"]
-    binding = core.member_account(call.member_id)
-    if (call.context != core.context or grant["member_id"] != call.member_id
-            or binding["state"] != "bound" or binding["account_ref"] != grant["account_ref"]
-            or binding["account_id"] != grant.get("route_id")
-            or binding["version"] != grant["binding_version"]):
-        return False
+        return True
+    if grant["result"].get("admission") != "api_key":
+        return True
+    return _admit_dispatch(core, call, original, grant["result"], kind, dispatch_id)
+
+
+def _admit_dispatch(core, call, original, grant, kind, dispatch_id):
+    if grant.get("admission") == "api_key":
+        if (call.context != core.context or grant["member_id"] != call.member_id
+                or grant.get("connection_id") != call.connection.connection_id):
+            return False
+    else:
+        binding = core.member_account(call.member_id)
+        if (call.context != core.context or grant["member_id"] != call.member_id
+                or binding["state"] != "bound" or binding["account_ref"] != grant["account_ref"]
+                or binding["account_id"] != grant.get("route_id")
+                or binding["version"] != grant["binding_version"]):
+            return False
     attached = core._resources.attach_turn(original, original)
     if attached["status"] != "known":
         return False
@@ -178,9 +212,13 @@ def dispatch(core, call, kind, dispatch_id):
 
 
 def settle_dispatch(core, call, kind, dispatch_id, state):
-    if call.connection.provider != "OpenAI" or call.connection.auth_method != "oauth":
-        return
     original = call.original_operation_id or call.turn_id or call.operation_id
+    if not subscription_route(call.connection):
+        if not api_key_route(call.connection):
+            return
+        grant = core._resources.lookup(original)
+        if grant["status"] != "known" or (grant.get("result") or {}).get("admission") != "api_key":
+            return
     result = core._resources.settle_dispatch(original, dispatch_id, state=state)
     if result["status"] != "known":
         raise RuntimeError("Dispatch evidence unavailable")

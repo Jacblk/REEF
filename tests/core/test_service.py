@@ -86,16 +86,86 @@ class CoreServiceTests(unittest.TestCase):
         self.assertNotIn(secret, str(result))
         self.assertNotIn("endpoint", connection)
 
-    def test_service_does_not_admit_a_metered_api_member(self):
-        member_id = self.member(start=False)
+    def _install_key(self, connection_id="paid-route"):
+        secret = "reef-test-api-key-value"
+        self.core.model_access(connection_id).set_key(secret)
+        return secret
+
+    def _mark_subscription_unverified(self):
+        observation = self.core.resource_snapshot()["observations"][0]
+        fields = {key: observation[key] for key in (
+            "source", "observed_at_ns", "valid_for_seconds", "authorization",
+            "availability", "included_only", "experiment")}
+        fields["observed_at_ns"] = time.time_ns()
+        fields["included_only"] = "unverified"
+        self.core.observe_resources("0" * 32, fields, uuid4().hex)
+
+    def _offline_api_step(self, **kwargs):
+        def step(_model, **request):
+            if request["guard"]("model_request", {"model": request["model"]}) is not True:
+                raise AssertionError("API-key model guard rejected the fixture")
+            return self.final("Finished from the API-key route")
+        return patch("reef.brains._impl.deepseek_responses.DeepSeekResponsesModel.step", step)
+
+    def test_service_requires_a_ready_api_key_and_ignores_the_subscription_ledger(self):
+        oauth_member = self.member("OAuth")
+        paid_member = self.member("Paid")
         self.core.register_deepseek("paid-route")
-        self.core.bind_model(member_id, "paid-route")
+        self.core.bind_model(paid_member, "paid-route")
         with CoreService(self.core) as service:
-            result = service.request("run", member_id=member_id,
-                                     operation_id=uuid4().hex, objective="Do not dispatch")
-            self.assertEqual(result["status"], "rejected", result)
-            self.assertEqual(result["reason"], "subscription_route_required")
+            missing = service.request("run", member_id=paid_member, operation_id=uuid4().hex,
+                                      objective="Do not dispatch without a key")
+            self.assertEqual(missing["reason"], "auth_required", missing)
+            secret = self._install_key()
+            self._mark_subscription_unverified()
+            blocked = service.request("run", member_id=oauth_member, operation_id=uuid4().hex,
+                                      objective="Subscription evidence is missing")
+            self.assertEqual(blocked["reason"], "included_only_unverified", blocked)
+            with self._offline_api_step():
+                admitted = service.request("run", member_id=paid_member, operation_id=uuid4().hex,
+                                           objective="Use the ready API key")
+                self.assertEqual(admitted["status"], "known", admitted)
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    state = service.request("lookup", operation_id=admitted["result"]["operation_id"])
+                    if state["result"]["state"] == "settled":
+                        break
+                    time.sleep(.01)
+            self.assertEqual(state["result"]["state"], "settled", state)
+            self.assertNotIn(secret, str(state))
             self.assertEqual(self.model_requests, [])
+            self.assertEqual("unverified", self.core.resource_snapshot()["observations"][0]["included_only"])
+
+    def test_api_key_and_oauth_members_share_local_worker_capacity(self):
+        self.core.configure_resources({"worker_slots": 1, "reserve_slots": 0,
+            "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns()}, uuid4().hex)
+        paid_member = self.member("Paid")
+        oauth_member = self.member("OAuth")
+        self.core.register_deepseek("paid-route")
+        self.core.bind_model(paid_member, "paid-route")
+        self._install_key()
+        entered, release = threading.Event(), threading.Event()
+
+        def step(_model, **request):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Fixture model was not released")
+            if request["guard"]("model_request", {"model": request["model"]}) is not True:
+                raise AssertionError("API-key model guard rejected the fixture")
+            return self.final("Held the only worker")
+
+        with patch("reef.brains._impl.deepseek_responses.DeepSeekResponsesModel.step", step):
+            with CoreService(self.core) as service:
+                try:
+                    running = service.request("run", member_id=paid_member, operation_id=uuid4().hex,
+                                              objective="Hold the only worker")
+                    self.assertEqual(running["status"], "known", running)
+                    self.assertTrue(entered.wait(3))
+                    blocked = service.request("run", member_id=oauth_member, operation_id=uuid4().hex,
+                                              objective="Need the same worker")
+                    self.assertEqual(blocked["reason"], "local_capacity_busy", blocked)
+                finally:
+                    release.set()
 
     def test_detached_run_is_deduplicated_and_lookup_survives_reconnect(self):
         member_id = self.member()

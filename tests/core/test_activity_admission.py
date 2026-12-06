@@ -2,7 +2,9 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import threading
+import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.core import CoreService
@@ -196,3 +198,35 @@ class ActivityAdmissionTests(unittest.TestCase):
         self.assertEqual(events["result"]["events"][0]["account_ref"],
                          self.core.member_account(member)["account_ref"])
         self.assertEqual(self.model_requests, [])
+
+    def test_api_key_allocation_ignores_the_subscription_ledger(self):
+        paid = self.member("Paid")
+        oauth = self.member("OAuth")
+        self.core.register_deepseek("paid-route")
+        self.core.bind_model(paid, "paid-route")
+        self.core.model_access("paid-route").set_key("reef-test-api-key-value")
+        observation = self.core.resource_snapshot()["observations"][0]
+        fields = {key: observation[key] for key in (
+            "source", "observed_at_ns", "valid_for_seconds", "authorization",
+            "availability", "included_only", "experiment")}
+        fields["observed_at_ns"] = time.time_ns()
+        fields["included_only"] = "unverified"
+        self.assertEqual(self.core.observe_resources("0" * 32, fields, uuid4().hex)["status"], "known")
+
+        def step(_model, **request):
+            if request["guard"]("model_request", {"model": request["model"]}) is not True:
+                raise AssertionError("API-key model guard rejected the fixture")
+            return self.final("Allocated API-key work")
+
+        request = {"member_id": paid, "operation_id": uuid4().hex, "objective": "API-key allocation"}
+        with patch("reef.brains._impl.deepseek_responses.DeepSeekResponsesModel.step", step):
+            admitted = self.core.allocate_activities([request], uuid4().hex)
+        self.assertEqual(admitted["status"], "known", admitted)
+        self.assertEqual(admitted["result"]["activity"]["result"]["operation_state"], "completed", admitted)
+        self.assertNotIn("reef-test-api-key-value", str(admitted))
+        blocked = self.core.allocate_activities(
+            [{"member_id": oauth, "operation_id": uuid4().hex, "objective": "OAuth allocation"}], uuid4().hex)
+        self.assertEqual(blocked["reason"], "no_feasible_candidate", blocked)
+        self.assertEqual(blocked["result"]["excluded"][0]["reason"], "included_only_unverified")
+        self.assertEqual(self.model_requests, [])
+        self.assertEqual("unverified", self.core.resource_snapshot()["observations"][0]["included_only"])

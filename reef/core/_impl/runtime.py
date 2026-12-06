@@ -29,6 +29,7 @@ from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
 from .ownership import ExecutionOwnership, OwnedSession, owned_command, owned_mutation
 from .accounts import AccountStore, LEGACY_ACCOUNT, account_directory, identifier, reply as account_reply
+from .routes import api_key_route, subscription_route
 
 
 FORMAT = "reef-core-v1"
@@ -525,20 +526,29 @@ class Core:
             connection = self._route(member, brain)
             if connection is None:
                 return account_reply("rejected", reason="model_not_configured"), None
-            if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
-                return account_reply("rejected", reason="subscription_route_required"), None
             habitat = self.habitats.allocation(self.context, member)
             if habitat.state != "running":
                 return account_reply("rejected", reason="running_habitat_required"), None
-            account = self.member_account(member)
-            if account["state"] != "bound" or not account["account_ref"]:
-                return account_reply("rejected", reason="account_identity_unverified"), None
-            candidates.append({"member_id": member, "operation_id": original,
-                "account_ref": account["account_ref"], "binding_version": account["version"],
-                "route_id": account["account_id"],
-                "demand_hash": digest(request["objective"])})
+            from .activity import api_key_ready
+            if api_key_route(connection):
+                if not api_key_ready(self, connection):
+                    return account_reply("rejected", reason="auth_required"), None
+                candidates.append({"member_id": member, "operation_id": original,
+                    "admission": "api_key", "connection_id": connection["connection_id"],
+                    "demand_hash": digest(request["objective"])})
+            elif subscription_route(connection):
+                account = self.member_account(member)
+                if account["state"] != "bound" or not account["account_ref"]:
+                    return account_reply("rejected", reason="account_identity_unverified"), None
+                candidates.append({"member_id": member, "operation_id": original,
+                    "account_ref": account["account_ref"], "binding_version": account["version"],
+                    "route_id": account["account_id"],
+                    "demand_hash": digest(request["objective"])})
+            else:
+                return account_reply("rejected", reason="subscription_route_required"), None
             authorities[original] = {"generation": observed["result"]["brain"]["generation"],
-                                     "connection": bound, "habitat_start": habitat.start_id}
+                                     "connection": bound, "habitat_start": habitat.start_id,
+                                     "admission": "api_key" if api_key_route(connection) else "subscription"}
 
         @contextmanager
         def authority_guard(chosen):
@@ -550,17 +560,25 @@ class Core:
                     source_allowed = external is True and (True if source_guard is None else
                         locks.enter_context(source_guard(dict(chosen))))
                     expected = authorities[chosen["operation_id"]]
-                    account = self.member_account(chosen["member_id"])
                     brain = self._read_brain(chosen["member_id"])
                     habitat = self.habitats.allocation(self.context, chosen["member_id"])
                     current = (brain.get("result") or {}).get("brain") or {}
-                    allowed = (external is True and source_allowed is True
-                        and account["state"] == "bound" and account["version"] == chosen["binding_version"]
-                        and account["account_ref"] == chosen["account_ref"] and account["account_id"] == chosen["route_id"]
+                    same_place = (external is True and source_allowed is True
                         and current.get("generation") == expected["generation"]
                         and current.get("connection") == expected["connection"]
                         and habitat.state == "running" and habitat.start_id == expected["habitat_start"]
                         and self.habitats.verify(habitat))
+                    if expected.get("admission") == "api_key":
+                        from .activity import api_key_ready
+                        route = self._route(chosen["member_id"], current)
+                        allowed = same_place and api_key_ready(self, route or {}) and (
+                            route is not None and route["connection_id"] == chosen["connection_id"])
+                    else:
+                        account = self.member_account(chosen["member_id"])
+                        allowed = (same_place and account["state"] == "bound"
+                            and account["version"] == chosen["binding_version"]
+                            and account["account_ref"] == chosen["account_ref"]
+                            and account["account_id"] == chosen["route_id"])
                 except (PermissionError, OSError, ValueError):
                     allowed = False
                 yield allowed
@@ -660,9 +678,14 @@ class Core:
                               if item["expires_ns"] - 604800 * 1_000_000_000 > adopted)
                 events.extend(item for item in feed["invitations"] if int(item["version"]) > adopted)
             account = self.member_account(member)
-            resource = self._resources.opportunity(account.get("account_ref"), account["account_id"])
-            if resource is not None:
-                events.append(resource)
+            observed_brain = self._read_brain(member)
+            observed_connection = None
+            if observed_brain["status"] == "known":
+                observed_connection = self._route(member, observed_brain["result"]["brain"])
+            if not api_key_route(observed_connection):
+                resource = self._resources.opportunity(account.get("account_ref"), account["account_id"])
+                if resource is not None:
+                    events.append(resource)
             self._autonomy.observe(member, events)
         current = self._autonomy.candidates()
         if current["status"] != "known":
@@ -676,23 +699,35 @@ class Core:
                                          reason="autonomous_source_unavailable")
                 continue
             brain = self._read_brain(member)
+            connection = None
+            api_key = False
             if brain["status"] != "known":
                 reason = "member_observation_unavailable"
             else:
                 connection = self._route(member, brain["result"]["brain"])
                 if connection is None:
                     reason = "model_not_configured"
-                elif connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
+                elif api_key_route(connection):
+                    from .activity import api_key_ready
+                    api_key = True
+                    if not api_key_ready(self, connection):
+                        reason = "auth_required"
+                elif not subscription_route(connection):
                     reason = "subscription_route_required"
             if reason is None and self.habitats.allocation(self.context, member).state != "running":
                 reason = "running_habitat_required"
             account = self.member_account(member)
-            if reason is None and (account["state"] != "bound" or not account["account_ref"]):
+            if reason is None and not api_key and (account["state"] != "bound" or not account["account_ref"]):
                 reason = "account_identity_unverified"
             if reason is None:
-                preview = self._resources.preview([{"member_id": member,
-                    "operation_id": candidate["operation_id"], "account_ref": account["account_ref"],
-                    "binding_version": account["version"], "route_id": account["account_id"]}])
+                if api_key:
+                    request = {"member_id": member, "operation_id": candidate["operation_id"],
+                               "connection_id": connection["connection_id"], "admission": "api_key"}
+                else:
+                    request = {"member_id": member, "operation_id": candidate["operation_id"],
+                               "account_ref": account["account_ref"], "binding_version": account["version"],
+                               "route_id": account["account_id"]}
+                preview = self._resources.preview([request])
                 if not preview["eligible"]:
                     reason = preview["excluded"][0]["reason"]
             self._autonomy.block(member, reason)
@@ -1146,7 +1181,7 @@ class Core:
             and configured.get("endpoint") == row.endpoint
             and model_accepted(row, configured.get("model"))
             and effort_accepted(row, configured.get("reasoning_effort")))
-        openai = (configured.get("provider") == "OpenAI" and configured.get("auth_method") == "oauth"
+        openai = (subscription_route(configured)
             and configured.get("endpoint") == "" and type(configured.get("model")) is str
             and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", configured["model"]) is not None
             and configured.get("reasoning_effort") in {"none", "minimal", "low", "medium", "high", "xhigh", "max"})

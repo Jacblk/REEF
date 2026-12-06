@@ -84,10 +84,15 @@ The service calls `Core.brain(..., wait_seconds=None)` while holding execution
 ownership. This separates foreground waiting from cancellation. New Core turns
 snapshot an explicit absence of total elapsed-time and model-step ceilings;
 existing durable turns keep their original policy. Individual request timeouts
-and evidence/storage safeguards remain. Service run/resume rejects metered
-API-key connections and accepts only the OpenAI OAuth route. That route still
+and evidence/storage safeguards remain. Service run, resume, allocation, and
+autonomous activity admit an API-key member when that connection's key is ready
+and the host has a free worker. Those paths do not read the ChatGPT subscription
+ledger, included-only ratios, or ChatGPT error codes. An OpenAI OAuth route still
 requires current trusted evidence of included-only coverage and any selected
-experiment enforcement; OAuth alone does not satisfy those gates. Direct
+experiment enforcement; OAuth alone does not satisfy those gates. A direct
+foreground `brain()` call for an API-key member keeps that member's explicit
+route and does not enter the worker ledger unless service or allocation already
+reserved a worker. Direct
 foreground calls wait for the original result and do not implicitly interrupt
 when a legacy wait duration passes. Use the `service` command route for a bounded
 client wait with a durable receipt, and whenever the service owns the profile.
