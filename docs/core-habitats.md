@@ -384,7 +384,11 @@ creates. Existing member bindings stay as they were.
 
 The new member can be created and its QEMU started before filling the key. Missing
 credentials stop model inference with `auth_required`; they do not block reads or
-guest tool access. `bind-model` can assign a registered connection to an unbound
+guest tool access. Service run/resume, allocation, and autonomous activity admit
+that member when the key is ready and the host has a free worker. They do not
+read the ChatGPT subscription ledger. A registered connection with no key still
+loads; those paths refuse it with `auth_required` until `set-api-key`.
+`bind-model` can assign a registered connection to an unbound
 member, but it cannot replace an existing brain binding or initial assignment.
 The separate `rotate-model` command below fences an unresolved model turn before
 creating a new generation. Repeating the original create operation retains the same member.
