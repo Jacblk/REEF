@@ -1,5 +1,7 @@
 # REEF Topic Conclusion Package | D01: Individual Identity, Birth, and Lifecycle
 
+> Later confirmation, 2026-12-06: this round left open who may terminate an identity. [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) records Michael's ruling that only a human may terminate a member and that a member may not apply to end itself. It also records that only a human member may create a member. The commit protocol, withdrawal, verification, and data handling remain open, as this package left them.
+
 - Topic: D01 | Individual identity, birth, and lifecycle.
 - Handoff version: H3. Third-stage update: confirms what it means for identity termination to be final.
 - Date: 2026-11-12.
@@ -16,7 +18,7 @@ Q14 raised a question of principle: can the original identity be recovered after
 
 The user chose finality. Future designs must therefore rule out restoring the original identity after formal termination. Conditional restoration of a formally terminated identity is no longer under consideration. Operations must clearly distinguish temporary inactivity from permanent termination so that rest, recovery from failure, and identity termination cannot be confused.
 
-This round does not reopen the full D01 design or settle who may terminate an identity, the commit protocol, data retention periods, or the choice of implementation product.
+This round does not reopen the full D01 design or settle who may terminate an identity, the commit protocol, data retention periods, or the choice of implementation product. Who may terminate, and who may create a member, were later decided on 2026-12-06 in D01/H4: only a human may terminate a member, a member may not apply to end itself, and only a human member may create a member. The commit protocol and the other procedure questions remain open.
 
 ## 2. Decisions Explicitly Confirmed by the User
 
@@ -56,7 +58,7 @@ Ordinary chat messages, program errors, process exits, suspension, isolation, an
 | D04 | The terminated identity cannot be reclaimed after the old instance is restarted. | Actual points of termination, isolation, and capacity limitation |
 | D06 | Backup retention and recovery arrangements must comply with the finality of identity termination and data usage rules. | Restored evidence, budget, retention period, and copy handling scope |
 | D07 | Cleaning up and dealing with existing collaborations doesn’t mean that we can resume our previous actions again. | Limited access to relevant information, unknown external outcomes, and complex handling procedures |
-| D08 / D09 | The authorization, final facts, and actual execution results can be verified independently. | Who may terminate, withdrawal before commit, conflict handling, and revocation mechanisms |
+| D08 / D09 | The authorization, final facts, and actual execution results can be verified independently. | Who may terminate was decided on 2026-12-06 (only a human; D01/H4). Withdrawal before commit, conflict handling, and revocation mechanisms remain open. |
 | D10 | List restart after the final phase, wake-up process, and restoration from old snapshots as acceptance scenarios. | After implementation, evidence of operation should be provided. Documentation alone cannot replace actual testing. |
 
 In B06, the infrastructure has the authority to stop executing operations under specified circumstances. However, there is no ability to automatically extend B17 to terminate identities or delete private data. Finality of identity termination, deletion of credentials, cessation of instances, external results, and data disposition remain matters that need to be addressed and handled separately.
@@ -69,7 +71,7 @@ The finality of identity termination does not require the immediate deletion of 
 | --- | --- |
 | Q14 | The issue has been resolved in principle: adoption of the finality of identity termination; recovery path after the original identity termination, exiting the current direction. |
 | P18 | Some aspects have been confirmed: the finality of identity termination and subsequent authorization requirements need to be handled separately; the termination process, governance permissions, actual execution convergence, and data disposition remain pending. |
-| Q08 | Who is authorized to handle matters related to terminating requests, reaching final conclusions, intervening during operations, and handling data? Is it necessary to conduct a review before proceeding further? |
+| Q08 | Who is authorized to handle matters related to terminating requests, reaching final conclusions, intervening during operations, and handling data? Is it necessary to conduct a review before proceeding further? On 2026-12-06, D01/H4 decided the identity-termination part: only a human may terminate a member, and a member may not apply to end itself. The separate procedures for stop, records, data, and review remain open. |
 | Q12 | How to handle final steps in case of old instances, outdated credentials, disconnection issues, or full system rollback situations |
 | Q16 | How can the retention of minimum retention periods, privacy considerations, and complete deletion be coordinated with each other? |
 | Q17 | How to coordinate the conditions for establishing a formal endgame, the effects of withdrawals and concurrent operations before the endgame begins? |
@@ -78,7 +80,7 @@ The identity termination of Q07, the rules for independent identities in Q10, th
 
 ## 6. Conflicts with the existing design
 
-No conflicts have been found with the confirmed content of B01–B16. B06 defines the basic direction of the termination rights, while B17 provides additional semantics after identity termination. The scope of authority for both cannot be confused with each other.
+No conflicts have been found with the confirmed content of B01–B16 as it stood in this round. B06, as then confirmed, defined a hybrid direction for termination rights, while B17 provides additional semantics after identity termination. The scope of authority for both cannot be confused with each other. On 2026-12-06, D01/H4 superseded that hybrid direction: only a human may terminate a member, and a member may not apply to end itself. B17's finality is unchanged. This package's statement that who may terminate was open records the 2026-11-12 round.
 
 H1/H2 listed finality and recoverable termination as alternatives awaiting a choice. This package explicitly changes that status. The earlier packages preserve the discussions as they stood at the time. The current design must no longer describe finality as awaiting the user's choice.
 

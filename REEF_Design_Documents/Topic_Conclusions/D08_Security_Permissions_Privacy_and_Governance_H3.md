@@ -29,7 +29,7 @@ Specific answers to this package: Where does the basis of authority originate fr
 
 | There is a basis for doing so | The boundaries that remain to be adhered to in this round |
 | --- | --- |
-| B04, B05, B08 | Both humans and Agents can initiate births. Targets are autonomous, and they have the right to reject invitations, take breaks, or show no interest in certain tasks. Having the ability to initiate actions does not mean that resources are unlimited. |
+| B04, B05, B08 | Superseded for birth initiation on 2026-12-06 by [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md): only a human member may create a member. This row originally recorded that both humans and Agents can initiate births. Targets remain autonomous, and they have the right to reject invitations, take breaks, or show no interest in certain tasks. Having the ability to initiate actions does not mean that resources are unlimited. |
 | B06, B17 | In specified circumstances, the right to stop executing infrastructure is handled separately from the finality of identity termination and the deletion of private data. Identities that have been formally terminated cannot be reactivated through initialization or restoration. |
 | B07, B16 | Self-modification of the kernel is necessary, along with proper isolation. Local execution continues to take place within the same external VM. The division of functions does not require additional services, models, or VMs. |
 | B18 | The first use of an external model for cognition requires a clear basis of authority and limited permission. Subsequent settings can be done independently within the existing rights. If conditions are not met, one can wait until the conditions are met. |

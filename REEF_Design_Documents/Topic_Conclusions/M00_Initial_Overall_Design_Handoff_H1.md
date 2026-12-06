@@ -17,6 +17,8 @@ B15 added: the user agreed to establish a unified design archive in the ChatGPT 
 
 The B01—B14 ranges are listed in the register, and the details can be found in the shared baseline and register. They are not the technical solutions that were redesigned or reconfirmed in this process. Specifically retained: independent individuals, private, replaceable, both, self, hybrid autonomy, lightweight self-model, individual REEF/Core management layer, 200GB, independent system environment, temporary Habitat, design phase.
 
+The words "both" and the termination sense of hybrid authority in this handoff record what H1 retained at the time. On 2026-12-06, [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) superseded B04's "both" and B06's hybrid termination authority. Only a human member may create a member. Only a human may terminate a member, and a member may not apply to end itself. B08's hybrid authority to initiate action is a different decision and remains.
+
 ## 3. Design Options and Trade-offs
 
 The thematic maps from D01 to D10 represent the current organizational structure, and do not determine the number of modules or services available. It is recommended to start by discussing the boundaries in D04. The details regarding how to organize the ordinary environment and the kernel environment, how to establish relationships between them, as well as issues like forced rollbacks and Commons-related aspects, are still considered candidate proposals. They may not become confirmed architectures once they are included in the database.

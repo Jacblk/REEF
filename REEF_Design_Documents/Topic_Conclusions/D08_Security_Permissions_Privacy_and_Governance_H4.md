@@ -54,7 +54,7 @@ Basis for confirmation: The user explicitly responded with "1" to the previous r
 
 B20 supplements the limited basis of authority from B18 and the management role boundaries of B19. B18 Regarding subsequent autonomous settings, permissions, or insufficient resources within existing rights, these conditions remain valid. B19 The management role retains the default daily reading rights of private content, as well as the scope of entrusted processing and the assumption of administrator trust.
 
-Both humans and Agents in B04 can initiate births. B05/B08 can set their own goals and carry out activities independently. B07 can modify and isolate its own core components. No changes occur to the external VMs in B16. Adding new responsibilities does not mean that there is an increase in services, models, or VMs.
+B04's statement in this round, that both humans and Agents can initiate births, was superseded on 2026-12-06 by [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md): only a human member may create a member. B05/B08 can set their own goals and carry out activities independently. B07 can modify and isolate its own core components. No changes occur to the external VMs in B16. Adding new responsibilities does not mean that there is an increase in services, models, or VMs.
 
 The rights over the data of B06 are not extended to finality of identity termination, retrieval of private memory, or deletion of rights over the data. The formal termination of B17 remains final, and cannot be bypassed through governance initialization, succession, or restoration.
 

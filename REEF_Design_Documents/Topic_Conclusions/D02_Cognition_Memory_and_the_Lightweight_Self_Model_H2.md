@@ -122,7 +122,7 @@ If the restored directory, current references, and actual content do not match, 
 
 | The basis for their separate establishment must be established separately. | Sources and Liability Attribution | Power that cannot be derived automatically from it. |
 | --- | --- | --- |
-| Creation/Birth and the qualifications required for this stage | Requests, preparation, and submission of D01/D09; B04 allows humans or agents to initiate actions. | The creator does not automatically own all the information, nor does they have permanent control over it. |
+| Creation/Birth and the qualifications required for this stage | Requests, preparation, and submission of D01/D09. This cell originally said B04 allows humans or Agents to initiate birth. Superseded on 2026-12-06 by [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md): only a human member may create a member. | The creator does not automatically own all the information, nor does they have permanent control over it. |
 | Reading and Utilization of Materials | The legitimate holders or agents responsible for managing various materials are specified in the D08 guidelines. | Readable and inheritable properties do not necessarily mean that they can be transferred to the current backend. |
 | Disclose to the specified backend | Entities with the right to disclose certain information regarding the proposed content, along with the applicable limited enforcement rules. | Having an account, key, or the ability to pay doesn’t mean one has the right to disclose data. |
 | Resources and costs | Quotas, costs, and allocation arrangements for D06 | Obtaining permission to disclose information does not mean that one has unlimited rights to call, save, and retry the system. |
