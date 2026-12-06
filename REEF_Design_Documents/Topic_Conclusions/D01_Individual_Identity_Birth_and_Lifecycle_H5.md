@@ -4,7 +4,7 @@
 - Handoff version: H5, dated 2026-12-06.
 - Status: the owner confirmed the first-version lifecycle rules below. Off-host proof and retention periods stay open.
 - Confirmation: D01-004 through D01-013 add B37 through B46. B47 records Laya's role and is stated here and in [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md). D01-002/B04 and D01-003/B06 stay in force.
-- Basis: Michael's explicit rulings on 2026-12-06, including the same-day addition that Laya may perform the re-check at commit, and the same-day amendment of emergency stop, suspension, and isolation.
+- Basis: Michael's explicit rulings on 2026-12-06, including the same-day addition that Laya may perform the re-check at commit, the same-day amendment of emergency stop, suspension, and isolation, and the same-day decision that a member may request a stop of another member.
 - Design source: `e02527ce7da0d31aab991bb2ac0ba066982ac884`, shared baseline H22, decision register H92, integrated design H76, and D01/H1–H4.
 - Revision scope: close the lifecycle questions these rulings decide. Do not treat this as approval of D01/H1–H3 as a whole, of a storage layout, or of an implementation.
 
@@ -63,13 +63,13 @@ Sealing is not deletion, and it is not authority for Laya or for Core to erase m
 
 An earlier statement in this package limited Laya to a short fixed trigger list and required an after-the-fact human review of every Laya-triggered stop. Michael replaced that statement later on 2026-12-06. The current rule is the three paths below. Stopping, suspending, and isolating are never termination.
 
-1. A member may directly request an emergency stop, suspension, or isolation of itself. Laya may approve that request, and Core executes it directly. No human review is required before or after. If Laya does not approve, Core does not execute that request.
+1. A member may directly request an emergency stop, suspension, or isolation of itself or of another member. Laya may approve that request, and Core executes it directly. No human review is required before or after. If Laya does not approve, Core does not execute that request.
 2. When the named human, currently Michael, issues an emergency stop, suspension, or isolation, Core executes it immediately. That path needs no Laya approval and no review step.
 3. Core may still auto-execute an emergency stop, suspension, or isolation on a short fixed trigger list. That list is an additional automatic path. It does not limit path 1 or path 2. The concrete items on the list are still open. Earlier examples in B06, such as a serious violation or an unrecoverable failure, are not the closed list. Those automatic stops also need no human review.
 
 Each of these stops carries a reason, scope, and expiry. Human review is not one of those requirements. B21's review requirement does not apply to these three paths. B21 still withholds any right to terminate identity, rewrite private memory, or delete original data. Laya's approval on path 1 is not a power to create a member, terminate a member, delete member data, or authorize a copy.
 
-Whether a member may request an emergency stop, suspension, or isolation of another member is open. Current autonomy leaves each member in charge of its own activity, and this design does not already authorize one member to stop another. Until that question is decided, path 1 is a request about oneself only. Laya's approval does not extend to a request about another member.
+An earlier statement in this package left a request about another member open, because autonomy leaves each member in charge of its own ordinary activity. Michael closed that question later on 2026-12-06. A member may request the stop, suspension, or isolation of another member. Laya decides whether to approve. That approval is containment of the named target. It does not let one member create, terminate, delete the data of, or authorize a copy of another member, and it does not change B29 for ordinary activity.
 
 ### D01-011 / B44: Serialize lifecycle operations, and let Laya re-check (Q12 / Q17)
 
@@ -103,7 +103,7 @@ Within D01, Laya may:
 - order non-terminal work
 - allocate resources
 - schedule a deletion that a human has already authorized
-- approve a member's request to emergency-stop, suspend, or isolate itself, which Core then executes with no human review before or after
+- approve a member's request to emergency-stop, suspend, or isolate itself or another member, which Core then executes with no human review before or after
 - re-check conditions at commit, including before Stage B, and block or defer when the check fails
 
 Laya does not become a source of governance authority. B20 still says Core has no independent source of governance authority. Executing an in-scope Laya decision is not a new power to create, terminate, delete member data, or authorize a copy, and it is not a power to mint authority the rules do not already allow.
@@ -118,8 +118,7 @@ If Laya is unavailable, the deterministic fallback remains. Fallback does not cr
 | --- | --- |
 | Off-host proof (Q12) | Open. The minimal record reports "termination decided" separately from "execution confirmed stopped" and does not prove an off-host stop. |
 | Retention periods (Q16) | Open. The default is to seal. Deletion waits for a separate human decision per scope. No period is chosen. |
-| Fixed trigger list | Open as to its concrete items. Core may auto-execute a stop, suspension, or isolation for a case on that list, with no human review. The list does not limit a member's request about itself or a stop issued by the named human. |
-| Stop of another member | Open. A member may request an emergency stop, suspension, or isolation of itself. A request about another member is not authorized by this ruling. |
+| Fixed trigger list | Open as to its concrete items. Core may auto-execute a stop, suspension, or isolation for a case on that list, with no human review. The list does not limit a member's request about itself or about another member, or a stop issued by the named human. |
 | Inheritance and resource responsibility | Open, as B04 already left them. |
 | Named-human succession | The decider is currently Michael. A procedure for naming a successor is not adopted. |
 | Birth request fields and storage engine | Not adopted. The commit is the atomic save of the identity record and the minimum starting state. |

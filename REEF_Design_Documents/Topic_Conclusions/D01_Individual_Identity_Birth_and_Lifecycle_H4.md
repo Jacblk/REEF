@@ -26,7 +26,7 @@ A creation request still does not confer unlimited resources. Inheritance and re
 
 This supersedes the confirmed wording, carried from M00/H1 through baseline H21, that termination authority is `hybrid` and that an Agent may choose termination. It also supersedes candidate text that an Agent may request its own termination. The earlier confirmation remains in the preserved H21 text. It is no longer current.
 
-Infrastructure may still stop execution in specified circumstances such as a serious violation or an unrecoverable failure. Those examples are not the closed trigger list. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) (B43) decides the stop paths: a member may request a stop, suspension, or isolation of itself and Laya may approve with no human review, the named human's stop is executed immediately, and Core may auto-execute a short fixed list whose items remain open. Stopping execution, suspension, isolation, and formal identity termination stay separate operations. An infrastructure stop must not be stretched into identity termination or deletion of private data.
+Infrastructure may still stop execution in specified circumstances such as a serious violation or an unrecoverable failure. Those examples are not the closed trigger list. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) (B43) decides the stop paths: a member may request a stop, suspension, or isolation of itself or of another member and Laya may approve with no human review, the named human's stop is executed immediately, and Core may auto-execute a short fixed list whose items remain open. Stopping execution, suspension, isolation, and formal identity termination stay separate operations. An infrastructure stop must not be stretched into identity termination or deletion of private data.
 
 Operational intervention and a resource shortage still grant no right to terminate identity, rewrite private memory, or delete original data. Those limits in B21 and B22 are unchanged.
 
@@ -36,7 +36,7 @@ Operational intervention and a resource shortage still grant no right to termina
 | --- | --- | --- |
 | Who may create a member | For now, only a human member. An existing member may not initiate another member's birth. | Creator powers, inheritance, resource responsibility, and the birth commit (Q10, Q13). |
 | Who may terminate a member | Only a human. A member may not apply to end itself. | This package left which human acts, how the decision is committed and verified, withdrawal before finality, and data handling open. D01/H5 decides those points. Off-host proof and retention periods remain open. |
-| Stop, suspension, and isolation | These remain separate from formal identity termination. | D01/H5 (B43) decides the paths. A member may request its own, Laya may approve with no human review, the named human's stop is executed immediately, and Core may auto-execute a short fixed list whose items remain open. A request to stop another member remains open. |
+| Stop, suspension, and isolation | These remain separate from formal identity termination. | D01/H5 (B43) decides the paths. A member may request a stop of itself or of another member, Laya may approve with no human review, the named human's stop is executed immediately, and Core may auto-execute a short fixed list whose items remain open. |
 | After a valid formal termination | B17 stands. The original identity cannot be restored. | B17 does not itself choose who may terminate or how termination is carried out. |
 
 B08's hybrid authority to initiate action is a different decision. This round does not change it. B17's finality is not reopened.
@@ -47,7 +47,7 @@ This round adopted no termination protocol and no birth protocol. It left commit
 
 T04, "A initiates B", assumed that an existing member initiates another member's birth. That premise is not accepted. The trace remains a historical candidate. It is not a current path, and this package does not replace it with a human-initiated procedure.
 
-Stopping execution, suspension, and isolation are not decided here beyond the separation already stated. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) (B43) later decides the stop paths, including a member's request to stop itself, which Laya may approve with no human review. A member's request to stop execution or to rest is not converted into permission to end its identity.
+Stopping execution, suspension, and isolation are not decided here beyond the separation already stated. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) (B43) later decides the stop paths, including a member's request to stop itself or another member, which Laya may approve with no human review. A member's request to stop execution or to rest is not converted into permission to end its identity.
 
 ## 3. Relationship to the earlier D01 packages
 
