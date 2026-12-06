@@ -452,6 +452,28 @@ class AutonomousRuntimeTests(unittest.TestCase):
         finally:
             saved.rename(ledger.path)
 
+    def test_api_key_timer_ignores_the_subscription_ledger(self):
+        paid, oauth = self.member("Paid"), self.member("OAuth")
+        self.core.register_deepseek("paid-route")
+        self.core.bind_model(paid, "paid-route")
+        self.policy(paid, wake_at=1)
+        self.policy(oauth, wake_at=1)
+        observation = self.core.resource_snapshot()["observations"][0]
+        fields = {key: observation[key] for key in (
+            "source", "observed_at_ns", "valid_for_seconds", "authorization",
+            "availability", "included_only", "experiment")}
+        fields["observed_at_ns"] = time.time_ns()
+        fields["included_only"] = "unverified"
+        self.known(self.core.observe_resources("0" * 32, fields, uuid4().hex))
+        self.assertEqual([], self.candidates())
+        self.assertEqual("auth_required", self.core.autonomous_snapshot(paid)["reason"])
+        self.assertEqual("included_only_unverified", self.core.autonomous_snapshot(oauth)["reason"])
+        self.core.model_access("paid-route").set_key("reef-test-api-key-value")
+        found = self.candidates()
+        self.assertEqual([paid], [item["member_id"] for item in found])
+        self.assertNotIn("reef-test-api-key-value", str(found))
+        self.assertEqual("included_only_unverified", self.core.autonomous_snapshot(oauth)["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

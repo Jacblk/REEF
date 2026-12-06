@@ -25,6 +25,11 @@ Provider eligibility evidence is keyed by both that identity and the specific
 account registration (`route_id`). An assurance imported for one issued-client
 session does not authorize another registration with the same subscriber.
 
+An API-key connection admitted by service run/resume, allocation, or autonomous
+activity needs a ready local key and a free local worker. That admission does
+not read the ChatGPT subscription ledger, included-only ratios, or ChatGPT error
+codes. OpenAI OAuth turns keep the account, quota, and experiment checks above.
+
 The owner holds the account across normal inference, compaction, tools, and
 pauses between requests. Reef adds no account request-count or request-concurrency
 ceiling. The provider can still impose its own limits. A worker permit is local

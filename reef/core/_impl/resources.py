@@ -284,6 +284,20 @@ class CoreResources:
                 return "no_allowance"
         return None
 
+    def _local_capacity_reason(self, db, member_id):
+        """Host worker capacity only. No account, quota, or provider observation."""
+        if self._setting(db, "admission_closed", False):
+            return "resource_ledger_capacity"
+        if db.execute("SELECT 1 FROM grants WHERE member_id=? AND state!='ended'", (member_id,)).fetchone():
+            return "member_busy"
+        supply = self._setting(db, "supply")
+        if supply is None:
+            return "resource_supply_unconfigured"
+        occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
+        if occupied >= supply["worker_slots"] - supply["reserve_slots"]:
+            return "local_capacity_busy"
+        return None
+
     def _admission_reason(self, db, member_id, account_ref, route_id=None):
         if self._setting(db, "admission_closed", False):
             return "resource_ledger_capacity"
@@ -386,6 +400,41 @@ class CoreResources:
         with self._database(write=True) as db:
             return self._admit(db, member_id, account_ref, operation_id, binding_version, request_kind, demand_hash, route_id)
 
+    def _admit_api_key(self, db, member_id, operation_id, demand_hash, connection_id, request_kind):
+        request = {"action": "admit_api_key", "member_id": member_id, "connection_id": connection_id,
+                   "request_kind": request_kind, "demand_hash": demand_hash}
+        prior = self._prior(db, operation_id, request)
+        if prior is not None:
+            return prior
+        if not self._admission_open(db):
+            return _reply("rejected", reason="resource_ledger_capacity")
+        reason = self._local_capacity_reason(db, member_id)
+        if reason is not None:
+            return self._record(db, operation_id, request, _reply("rejected", reason=reason))
+        now = self._clock()
+        grant = {"operation_id": operation_id, "member_id": member_id, "account_ref": "",
+            "binding_version": 0, "turn_id": None, "state": "active", "worker": True,
+            "execution_id": None, "demand_hash": demand_hash, "request_kind": request_kind,
+            "route_id": None, "admission": "api_key", "connection_id": connection_id,
+            "stop_state": "none", "reason": None, "created_at_ns": now, "updated_at_ns": now}
+        self._save_grant(db, grant)
+        revision = self._event(db, "activity_admitted", member_id=member_id, operation_id=operation_id)
+        db.execute("INSERT OR REPLACE INTO rotation VALUES (?,?,0)", (member_id, revision))
+        return self._record(db, operation_id, request, _reply("known", grant))
+
+    def admit_api_key(self, member_id, operation_id, *, connection_id, demand_hash=None, request_kind="human"):
+        """Reserve one local worker for an API-key turn, without a subscription account."""
+        _identifier(member_id)
+        _identifier(operation_id)
+        if (type(connection_id) is not str or not 1 <= len(connection_id) <= 64
+                or connection_id != connection_id.strip() or not connection_id.isprintable()
+                or request_kind not in {"human", "autonomous"}
+                or demand_hash is not None and (type(demand_hash) is not str
+                    or re.fullmatch(r"[0-9a-f]{64}", demand_hash) is None)):
+            raise ValueError("Invalid API-key activity admission")
+        with self._database(write=True) as db:
+            return self._admit_api_key(db, member_id, operation_id, demand_hash, connection_id, request_kind)
+
     def begin(self, operation_id, execution_id):
         """Claim an admitted turn once; a new process cannot replay an old claim."""
         _identifier(operation_id)
@@ -452,7 +501,7 @@ class CoreResources:
                 "SELECT 1 FROM dispatches WHERE operation_id=? AND state!='settled'",
                 (grant["operation_id"],)).fetchone():
             return "effects_unresolved"
-        if kind != "tool":
+        if kind != "tool" and grant.get("admission") != "api_key":
             return self._provider_reason(db, grant["account_ref"], grant.get("route_id"))
         return None
 
@@ -593,7 +642,7 @@ class CoreResources:
                 reason = "activity_recovery_required"
             elif grant["state"] == "unknown" and grant["turn_id"] is None:
                 reason = "original_turn_unknown"
-            if reason is None and not recovering:
+            if reason is None and not recovering and grant.get("admission") != "api_key":
                 reason = self._provider_reason(db, grant["account_ref"], grant.get("route_id"))
             if reason is None:
                 supply = self._setting(db, "supply")
@@ -675,17 +724,26 @@ class CoreResources:
             raise ValueError("One to 128 authorized opportunities are required")
         result, members, operations = [], set(), set()
         for request in requests:
-            if (type(request) is not dict or not {"member_id", "account_ref", "operation_id", "binding_version"} <= set(request)
-                    or set(request) - {"member_id", "account_ref", "operation_id", "binding_version", "demand_hash", "route_id"}
-                    or not _integer(request["binding_version"])
-                    or request.get("demand_hash") is not None and (type(request["demand_hash"]) is not str
-                        or re.fullmatch(r"[0-9a-f]{64}", request["demand_hash"]) is None)):
+            if type(request) is not dict or request.get("demand_hash") is not None and (
+                    type(request["demand_hash"]) is not str
+                    or re.fullmatch(r"[0-9a-f]{64}", request["demand_hash"]) is None):
                 raise ValueError("Invalid authorized opportunity")
+            if request.get("admission") == "api_key":
+                if (set(request) - {"member_id", "operation_id", "demand_hash", "connection_id", "admission"}
+                        or not {"member_id", "operation_id", "connection_id", "admission"} <= set(request)
+                        or type(request["connection_id"]) is not str
+                        or not 1 <= len(request["connection_id"]) <= 64):
+                    raise ValueError("Invalid authorized opportunity")
+            elif (not {"member_id", "account_ref", "operation_id", "binding_version"} <= set(request)
+                    or set(request) - {"member_id", "account_ref", "operation_id", "binding_version", "demand_hash", "route_id"}
+                    or not _integer(request["binding_version"])):
+                raise ValueError("Invalid authorized opportunity")
+            else:
+                _account(request["account_ref"])
+                if request.get("route_id") is not None:
+                    _identifier(request["route_id"])
             _identifier(request["member_id"])
             _identifier(request["operation_id"])
-            _account(request["account_ref"])
-            if request.get("route_id") is not None:
-                _identifier(request["route_id"])
             if request["member_id"] in members or request["operation_id"] in operations:
                 raise ValueError("Duplicate authorized opportunity")
             members.add(request["member_id"])
@@ -698,7 +756,10 @@ class CoreResources:
                     for row in db.execute("SELECT * FROM rotation")}
         eligible, excluded = [], []
         for request in requests:
-            reason = self._admission_reason(db, request["member_id"], request["account_ref"], request.get("route_id"))
+            if request.get("admission") == "api_key":
+                reason = self._local_capacity_reason(db, request["member_id"])
+            else:
+                reason = self._admission_reason(db, request["member_id"], request["account_ref"], request.get("route_id"))
             if reason is None and db.execute("SELECT 1 FROM receipts WHERE operation_id=?",
                                              (request["operation_id"],)).fetchone():
                 reason = "original_operation_has_receipt"
@@ -844,7 +905,10 @@ class CoreResources:
             elif selected == "wait":
                 response = _reply("known", {"grant": None, "state": "deferred", "decision": decision})
             else:
-                if authorized is True:
+                if authorized is True and chosen.get("admission") == "api_key":
+                    result = self._admit_api_key(db, chosen["member_id"], chosen["operation_id"],
+                        chosen.get("demand_hash"), chosen["connection_id"], "autonomous")
+                elif authorized is True:
                     result = self._admit(db, chosen["member_id"], chosen["account_ref"],
                         chosen["operation_id"], chosen["binding_version"], "autonomous", chosen.get("demand_hash"), chosen.get("route_id"))
                 else:
