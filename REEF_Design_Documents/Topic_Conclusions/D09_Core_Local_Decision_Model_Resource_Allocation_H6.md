@@ -32,7 +32,7 @@ Within D01, Laya may:
 - approve a member's request to emergency-stop, suspend, or isolate itself or another member; Core executes that approval directly, with no human review before or after
 - re-check conditions at commit
 
-Laya does not approve, and is not asked to approve, a stop issued by the named human. Core executes that stop immediately. Core may also auto-execute a stop, suspension, or isolation on a short fixed trigger list whose concrete items are still open. Those automatic stops need no human review, and they are not a Laya decision. An earlier statement in D01/H5 limited Laya to that list and required later human review. The owner replaced that statement later on 2026-12-06.
+Laya does not approve, and is not asked to approve, a stop issued by the named human. Core executes that stop immediately. Core auto-executes a stop, suspension, or isolation from the closed catalog in [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md). The situations are a serious violation, an unrecoverable failure, resource exhaustion that would take down the host, and an isolation breach that endangers the host. Those automatic stops need no human review, and they are not a Laya decision. The catalog items are not open. An earlier statement in D01/H5 limited Laya to that list and required later human review. The owner replaced that statement later on 2026-12-06.
 
 A member may request an emergency stop, suspension, or isolation of itself or of another member. An earlier statement left the request about another member open. Michael closed that question later on 2026-12-06. If Laya does not approve, Core does not execute the request. Approving either request is not a power to create, terminate, delete member data, or authorize a copy.
 
@@ -50,7 +50,7 @@ Fallback obeys the same exclusions. It does not create a member, terminate a mem
 
 The current code on `main` still treats Laya as read-only advisory. As of `70a548fa0425a6e5d3ca3fb04ea20e51317fc00e`, [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/70a548fa0425a6e5d3ca3fb04ea20e51317fc00e/docs/local-decisions.md) says Core can request a bounded, read-only judgment, that the model has no allocation authority, and that a selected candidate is a suggestion which does not reserve a slot, change a budget, or dispatch a brain turn.
 
-That implementation matches an earlier, narrower reading of D09/H5. It does not implement this ruling. The gap is recorded here. This package does not change that code or `main`.
+That implementation matches an earlier, narrower reading of D09/H5. It does not implement this ruling. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) makes the gap a block on calling the system ready for stable operation. Until `main` implements this in-force role, that bar is not met. This package does not change that code or `main`.
 
 ## 6. What H5 still owns
 

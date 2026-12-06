@@ -221,7 +221,7 @@ Independent protection involves separately associating actual content points, co
 - Independent replicas only cover the old content points. This only indicates that there are certain aspects that may be lost or need to be verified during restoration. It is not possible to simply claim that the system is in the latest state without considering these potential issues.
 - External control records have been successfully updated: It does not prove that the private content or all dependencies for restoration are also available; the reverse is not true either.
 
-The semantics of Q15, which refers to complete loss of data, and the final evidence/complete deletion provided in Q16 remain unresolved. Mechanical restoration is allowed within the scope of applicable restoration permissions. However, it is not possible to use old data points to override known updates or existing restrictions.
+This package left the semantics of Q15, complete loss of data, and the final evidence or complete deletion in Q16 unresolved. Superseded on 2026-12-06: B46 continues the same member after total state loss, and [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) seals data indefinitely until a human deletes. Mechanical restoration is allowed within the scope of applicable restoration permissions. However, it is not possible to use old data points to override known updates or existing restrictions.
 
 ### 3.12 The results of the operations that humans have observed
 

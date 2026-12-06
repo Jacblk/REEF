@@ -1,5 +1,7 @@
 # REEF Topic Conclusion Package | D10 Validation, Feasibility, and Initial Scope
 
+> Later ruling, 2026-12-06: Q13 is closed by B37 and Q15 by B46. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) is the current D10 entry for the first-version stable-operation bar. Sentences below that leave Q13 or Q15 unresolved, or that treat passing G3 or G4 as required before a first version can be ready, are this package's historical record. B26's layered direction remains. It is not a prerequisite for that bar.
+
 > Handoff version: H2 (2026-11-12). Status: The scope and sequence of initial progress have been confirmed; the specific specifications for G1/G2 are new candidates, and all runtime verifications are still pending.
 > Input: Navigation H31, Shared Baseline H11, Register H31, Integrated Design H30; D10/H1, D09/H3, D06/H12, as well as D01/H3, D02/H3, D04/H2, D08/H6, which point to the confirmed and candidate boundaries.
 > This round of additions includes D10-001/B26. The hierarchical structure and order of P50, as well as the range/order of P51, have been confirmed only within the B26 range. P52 remains a candidate. A new experimental specification for P53 has been added as a candidate. Q31 only requires further clarification regarding the range and order. Total: B26/P53/Q31/R5.
@@ -211,7 +213,7 @@ In this round, users are not required to answer all the questions related to dev
 
 | Topic | This round of handling and return |
 | --- | --- |
-| D01 | Use a synthetic identity to test current restrictions/final delays, without replacing P10, Q13/Q15, or the actual termination authorization; return the original operation, old instance, and identity gap recovery |
+| D01 | Use a synthetic identity to test current restrictions and final delays. Superseded on 2026-12-06 where this cell left Q13/Q15 unresolved: B37 closes birth and B46 closes continuation after total state loss. A synthetic identity does not replace those rulings or the actual termination authorization. Return the original operation, old instance, and identity gap. |
 | D02 | Separate the processes of reception, sealing, determination of adoption, and mechanical reconstruction. Also, consider returning candidate replacements, old outputs/versions, as well as evidence related to the boundaries of text/metadata. |
 | D04 | G2-a/b/c and real write paths, guest external control, independent kernel, and resource measurement; B16 remains unchanged, internal backend is pending selection |
 | D06 | Keep/Receive/Query/Closeout windows, resources, independently stored recovery materials, and cost allocation; B22—B25 are not subject to experimental rewriting, while K1—K8 maintain their individual semantics. |
@@ -226,7 +228,7 @@ In this round, users are not required to answer all the questions related to dev
 
 New entries have been added for B26 and P53. P50/P51 is only confirmed within the specified range mentioned in §2; the complete scheme for P52 remains a candidate. Q31 has only been addressed in terms of its initial implementation scope and sequence. No new Q/R entries have been added; currently, the options are B26/P53/Q31/R5.
 
-Q12/Q17 remains unresolved: Local transactions, simulated withdrawals, or honest reporting remain unknown. None of these can prove that the original sources are covered, that the deadline has been met, and that all actual points of enforcement have been closed. Q29 still only partially addresses the issues related to B25’s original principles. The incomplete status of platforms/resources/fees, specific objects/permissions/durations, Q13/Q15, and D03/D05/D07 remains unchanged. For practical issues, refer to the register. It will not automatically close due to an increase in the package number.
+Q12's broader questions and Q17 outside one member's lifecycle queue remain unresolved: Local transactions, simulated withdrawals, or honest reporting remain unknown. None of these can prove that the original sources are covered, that the deadline has been met, and that all actual points of enforcement have been closed. Off-host proof of a stop is deferred from the first-version bar by [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) and is not an open prerequisite for that bar. Q29 still only partially addresses the issues related to B25’s original principles. This package left platforms/resources/fees, specific objects/permissions/durations, Q13/Q15, and D03/D05/D07 incomplete. Q13 and Q15 are closed and are not still incomplete. D03/D05/D07 and those measurements are not prerequisites for the first-version bar. For practical issues, refer to the register. It will not automatically close due to an increase in the package number.
 
 ### 5.2 The exact meaning of “completed at a certain stage”
 

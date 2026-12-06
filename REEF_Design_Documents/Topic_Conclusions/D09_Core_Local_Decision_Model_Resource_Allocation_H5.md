@@ -8,7 +8,7 @@ Design source: `cb29feb5e01b5cbced4a8ad0dd644a78ccac3e93`, shared baseline H21 a
 
 ## 1. Confirmed placement and purpose
 
-Core owns the decision model, its input projection, execution budget and output interpretation. The model has no member identity, member Habitat, personal memory or independent authority. Its role is to help Core choose resource arrangements within existing permissions. Routine decisions within an adopted policy can execute without individual human approval.
+Core owns the decision model, its input projection, execution budget and output interpretation. The model has no member identity, member Habitat, or personal memory. **Not the current authority rule:** this sentence originally said the model has no independent authority and that its role is only to help Core choose resource arrangements. [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md) replaces that limit for in-scope decisions: Laya may manage, allocate, and approve, and Core executes those decisions directly, with no further human approval step. Laya still cannot create a member, terminate a member, delete member data, or authorize a copy. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) records that the read-only advisory code on `main` blocks the first-version stable-operation bar until that role is implemented. Routine decisions within an adopted policy can execute without individual human approval.
 
 Use locally available open model weights and an open-source inference implementation with compatible licenses. Inference stays within the deployment's authorized local execution environment. A hosted inference fallback is outside this selection. A failure of the local model leaves the deterministic scheduling and recovery paths available.
 

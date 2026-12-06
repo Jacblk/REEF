@@ -243,7 +243,7 @@ In this round, it has been specifically answered that B allows for the disposal 
 - Q12/Q17: The actual points at which renewal, withdrawal, release, suspension, and irreversible actions take effect; current evidence, old instances, and handling of time distortion issues.
 - Q24/Q26: The actual establishment and modification of public systems, the binding of specific responsibilities, review by the same person, thresholds for independent reviews, and the effectiveness in cases of absence; no power expansion is approved based on new roles.
 - Q28/Q29: Exit costs, resources for bounded closeout, fault coverage, and backup/control materials. It is not possible to infer anything from the "end-point has been designed" statement.
-- C Old: Whether to change the old arrangements, apply the applicable events, handle transitions, and make independent decisions regarding remedies. The remaining questions on Q13/Q15/Q16 remain open.
+- C Old: Whether to change the old arrangements, apply the applicable events, handle transitions, and make independent decisions regarding remedies. This package left the remaining questions on Q13/Q15/Q16 open. Superseded on 2026-12-06: Q13 is closed by B37, Q15 by B46, and Q16 by [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) as an indefinite seal until a human deletes.
 
 ### 5.3 The next step is to directly select the three principles.
 

@@ -2,7 +2,8 @@
 
 - Topic: D01 | Individual identity, birth, and lifecycle.
 - Handoff version: H5, dated 2026-12-06.
-- Status: the owner confirmed the first-version lifecycle rules below. Off-host proof and retention periods stay open.
+- Status: the owner confirmed the first-version lifecycle rules below. Later the same day, [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) closes the automatic-stop catalog, decides indefinite seal until a human deletes, and defers off-host proof from the first-version bar.
+- Later ruling, 2026-12-06: sentences in this package that leave the catalog items, the retention period, or off-host proof open are the status before D10/H41. B37–B47 stay in force. The Laya design-versus-code gap blocks calling the system ready for stable operation. This package still does not change `main`.
 - Confirmation: D01-004 through D01-013 add B37 through B46. B47 records Laya's role and is stated here and in [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md). D01-002/B04 and D01-003/B06 stay in force.
 - Basis: Michael's explicit rulings on 2026-12-06, including the same-day addition that Laya may perform the re-check at commit, the same-day amendment of emergency stop, suspension, and isolation, and the same-day decision that a member may request a stop of another member.
 - Design source: `e02527ce7da0d31aab991bb2ac0ba066982ac884`, shared baseline H22, decision register H92, integrated design H76, and D01/H1–H4.
@@ -51,11 +52,11 @@ The default verification record is minimal and contains no private content. It h
 - revocation and stop status
 - a pointer to the data decision
 
-Report "termination decided" separately from "execution confirmed stopped". Off-host proof (Q12) is deferred and stays open. This record does not prove that an old instance outside the host has stopped.
+Report "termination decided" separately from "execution confirmed stopped". [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) defers off-host proof (Q12) from the first-version bar. The first version requires only this on-host record. No off-host independent proof is required for termination or for emergency stop. This record does not prove that an old instance outside the host has stopped.
 
 ### D01-009 / B42: Seal by default; deletion is a later human decision (Q16)
 
-Seal everything by default after termination. Any deletion is a separate later human decision, made per scope. There is no automatic deletion. Retention periods (Q16) are deferred and stay open.
+Seal everything by default after termination. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) (B50) decides Q16: the seal lasts indefinitely until a human decides to delete the data. There is no automatic deletion and no default numbered retention period. Only a human may decide to delete. Laya may at most schedule a deletion a human has already authorized.
 
 Sealing is not deletion, and it is not authority for Laya or for Core to erase member data. B17 still makes the terminated identity unrestorable.
 
@@ -65,7 +66,7 @@ An earlier statement in this package limited Laya to a short fixed trigger list 
 
 1. A member may directly request an emergency stop, suspension, or isolation of itself or of another member. Laya may approve that request, and Core executes it directly. No human review is required before or after. If Laya does not approve, Core does not execute that request.
 2. When the named human, currently Michael, issues an emergency stop, suspension, or isolation, Core executes it immediately. That path needs no Laya approval and no review step.
-3. Core may still auto-execute an emergency stop, suspension, or isolation on a short fixed trigger list. That list is an additional automatic path. It does not limit path 1 or path 2. The concrete items on the list are still open. Earlier examples in B06, such as a serious violation or an unrecoverable failure, are not the closed list. Those automatic stops also need no human review.
+3. Core auto-executes an emergency stop, suspension, or isolation from a complete catalog. That catalog is an additional automatic path. It does not limit path 1 or path 2. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) (B49) closes the catalog at exactly four situations: a serious violation, an unrecoverable failure, resource exhaustion that would take down the host, and an isolation breach that endangers the host. Persistent unresponsiveness and harm to other members' safety or data are not on it. Ordinary rest, a process exiting, and casual chat text are not an automatic stop. B06's earlier examples are not a substitute for this catalog. Automatic stop is not disabled. Those automatic stops also need no human review.
 
 Each of these stops carries a reason, scope, and expiry. Human review is not one of those requirements. B21's review requirement does not apply to these three paths. B21 still withholds any right to terminate identity, rewrite private memory, or delete original data. Laya's approval on path 1 is not a power to create a member, terminate a member, delete member data, or authorize a copy.
 
@@ -77,7 +78,7 @@ Serialize lifecycle operations per member in a queue. Re-check conditions at com
 
 Laya may perform that re-check. Laya only checks. A failed check blocks or defers the operation. The decision to terminate still belongs to the named human. A failed check is not itself a termination, a birth, a deletion, or a copy.
 
-Off-host proof that an old instance has stopped when Core is unreachable, or after rollback, stays open under B41. Concurrency across members, or across objects that are not one member's lifecycle queue, is not settled by this per-member queue.
+Off-host proof that an old instance has stopped is deferred from the first-version bar by D10/H41. The first version does not require it. Concurrency across members, or across objects that are not one member's lifecycle queue, is not settled by this per-member queue.
 
 ### D01-012 / B45: No member copy or fork in the first version (Q07)
 
@@ -110,15 +111,15 @@ Laya does not become a source of governance authority. B20 still says Core has n
 
 The current code on main still treats Laya as read-only advisory. As of `70a548fa0425a6e5d3ca3fb04ea20e51317fc00e`, [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/70a548fa0425a6e5d3ca3fb04ea20e51317fc00e/docs/local-decisions.md) says Core can request a bounded, read-only judgment and that a selected candidate is a suggestion. That is a known gap between this design and the code. This package does not change that code or `main`.
 
-If Laya is unavailable, the deterministic fallback remains. Fallback does not create a member, terminate a member, delete member data, or authorize a copy. It does not treat a missing re-check as a pass, and it does not treat Laya's absence as approval of a member's emergency-stop request. The named human's stop and Core's fixed-list stop do not depend on Laya.
+If Laya is unavailable, the deterministic fallback remains. Fallback does not create a member, terminate a member, delete member data, or authorize a copy. It does not treat a missing re-check as a pass, and it does not treat Laya's absence as approval of a member's emergency-stop request. The named human's stop and Core's catalog stop do not depend on Laya. Until `main` implements Laya's in-force role, D10/H41 says the first-version stable-operation bar is not met.
 
-## 3. What stays open
+## 3. Status of the items this package had left open
 
-| Item | Status after this ruling |
+| Item | Status after D10/H41 |
 | --- | --- |
-| Off-host proof (Q12) | Open. The minimal record reports "termination decided" separately from "execution confirmed stopped" and does not prove an off-host stop. |
-| Retention periods (Q16) | Open. The default is to seal. Deletion waits for a separate human decision per scope. No period is chosen. |
-| Fixed trigger list | Open as to its concrete items. Core may auto-execute a stop, suspension, or isolation for a case on that list, with no human review. The list does not limit a member's request about itself or about another member, or a stop issued by the named human. |
+| Off-host proof (Q12) | Deferred from the first-version bar by D10/H41. The minimal record reports "termination decided" separately from "execution confirmed stopped". No off-host independent proof is required for termination or for emergency stop. The record does not prove an off-host stop. |
+| Retention (Q16) | Decided by D10/H41 (B50). The seal lasts indefinitely until a human decides to delete. There is no automatic deletion and no default numbered retention period. Only a human may decide to delete. |
+| Automatic-stop catalog | Closed by D10/H41 (B49) at four situations. The catalog does not limit a member's request about itself or about another member, or a stop issued by the named human. |
 | Inheritance and resource responsibility | Open, as B04 already left them. |
 | Named-human succession | The decider is currently Michael. A procedure for naming a successor is not adopted. |
 | Birth request fields and storage engine | Not adopted. The commit is the atomic save of the identity record and the minimum starting state. |
