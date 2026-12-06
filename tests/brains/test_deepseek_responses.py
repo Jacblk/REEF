@@ -130,13 +130,27 @@ class DeepSeekResponsesTests(unittest.TestCase):
                 self.assertIn(caught.exception.reason, {"model_catalog_unavailable", "model_context_metadata_unavailable"})
                 self.assertEqual(len(self.requests), before + 1)
 
-    def test_context_metadata_unknown_model_and_missing_key_do_not_contact_provider(self):
-        with self.assertRaisesRegex(ModelStepError, "model_request_invalid"):
-            self.model.context_limits("unknown-model")
+    def test_context_metadata_malformed_model_and_missing_key_do_not_contact_provider(self):
+        for model in ("not a model", "", "deepseek/flash", "x" * 201):
+            with self.subTest(model=model), self.assertRaisesRegex(ModelStepError, "model_request_invalid"):
+                self.model.context_limits(model)
         self.model = DeepSeekResponsesModel(CredentialBroker(), transport=self.transport)
         with self.assertRaises(AuthRequired):
             self.model.context_limits("deepseek-flash")
         self.assertEqual(self.requests, [])
+
+    def test_context_metadata_uses_the_requested_model_and_does_not_substitute(self):
+        self.data = json.dumps({"data": [
+            {"id": "deepseek-flash", "context_window": 1048576, "max_output_tokens": 393216},
+            {"id": "deepseek-reasoner", "context_window": 65536, "max_output_tokens": 16384}]}).encode()
+        limits = self.model.context_limits("deepseek-reasoner")
+        self.assertEqual(limits["context_window_tokens"], 65536)
+        self.assertEqual(limits["max_output_tokens"], 16384)
+        self.data = json.dumps({"data": [{"id": "deepseek-flash", "context_window": 1048576,
+            "max_output_tokens": 393216}]}).encode()
+        with self.assertRaisesRegex(ModelStepError, "model_context_metadata_unavailable"):
+            self.model.context_limits("deepseek-chat")
+        self.assertEqual(self.requests[-1]["url"], "https://api.deepseek.com/models")
 
     def test_context_metadata_cannot_return_a_credential_echo(self):
         self.data = json.dumps({"data": [{"id": "deepseek-flash", "context_window": 1048576,
@@ -230,8 +244,15 @@ class DeepSeekResponsesTests(unittest.TestCase):
             self.step()
         self.assertEqual(self.requests, [])
 
-    def test_unsupported_models_builtins_namespace_and_duplicate_tools_fail_before_dispatch(self):
-        for options in ({"model": "another-provider"}, {"tools": [{"type": "namespace", "name": "reef"}]},
+    def test_chosen_model_is_sent_without_substitution(self):
+        self.step(model="deepseek-reasoner")
+        request = self.requests[-1]
+        self.assertEqual(request["url"], "https://api.deepseek.com/responses")
+        self.assertEqual(request["payload"]["model"], "deepseek-reasoner")
+        self.assertEqual(request["payload"]["reasoning"], {"effort": "max"})
+
+    def test_malformed_models_builtins_namespace_and_duplicate_tools_fail_before_dispatch(self):
+        for options in ({"model": "bad model"}, {"tools": [{"type": "namespace", "name": "reef"}]},
                         {"tools": [{"type": "web_search"}]}, {"tools": [
                             {"type": "function", "name": "duplicate"}, {"type": "function", "name": "duplicate"}]}):
             with self.subTest(options=options), self.assertRaisesRegex(ModelStepError, "model_request_invalid"):

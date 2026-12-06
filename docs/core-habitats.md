@@ -306,11 +306,44 @@ bounded invocation to settle before maintenance of the credential profile.
 
 ## Add an API-key member
 
-Core can assign a new member to the official DeepSeek Responses route while
-existing members keep their OpenAI OAuth connection. The supported model ID is
-`deepseek-flash`; the new connection explicitly requests `reasoning.effort=max`.
-The API key remains in the core profile, outside every guest image and workspace.
-See the [DeepSeek Responses reference](https://api-docs.deepseek.com/api/create-response/).
+API-key providers share one registration path. Each vendor is a row in
+[`reef/core/_impl/api_providers.py`](../reef/core/_impl/api_providers.py):
+provider name, official HTTPS endpoint, default model id, and either a fixed
+list of model ids or free-form ids of 1 to 200 characters from ASCII letters,
+digits, and `._:-`. Authentication on every row is `api_credentials`. The
+saved endpoint is the row's endpoint. A caller cannot supply a different URL.
+OpenAI OAuth is a separate auth method and is not a row in this table.
+
+DeepSeek is the built-in row. Its endpoint stays
+`https://api.deepseek.com/responses` and its default model stays
+`deepseek-flash`. `register-deepseek` is that row's convenience command. Omit
+`--model` to keep `deepseek-flash`. Omit `--reasoning-effort` to keep `max`.
+`register-api-key --provider DeepSeek` stores the same connection.
+Reef stores the chosen model id and sends it unchanged. It does not replace
+another id with `deepseek-flash`. Registration does not call a provider and
+does not require a key. A malformed id, or an id outside a row's list, is
+rejected with `invalid_api_model` before the profile changes. An unknown
+provider name is rejected with `unknown_api_provider`. A saved connection that
+does not match its row stays unavailable; loading it does not rewrite the profile.
+
+An existing root that already records `deepseek-flash` on that official route
+loads as before, including when no API key is installed. You do not need to
+register it again or edit the root. A second DeepSeek model needs its own
+`--connection` name. Repeating a name with the same model and effort leaves
+that connection in place; a different model or effort is rejected.
+`set-api-key` and `key-status` still default `--connection` to `deepseek-flash`,
+so pass the other connection name when its key is separate. The API key remains
+in the core profile, outside every guest image and workspace. See the
+[DeepSeek Responses reference](https://api-docs.deepseek.com/api/create-response/).
+
+To add another API-key vendor later, add one `ApiKeyProvider` row. Do not add
+a new `register_*` function. Then use the shared command, for example
+`register-api-key --provider Example --connection example-small`. DeepSeek's
+row names the existing Responses request adapter. A new row can be registered
+and loaded before its own adapter exists. Model access then refuses that
+provider, rather than sending the call through DeepSeek. When that vendor's
+protocol is implemented, map the provider name to its adapter in the same
+module.
 
 Run from the project root on the core host, using a fresh original operation ID
 for each mutation. `MEMBER_LIMIT` is the desired total capacity, including existing
@@ -321,6 +354,7 @@ operator configuration changes between active turns.
 ```sh
 python -m reef.core --root "$CORE_ROOT" expand-capacity --max-members "$MEMBER_LIMIT" --operation-id "$CAPACITY_OP"
 python -m reef.core --root "$CORE_ROOT" register-deepseek --connection deepseek-flash --reasoning-effort max
+python -m reef.core --root "$CORE_ROOT" register-api-key --provider DeepSeek --connection deepseek-reasoner --model deepseek-reasoner --reasoning-effort high
 python -m reef.core --root "$CORE_ROOT" create --name "DeepSeek Flash" --connection deepseek-flash --operation-id "$CREATE_OP"
 python -m reef.core --root "$CORE_ROOT" allocate --member "$MEMBER_ID" --operation-id "$ALLOCATE_OP"
 python -m reef.core --root "$CORE_ROOT" start --member "$MEMBER_ID" --operation-id "$START_OP"
@@ -329,6 +363,9 @@ python -m reef.core --root "$CORE_ROOT" key-status --connection deepseek-flash
 python -m reef.core --root "$CORE_ROOT" connections
 ```
 
+The `register-deepseek` command is the existing DeepSeek path. The
+`register-api-key` line is the same path with an explicit provider and model.
+It adds a second connection and does not change the first.
 `set-api-key` requires an interactive terminal and hides input. If disabling
 terminal echo fails, it refuses input rather than falling back to visible entry. It never accepts
 the key as a command-line argument. A trusted pipe may use `--stdin`; do not place
