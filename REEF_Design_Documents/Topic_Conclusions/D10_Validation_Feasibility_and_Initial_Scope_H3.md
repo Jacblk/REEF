@@ -1,5 +1,7 @@
 # REEF Topic Conclusion Package | D10 Validation, Feasibility, and Initial Scope
 
+> Later ruling, 2026-12-06: where this package says Q13 or Q15 is undetermined, that is the historical H3 record. B37 closes birth and B46 closes continuation after total state loss. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) is the current first-version stable-operation bar. A fixture or an empty library does not replace those rulings.
+
 > Publication correction: This copy includes editorial corrections. The original handoff is preserved; see [publication notes](../../PUBLICATION_NOTES.md).
 
 > Handoff version: H3 (2026-11-12). Status: Details of G1 minimum contracts and G2-a data gaps have been refined along the confirmed route; no new confirmations were made this round. P53 remains a candidate, and all runtime verifications have not been performed.
@@ -217,7 +219,7 @@ The information related to other environments that use VMware/Windows/AMD64 oper
 
 | Topic | The boundaries that are maintained during this round of transitions |
 | --- | --- |
-| D01/D02 | The original intent, candidates, and current head are separated; it is clearly decided to use them separately from mechanical restoration. P10, Q13/Q15 are not determined by fixtures or empty libraries. |
+| D01/D02 | The original intent, candidates, and current head are separated; it is clearly decided to use them separately from mechanical restoration. Fixtures and empty libraries do not determine Q13 or Q15. Those questions are closed by B37 and B46, not left unresolved by this cell. |
 | D04 | Start G2-a with the target OS, hosting product, and the relationship between them; later identify actual paths and controls outside the guest. B16 is unchanged, and no backend has been selected. |
 | D06 | The original operation; lookup, acceptance, material-availability and closeout windows; resource usage and fees; and itemized K1—K8 outcomes remain as specified. Bounded forgetting does not erase liability. |
 | D08 | The authority to dispose of data should be checked separately for the subject, delegation, purpose, objectives, cancellation, and visibility. The management/recovery/testing roles should not be included in the main text or authority to dispose of data. |

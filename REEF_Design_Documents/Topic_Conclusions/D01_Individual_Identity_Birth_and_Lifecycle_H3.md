@@ -2,7 +2,7 @@
 
 > Later ruling, 2026-12-06: [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) decides who may terminate. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) decides the termination procedure this package left open, including withdrawal only before Stage B and no waiting period. B17 finality is unchanged.
 
-> Later confirmation, 2026-12-06: this round left open who may terminate an identity. [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) records Michael's ruling that only a human may terminate a member and that a member may not apply to end itself. It also records that only a human member may create a member. This package left the commit protocol, withdrawal, verification, and data handling open. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) decides them. Off-host proof and retention periods remain open.
+> Later confirmation, 2026-12-06: this round left open who may terminate an identity. [D01/H4](D01_Individual_Identity_Birth_and_Lifecycle_H4.md) records Michael's ruling that only a human may terminate a member and that a member may not apply to end itself. It also records that only a human member may create a member. This package left the commit protocol, withdrawal, verification, and data handling open. [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) decides them. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) decides retention as an indefinite seal until a human deletes, and defers off-host proof from the first-version bar. Those two items are not still open.
 
 - Topic: D01 | Individual identity, birth, and lifecycle.
 - Handoff version: H3. Third-stage update: confirms what it means for identity termination to be final.

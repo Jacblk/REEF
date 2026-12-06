@@ -39,7 +39,7 @@ This document has completed conceptual design, official documentation verificati
 | B07/B11/B16 | The modification and isolation of the kernel itself have been carried out. The design budget is 200GB. The execution boundary of the same outer VM remains unchanged. However, the actual performance and capabilities still need to be verified. |
 | B14/B15 | Continue to maintain the design phase, keeping track of confirmed, candidate, and unresolved items separately. Actual storage and verification processes should be carried out properly; chat messages should not be used as a substitute for proper archiving procedures. |
 
-The minimum fields, specific deadlines, complete closeout of the third type of commitments, hard reservations, cost agreements, final deletion, backup locations, and Q13/Q15 remain under the unresolved scope as per H2 §2.2.
+The minimum fields, specific deadlines, complete closeout of the third type of commitments, hard reservations, cost agreements, final deletion, and backup locations remain under the unresolved scope as per H2 §2.2. This package also left Q13/Q15 unresolved. Superseded on 2026-12-06: Q13 is closed by B37 and Q15 by B46. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) decides Q16 as an indefinite seal until a human deletes.
 
 ## 3. Design Options and Trade-offs
 
