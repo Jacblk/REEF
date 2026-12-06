@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains import AuthRequired
+from .routes import subscription_route
 from .runtime import ModelNotConfigured
 
 
@@ -669,7 +670,7 @@ class CoreService:
                     connection = self.core._route(member, (observed.get("result") or {}).get("brain") or {})
                     if connection is None:
                         return refuse("model_not_configured")
-                    if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
+                    if not subscription_route(connection):
                         return refuse("subscription_route_required")
                     account = self.core.member_account(member)
                     if action == "resume":

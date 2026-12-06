@@ -5,10 +5,7 @@ from reef._foundation import digest
 from reef.brains import BrainsAdapter
 
 from .accounts import identifier, reply
-
-
-def _subscription(connection):
-    return connection["provider"] == "OpenAI" and connection["auth_method"] == "oauth"
+from .routes import subscription_route
 
 
 def _connection(core, member_id, observed):
@@ -45,7 +42,7 @@ def operate(core, member_id, action, **options):
     connection = _connection(core, member_id, observed)
     if connection is None:
         return reply("rejected", reason="model_not_configured")
-    subscription = _subscription(connection)
+    subscription = subscription_route(connection)
     target = options.get("target_operation_id")
     target_grant = core._resources.lookup(target) if action == "interrupt" and target is not None else {}
     managed_target = (target_grant.get("result") or {}).get("member_id") == member_id
@@ -157,7 +154,7 @@ def reserve(core, member_id, operation_id, objective):
 
 
 def dispatch(core, call, kind, dispatch_id):
-    if call.connection.provider != "OpenAI" or call.connection.auth_method != "oauth":
+    if not subscription_route(call.connection):
         return True
     original = call.original_operation_id or call.turn_id or call.operation_id
     grant = core._resources.lookup(original)
@@ -178,7 +175,7 @@ def dispatch(core, call, kind, dispatch_id):
 
 
 def settle_dispatch(core, call, kind, dispatch_id, state):
-    if call.connection.provider != "OpenAI" or call.connection.auth_method != "oauth":
+    if not subscription_route(call.connection):
         return
     original = call.original_operation_id or call.turn_id or call.operation_id
     result = core._resources.settle_dispatch(original, dispatch_id, state=state)

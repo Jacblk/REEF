@@ -29,6 +29,7 @@ from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
 from .ownership import ExecutionOwnership, OwnedSession, owned_command, owned_mutation
 from .accounts import AccountStore, LEGACY_ACCOUNT, account_directory, identifier, reply as account_reply
+from .routes import subscription_route
 
 
 FORMAT = "reef-core-v1"
@@ -525,7 +526,7 @@ class Core:
             connection = self._route(member, brain)
             if connection is None:
                 return account_reply("rejected", reason="model_not_configured"), None
-            if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
+            if not subscription_route(connection):
                 return account_reply("rejected", reason="subscription_route_required"), None
             habitat = self.habitats.allocation(self.context, member)
             if habitat.state != "running":
@@ -682,7 +683,7 @@ class Core:
                 connection = self._route(member, brain["result"]["brain"])
                 if connection is None:
                     reason = "model_not_configured"
-                elif connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
+                elif not subscription_route(connection):
                     reason = "subscription_route_required"
             if reason is None and self.habitats.allocation(self.context, member).state != "running":
                 reason = "running_habitat_required"
@@ -1146,7 +1147,7 @@ class Core:
             and configured.get("endpoint") == row.endpoint
             and model_accepted(row, configured.get("model"))
             and effort_accepted(row, configured.get("reasoning_effort")))
-        openai = (configured.get("provider") == "OpenAI" and configured.get("auth_method") == "oauth"
+        openai = (subscription_route(configured)
             and configured.get("endpoint") == "" and type(configured.get("model")) is str
             and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", configured["model"]) is not None
             and configured.get("reasoning_effort") in {"none", "minimal", "low", "medium", "high", "xhigh", "max"})
