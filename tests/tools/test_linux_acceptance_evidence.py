@@ -52,7 +52,7 @@ CORE_SHOW = show(**{
     "ExecStart": "/usr/bin/curl https://provider.example/secret",
 })
 LAYA_SHOW = show(**{
-    "Id": "laya.service",
+    "Id": "reef-laya.service",
     "LoadState": "loaded",
     "ActiveState": "active",
     "MemoryCurrent": "1962315776",
@@ -60,7 +60,7 @@ LAYA_SHOW = show(**{
     "MemoryMax": "4294967296",
     "MemorySwapCurrent": "0",
     "MemorySwapMax": "0",
-    "CPUQuotaPerSecUSec": "2000000",
+    "CPUQuotaPerSecUSec": "2s",
 })
 SESSION_SHOW = show(**{
     "Id": "1",
@@ -102,7 +102,7 @@ def write_fixture(root):
     units = root / "units"
     units.mkdir()
     (units / "reef-core.service").write_text(CORE_SHOW, encoding="utf-8")
-    (units / "laya.service").write_text(LAYA_SHOW, encoding="utf-8")
+    (units / "reef-laya.service").write_text(LAYA_SHOW, encoding="utf-8")
     sessions = root / "sessions"
     sessions.mkdir()
     (sessions / "list").write_text("1 1000 reef-admin seat0 tty1\n", encoding="utf-8")
@@ -111,11 +111,11 @@ def write_fixture(root):
 
 class CommandPlanTests(unittest.TestCase):
     def test_dry_run_plan_is_a_fixed_read_only_command_list(self):
-        commands = evidence.planned_commands("reef-core.service", "laya.service")
+        commands = evidence.planned_commands("reef-core.service", "reef-laya.service")
         self.assertEqual(len(commands), 5)
         self.assertEqual(commands[0][:4], ["systemctl", "show", "reef-core.service", "--no-pager"])
         self.assertEqual(commands[0][4:], ["--property=" + name for name in SHOW_PROPERTIES])
-        self.assertEqual(commands[1][:5], ["systemctl", "--user", "show", "laya.service", "--no-pager"])
+        self.assertEqual(commands[1][:5], ["systemctl", "--user", "show", "reef-laya.service", "--no-pager"])
         self.assertEqual(commands[2], ["loginctl", "list-sessions", "--no-legend", "--no-pager"])
         self.assertEqual(commands[3], ["ps", "-eo", "pid=,rss=,etimes=,args="])
         self.assertEqual(commands[4], ["df", "-P", "-B1"])
@@ -127,10 +127,10 @@ class CommandPlanTests(unittest.TestCase):
             self.assertFalse(any("http" in part or "reef.core" in part for part in command))
 
     def test_optional_laya_sessions_and_disk_paths_extend_the_same_allowlist(self):
-        without_laya = evidence.planned_commands("reef-core.service", "laya.service", include_laya=False)
+        without_laya = evidence.planned_commands("reef-core.service", "reef-laya.service", include_laya=False)
         self.assertEqual([command[0] for command in without_laya], ["systemctl", "loginctl", "ps", "df"])
         commands = evidence.planned_commands(
-            "reef-core.service", "laya.service", session_ids=["7"], disk_paths=["/var/lib/reef data"])
+            "reef-core.service", "reef-laya.service", session_ids=["7"], disk_paths=["/var/lib/reef data"])
         self.assertEqual(commands[-2], evidence.loginctl_show_command("7"))
         self.assertEqual(commands[-1], ["du", "-s", "-B1", "-x", "--", "/var/lib/reef data"])
         self.assertTrue(all(evidence.command_allowed(command) for command in commands))
@@ -298,6 +298,42 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(unlimited["laya_swap_current_bytes"], 0)
         self.assertIsNone(unlimited["filesystem_available_bytes"])
 
+    def test_cpu_quota_accepts_systemd_timespans_and_keeps_byte_fields_numeric(self):
+        # Expected microseconds follow systemd parse_sec (time-util.c): a bare
+        # integer is already usec, and a suffixed span converts to usec.
+        cases = {
+            "2s": 2000000,
+            "1.500000s": 1500000,
+            "1.234567s": 1234567,
+            "500ms": 500000,
+            "500.5ms": 500500,
+            "100us": 100,
+            "100usec": 100,
+            "100µs": 100,
+            "100μs": 100,
+            "2000000": 2000000,
+            "2 h": 7200000000,
+            "2h 30min": 9000000000,
+            "55s500ms": 55500000,
+            "1M": 2629800000000,
+        }
+        for text, usec in cases.items():
+            with self.subTest(text=text):
+                headroom = evidence.resource_headroom(
+                    {"source": "unavailable"}, {}, {"CPUQuotaPerSecUSec": text}, None)
+                self.assertEqual(headroom["laya_cpu_quota_per_sec_usec"], usec)
+        for text in ("infinity", "Infinity", "", "2sfoo", "2.", ".5s", "-2s"):
+            with self.subTest(text=text):
+                headroom = evidence.resource_headroom(
+                    {"source": "unavailable"}, {}, {"CPUQuotaPerSecUSec": text}, None)
+                self.assertIsNone(headroom["laya_cpu_quota_per_sec_usec"])
+        bytes_stay_numeric = evidence.resource_headroom(
+            {"source": "unavailable"}, {},
+            {"MemoryMax": "2s", "CPUQuotaPerSecUSec": "2s", "MemoryCurrent": "10"}, None)
+        self.assertIsNone(bytes_stay_numeric["laya_memory_max_bytes"])
+        self.assertEqual(bytes_stay_numeric["laya_memory_current_bytes"], 10)
+        self.assertEqual(bytes_stay_numeric["laya_cpu_quota_per_sec_usec"], 2000000)
+
     def test_boot_comparison_reports_identity_changes_without_an_acceptance_result(self):
         before = {"boot": {"boot_id": BOOT_ID}, "ordering": {"exec_main_pid": 432},
                   "processes": {"core_serve_count": 1}}
@@ -351,6 +387,10 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["processes"]["rows"][0]["rss_kib"], 204800)
         self.assertEqual(report["headroom"]["core_memory_current_bytes"], 100)
         self.assertEqual(report["headroom"]["laya_memory_headroom_bytes"], 2332651520)
+        self.assertEqual(report["headroom"]["laya_cpu_quota_per_sec_usec"], 2000000)
+        self.assertEqual(report["headroom"]["laya_unit_load_state"], "loaded")
+        self.assertEqual(report["units"]["reef-laya.service"]["load_state"], "loaded")
+        self.assertFalse(report["units"]["reef-laya.service"]["unavailable"])
         self.assertEqual(report["headroom"]["filesystem_available_minus_maximum_staging_bytes"], 80455139328)
         self.assertEqual(report["contract"]["history_logical_bytes_per_member"], 1073741824)
         self.assertEqual(report["contract"]["history_maximum_age_seconds"], 604800)
@@ -386,7 +426,26 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(report["processes"]["core_serve_count"])
         self.assertIsNone(report["ordering"]["active_while_no_user_session"])
         self.assertEqual(report["headroom"]["os_source"], "unavailable")
+        self.assertEqual(report["headroom"]["laya_unit_load_state"], "unavailable")
+        self.assertTrue(report["units"]["reef-laya.service"]["unavailable"])
+        self.assertIsNone(report["headroom"]["laya_cpu_quota_per_sec_usec"])
         self.assertEqual(report["acceptance"], "not_assessed")
+
+    def test_laya_unit_that_systemd_cannot_find_is_marked_not_found(self):
+        root = Path(self._fixture_directory())
+        units = root / "units"
+        units.mkdir()
+        (units / "reef-laya.service").write_text(
+            "LoadState=not-found\nActiveState=inactive\n"
+            "CPUQuotaPerSecUSec=\nMemoryMax=[not set]\n",
+            encoding="utf-8")
+        report = evidence.report_from_offline(root, generated_at=GENERATED_AT)
+        self.assertEqual(report["headroom"]["laya_unit_load_state"], "not-found")
+        self.assertEqual(report["units"]["reef-laya.service"]["load_state"], "not-found")
+        self.assertTrue(report["units"]["reef-laya.service"]["unavailable"])
+        self.assertIsNone(report["headroom"]["laya_cpu_quota_per_sec_usec"])
+        self.assertIsNone(report["headroom"]["laya_memory_max_bytes"])
+        self.assertIsNone(report["headroom"]["laya_memory_current_bytes"])
 
     def test_live_capture_reads_proc_and_follow_up_sessions_without_a_bad_id(self):
         calls = []
@@ -438,7 +497,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["mode"], "live")
         self.assertFalse(report["native_acceptance"])
         self.assertEqual(report["commands"], evidence.planned_commands(
-            "reef-core.service", "laya.service", session_ids=["7"], disk_paths=["/var/lib/reef"]))
+            "reef-core.service", "reef-laya.service", session_ids=["7"], disk_paths=["/var/lib/reef"]))
         self.assertEqual(report["sessions"]["ids"], ["7"])
         self.assertEqual(report["disk_usage"], [{"label": "core", "bytes": 12345, "path": "/var/lib/reef"}])
         self.assertEqual(report["headroom"]["os_available_bytes"], 3072000000)
@@ -490,6 +549,8 @@ class MainTests(unittest.TestCase):
         self.assertEqual(report["mode"], "dry-run")
         self.assertFalse(report["native_acceptance"])
         self.assertEqual(len(report["commands"]), 5)
+        self.assertEqual(report["commands"][1][:5],
+                         ["systemctl", "--user", "show", "reef-laya.service", "--no-pager"])
         self.assertNotIn("headroom", report)
         self.assertTrue(all(value == "not_assessed" for value in report["checklist"].values()))
         with self.assertRaises(SystemExit) as caught:

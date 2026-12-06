@@ -147,12 +147,13 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   --model-path "$LAYA_DEPLOY_ROOT/model" --port "$DECISION_PORT" --threads 2
 ```
 
-[laya.service.example](../tools/laya.service.example) is a user-systemd unit for
-the portable default layout `%h/.local/share/reef-laya/{venv,source,model}`. It
-allows two CPU cores, caps the service at 4 GiB with no swap, and bounds restart
-attempts. Adjust the layout and limits explicitly for another host. Enable the
-user's lingering service manager when the service must survive logout and start
-at boot. This process budget does not create a shared REEF admission ledger.
+[reef-laya.service.example](../tools/reef-laya.service.example) is the user
+unit `reef-laya.service` for the portable default layout
+`%h/.local/share/reef-laya/{venv,source,model}`. It allows two CPU cores, caps
+the service at 4 GiB with no swap, and bounds restart attempts. Adjust the
+layout and limits explicitly for another host. Enable the user's lingering
+service manager when the service must survive logout and start at boot. This
+process budget does not create a shared REEF admission ledger.
 
 `GET /health` reports readiness, the verified model, CPU device, inference
 threads, process ID, startup duration and whether a forward has completed. A
