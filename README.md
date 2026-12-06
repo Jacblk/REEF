@@ -53,9 +53,13 @@ Setup for that loop is in [the agent guide](docs/reef-agent.md).
 - [Current interface and behavior contracts](docs/contracts.md)
 - [Validation scope and historical evidence](docs/validation.md)
 - [Development and branch workflow](docs/development.md)
-- [Codex app-server and OAuth setup](docs/codex-app-server.md)
-- [Reef-owned agent loop and direct OAuth inference](docs/reef-agent.md)
-- [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
+
+These are separate provider and sign-in paths. None of them is the default brain:
+
+- [Core-owned authentication and member QEMU habitats](docs/core-habitats.md), including ChatGPT OAuth and API-key connections
+- [Reef-owned agent loop and direct ChatGPT OAuth inference](docs/reef-agent.md)
+- [ChatGPT OAuth through a local Codex app-server](docs/codex-app-server.md)
+
 - [Core background service and local desktop](docs/desktop-service.md)
 - [Linux VM acceptance checklist](docs/linux-acceptance.md)
 - [Whole-turn account ownership and resource admission](docs/activity-admission.md)
