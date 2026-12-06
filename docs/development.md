@@ -57,15 +57,17 @@ The local member CLI is `python -B -m reef.members`. Working `init`, `create`,
 the repository README. The old `prototypes` module paths are removed. Historical
 documents still print those commands; do not run them.
 
-The Codex brain operator CLI is `python -B -m reef.brains --help`. It initializes
-an isolated runtime profile, guides explicit OAuth login, and executes existing
-brain capability commands against an authorized member registry. Follow the
-[Codex app-server guide](codex-app-server.md) for setup and evidence limits.
+Core habitats, documented in [core and habitats](core-habitats.md), are the
+core-managed path. Two earlier operator CLIs remain supported. Neither is the
+default brain.
 
-The Reef-owned loop has a separate operator CLI,
-`python -B -m reef.brains.agent --help`. It uses Reef's direct OAuth registration,
-member capability sessions and a durable local harness. See the
-[agent guide](reef-agent.md) for configuration, delegated tools and recovery.
+`python -B -m reef.brains --help` initializes an isolated runtime profile and
+can guide ChatGPT OAuth through a local Codex app-server. Follow the
+[Codex app-server guide](codex-app-server.md) for that path's setup and evidence
+limits. `python -B -m reef.brains.agent --help` runs the Reef-owned loop with
+Reef's direct ChatGPT OAuth registration, member capability sessions and a
+durable local harness. See the [agent guide](reef-agent.md) for configuration,
+delegated tools and recovery.
 
 The [core/habitat architecture](core-habitats.md) assigns authentication ownership
 and model execution to core and tool execution to independent member QEMU guests.
