@@ -4,7 +4,7 @@
 - Handoff version: H5, dated 2026-12-06.
 - Status: the owner confirmed the first-version lifecycle rules below. Off-host proof and retention periods stay open.
 - Confirmation: D01-004 through D01-013 add B37 through B46. B47 records Laya's role and is stated here and in [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md). D01-002/B04 and D01-003/B06 stay in force.
-- Basis: Michael's explicit rulings on 2026-12-06, including the same-day addition that Laya may perform the re-check at commit.
+- Basis: Michael's explicit rulings on 2026-12-06, including the same-day addition that Laya may perform the re-check at commit, and the same-day amendment of emergency stop, suspension, and isolation.
 - Design source: `e02527ce7da0d31aab991bb2ac0ba066982ac884`, shared baseline H22, decision register H92, integrated design H76, and D01/H1–H4.
 - Revision scope: close the lifecycle questions these rulings decide. Do not treat this as approval of D01/H1–H3 as a whole, of a storage layout, or of an implementation.
 
@@ -61,11 +61,15 @@ Sealing is not deletion, and it is not authority for Laya or for Core to erase m
 
 ### D01-010 / B43: Who may stop, suspend, or isolate
 
-A human may emergency-stop, suspend, or isolate a member. Core may do so automatically, and only on a short fixed trigger list. Each stop carries a reason, scope, review, and expiry (B21).
+An earlier statement in this package limited Laya to a short fixed trigger list and required an after-the-fact human review of every Laya-triggered stop. Michael replaced that statement later on 2026-12-06. The current rule is the three paths below. Stopping, suspending, and isolating are never termination.
 
-Laya may directly trigger a stop, but only for those fixed trigger cases. Every Laya-triggered stop gets an after-the-fact human review. Stopping is never termination.
+1. A member may directly request an emergency stop, suspension, or isolation of itself. Laya may approve that request, and Core executes it directly. No human review is required before or after. If Laya does not approve, Core does not execute that request.
+2. When the named human, currently Michael, issues an emergency stop, suspension, or isolation, Core executes it immediately. That path needs no Laya approval and no review step.
+3. Core may still auto-execute an emergency stop, suspension, or isolation on a short fixed trigger list. That list is an additional automatic path. It does not limit path 1 or path 2. The concrete items on the list are still open. Earlier examples in B06, such as a serious violation or an unrecoverable failure, are not the closed list. Those automatic stops also need no human review.
 
-This ruling does not enumerate the members of the fixed trigger list. Earlier examples in B06, such as a serious violation or an unrecoverable failure, are not adopted here as the closed list. A stop outside that list is not authorized as an automatic Core or Laya action. B21's limits still hold: a stop does not grant a right to terminate identity, rewrite private memory, or delete original data.
+Each of these stops carries a reason, scope, and expiry. Human review is not one of those requirements. B21's review requirement does not apply to these three paths. B21 still withholds any right to terminate identity, rewrite private memory, or delete original data. Laya's approval on path 1 is not a power to create a member, terminate a member, delete member data, or authorize a copy.
+
+Whether a member may request an emergency stop, suspension, or isolation of another member is open. Current autonomy leaves each member in charge of its own activity, and this design does not already authorize one member to stop another. Until that question is decided, path 1 is a request about oneself only. Laya's approval does not extend to a request about another member.
 
 ### D01-011 / B44: Serialize lifecycle operations, and let Laya re-check (Q12 / Q17)
 
@@ -99,14 +103,14 @@ Within D01, Laya may:
 - order non-terminal work
 - allocate resources
 - schedule a deletion that a human has already authorized
-- trigger an emergency stop only for a fixed trigger case, with human review afterward
+- approve a member's request to emergency-stop, suspend, or isolate itself, which Core then executes with no human review before or after
 - re-check conditions at commit, including before Stage B, and block or defer when the check fails
 
 Laya does not become a source of governance authority. B20 still says Core has no independent source of governance authority. Executing an in-scope Laya decision is not a new power to create, terminate, delete member data, or authorize a copy, and it is not a power to mint authority the rules do not already allow.
 
 The current code on main still treats Laya as read-only advisory. As of `70a548fa0425a6e5d3ca3fb04ea20e51317fc00e`, [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/70a548fa0425a6e5d3ca3fb04ea20e51317fc00e/docs/local-decisions.md) says Core can request a bounded, read-only judgment and that a selected candidate is a suggestion. That is a known gap between this design and the code. This package does not change that code or `main`.
 
-If Laya is unavailable, the deterministic fallback remains. Fallback does not create a member, terminate a member, delete member data, or authorize a copy, and it does not treat a missing re-check as a pass.
+If Laya is unavailable, the deterministic fallback remains. Fallback does not create a member, terminate a member, delete member data, or authorize a copy. It does not treat a missing re-check as a pass, and it does not treat Laya's absence as approval of a member's emergency-stop request. The named human's stop and Core's fixed-list stop do not depend on Laya.
 
 ## 3. What stays open
 
@@ -114,7 +118,8 @@ If Laya is unavailable, the deterministic fallback remains. Fallback does not cr
 | --- | --- |
 | Off-host proof (Q12) | Open. The minimal record reports "termination decided" separately from "execution confirmed stopped" and does not prove an off-host stop. |
 | Retention periods (Q16) | Open. The default is to seal. Deletion waits for a separate human decision per scope. No period is chosen. |
-| Fixed trigger list | The list is short and fixed. Its members are not named in this ruling. |
+| Fixed trigger list | Open as to its concrete items. Core may auto-execute a stop, suspension, or isolation for a case on that list, with no human review. The list does not limit a member's request about itself or a stop issued by the named human. |
+| Stop of another member | Open. A member may request an emergency stop, suspension, or isolation of itself. A request about another member is not authorized by this ruling. |
 | Inheritance and resource responsibility | Open, as B04 already left them. |
 | Named-human succession | The decider is currently Michael. A procedure for naming a successor is not adopted. |
 | Birth request fields and storage engine | Not adopted. The commit is the atomic save of the identity record and the minimum starting state. |
@@ -123,7 +128,7 @@ If Laya is unavailable, the deterministic fallback remains. Fallback does not cr
 
 ## 4. Relationship to the earlier D01 packages
 
-H4 remains the source for who may create and who may terminate (D01-002 and D01-003). H3 remains the source for finality (D01-001 / B17). H1 and H2 keep their historical candidates. Where those packages still say that the birth commit, creator rights after commit, the termination procedure, member copies, or total state loss are open, or that termination's reversibility depends on individual choice, this package supersedes that text.
+H4 remains the source for who may create and who may terminate (D01-002 and D01-003). H3 remains the source for finality (D01-001 / B17). H1 and H2 keep their historical candidates. Where those packages still say that the birth commit, creator rights after commit, the termination procedure, member copies, or total state loss are open, or that termination's reversibility depends on individual choice, this package supersedes that text. Where they say an operational stop is only an infrastructure action in specified cases, or that the stop procedure is undefined, B43 supersedes that text.
 
 H1 recommended submitting identity before first cognition. The confirmed point is narrower: birth is the atomic commit of the identity record together with the minimum starting state. First cognition is recorded afterward.
 
