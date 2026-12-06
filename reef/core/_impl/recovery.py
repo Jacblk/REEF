@@ -162,6 +162,16 @@ def lookup_export(core, operation_id):
         "operation_id", "state", "captured_at_ns", "bundle_digest", "reason")})
 
 
+def _connection_manifest(core):
+    """Public route rows only. Tokens and API keys stay in their excluded stores."""
+    rows = []
+    for connection_id in core.registered_connection_ids():
+        configured = core.connection(connection_id)
+        rows.append({key: configured[key] for key in (
+            "connection_id", "provider", "model", "endpoint", "auth_method")})
+    return rows
+
+
 def export_recovery(core, destination, operation_id, *, members, authorize):
     from .runtime import _configuration_lock
     from .recovery_sources import capture_sources
@@ -226,6 +236,8 @@ def export_recovery(core, destination, operation_id, *, members, authorize):
                 configuration = {key: core.profile[key] for key in (
                     "profile_id", "max_members", "memory_mb", "vcpus", "disk_mb", "budgets")}
                 configuration["scope"] = core.context.scope
+                configuration["connection_manifest"] = _connection_manifest(core)
+                configuration["default_connection"] = core._default_connection_id()
                 payload = {"configuration": configuration, "members": identities, "brains": brains,
                            "habitats": habitats, "memories": memory, "core": sources}
                 encoded = (canonical(payload) + "\n").encode("ascii")
