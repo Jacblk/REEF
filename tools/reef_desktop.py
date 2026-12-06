@@ -1005,11 +1005,11 @@ def acquire_session_lock(scope, *, uid=None):
     return lock
 
 
-# Visual theme tokens: Swiss Editorial (Warm Cream Paper, Carbon Ink, Signal Vermilion & Cobalt).
+# Visual theme tokens: Gemini Editorial (Warm Paper, Carbon Ink, Royal Violet-to-Blue & Signal Vermilion).
 _THEME = {
     "rail_bg": "#141311",
     "rail_hover": "#24211d",
-    "rail_active": "#e84828",
+    "rail_active": "#5b21b6",
     "rail_accent": "#e84828",
     "rail_divider": "#2c2823",
     "rail_fg": "#e5dccb",
@@ -1034,6 +1034,11 @@ _THEME = {
     "primary_disabled": "#d9b7ad",
     "cobalt": "#1d4ed8",
     "cobalt_soft": "#e8eefc",
+    "violet": "#5b21b6",
+    "violet_bright": "#7c3aed",
+    "violet_soft": "#efe8fc",
+    "violet_ink": "#3b0764",
+    "gradient_stops": ("#6d28d9", "#4f46e5", "#1d4ed8"),
     "danger": "#991b1b",
     "danger_bg": "#fef2f2",
     "danger_hover": "#fee2e2",
@@ -1048,13 +1053,48 @@ _THEME = {
     "status_warn": "#d97706",
     "status_warn_bg": "#fef3c7",
     "status_warn_fg": "#78350f",
-    "mention_bg": "#e8eefc",
-    "mention_fg": "#1e3a8a",
+    "mention_bg": "#efe8fc",
+    "mention_fg": "#3b0764",
     "mention_stale_bg": "#fee2e2",
     "mention_stale_fg": "#991b1b",
     "scroll_thumb": "#bfb39f",
     "scroll_hover": "#8f8370",
 }
+
+
+def _hex_to_rgb(value):
+    return int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16)
+
+
+def _gradient_bar(parent, *, height=4, stops=None):
+    """Draw a lightweight horizontal multi-stop gradient bar on a Tk Canvas."""
+    import tkinter as tk
+    palette = [_hex_to_rgb(color) for color in (stops or _THEME["gradient_stops"])]
+    canvas = tk.Canvas(parent, height=height, highlightthickness=0, borderwidth=0,
+                       background=(stops or _THEME["gradient_stops"])[0])
+
+    def _redraw(event):
+        width = max(1, event.width)
+        canvas.delete("grad")
+        segments = min(width, 64)
+        step = width / segments
+        span = len(palette) - 1
+        for idx in range(segments):
+            pos = (idx / max(1, segments - 1)) * span
+            lo = min(span - 1, int(pos))
+            frac = pos - lo
+            c0, c1 = palette[lo], palette[lo + 1]
+            color = "#%02x%02x%02x" % (
+                int(c0[0] + (c1[0] - c0[0]) * frac),
+                int(c0[1] + (c1[1] - c0[1]) * frac),
+                int(c0[2] + (c1[2] - c0[2]) * frac),
+            )
+            x0 = int(idx * step)
+            x1 = int((idx + 1) * step) + 1
+            canvas.create_rectangle(x0, 0, x1, height, fill=color, outline="", tags="grad")
+
+    canvas.bind("<Configure>", _redraw, add="+")
+    return canvas
 
 
 def _ui_font_family(window):
@@ -1176,10 +1216,10 @@ class ReefDesktop:
         brand_row.pack(fill="x")
         tk.Label(brand_row, text="REEF", font=(self._font, 24, "bold"),
                  foreground=t["rail_fg_active"], background=t["rail_bg"], anchor="w").pack(side="left")
-        tk.Frame(brand_row, background=t["primary"], width=10, height=10).pack(side="left", padx=(8, 0), pady=(10, 0))
+        tk.Frame(brand_row, background=t["violet_bright"], width=10, height=10).pack(side="left", padx=(8, 0), pady=(10, 0))
         tk.Label(brand, text="LOCAL CORE // CONSOLE", font=(self._mono, 8, "bold"),
                  foreground=t["rail_muted"], background=t["rail_bg"], anchor="w").pack(fill="x", pady=(4, 0))
-        tk.Frame(rail, background=t["primary"], height=3).pack(fill="x", padx=20, pady=(0, 18))
+        _gradient_bar(rail, height=3).pack(fill="x", padx=20, pady=(0, 18))
 
         self.navigation = {}
         self._nav_indicators = {}
@@ -1193,7 +1233,7 @@ class ReefDesktop:
         for name in ("Conversations", "Members", "Accounts", "Core status"):
             row = tk.Frame(rail, background=t["rail_bg"])
             row.pack(fill="x", padx=12, pady=3)
-            indicator = tk.Frame(row, background=t["rail_bg"], width=0)
+            indicator = tk.Frame(row, background=t["rail_bg"], width=4)
             indicator.pack(side="left", fill="y")
             button = tk.Button(
                 row, text=nav_labels[name],
@@ -1235,7 +1275,7 @@ class ReefDesktop:
         title_block.pack(side="left")
         self._page_kicker_var = tk.StringVar(value="01 / WORKSPACE")
         tk.Label(title_block, textvariable=self._page_kicker_var, font=(self._mono, 8, "bold"),
-                 foreground=t["primary"], background=t["canvas_bg"], anchor="w").pack(fill="x")
+                 foreground=t["violet"], background=t["canvas_bg"], anchor="w").pack(fill="x")
         self._page_title_var = tk.StringVar(value="Conversations")
         tk.Label(title_block, textvariable=self._page_title_var, font=(self._font, 22, "bold"),
                  foreground=t["ink"], background=t["canvas_bg"], anchor="w").pack(fill="x")
@@ -1317,11 +1357,11 @@ class ReefDesktop:
                                            command=self.chat.more_conversations)
         self.chat_more_button.pack(side="right")
 
-        # Right column: editorial ivory reading sheet with vermilion top accent
+        # Right column: editorial ivory reading sheet with violet-to-blue gradient crown
         conversation_detail = tk.Frame(chat_body, background=t["surface"],
                                        highlightbackground=t["ink"], highlightthickness=1)
         conversation_detail.grid(row=0, column=1, sticky="nsew")
-        tk.Frame(conversation_detail, background=t["primary"], height=4).pack(fill="x")
+        _gradient_bar(conversation_detail, height=5).pack(fill="x")
 
         detail_header = tk.Frame(conversation_detail, background=t["surface"], padx=18, pady=10)
         detail_header.pack(fill="x")
@@ -1348,7 +1388,7 @@ class ReefDesktop:
             transcript_frame, wrap="word", state="disabled", relief="flat", borderwidth=0,
             highlightthickness=0, background=t["surface_transcript"], foreground=t["text"],
             padx=20, pady=14, font=(self._font, 10), width=32, height=8,
-            selectbackground=t["cobalt_soft"], selectforeground=t["ink"],
+            selectbackground=t["violet_soft"], selectforeground=t["ink"],
         )
         transcript_scroll = ttk.Scrollbar(transcript_frame, style="Reef.Vertical.TScrollbar",
                                           command=self.chat_transcript.yview)
@@ -1386,14 +1426,14 @@ class ReefDesktop:
 
         self._composer_frame = tk.Frame(composer_area, background=t["surface"],
                                         highlightbackground=t["ink"],
-                                        highlightcolor=t["primary"], highlightthickness=1)
+                                        highlightcolor=t["violet_bright"], highlightthickness=1)
         self._composer_frame.pack(fill="x")
         self.chat_composer = tk.Text(
             self._composer_frame, wrap="word", height=3, width=32,
             font=(self._font, 10), relief="flat", borderwidth=0, highlightthickness=0,
             padx=10, pady=8, background=t["surface"], foreground=t["ink"],
-            insertbackground=t["primary"], spacing2=3,
-            selectbackground=t["cobalt_soft"], selectforeground=t["ink"],
+            insertbackground=t["violet"], spacing2=3,
+            selectbackground=t["violet_soft"], selectforeground=t["ink"],
         )
         self.chat_composer.pack(fill="x")
         self.chat_composer.bind("<Control-Return>", lambda event: self.send_chat() or "break")
@@ -1402,7 +1442,7 @@ class ReefDesktop:
         self.chat_composer.bind("<Down>", self.focus_mentions)
         self.chat_composer.bind("<Escape>", lambda event: self.hide_mentions())
         self.chat_composer.bind("<FocusIn>", lambda event: self._composer_frame.configure(
-            highlightbackground=t["primary"], highlightthickness=2))
+            highlightbackground=t["violet_bright"], highlightthickness=2))
         self.chat_composer.bind("<FocusOut>", lambda event: (
             self._composer_frame.configure(highlightbackground=t["ink"], highlightthickness=1),
             self.window.after_idle(self.hide_unfocused_mentions)))
@@ -1443,10 +1483,10 @@ class ReefDesktop:
         member_card = tk.Frame(member_page, background=t["surface"],
                                highlightbackground=t["ink"], highlightthickness=1)
         member_card.pack(fill="x", pady=(12, 0))
-        tk.Frame(member_card, background=t["primary"], height=3).pack(fill="x")
+        _gradient_bar(member_card, height=4).pack(fill="x")
         member_card_inner = tk.Frame(member_card, background=t["surface"], padx=18, pady=12)
         member_card_inner.pack(fill="x")
-        tk.Label(member_card_inner, text="AUTONOMY", foreground=t["primary"], background=t["surface"],
+        tk.Label(member_card_inner, text="AUTONOMY", foreground=t["violet"], background=t["surface"],
                  font=(self._mono, 8, "bold"), anchor="w").pack(fill="x")
         self.autonomy_notice = tk.StringVar(value="Autonomous activity status is unavailable.")
         autonomy_label = tk.Label(member_card_inner, textvariable=self.autonomy_notice,
@@ -1531,7 +1571,7 @@ class ReefDesktop:
         banner = tk.Frame(account_page, background=t["surface"],
                           highlightbackground=t["ink"], highlightthickness=1)
         banner.pack(fill="x", pady=(0, 10))
-        tk.Frame(banner, background=t["primary"], width=5).pack(side="left", fill="y")
+        tk.Frame(banner, background=t["violet"], width=6).pack(side="left", fill="y")
         account_notice_lbl = tk.Label(banner, textvariable=self.account_notice,
                                       foreground=t["ink"], background=t["surface"],
                                       font=(self._font, 9, "bold"), justify="left", anchor="w", padx=12, pady=7)
@@ -1539,7 +1579,7 @@ class ReefDesktop:
         _bind_wraplength(account_notice_lbl, pad=20, minimum=260)
 
         # Section 01: Registered accounts
-        tk.Label(account_page, text="01 / REGISTERED ACCOUNTS", foreground=t["primary"],
+        tk.Label(account_page, text="01 / REGISTERED ACCOUNTS", foreground=t["violet"],
                  background=t["canvas_bg"], font=(self._mono, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
         registration = tk.Frame(account_page, background=t["canvas_bg"])
         registration.pack(fill="x", pady=(0, 8))
@@ -1643,10 +1683,10 @@ class ReefDesktop:
         status_card = tk.Frame(status_page, background=t["surface"],
                                highlightbackground=t["ink"], highlightthickness=1)
         status_card.pack(fill="both", expand=True)
-        tk.Frame(status_card, background=t["primary"], height=4).pack(fill="x")
+        _gradient_bar(status_card, height=5).pack(fill="x")
         status_inner = tk.Frame(status_card, background=t["surface"], padx=24, pady=20)
         status_inner.pack(fill="both", expand=True)
-        tk.Label(status_inner, text="SERVICE OVERVIEW", foreground=t["primary"], background=t["surface"],
+        tk.Label(status_inner, text="SERVICE OVERVIEW", foreground=t["violet"], background=t["surface"],
                  font=(self._mono, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 8))
         tk.Frame(status_inner, background=t["ink"], height=1).pack(fill="x", pady=(0, 14))
         self.core_status = tk.StringVar(value="Waiting for Core...\n\nThe desktop does not start or stop Core.")
@@ -1749,7 +1789,7 @@ class ReefDesktop:
             bordercolor=[("focus", t["primary"])],
         )
 
-        # Main data tables (Carbon-black headers, warm vermilion-tint selection)
+        # Main data tables (Carbon-black headers, soft lavender-violet selection)
         style.layout("Reef.Treeview", [("Reef.Treeview.treearea", {"sticky": "nswe"})])
         style.configure(
             "Reef.Treeview", rowheight=34, font=(f, 10),
@@ -1758,7 +1798,7 @@ class ReefDesktop:
         )
         style.map(
             "Reef.Treeview",
-            background=[("selected", t["primary_soft"])],
+            background=[("selected", t["violet_soft"])],
             foreground=[("selected", t["ink"])],
         )
         style.configure(
@@ -1768,7 +1808,7 @@ class ReefDesktop:
         )
         style.map("Reef.Treeview.Heading", background=[("active", "#2a2723")])
 
-        # Conversation index list (Warm sand with bold inverted carbon selection)
+        # Conversation index list (Warm sand with bold royal-violet selection)
         style.layout("ChatList.Treeview", [("ChatList.Treeview.treearea", {"sticky": "nswe"})])
         style.configure(
             "ChatList.Treeview", rowheight=34, font=(f, 10),
@@ -1777,11 +1817,11 @@ class ReefDesktop:
         )
         style.map(
             "ChatList.Treeview",
-            background=[("selected", t["ink"])],
-            foreground=[("selected", t["surface"])],
+            background=[("selected", t["violet"])],
+            foreground=[("selected", "#ffffff")],
         )
 
-        # Notebook tabs (Bold inverted active carbon tab)
+        # Notebook tabs (Bold royal-violet active tab)
         style.configure(
             "Reef.TNotebook", background=t["canvas_bg"], borderwidth=0, tabmargins=(0, 0, 0, 0),
         )
@@ -1792,8 +1832,8 @@ class ReefDesktop:
         )
         style.map(
             "Reef.TNotebook.Tab",
-            background=[("selected", t["ink"]), ("active", t["sand_hover"])],
-            foreground=[("selected", t["surface"]), ("active", t["ink"])],
+            background=[("selected", t["violet"]), ("active", t["sand_hover"])],
+            foreground=[("selected", "#ffffff"), ("active", t["ink"])],
         )
 
         # Scrollbar
@@ -1813,6 +1853,7 @@ class ReefDesktop:
         fg = t["rail_fg_active"] if entering else t["rail_fg"]
         self.navigation[page_name].configure(background=bg, foreground=fg)
         self._nav_rows[page_name].configure(background=bg)
+        self._nav_indicators[page_name].configure(background=bg)
 
     def _set_connection_style(self, connected):
         t = _THEME
@@ -1846,6 +1887,8 @@ class ReefDesktop:
             self.navigation[page_name].configure(
                 background=bg, foreground=fg, font=(self._font, 10, weight))
             self._nav_rows[page_name].configure(background=bg)
+            self._nav_indicators[page_name].configure(
+                background=t["rail_accent"] if active else t["rail_bg"])
         self.pages[name].pack(fill="both", expand=True)
         if name == "Conversations":
             self.chat.refresh()
