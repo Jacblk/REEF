@@ -1,0 +1,99 @@
+"""Shared Responses SSE parsing for adapters that speak that event stream.
+
+This module reads events only. It does not build request bodies, attach OAuth
+headers, name namespace tools, or map ChatGPT subscription error codes.
+"""
+
+import json
+import re
+
+from reef.brains._impl.model import _invalid_number, _json_object
+
+
+class StreamTerminalFailure(Exception):
+    """A terminal Responses event. ``code`` is the provider string, or None."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code if type(code) is str else "response_terminal")
+
+
+class StreamUnconfirmed(Exception):
+    """The stream ended without one completed response."""
+
+
+def parse_responses_sse(stream):
+    """Return one completed response, or raise a stream failure.
+
+    ``StreamTerminalFailure.code`` is the raw provider code when the event has
+    a string code. Callers decide which codes they recognize. A malformed
+    event raises ``ValueError``, including a stream that is not valid UTF-8.
+    """
+    try:
+        text = stream.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeError as exc:
+        raise ValueError("invalid responses stream") from exc
+    completed = None
+    for block in text.split("\n\n"):
+        data = "\n".join(line[5:].lstrip(" ") for line in block.split("\n") if line.startswith("data:"))
+        if not data or data == "[DONE]":
+            continue
+        event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
+        if type(event) is not dict:
+            raise ValueError("invalid responses event")
+        kind = event.get("type")
+        if kind in {"response.failed", "response.incomplete", "error"}:
+            response = event.get("response")
+            error = response.get("error") if type(response) is dict else event.get("error")
+            if kind == "error" and error is None:
+                error = event
+            code = error.get("code") if type(error) is dict else None
+            raise StreamTerminalFailure(code if type(code) is str else None)
+        if kind == "response.completed":
+            if completed is not None:
+                raise ValueError("repeated responses completion")
+            completed = event.get("response")
+            if (type(completed) is not dict or completed.get("status") != "completed"
+                    or type(completed.get("output")) is not list):
+                raise ValueError("invalid completed response")
+    if completed is None:
+        raise StreamUnconfirmed()
+    identifier = completed.get("id")
+    if type(identifier) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", identifier):
+        raise ValueError("invalid response id")
+    for item in completed["output"]:
+        if type(item) is not dict or item.get("status") in {"in_progress", "incomplete"}:
+            raise ValueError("incomplete response output")
+    usage = completed.get("usage") or {}
+    if type(usage) is not dict:
+        raise ValueError("invalid response usage")
+    usage = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
+    if any(type(value) is not int or value < 0 for value in usage.values()):
+        raise ValueError("invalid response usage")
+    return {"response_id": identifier, "output": completed["output"], "usage": usage}
+
+
+class _StreamTerminal:
+    """Recognize complete SSE frames without depending on HTTP connection EOF."""
+
+    def __init__(self):
+        self.pending = b""
+
+    def __call__(self, chunk):
+        self.pending += chunk
+        # Normalize after accumulation, so split CRLF bytes remain intact.
+        normalized = self.pending.replace(b"\r\n", b"\n")
+        blocks = normalized.split(b"\n\n")
+        self.pending = blocks[-1]
+        for block in blocks[:-1]:
+            data = b"\n".join(line[5:].lstrip(b" ") for line in block.split(b"\n") if line.startswith(b"data:"))
+            if not data or data == b"[DONE]":
+                continue
+            try:
+                event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
+            except (ValueError, UnicodeError, TypeError):
+                continue
+            if type(event) is dict and event.get("type") in {
+                    "response.completed", "response.failed", "response.incomplete", "error"}:
+                return True
+        return False

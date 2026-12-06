@@ -11,7 +11,9 @@ import re
 from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
-from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number, _payload_guard
+from reef.brains._impl.model import _Denied, _exchange, _invalid_number, _json_object, _payload_guard
+from reef.brains._impl.responses_stream import (
+    StreamTerminalFailure, StreamUnconfirmed, _StreamTerminal, parse_responses_sse)
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError as ModelError
 from reef.capabilities.contracts import json_copy
 
@@ -85,32 +87,6 @@ def _context_metadata(model):
             and result["context_window"] > result["max_context_window"]):
         raise ValueError("Conflicting model context windows")
     return result
-
-
-class _StreamTerminal:
-    """Recognize complete SSE frames without depending on HTTP connection EOF."""
-
-    def __init__(self):
-        self.pending = b""
-
-    def __call__(self, chunk):
-        self.pending += chunk
-        # Normalize after accumulation, so split CRLF bytes remain intact.
-        normalized = self.pending.replace(b"\r\n", b"\n")
-        blocks = normalized.split(b"\n\n")
-        self.pending = blocks[-1]
-        for block in blocks[:-1]:
-            data = b"\n".join(line[5:].lstrip(b" ") for line in block.split(b"\n") if line.startswith(b"data:"))
-            if not data or data == b"[DONE]":
-                continue
-            try:
-                event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
-            except (ValueError, UnicodeError, TypeError):
-                continue
-            if type(event) is dict and event.get("type") in {
-                    "response.completed", "response.failed", "response.incomplete", "error"}:
-                return True
-        return False
 
 
 class OpenAIResponsesModel:
@@ -285,49 +261,12 @@ class OpenAIResponsesModel:
     @staticmethod
     def _completed(stream, *, response_info=None, secret=None):
         try:
-            text = stream.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-            completed = None
-            for block in text.split("\n\n"):
-                data = "\n".join(line[5:].lstrip(" ") for line in block.split("\n") if line.startswith("data:"))
-                if not data or data == "[DONE]":
-                    continue
-                event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
-                if type(event) is not dict:
-                    raise ValueError()
-                kind = event.get("type")
-                if kind in {"response.failed", "response.incomplete", "error"}:
-                    response = event.get("response")
-                    error = response.get("error") if type(response) is dict else event.get("error")
-                    # Responses error events can put the code on the event.
-                    if kind == "error" and error is None:
-                        error = event
-                    code = error.get("code") if type(error) is dict else None
-                    code = code if type(code) is str and code in _ADMISSION_ERRORS else "model_response_failed"
-                    raise _observed_failure(ModelError(code), code, phase="stream_terminal", status=200,
-                                            response_info=response_info, secret=secret)
-                if kind == "response.completed":
-                    if completed is not None:
-                        raise ValueError()
-                    completed = event.get("response")
-                    if (type(completed) is not dict or completed.get("status") != "completed"
-                            or type(completed.get("output")) is not list):
-                        raise ValueError()
-            if completed is None:
-                raise ModelError("model_stream_unconfirmed", uncertain=True)
-            identifier = completed.get("id")
-            if type(identifier) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", identifier):
-                raise ValueError()
-            for item in completed["output"]:
-                if type(item) is not dict or item.get("status") in {"in_progress", "incomplete"}:
-                    raise ValueError()
-            usage = completed.get("usage") or {}
-            if type(usage) is not dict:
-                raise ValueError()
-            usage = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
-            if any(type(value) is not int or value < 0 for value in usage.values()):
-                raise ValueError()
-            return {"response_id": identifier, "output": completed["output"], "usage": usage}
-        except ModelError:
-            raise
+            return parse_responses_sse(stream)
+        except StreamTerminalFailure as failure:
+            code = failure.code if failure.code in _ADMISSION_ERRORS else "model_response_failed"
+            raise _observed_failure(ModelError(code), code, phase="stream_terminal", status=200,
+                                    response_info=response_info, secret=secret)
+        except StreamUnconfirmed:
+            raise ModelError("model_stream_unconfirmed", uncertain=True)
         except (ValueError, UnicodeError, TypeError, RecursionError):
             raise ModelError("model_stream_invalid", uncertain=True) from None

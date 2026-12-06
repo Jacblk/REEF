@@ -18,7 +18,9 @@ from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number, _payload_guard
-from reef.brains._impl.responses_model import OpenAIResponsesModel, _StreamTerminal, _context_metadata
+from reef.brains._impl.responses_model import OpenAIResponsesModel, _context_metadata
+from reef.brains._impl.responses_stream import (
+    StreamTerminalFailure, StreamUnconfirmed, _StreamTerminal, parse_responses_sse)
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
 from reef.capabilities.contracts import json_copy
 
@@ -174,7 +176,14 @@ class DeepSeekResponsesModel:
                 raise ModelStepError("model_rate_limited")
             if status != 200:
                 raise ModelStepError("model_http_%d" % status, uncertain=status >= 500)
-            result = OpenAIResponsesModel._completed(data)
+            try:
+                result = parse_responses_sse(data)
+            except StreamTerminalFailure:
+                raise ModelStepError("model_response_failed")
+            except StreamUnconfirmed:
+                raise ModelStepError("model_stream_unconfirmed", uncertain=True)
+            except (ValueError, UnicodeError, TypeError, RecursionError):
+                raise ModelStepError("model_stream_invalid", uncertain=True) from None
             if lease.access_token.encode("ascii") in data or _contains_secret(result, lease.access_token):
                 raise ModelStepError("model_response_credential_rejected", uncertain=True)
             return result
