@@ -13,8 +13,7 @@ def _subscription(connection):
 
 def _connection(core, member_id, observed):
     brain = (observed.get("result") or {}).get("brain") or {}
-    bound = brain.get("connection")
-    return core.connection(bound["connection_id"] if bound else core._member_connection(member_id))
+    return core._route(member_id, brain)
 
 
 def _settle(core, original_id, outcome, *, worker_quiescent=False):
@@ -43,7 +42,10 @@ def operate(core, member_id, action, **options):
     if observed["status"] != "known":
         return observed
     owner = core._resources.owner(member_id)
-    subscription = _subscription(_connection(core, member_id, observed))
+    connection = _connection(core, member_id, observed)
+    if connection is None:
+        return reply("rejected", reason="model_not_configured")
+    subscription = _subscription(connection)
     target = options.get("target_operation_id")
     target_grant = core._resources.lookup(target) if action == "interrupt" and target is not None else {}
     managed_target = (target_grant.get("result") or {}).get("member_id") == member_id

@@ -32,6 +32,15 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" serve
 python -B -m reef.core --root "$REEF_CORE_ROOT" service snapshot
 ```
 
+`init` may omit `--model`. The profile format stays `reef-core-v1` and the
+top-level `model` field is absent. `service snapshot` then reports
+`default_model.state` as `not_configured` with reason `model_not_configured`.
+An unknown `service lookup` stays `operation_not_found`, and `service resources`
+stays a local read. `service run` for a member with no connection is refused
+with `model_not_configured` before a worker starts. The desktop status line
+shows that absence and does not substitute a model name. A root initialized
+with `--model` keeps its saved slug; opening it does not rewrite the profile.
+
 The server requires a non-root Linux profile owner. It holds an OS-backed
 execution lock for that private Core root. A second service or a competing Core
 facade cannot start member execution, mutate Habitat state or change the guarded

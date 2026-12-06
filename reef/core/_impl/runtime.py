@@ -31,6 +31,35 @@ from .accounts import AccountStore, LEGACY_ACCOUNT, account_directory, identifie
 
 FORMAT = "reef-core-v1"
 _AUTO_COMPACTION = object()
+_MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
+_CONNECTION_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
+
+
+class ModelNotConfigured(Exception):
+    """No saved model connection can serve this request.
+
+    The reason is stable for operators and clients. Nothing in this failure
+    selects or invents a model name.
+    """
+
+    reason = "model_not_configured"
+
+    def __init__(self):
+        super().__init__(self.reason)
+
+
+def _builtin_model(profile):
+    """Return the init-time ChatGPT slug, or None when that field was omitted.
+
+    A present but unusable value is corrupt. It is not treated as "no model",
+    and it is not replaced with another name.
+    """
+    if "model" not in profile:
+        return None
+    model = profile["model"]
+    if type(model) is not str or _MODEL_NAME.fullmatch(model) is None:
+        raise ValueError("Invalid core model")
+    return model
 
 
 def linux_identity():
@@ -81,7 +110,7 @@ class Core:
     """
 
     @classmethod
-    def provision(cls, root, *, kernel, model, max_members=8, memory_mb=512,
+    def provision(cls, root, *, kernel, model=None, max_members=8, memory_mb=512,
                   vcpus=1, disk_mb=128, timeout_seconds=90, max_elapsed_seconds=None,
                   max_model_steps=None, max_tool_calls=32, max_total_tokens=32768,
                   principal=None, oauth_profile=None, memory_profile=None):
@@ -90,8 +119,9 @@ class Core:
         if principal is None:
             principal, _ = linux_identity()
         Context(principal, "core-provision", str(uuid4()))
-        if (type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
-                or type(max_members) is not int or not 1 <= max_members <= 128):
+        if type(max_members) is not int or not 1 <= max_members <= 128:
+            raise ValueError("Invalid core model or member limit")
+        if model is not None and (type(model) is not str or _MODEL_NAME.fullmatch(model) is None):
             raise ValueError("Invalid core model or member limit")
         for value, low, high in ((memory_mb, 128, 16384), (vcpus, 1, 16), (disk_mb, 32, 1048576),
                 (max_tool_calls, 1, 10000), (max_total_tokens, 1, 10000000)):
@@ -113,12 +143,15 @@ class Core:
                 raise PermissionError("Reused OAuth must belong to the private core account")
         root.mkdir(mode=0o700)
         profile = {"format": FORMAT, "principal": principal, "enabled": True,
-            "profile_id": uuid4().hex, "kernel": str(kernel), "model": model,
+            "profile_id": uuid4().hex, "kernel": str(kernel),
             "oauth_profile": str(oauth_root),
             "max_members": max_members, "memory_mb": memory_mb, "vcpus": vcpus, "disk_mb": disk_mb,
             "budgets": {"timeout_seconds": timeout_seconds, "max_elapsed_seconds": max_elapsed_seconds,
                 "max_model_steps": max_model_steps, "max_tool_calls": max_tool_calls,
                 "max_total_tokens": max_total_tokens}}
+        # Absent model means init chose no built-in connection. Do not store a placeholder.
+        if model is not None:
+            profile["model"] = model
         MemberRegistry.provision(root / "members", max_members=max_members, max_active=max_members,
                                  capacity_bytes=max_members * 1048576, max_retention_seconds=2678400)
         if memory_profile is not None:
@@ -159,6 +192,8 @@ class Core:
         if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
                 or self.profile.get("principal") != principal):
             raise PermissionError("Core operator or profile unavailable")
+        builtin = _builtin_model(self.profile)
+        self._default_connection_id(self.profile)
         self._compaction_policies()
         self._compaction_overrides()
         self._principal, self._image_builder, self._channel_factory = principal, image_builder, channel_factory
@@ -189,7 +224,8 @@ class Core:
             raise ValueError("A memory store cannot lose its custody profile")
         self.models = model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
             members=self.members, context=self.context,
-            models=(self.profile["model"],), timeout_seconds=self.profile["budgets"]["timeout_seconds"])
+            models=(builtin,) if builtin is not None else (),
+            timeout_seconds=self.profile["budgets"]["timeout_seconds"])
         self.habitats = habitat_factory(self.root / "h", members=self.members, authorize=self._operator_authority,
             kernel=self.profile["kernel"], initrd=self._image, memory_mb=self.profile["memory_mb"],
             vcpus=self.profile["vcpus"], disk_mb=self.profile["disk_mb"], max_habitats=self.profile["max_members"])
@@ -478,8 +514,11 @@ class Core:
             observed = self._read_brain(member)
             if observed["status"] != "known":
                 return account_reply("rejected", reason="member_observation_unavailable"), None
-            bound = observed["result"]["brain"].get("connection")
-            connection = self.connection(bound["connection_id"] if bound else self._member_connection(member))
+            brain = observed["result"]["brain"]
+            bound = brain.get("connection")
+            connection = self._route(member, brain)
+            if connection is None:
+                return account_reply("rejected", reason="model_not_configured"), None
             if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
                 return account_reply("rejected", reason="subscription_route_required"), None
             habitat = self.habitats.allocation(self.context, member)
@@ -634,9 +673,10 @@ class Core:
             if brain["status"] != "known":
                 reason = "member_observation_unavailable"
             else:
-                bound = brain["result"]["brain"].get("connection")
-                connection = self.connection(bound["connection_id"] if bound else self._member_connection(member))
-                if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
+                connection = self._route(member, brain["result"]["brain"])
+                if connection is None:
+                    reason = "model_not_configured"
+                elif connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
                     reason = "subscription_route_required"
             if reason is None and self.habitats.allocation(self.context, member).state != "running":
                 reason = "running_habitat_required"
@@ -875,7 +915,7 @@ class Core:
             if type(context_window_overrides) is not dict or len(context_window_overrides) > 129:
                 raise ValueError("A context window override patch must be a mapping")
             registered = {self.connection(connection_id)["model"]
-                          for connection_id in ("reef-core", *original.get("connections", {}))}
+                          for connection_id in self._connection_ids(original)}
             for model, window in context_window_overrides.items():
                 if type(model) is not str or model not in registered:
                     raise ValueError("A context window override requires a registered model")
@@ -885,11 +925,13 @@ class Core:
                     ContextCompactionPolicy(context_window_tokens=window)
                     overrides[model] = window
         configured = None
+        if policy is not None and not self._connection_ids(original):
+            raise ModelNotConfigured()
         if policy is not None:
             models = {}
             fields = {"context_window_tokens", "auto_compact_token_limit", "effective_context_window_percent",
                       "max_input_tokens", "retained_history_tokens"}
-            for connection_id in ("reef-core", *original.get("connections", {})):
+            for connection_id in self._connection_ids(original):
                 model = self.connection(connection_id)["model"]
                 if model in models:
                     continue
@@ -971,11 +1013,106 @@ class Core:
             self._save_profile({**self.profile, "connections": connections})
         return {"connection_id": connection_id, **configured}
 
+    def _connection_ids(self, profile=None):
+        profile = self.profile if profile is None else profile
+        names = []
+        if _builtin_model(profile) is not None:
+            names.append("reef-core")
+        configured = profile.get("connections", {})
+        if type(configured) is not dict:
+            raise ValueError("Invalid core provider configuration")
+        for name in configured:
+            if name not in names:
+                names.append(name)
+        return names
+
+    def _default_connection_id(self, profile=None):
+        """Connection used when a new member does not name one.
+
+        Existing profiles omit ``default_connection`` and keep the built-in
+        ``reef-core`` route when ``model`` is present. No name is invented when
+        both are absent.
+        """
+        profile = self.profile if profile is None else profile
+        if "default_connection" in profile:
+            explicit = profile["default_connection"]
+            if type(explicit) is not str or _CONNECTION_ID.fullmatch(explicit) is None:
+                raise ValueError("Invalid default model connection")
+            if explicit == "reef-core":
+                if _builtin_model(profile) is None:
+                    raise ValueError("Invalid default model connection")
+            elif explicit not in profile.get("connections", {}):
+                raise ValueError("Invalid default model connection")
+            return explicit
+        if _builtin_model(profile) is not None:
+            return "reef-core"
+        return None
+
+    def builtin_model(self):
+        """ChatGPT slug stored at init, or None when init omitted ``--model``."""
+        self._current()
+        return _builtin_model(self.profile)
+
+    def default_connection(self):
+        """Id of the connection new members use, or None when none is configured."""
+        self._current()
+        return self._default_connection_id()
+
+    def default_model_status(self):
+        """Read the saved default without credentials, a guest, or a provider."""
+        self._current()
+        connection_id = self._default_connection_id()
+        if connection_id is None:
+            return {"state": "not_configured", "reason": "model_not_configured"}
+        configured = self.connection(connection_id)
+        return {"state": "configured", "connection_id": connection_id,
+                "provider": configured["provider"], "auth_method": configured["auth_method"],
+                "model": configured["model"]}
+
+    def registered_connection_ids(self):
+        """Built-in route first, when init stored one, then later registrations."""
+        self._current()
+        return self._connection_ids()
+
+    @owned_mutation
+    def set_default_connection(self, connection_id=None, *, clear=False):
+        """Point new members at a registered connection, or clear that choice.
+
+        Existing member bindings and the init-time ``model`` field stay as they
+        are. Clearing an explicit choice restores the built-in route only when
+        init stored one.
+        """
+        if clear is not (connection_id is None):
+            raise ValueError("Choose one default connection or clear it")
+        with _configuration_lock(self.root):
+            self._current(exact=True)
+            if clear:
+                updated = {key: value for key, value in self.profile.items() if key != "default_connection"}
+            else:
+                self.connection(connection_id)
+                updated = {**self.profile, "default_connection": connection_id}
+            self._save_profile(updated)
+        return self.default_model_status()
+
+    def _route(self, member_id, brain):
+        """Resolve a member route. None means no model is configured."""
+        bound = brain.get("connection") if type(brain) is dict else None
+        connection_id = bound["connection_id"] if bound else self._member_connection(member_id)
+        if connection_id is None:
+            return None
+        try:
+            return self.connection(connection_id)
+        except ModelNotConfigured:
+            return None
+
     def connection(self, connection_id="reef-core"):
         self._current()
         if connection_id == "reef-core":
+            model = _builtin_model(self.profile)
+            if model is None:
+                raise ModelNotConfigured()
             return {"connection_id": connection_id, "provider": "OpenAI", "auth_method": "oauth",
-                    "model": self.profile["model"], "endpoint": ""}
+                    "model": model, "endpoint": ""}
         configured = self.profile.get("connections", {}).get(connection_id)
         if (not isinstance(configured, dict)
                 or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None):
@@ -1043,8 +1180,10 @@ class Core:
         self._accounts.account(self._accounts.read(), account_id)
         if account_id == LEGACY_ACCOUNT:
             return self.models
+        builtin = _builtin_model(self.profile)
         return self._model_access_factory(account_directory(self.root, account_id),
-            members=self.members, context=self.context, models=(self.profile["model"],),
+            members=self.members, context=self.context,
+            models=(builtin,) if builtin is not None else (),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"],
             oauth_host_id=self.models.host_identity())
 
@@ -1140,7 +1279,13 @@ class Core:
                         return account_reply("rejected", reason="active_brain_unresolved")
                     connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
                                      else self._member_connection(member_id))
-                    if self.connection(connection_id)["auth_method"] != "oauth":
+                    if connection_id is None:
+                        return account_reply("rejected", reason="model_not_configured")
+                    try:
+                        configured = self.connection(connection_id)
+                    except ModelNotConfigured:
+                        return account_reply("rejected", reason="model_not_configured")
+                    if configured["auth_method"] != "oauth":
                         return account_reply("rejected", reason="account_requires_oauth_model")
                     intent = {"previous": binding, "generation": brain["generation"],
                               "connection_id": connection_id, "brain_operation_id": uuid4().hex}
@@ -1253,7 +1398,7 @@ class Core:
         assigned = self.profile.get("member_connections", {}).get(member_id)
         if assigned is not None and intended is not None and assigned != intended:
             raise PermissionError("Member connection differs from its original creation")
-        return assigned or intended or "reef-core"
+        return assigned or intended or self._default_connection_id()
 
     @owned_mutation
     def bind_model(self, member_id, connection_id):
@@ -1281,14 +1426,22 @@ class Core:
         return {"member_id": member_id, **configured}
 
     @owned_mutation
-    def create_member(self, name, note, operation_id, *, connection_id="reef-core"):
+    def create_member(self, name, note, operation_id, *, connection_id=None):
         arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576, "retention_seconds": 2678400}
         MembersAdapter.commands["create"].validate(arguments)
         if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
             raise ValueError("An original creation operation ID is required")
-        requested = {"connection_id": connection_id, "arguments_hash": digest(arguments)}
         with _configuration_lock(self.root):
-            self.connection(connection_id)
+            self._current()
+            if connection_id is None:
+                connection_id = self._default_connection_id()
+            if connection_id is None:
+                return {"status": "rejected", "reason": "model_not_configured", "operation": None, "result": None}
+            try:
+                self.connection(connection_id)
+            except ModelNotConfigured:
+                return {"status": "rejected", "reason": "model_not_configured", "operation": None, "result": None}
+            requested = {"connection_id": connection_id, "arguments_hash": digest(arguments)}
             intents = dict(self.profile.get("creation_intents", {}))
             original = self.members.lookup(self.context, operation_id)
             known_member = (original.result or {}).get("member", {}) if original.status == "known" else {}
@@ -1526,6 +1679,8 @@ class Core:
         brain = observed["result"]["brain"]
         connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
                          else self._member_connection(member_id))
+        if connection_id is None:
+            raise ModelNotConfigured()
         current = self._current()
         account_binding = self.member_account(member_id)
         key = digest([connection_id, account_binding["account_id"], account_binding["version"],
@@ -1565,6 +1720,8 @@ class Core:
         brain = observed["result"]["brain"]
         connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
                          else self._member_connection(member_id))
+        if connection_id is None:
+            raise ModelNotConfigured()
 
         access, account_binding = self._member_model_access(member_id, connection_id)
 
@@ -1608,7 +1765,7 @@ class Core:
             dispatch_result=self._activity_dispatch_result, **execution)
         protocols = ProtocolRegistry()
         protocols.register("reef_agent", "1", "reef_loop", backend)
-        connections = [self._brain_connection(name) for name in ("reef-core", *self.profile.get("connections", {}))]
+        connections = [self._brain_connection(name) for name in self._connection_ids()]
         transcript_seconds = None
         if self.profile.get("ordinary_memory") is not None:
             from .chat import store
