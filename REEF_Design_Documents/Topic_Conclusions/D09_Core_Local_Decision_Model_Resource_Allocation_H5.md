@@ -2,6 +2,8 @@
 
 **D09 handoff H5, 2026-12-04.** The user confirmed a decision model inside Core, rather than a REEF member, and then required an open-source model deployed locally. The scheduling mechanisms below are proposals. Model selection, numerical limits and runtime acceptance remain open.
 
+> Later ruling, 2026-12-06: [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md) records Laya's authority. Laya may manage, allocate, and approve in many situations, and Core executes those decisions directly, with no human approval step. Laya can never create a member, terminate a member, delete member data, or authorize copies. Laya may re-check a queued lifecycle commit and can only block or defer. Read H6 before treating the sentence below, that the model has no independent authority and only helps choose resource arrangements, as a ban on that in-scope execution. The deterministic fallback in this package remains. H5 does not select a checkpoint or deploy a model.
+
 Design source: `cb29feb5e01b5cbced4a8ad0dd644a78ccac3e93`, shared baseline H21 and the D03, D06 and D08 decisions cited below. Implementation reference: main commit `6fedc4be47360fd3b0dabb2f03d3b1c7aa360fc4`. H5 adds no running scheduler or model installation.
 
 ## 1. Confirmed placement and purpose

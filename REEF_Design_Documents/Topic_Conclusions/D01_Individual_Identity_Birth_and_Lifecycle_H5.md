@@ -1,0 +1,146 @@
+# REEF Topic Conclusion Package | D01: Lifecycle Commit, Termination, and Laya's Limits
+
+- Topic: D01 | Individual identity, birth, and lifecycle.
+- Handoff version: H5, dated 2026-12-06.
+- Status: the owner confirmed the first-version lifecycle rules below. Off-host proof and retention periods stay open.
+- Confirmation: D01-004 through D01-013 add B37 through B46. B47 records Laya's role and is stated here and in [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md). D01-002/B04 and D01-003/B06 stay in force.
+- Basis: Michael's explicit rulings on 2026-12-06, including the same-day addition that Laya may perform the re-check at commit, the same-day amendment of emergency stop, suspension, and isolation, and the same-day decision that a member may request a stop of another member.
+- Design source: `e02527ce7da0d31aab991bb2ac0ba066982ac884`, shared baseline H22, decision register H92, integrated design H76, and D01/H1–H4.
+- Revision scope: close the lifecycle questions these rulings decide. Do not treat this as approval of D01/H1–H3 as a whole, of a storage layout, or of an implementation.
+
+## 1. Confirmed decisions and their limits
+
+### D01-004 / B37: Birth is the atomic commit (Q13)
+
+A member counts as born at the commit point, when the identity record and the minimum starting state are saved together atomically. First cognition is recorded afterward and is not part of birth.
+
+Laya may precheck capacity and queue requests. Laya never triggers the commit. A human member still has to be the one who may create a member (B04). This ruling does not define every request field or the storage engine. It does decide that birth is not the first cognition, and that a capacity precheck is not the commit.
+
+### D01-005 / B38: Creator rights end at commit (Q10 / P02)
+
+The creating human's rights cover only the creation request and end at commit. There is no standing special access afterward.
+
+Being the creator does not leave a later power to read, rewrite, or manage that member's private state, and it does not confer a power to terminate. Inheritance and responsibility for resources remain open. P02 is confirmed only to this extent.
+
+### D01-006 / B39: One named human decides termination
+
+One named human decides. That human is currently the owner, Michael. The record discloses who requested, who decided, and who reviewed, including when that is the same person.
+
+Only a human may terminate. A member cannot request its own termination. That limit is already B06. This ruling names the decider and requires the three roles to be visible even when one person holds all of them. It does not design a later succession procedure for replacing that named human.
+
+### D01-007 / B40: Two stages, and no waiting period
+
+Termination has two stages and no waiting period.
+
+- Stage A closes new wake-ups, powers, and commitments.
+- Stage B writes the final record.
+
+Withdrawal is possible only before Stage B commits. The request names the target member and states the intent explicitly. Conditions are re-checked at commit. Retries reuse the same intent id, so they are idempotent. Chat text or a process exit is never a termination request.
+
+H1's two-stage candidate is not this protocol. H1 left a waiting period undesigned and still spoke of a member ending itself. This ruling rejects both a waiting period and self-termination.
+
+### D01-008 / B41: Minimal verification record
+
+The default verification record is minimal and contains no private content. It holds:
+
+- identity
+- request
+- decider
+- final status
+- authorizations closed
+- revocation and stop status
+- a pointer to the data decision
+
+Report "termination decided" separately from "execution confirmed stopped". Off-host proof (Q12) is deferred and stays open. This record does not prove that an old instance outside the host has stopped.
+
+### D01-009 / B42: Seal by default; deletion is a later human decision (Q16)
+
+Seal everything by default after termination. Any deletion is a separate later human decision, made per scope. There is no automatic deletion. Retention periods (Q16) are deferred and stay open.
+
+Sealing is not deletion, and it is not authority for Laya or for Core to erase member data. B17 still makes the terminated identity unrestorable.
+
+### D01-010 / B43: Who may stop, suspend, or isolate
+
+An earlier statement in this package limited Laya to a short fixed trigger list and required an after-the-fact human review of every Laya-triggered stop. Michael replaced that statement later on 2026-12-06. The current rule is the three paths below. Stopping, suspending, and isolating are never termination.
+
+1. A member may directly request an emergency stop, suspension, or isolation of itself or of another member. Laya may approve that request, and Core executes it directly. No human review is required before or after. If Laya does not approve, Core does not execute that request.
+2. When the named human, currently Michael, issues an emergency stop, suspension, or isolation, Core executes it immediately. That path needs no Laya approval and no review step.
+3. Core may still auto-execute an emergency stop, suspension, or isolation on a short fixed trigger list. That list is an additional automatic path. It does not limit path 1 or path 2. The concrete items on the list are still open. Earlier examples in B06, such as a serious violation or an unrecoverable failure, are not the closed list. Those automatic stops also need no human review.
+
+Each of these stops carries a reason, scope, and expiry. Human review is not one of those requirements. B21's review requirement does not apply to these three paths. B21 still withholds any right to terminate identity, rewrite private memory, or delete original data. Laya's approval on path 1 is not a power to create a member, terminate a member, delete member data, or authorize a copy.
+
+An earlier statement in this package left a request about another member open, because autonomy leaves each member in charge of its own ordinary activity. Michael closed that question later on 2026-12-06. A member may request the stop, suspension, or isolation of another member. Laya decides whether to approve. That approval is containment of the named target. It does not let one member create, terminate, delete the data of, or authorize a copy of another member, and it does not change B29 for ordinary activity.
+
+### D01-011 / B44: Serialize lifecycle operations, and let Laya re-check (Q12 / Q17)
+
+Serialize lifecycle operations per member in a queue. Re-check conditions at commit, including just before a queued operation takes effect and including before Stage B of termination. Keep retries idempotent.
+
+Laya may perform that re-check. Laya only checks. A failed check blocks or defers the operation. The decision to terminate still belongs to the named human. A failed check is not itself a termination, a birth, a deletion, or a copy.
+
+Off-host proof that an old instance has stopped when Core is unreachable, or after rollback, stays open under B41. Concurrency across members, or across objects that are not one member's lifecycle queue, is not settled by this per-member queue.
+
+### D01-012 / B45: No member copy or fork in the first version (Q07)
+
+The first version does not copy or fork members. A member cannot authorize a copy of itself.
+
+This is a prohibition on a second member, or a member-level duplicate, produced by copy or fork. It does not withdraw B33–B35. Those decisions still cover a specified working copy of private state inside one member's recovery case. A data backup is not a new member. Q07's remaining distinctions among execution instances, experiments, and backups stay open only where they are not a member copy or a member fork.
+
+### D01-013 / B46: Total state loss continues the same member (Q15)
+
+If all private state is lost, the member continues running. The loss is explicitly disclosed: what was lost, when, and what the member continues from. The loss is not termination and not a new birth. This is the first-version rule.
+
+An empty or unreadable store is not a reason to end the identity, and it is not a fresh registration. B17 still forbids restoring an identity after a valid formal termination. This ruling does not claim that the lost state can be reconstructed.
+
+## 2. Laya inside these lifecycle rules (B47)
+
+Laya is the Core-local decision model named in [D09/H5 §9](D09_Core_Local_Decision_Model_Resource_Allocation_H5.md). The original design did not anticipate the authority recorded here. [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md) is the D09 statement of that scope. The deterministic fallback in D09/H5 remains.
+
+The owner ruled that Laya can manage, allocate, and approve in many situations, and that Core executes Laya's decisions directly, with no human approval step. Hard exclusions: Laya can never create a member, terminate a member, delete member data, or authorize copies.
+
+Within D01, Laya may:
+
+- precheck capacity and queue a creation request, without triggering the birth commit
+- order non-terminal work
+- allocate resources
+- schedule a deletion that a human has already authorized
+- approve a member's request to emergency-stop, suspend, or isolate itself or another member, which Core then executes with no human review before or after
+- re-check conditions at commit, including before Stage B, and block or defer when the check fails
+
+Laya does not become a source of governance authority. B20 still says Core has no independent source of governance authority. Executing an in-scope Laya decision is not a new power to create, terminate, delete member data, or authorize a copy, and it is not a power to mint authority the rules do not already allow.
+
+The current code on main still treats Laya as read-only advisory. As of `70a548fa0425a6e5d3ca3fb04ea20e51317fc00e`, [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/70a548fa0425a6e5d3ca3fb04ea20e51317fc00e/docs/local-decisions.md) says Core can request a bounded, read-only judgment and that a selected candidate is a suggestion. That is a known gap between this design and the code. This package does not change that code or `main`.
+
+If Laya is unavailable, the deterministic fallback remains. Fallback does not create a member, terminate a member, delete member data, or authorize a copy. It does not treat a missing re-check as a pass, and it does not treat Laya's absence as approval of a member's emergency-stop request. The named human's stop and Core's fixed-list stop do not depend on Laya.
+
+## 3. What stays open
+
+| Item | Status after this ruling |
+| --- | --- |
+| Off-host proof (Q12) | Open. The minimal record reports "termination decided" separately from "execution confirmed stopped" and does not prove an off-host stop. |
+| Retention periods (Q16) | Open. The default is to seal. Deletion waits for a separate human decision per scope. No period is chosen. |
+| Fixed trigger list | Open as to its concrete items. Core may auto-execute a stop, suspension, or isolation for a case on that list, with no human review. The list does not limit a member's request about itself or about another member, or a stop issued by the named human. |
+| Inheritance and resource responsibility | Open, as B04 already left them. |
+| Named-human succession | The decider is currently Michael. A procedure for naming a successor is not adopted. |
+| Birth request fields and storage engine | Not adopted. The commit is the atomic save of the identity record and the minimum starting state. |
+| First-cognition permission | B18 still governs limited startup permission. First cognition is after birth and is not birth. |
+| Cross-member concurrency | Not settled. B44 serializes one member's lifecycle operations. |
+
+## 4. Relationship to the earlier D01 packages
+
+H4 remains the source for who may create and who may terminate (D01-002 and D01-003). H3 remains the source for finality (D01-001 / B17). H1 and H2 keep their historical candidates. Where those packages still say that the birth commit, creator rights after commit, the termination procedure, member copies, or total state loss are open, or that termination's reversibility depends on individual choice, this package supersedes that text. Where they say an operational stop is only an infrastructure action in specified cases, or that the stop procedure is undefined, B43 supersedes that text.
+
+H1 recommended submitting identity before first cognition. The confirmed point is narrower: birth is the atomic commit of the identity record together with the minimum starting state. First cognition is recorded afterward.
+
+## 5. Archive
+
+| File | Relationship |
+| --- | --- |
+| `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H5.md` | This confirmation. Current D01 entry for the lifecycle rulings. |
+| `Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H6.md` | Laya's authority, the hard exclusions, the commit re-check, and the deterministic fallback. |
+| `01_Shared_Baseline.md` | H22 → H23. Adds B37–B47 and aligns B04, B06, and B17 with those rulings. |
+| `02_Decision_Register.md` | H92 → H93. Records B37–B47 and the Q07, Q08, Q10, Q12, Q13, Q15, Q16, and Q17 status changes. Counts become B47/P58/Q34/R5. |
+| `03_Integrated_Design.md` | H76 → H77. Section 73 states these rulings. |
+| `00_Design_Guide.md` | H92 → H93. The current D01 entry points here. |
+| `Historical_Archive/D01_H5_Previous_Shared_Documents.zip` | Guide H92, baseline H22, register H92, and integrated design H76, byte for byte, with a digest manifest. |
+
+H1–H4 remain in place. This package does not add an implementation or a runtime check.

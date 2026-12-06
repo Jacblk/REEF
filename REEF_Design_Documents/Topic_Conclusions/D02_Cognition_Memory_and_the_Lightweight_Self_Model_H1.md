@@ -39,7 +39,7 @@ Project basis: Shared Baseline H3 §1—4; D01/H3 §2, §4—5; D04/H2 §2.
 
 | Upstream candidates | How to use it in this stage | Status |
 | --- | --- | --- |
-| The formal birth is separated from the first cognition, and the minimum state is submitted first. | Permits the expression of "identity registered, first cognition not completed", initial cognitive permission for research | D01/H1 §3.2, H2 §3.3–3.4; Q13 remains unresolved |
+| The formal birth is separated from the first cognition, and the minimum state is submitted first. | Permits the expression of "identity registered, first cognition not completed", initial cognitive permission for research | This package left Q13 unresolved. Superseded on 2026-12-06 by [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md): birth is the atomic commit of the identity record and the minimum starting state. First cognition is afterward and is not birth. |
 | One current representative with a scoped delegation | Used for analyzing concurrent writes, model trials, and late responses; does not replicate the full authority to represent the Agent | D01/H1 §3.5; P10 remains unresolved |
 | The private state is stored separately from the temporary Habitat. | Describes the state of the environment after release, as well as the requirements for restoration. | D04/H1 §3.1, §3.8; Location and mechanism are not determined yet. |
 | It’s difficult to trace the continuity of the object, and there is insufficient evidence to proceed. | Used to design loss reports, restore context, and reconcile actions. | D01/H1 §3.1, §3.7, H2 §3.2, §3.8; P11/P13/P17 remains unresolved |

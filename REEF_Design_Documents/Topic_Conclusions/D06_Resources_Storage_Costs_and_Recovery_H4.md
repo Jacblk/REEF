@@ -191,7 +191,7 @@ The existing arrangements cannot be automatically invalidated due to the lack of
 
 ### 3.11 Identity, information, and remaining boundaries for restoration
 
-Dormancy, loss of contact, absence of cognition, lack of model quota, or failure to reply do not establish a new intention. After formal, final termination, only parties that still hold applicable authority may handle the relevant data. The original identity cannot be restored to supply missing authorization. If all private state is lost, report the fact without deciding Q15's question of whether the same identity continues.
+Dormancy, loss of contact, absence of cognition, lack of model quota, or failure to reply do not establish a new intention. After formal, final termination, only parties that still hold applicable authority may handle the relevant data. The original identity cannot be restored to supply missing authorization. If all private state is lost, report the fact. Superseded on 2026-12-06: [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) decides that the same identity continues. The loss is disclosed. It is not termination and not a new birth.
 
 The keys are currently unavailable, the text content is unreadable, the current copy cannot be accessed, and it has been determined that recovery is not possible. It is important to verify this carefully to ensure proper functionality. The party responsible for storing the keys does not automatically have the right to decrypt them. Even minimal evidence does not constitute a valid excuse for unlimited storage of such keys.
 
