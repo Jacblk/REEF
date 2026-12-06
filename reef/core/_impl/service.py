@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains import AuthRequired
+from .runtime import ModelNotConfigured
 
 
 FRAME_BYTES = 131072
@@ -361,6 +362,8 @@ class CoreService:
                 else:
                     outcome = self.core.execute("habitats", "read", arguments)
                 return _reply(outcome["status"], _summary(outcome), outcome.get("reason"))
+        except ModelNotConfigured:
+            return _reply("rejected", reason="model_not_configured")
         except (ValueError, TypeError, KeyError, RecursionError):
             return _reply("rejected", reason="invalid_service_request")
         except PermissionError:
@@ -560,6 +563,7 @@ class CoreService:
                       "accounts": accounts["accounts"], "account_bindings": accounts["bindings"],
                       "resources": {"revision": resources["revision"], "occupancy": resources["occupancy"],
                                     "limits": resources["limits"]},
+                      "default_model": self.core.default_model_status(),
                       "recovery": self.core.recovery_status(),
                       "login_attempts": self._sign_in.snapshot(),
                       "operations": [self._view(row) for row in rows],
@@ -662,9 +666,9 @@ class CoreService:
                     observed = self.core.brain(member, "read")
                     if observed["status"] != "known":
                         return _reply(observed["status"], reason=observed.get("reason"))
-                    binding = (observed.get("result") or {}).get("brain", {}).get("connection")
-                    connection_id = binding["connection_id"] if binding else self.core._member_connection(member)
-                    connection = self.core.connection(connection_id)
+                    connection = self.core._route(member, (observed.get("result") or {}).get("brain") or {})
+                    if connection is None:
+                        return refuse("model_not_configured")
                     if connection["provider"] != "OpenAI" or connection["auth_method"] != "oauth":
                         return refuse("subscription_route_required")
                     account = self.core.member_account(member)
@@ -746,6 +750,8 @@ class CoreService:
             if action in _CONTROLS and summary["status"] == "known":
                 uncertain = False
             state = "unknown" if uncertain else "settled"
+        except ModelNotConfigured:
+            summary, state = {"status": "rejected", "reason": "model_not_configured"}, "settled"
         except BaseException:
             summary, state = {"status": "unknown", "reason": "service_execution_interrupted"}, "unknown"
         finally:

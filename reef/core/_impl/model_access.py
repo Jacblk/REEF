@@ -28,8 +28,10 @@ class _MemberModelPolicy:
     def __init__(self, *, members, context, models,
                  max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
                  timeout_seconds=60, model_factory, clock=time.time_ns):
+        # An empty allowlist authorizes account operations only. It must stay
+        # empty: no caller may fill it with a placeholder model name.
         if (not isinstance(context, Context) or not callable(getattr(members, "execute", None))
-                or type(models) is not tuple or not models or len(models) > 128
+                or type(models) is not tuple or len(models) > 128
                 or len(set(models)) != len(models)
                 or any(type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
                        for model in models)
@@ -143,6 +145,8 @@ class CoreModelAccess(_MemberModelPolicy):
 
     def catalog(self):
         """Operator-only account choices, filtered by the core's model policy."""
+        if not self._models:
+            raise ModelStepError("model_not_configured")
         return [item for item in self._model().catalog(_CREDENTIAL) if item["slug"] in self._models]
 
     def _model(self):

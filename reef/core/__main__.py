@@ -12,7 +12,7 @@ import threading
 import warnings
 
 from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
-from reef.core._impl.runtime import Core
+from reef.core._impl.runtime import Core, ModelNotConfigured
 from reef.core._impl.service import CoreService, CoreServiceClient
 from reef.core import LocalDecisionAdapter, RecoveryView
 
@@ -75,7 +75,7 @@ def parser():
     resources.add_argument("--member")
     init = commands.add_parser("init")
     init.add_argument("--kernel", type=Path, required=True)
-    init.add_argument("--model", required=True)
+    init.add_argument("--model", help="Built-in ChatGPT model for the reef-core connection. Omit to leave no default model")
     init.add_argument("--oauth-profile", type=Path, help="Reuse a private Reef OAuth profile on the same core host")
     init.add_argument("--max-members", type=int, default=8)
     init.add_argument("--memory-mb", type=int, default=512)
@@ -104,6 +104,12 @@ def parser():
     provider.add_argument("--model", required=True)
     provider.add_argument("--reasoning-effort", required=True,
         choices=("none", "minimal", "low", "medium", "high", "xhigh", "max"))
+    chosen = commands.add_parser("set-default-connection",
+        help="Choose the connection used when create omits --connection")
+    choice = chosen.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--connection")
+    choice.add_argument("--clear", action="store_true",
+        help="Remove the explicit default. A built-in init model becomes the default again")
     for action, description in (
             ("rebind-model", "Bind a fresh model generation after ordinary work has settled"),
             ("rotate-model", "Fence an unresolved model turn and bind a fresh generation")):
@@ -135,7 +141,7 @@ def parser():
     create.add_argument("--name", required=True)
     create.add_argument("--note", default="Work within the assigned QEMU and delegated tools.")
     create.add_argument("--operation-id", required=True)
-    create.add_argument("--connection", default="reef-core")
+    create.add_argument("--connection", help="Registered connection. Omit to use the configured default, if one exists")
     for action in ("allocate", "start", "stop", "run", "resume", "interrupt", "read", "events", "habitat", "lookup-brain"):
         child = commands.add_parser(action)
         child.add_argument("--member", required=True)
@@ -241,6 +247,9 @@ def run(options):
     if options.action == "register-openai":
         return {"status": "known", "result": core.register_openai(options.connection,
             model=options.model, reasoning_effort=options.reasoning_effort)}
+    if options.action == "set-default-connection":
+        return {"status": "known", "result": core.set_default_connection(
+            None if options.clear else options.connection, clear=bool(options.clear))}
     if options.action == "rotate-model":
         return core.rotate_model(options.member, options.connection, options.expected_generation, options.operation_id)
     if options.action == "rebind-model":
@@ -272,7 +281,8 @@ def run(options):
         return {"status": "known", "result": core.bind_model(options.member, options.connection)}
     if options.action == "connections":
         return {"status": "known", "result": {
-            "connections": [core.connection(name) for name in ("reef-core", *core.profile.get("connections", {}))],
+            "connections": [core.connection(name) for name in core.registered_connection_ids()],
+            "default_connection": core.default_connection(),
             "initial_member_connections": core.profile.get("member_connections", {}),
             "current_binding_command": "read --member MEMBER_ID"}}
     if options.action == "login":
@@ -287,6 +297,8 @@ def run(options):
     if options.action == "refresh":
         return {"status": "known", "result": core.models.refresh(
             refresh_window_seconds=options.refresh_window_seconds)}
+    if options.action == "models" and core.builtin_model() is None:
+        return {"status": "rejected", "reason": "model_not_configured"}
     if options.action in {"status", "models"}:
         method = "catalog" if options.action == "models" else options.action
         return {"status": "known", "result": getattr(core.models, method)()}
@@ -311,6 +323,8 @@ def main():
         result = run(options)
     except KeyboardInterrupt:
         result = {"status": "unknown", "reason": "operator_interrupted"}
+    except ModelNotConfigured as error:
+        result = {"status": "rejected", "reason": error.reason}
     except (AuthRequired, RefreshUnknown, ModelStepError) as error:
         reason = error.reason if isinstance(error, ModelStepError) else str(error)
         if re.fullmatch(r"[a-z0-9_]{1,100}", reason) is None:

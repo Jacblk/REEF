@@ -710,6 +710,36 @@ def autonomy_view(value):
                for key in ("next_at_ns", "updated_at_ns")}}
 
 
+def default_model_view(value):
+    """Keep the saved default visible. Never fill in a model name."""
+    value = value if type(value) is dict else {}
+    state = value.get("state")
+    if state == "not_configured":
+        reason = value.get("reason")
+        usable = type(reason) is str and re.fullmatch(r"[a-z0-9_]{1,100}", reason)
+        return {"state": "not_configured",
+                "reason": reason if usable else "model_not_configured",
+                "connection_id": "", "provider": "", "model": ""}
+    if state == "configured":
+        return {"state": "configured", "reason": "",
+                "connection_id": label(value.get("connection_id"), fallback=""),
+                "provider": label(value.get("provider"), fallback=""),
+                "model": label(value.get("model"), fallback="")}
+    return {"state": "unknown", "reason": "", "connection_id": "", "provider": "", "model": ""}
+
+
+def default_model_label(model):
+    """One status line. An unknown or missing default is not replaced."""
+    if type(model) is not dict or model.get("state") not in {"configured", "not_configured"}:
+        return "Default model: unknown"
+    if model.get("state") == "not_configured":
+        reason = model.get("reason") if type(model.get("reason")) is str and model.get("reason") else "model_not_configured"
+        return "Default model: not configured (" + reason + ")"
+    if model.get("model") and model.get("connection_id"):
+        return "Default model: " + model["model"] + " via " + model["connection_id"]
+    return "Default model: unknown"
+
+
 def snapshot_view(response):
     """Keep only the public fields this desktop renders, never credential data."""
     if not isinstance(response, dict) or response.get("status") != "known":
@@ -748,6 +778,7 @@ def snapshot_view(response):
         "members": members,
         "accounts": accounts, "account_bindings": bindings, "login_attempts": attempts,
         "resources": resource_view(result.get("resources")),
+        "default_model": default_model_view(result.get("default_model")),
         "recovery": recovery_view(result.get("recovery")),
         "operation_count": len(result.get("operations", [])),
         "snapshot_truncated": {name: value for name, value in result.get("snapshot_truncated", {}).items()
@@ -1672,6 +1703,7 @@ class ReefDesktop:
             f"Service instance: {service['instance_id']}\n\n"
             f"Registered members: {len(members)}\nObserved operations: {snapshot['operation_count']}\n\n"
             f"Recovery: {snapshot['recovery']['state']}\n{snapshot['recovery']['summary']}\n\n"
+            f"{default_model_label(snapshot.get('default_model'))}\n\n"
             "Account sign-in and binding are available under Accounts.\n"
             "No model request or member activity is started by viewing this desktop.")
         selected = self.selected_account()

@@ -123,10 +123,27 @@ ignored local paths; do not infer live success from fixture or catalog results.
 ## Operator workflow
 
 Run these commands from the project root on the Linux core host. Set `CORE_ROOT`
-to a new private directory with a short absolute path, `GUEST_KERNEL` to a trusted
-readable Linux kernel with built-in virtio block, ext4 and serial support, and
-`MODEL` to an account-visible model slug. QEMU, KVM, BusyBox, Python and `mkfs.ext4`
-must already be available; the operator does not install packages.
+to a new private directory with a short absolute path and `GUEST_KERNEL` to a trusted
+readable Linux kernel with built-in virtio block, ext4 and serial support. QEMU, KVM,
+BusyBox, Python and `mkfs.ext4` must already be available; the operator does not
+install packages.
+
+`init` does not require a model. Omitting `--model` writes format `reef-core-v1`
+with no top-level `model` field and no built-in `reef-core` connection. Nothing
+fills that omission with a placeholder slug. `login`, `status` and `refresh` still
+belong to the OAuth account. `models` returns `model_not_configured` and does not
+call the provider. `create` without `--connection` returns the same reason until
+a default connection exists.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" init --kernel "$GUEST_KERNEL" --max-members 2
+python -m reef.core --root "$CORE_ROOT" connections
+```
+
+Set `MODEL` only when this root should also keep the built-in ChatGPT connection
+named `reef-core`. An existing root that already stores a model, including one
+initialized with `gpt-6.1-sol`, keeps that field and that implicit default.
+Opening it does not rewrite the profile. Do not run `init` again on that root.
 
 ```sh
 python -m reef.core --root "$CORE_ROOT" init --kernel "$GUEST_KERNEL" --model "$MODEL" --max-members 2
@@ -154,7 +171,10 @@ credentials. That directory must remain outside guest images and shared paths.
 
 Choose and retain a distinct 32-character lowercase hexadecimal operation ID for
 each mutation below. Read `MEMBER_ID` from the original create result. Commands
-never allocate a replacement operation ID to resolve an uncertain result.
+never allocate a replacement operation ID to resolve an uncertain result. The
+create below uses the configured default connection. A root initialized without
+`--model` rejects that create with `model_not_configured` until
+`set-default-connection` names a registered connection.
 
 ```sh
 python -m reef.core --root "$CORE_ROOT" create --name "Analysis member" --operation-id "$CREATE_OP"
@@ -182,8 +202,9 @@ admission budget remain finite. Existing durable turns retain their saved
 policies and elapsed origin. These are local safeguards; the route does not
 promise server-enforced completion-token limits. Subscription activity also
 requires the [account and resource admission gates](activity-admission.md). The
-default OpenAI OAuth connection does not set `reasoning.effort`; its provider
-default reasoning strength is not reported as a verified value. Named OAuth
+default OpenAI OAuth connection, present when `init` was given `--model`, does not
+set `reasoning.effort`; its provider default reasoning strength is not reported
+as a verified value. Named OAuth
 profiles can explicitly select model and reasoning effort as described below.
 
 `lookup --capability habitats --operation-id "$START_OP"` observes the original
@@ -316,6 +337,13 @@ store uses owner-only directories and files; Windows storage also uses user-scop
 DPAPI. Empty input is rejected and cannot erase a working key. `key-status` proves
 only that a protected, syntactically usable key exists; it does not establish
 account access or sufficient balance.
+
+Registering DeepSeek does not make it the default. To use it when `create` omits
+`--connection`, run `set-default-connection --connection deepseek-flash` and confirm
+the choice with `connections`. Passing `--connection deepseek-flash` on one create
+leaves the saved default unchanged. `--clear` removes only that explicit choice.
+When `init` stored a built-in model, clearing restores `reef-core` for later
+creates. Existing member bindings stay as they were.
 
 The new member can be created and its QEMU started before filling the key. Missing
 credentials stop model inference with `auth_required`; they do not block reads or

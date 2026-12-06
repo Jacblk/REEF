@@ -209,5 +209,33 @@ class RecoverySummaryTests(unittest.TestCase):
         self.assertEqual(absent["recovery_readiness"], "not_established")
 
 
+class DefaultModelViewTests(unittest.TestCase):
+    def test_missing_default_stays_unknown(self):
+        view = desktop.snapshot_view(response())
+        self.assertEqual(view["default_model"]["state"], "unknown")
+        self.assertEqual(view["default_model"]["model"], "")
+        self.assertEqual(desktop.default_model_label(view["default_model"]), "Default model: unknown")
+
+    def test_absent_default_is_named_as_not_configured(self):
+        payload = response()
+        payload["result"]["default_model"] = {"state": "not_configured", "reason": "model_not_configured"}
+        view = desktop.snapshot_view(payload)
+        self.assertEqual(view["default_model"]["state"], "not_configured")
+        self.assertEqual(view["default_model"]["reason"], "model_not_configured")
+        self.assertEqual(view["default_model"]["model"], "")
+        label = desktop.default_model_label(view["default_model"])
+        self.assertIn("not configured", label)
+        self.assertNotIn("gpt-", label)
+
+    def test_configured_default_shows_the_saved_model(self):
+        payload = response()
+        payload["result"]["default_model"] = {"state": "configured", "connection_id": "deepseek-flash",
+                                               "provider": "DeepSeek", "auth_method": "api_credentials",
+                                               "model": "deepseek-flash"}
+        view = desktop.snapshot_view(payload)
+        self.assertEqual(desktop.default_model_label(view["default_model"]),
+                         "Default model: deepseek-flash via deepseek-flash")
+
+
 if __name__ == "__main__":
     unittest.main()

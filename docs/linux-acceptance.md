@@ -107,6 +107,14 @@ Evidence directory:
 - `$REEF_CORE_ROOT` is the private Core root. Record `stat` of that directory:
   mode `700`, owner `reef-admin`. Record whether `/dev/kvm` is readable by that
   user. Do not copy credentials to make the paths match.
+- A new root may omit the model. Do not run `init` again on a root that already
+  stores one, including a root initialized with `gpt-6.1-sol`. Opening that root
+  leaves its saved model and implicit `reef-core` default in place. See
+  [Operator workflow](core-habitats.md#operator-workflow).
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" init --kernel "$GUEST_KERNEL"
+```
 - Choose an evidence directory outside the Core root, the external recovery
   repository, and the git checkout.
 
