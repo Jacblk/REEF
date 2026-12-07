@@ -167,6 +167,22 @@ different observations. The adapter receives compact resource facts, not private
 goals or memory. This does not create a delivery queue or promise finite waiting
 time. Independently eligible human requests retain immediate refusal semantics.
 
+Final birth admission, direct and model-assisted worker grants, worker
+reacquisition, and observed capacity release share one serialized Core admission
+gate. A finally approved birth has priority over routine new activity without
+preempting an existing grant. A host-exhaustion automatic containment freezes
+all new birth and activity admission until a dated safe-headroom observation;
+it does not fabricate release from stopped or unknown work. Retained-storage
+pressure similarly blocks new storage growth. Sealed-member and birth-workflow
+obligations stay charged through deletion authorization and decrease only after
+observed release.
+
+`CoreResources.allocate_joint` applies multi-member plans as independent
+original operations, not a global atomic transaction. One member's rejection or
+`unknown` outcome does not roll back another member's committed grant. Unknown
+portions retain their worker and account charges, and a joint-operation replay
+returns the saved outcome without repeating dispatch.
+
 The service can reuse the deployed Laya endpoint with `serve --decision-endpoint`
 or `REEF_DECISION_ENDPOINT`; its endpoint remains an environment-specific setting
 and is not persisted as a new provider credential. An absent endpoint leaves the
@@ -234,8 +250,12 @@ claim an operational backup, arbitrary-loss recovery, or physical quota system.
 Offline tests cover same-account contention, duplicate/replayed operations,
 scoped reads, stale selection, provider restrictions, no-total-deadline behavior,
 normal/compaction/tool dispatch ordering, stopped-turn recovery, and desktop
-original-ID handling. No provider request, native VM execution, Linux package
-installation or service deployment follows from running those tests.
+original-ID handling. Lifecycle fixtures also cover birth-priority admission,
+host-exhaustion freezing, observed-release accounting, independent joint
+outcomes, target-queue precedence, requester invalidation, simulated-clock
+reminder/timeout behavior, retained-storage pressure, and owner-only governance.
+No provider request, native VM execution, Linux package installation, real
+mailbox delivery, or service deployment follows from running those tests.
 
 Before real activity is enabled, independently verify provider-side included-only
 controls and the selected experiment boundary on the exact registration/route,

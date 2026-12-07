@@ -244,7 +244,7 @@ class Core:
         self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
             HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
         from .resources import CoreResources
-        self._resources = CoreResources(self.root, decision_model=decision_model)
+        self._resources = CoreResources(self.root, decision_model=decision_model, clock=self._decision_clock)
         from .autonomy import AutonomyStore
         self._autonomy = AutonomyStore(self.root)
         from .decision_execution import DecisionExecutor
@@ -255,6 +255,11 @@ class Core:
             check_birth_capacity=self._check_birth_capacity,
             birth_reminder_sender=birth_reminder_sender,
             lookup_birth=self._lookup_birth_member,
+            host_exhaustion=self._freeze_host_admissions,
+            resource_revision=self._resources.revision,
+            sealed_member=self._retain_sealed_member,
+            release_sealed=self._release_sealed_member,
+            birth_admission=self._resources.request_birth_admission,
         )
 
     @owned_mutation
@@ -408,6 +413,27 @@ class Core:
         """Record a measured, finite local execution envelope as its operator."""
         self._current()
         return self._resources.configure(supply, operation_id)
+
+    def _freeze_host_admissions(self, operation_id):
+        return self._resources.freeze_admissions("host_collapse_resource_use", operation_id)
+
+    @owned_mutation
+    def restore_resource_admissions(self, measurement, operation_id):
+        """Reopen admissions only after trusted safe-headroom observation."""
+        self._current()
+        return self._resources.restore_admissions(measurement, operation_id)
+
+    @owned_mutation
+    def configure_retained_storage(self, capacity_bytes, alert_remaining_bytes, operation_id):
+        """Configure the authorized retained-storage envelope and alert margin."""
+        self._current()
+        return self._resources.configure_retained(capacity_bytes, alert_remaining_bytes, operation_id)
+
+    @owned_mutation
+    def observe_retained_release(self, kind, reference, released_bytes, operation_id):
+        """Reduce retained occupancy only for an independently observed release."""
+        self._current()
+        return self._resources.observe_retained_release(kind, reference, released_bytes, operation_id)
 
     @owned_mutation
     def observe_resources(self, account_id, observation, operation_id):
@@ -861,7 +887,8 @@ class Core:
         The decision backend is consulted only through its judgment port.
         Human birth commit runs serially after explicit human approval and
         commit re-check (with deterministic fallback when the backend is
-        unavailable). Termination Stage B runs only after a passing re-check.
+        unavailable). Termination Stage B uses a model pass or a fully checked
+        deterministic fallback, with stale snapshots rejected before commit.
         No further human approval is added after an in-scope approval.
         """
         self._current(exact=True)
@@ -871,6 +898,27 @@ class Core:
             intent=intent, request_id=request_id, reviewer_note=reviewer_note,
             request=request, channel=channel,
         )
+        if action in {"submit_birth", "queue_birth", "precheck_birth", "commit_birth",
+                      "withdraw_birth", "reject_birth", "stop_birth_clock"}:
+            retained_id = request_id
+            if retained_id is None and type(request) is dict:
+                retained_id = request.get("request_id")
+            if retained_id is None and action in {"submit_birth", "queue_birth"}:
+                retained_id = operation_id
+            self._sync_birth_retained(retained_id)
+        if action in {"withdraw_birth", "reject_birth"} and request_id is not None:
+            self._resources.cancel_birth_intent(request_id)
+        if action == "reorder_birth_queue":
+            for queued_id in self._decisions.births.queued_ids():
+                self._sync_birth_retained(queued_id)
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def change_governance(self, action, operation_id, *, actor, value):
+        """Allow only the named human to maintain first-version public governance."""
+        self._current(exact=True)
+        result = self._decisions.change_governance(action, operation_id, actor=actor, value=value)
         self._current(exact=True)
         return result
 
@@ -879,11 +927,19 @@ class Core:
         self._current()
         return self._decisions.status(member_id)
 
+    def _sync_birth_retained(self, request_id):
+        if type(request_id) is str and re.fullmatch(r"[0-9a-f]{32}", request_id):
+            size = self._decisions.births.retained_size(request_id)
+            if size:
+                self._resources.track_retained("birth_record", request_id, size)
+
     @owned_mutation
     def submit_birth_request(self, request, *, actor):
         """Submit, precheck, and queue a structured human birth request."""
         self._current(exact=True)
         result = self._decisions.births.submit(request, actor=actor)
+        if type(request) is dict:
+            self._sync_birth_retained(request.get("request_id"))
         self._current(exact=True)
         return result
 
@@ -892,6 +948,7 @@ class Core:
         """Re-run precheck and queuing for a submitted birth request."""
         self._current(exact=True)
         result = self._decisions.births.precheck(request_id, actor=actor, operation_id=operation_id)
+        self._sync_birth_retained(request_id)
         self._current(exact=True)
         return result
 
@@ -903,6 +960,7 @@ class Core:
         result = self._decisions.births.commit(
             request_id, actor=actor, operation_id=operation_id, intent=intent, extra_fields=extra,
         )
+        self._sync_birth_retained(request_id)
         self._current(exact=True)
         return result
 
@@ -911,6 +969,8 @@ class Core:
         """Voluntarily withdraw an uncommitted birth request (human_cancelled)."""
         self._current(exact=True)
         result = self._decisions.births.withdraw(request_id, actor=actor, operation_id=operation_id)
+        self._sync_birth_retained(request_id)
+        self._resources.cancel_birth_intent(request_id)
         self._current(exact=True)
         return result
 
@@ -921,6 +981,8 @@ class Core:
         result = self._decisions.births.reject(
             request_id, actor=actor, operation_id=operation_id, reason=reason, extra_fields=extra,
         )
+        self._sync_birth_retained(request_id)
+        self._resources.cancel_birth_intent(request_id)
         self._current(exact=True)
         return result
 
@@ -931,6 +993,7 @@ class Core:
         result = self._decisions.births.stop_clock(
             request_id, actor=actor, channel=channel, operation_id=operation_id,
         )
+        self._sync_birth_retained(request_id)
         self._current(exact=True)
         return result
 
@@ -938,7 +1001,30 @@ class Core:
     def evaluate_birth_reminders(self):
         """Evaluate 24h reminder readiness, paused-mailbox waiting, and 7-day timeouts."""
         self._current(exact=True)
+        pending = self._decisions.births.queued_ids()
         result = self._decisions.births.evaluate_reminders()
+        for request_id in pending:
+            self._sync_birth_retained(request_id)
+        for request_id in result["result"]["timed_out_request_ids"]:
+            self._resources.cancel_birth_intent(request_id)
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def evaluate_termination_reminders(self):
+        """Evaluate Stage-A 1h reminders, paused waiting, and 7-day withdrawals."""
+        self._current(exact=True)
+        result = self._decisions.evaluate_termination_reminders()
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel="in_reef"):
+        """Stop only the Stage-A timeout clock without committing Stage B."""
+        self._current(exact=True)
+        result = self._decisions.stop_termination_clock(
+            member_id, operation_id, actor=actor, channel=channel,
+        )
         self._current(exact=True)
         return result
 
@@ -947,6 +1033,8 @@ class Core:
         """Reorder non-terminal queued birth requests without creating members."""
         self._current(exact=True)
         result = self._decisions.births.reorder_queue(operation_id, actor=actor, request_id=request_id)
+        for queued_id in self._decisions.births.queued_ids():
+            self._sync_birth_retained(queued_id)
         self._current(exact=True)
         return result
 
@@ -965,6 +1053,7 @@ class Core:
         """Explicitly delete a retained human-only reviewer note after commit."""
         self._current(exact=True)
         result = self._decisions.births.delete_reviewer_note(request_id, operation_id, actor=actor)
+        self._sync_birth_retained(request_id)
         self._current(exact=True)
         return result
 
@@ -973,10 +1062,25 @@ class Core:
         """Explicitly delete a completed non-private birth workflow record."""
         self._current(exact=True)
         result = self._decisions.births.delete_record(request_id, operation_id, actor=actor)
+        if result["status"] == "known" and (result.get("result") or {}).get("deleted") is True:
+            self._resources.release_retained("birth_record", request_id)
+            self._resources.cancel_birth_intent(request_id)
         self._current(exact=True)
         return result
 
+    def _retain_sealed_member(self, member_id):
+        private = self.root / "members" / "private" / member_id
+        occupied = sum(path.stat().st_size for path in private.rglob("*") if path.is_file())
+        self._resources.track_retained("sealed_member", member_id, occupied)
+
+    def _release_sealed_member(self, member_id):
+        self._resources.release_retained("sealed_member", member_id)
+
     def _check_birth_capacity(self):
+        retained_reason = self._resources.retained_admission_reason(new_storage=1048576)
+        if retained_reason is not None:
+            return {"admissible": False, "reason": retained_reason,
+                    "occupied_members": 0, "max_members": 0, "occupied_bytes": 0, "capacity_bytes": 0}
         observed = self.members.inspect_admission(
             self.context, storage_bytes=1048576, retention_seconds=2678400,
         )
@@ -984,6 +1088,15 @@ class Core:
             return {"admissible": False, "reason": observed.reason or "capacity_unavailable",
                     "occupied_members": 0, "max_members": 0, "occupied_bytes": 0, "capacity_bytes": 0}
         return observed.result
+
+    def _check_final_birth_capacity(self, request_id):
+        prior = self._lookup_birth_member(request_id)
+        status = prior.get("status") if type(prior) is dict else getattr(prior, "status", None)
+        result = (prior.get("result") if type(prior) is dict else getattr(prior, "result", None)) or {}
+        member = result.get("member") or {}
+        if status == "known" and member.get("identity_state") in {"preparing", "registered"}:
+            return {"admissible": True, "reason": None}
+        return self._check_birth_capacity()
 
     def _lookup_birth_member(self, request_id):
         return self.members.lookup(self.context, request_id)
@@ -993,7 +1106,11 @@ class Core:
         MembersAdapter.commands["create"].validate(arguments)
         if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
             raise ValueError("An original creation operation ID is required")
-        return self.execute("members", "create", arguments, operation_id)
+        return self._resources.commit_birth(
+            operation_id,
+            inspect_capacity=lambda: self._check_final_birth_capacity(operation_id),
+            commit=lambda: self.execute("members", "create", arguments, operation_id),
+        )
 
     def _halt_member_execution(self, member_id):
         """Interrupt the current turn after a stop, suspension, or isolation.

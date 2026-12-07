@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import threading
 import time
 
 from reef._foundation import canonical, digest, safe_directory
@@ -59,6 +60,33 @@ def _private(path, *, directory=False):
         raise PermissionError("Resource ledger storage must be owner-private")
 
 
+class _AdmissionGate:
+    """In-process commit ordering with approved births ahead of routine work."""
+
+    def __init__(self):
+        self._condition = threading.Condition()
+        self._active = False
+        self._sequence = 0
+        self._waiting = []
+
+    @contextmanager
+    def hold(self, *, birth=False):
+        with self._condition:
+            self._sequence += 1
+            ticket = (0 if birth else 1, self._sequence)
+            self._waiting.append(ticket)
+            while self._active or min(self._waiting) != ticket:
+                self._condition.wait()
+            self._waiting.remove(ticket)
+            self._active = True
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._active = False
+                self._condition.notify_all()
+
+
 class CoreResources:
     """Private Core accounting; caller authorization remains Core's responsibility."""
 
@@ -69,6 +97,7 @@ class CoreResources:
         _private(self.root, directory=True)
         self.path = self.root / "ledger.sqlite3"
         self._clock, self._decision_model = clock, decision_model
+        self._admission_gate = _AdmissionGate()
         try:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
@@ -93,6 +122,16 @@ class CoreResources:
                 member_id TEXT,account_ref TEXT,data TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS rotation
                 (member_id TEXT PRIMARY KEY,last_granted INTEGER NOT NULL,bypasses INTEGER NOT NULL DEFAULT 0)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS birth_commits
+                (request_id TEXT PRIMARY KEY,data TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS birth_intents (
+                request_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated_at_ns INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS retained_obligations (
+                kind TEXT NOT NULL,reference TEXT NOT NULL,occupied_bytes INTEGER NOT NULL,
+                state TEXT NOT NULL,updated_at_ns INTEGER NOT NULL,
+                PRIMARY KEY(kind,reference))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS joint_plans (
+                operation_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,response TEXT NOT NULL)""")
 
     @contextmanager
     def _database(self, *, write=False):
@@ -134,8 +173,16 @@ class CoreResources:
         free = db.execute("PRAGMA freelist_count").fetchone()[0]
         return (pages - free) * db.execute("PRAGMA page_size").fetchone()[0]
 
+    @staticmethod
+    def _birth_priority_pending(db):
+        return db.execute("SELECT 1 FROM birth_intents WHERE state='pending' LIMIT 1").fetchone() is not None
+
     def _admission_open(self, db):
+        if self._setting(db, "host_admission_frozen", False):
+            return False
         if self._setting(db, "admission_closed", False):
+            return False
+        if self._retained_view(db)["pressure"]:
             return False
         if self._occupied_bytes(db) >= _ADMISSION_BYTES:
             # This latch is deliberately not reset by later page reuse. A failed
@@ -290,8 +337,12 @@ class CoreResources:
 
     def _local_capacity_reason(self, db, member_id):
         """Host worker capacity only. No account, quota, or provider observation."""
+        if self._setting(db, "host_admission_frozen", False):
+            return "host_exhaustion_admission_frozen"
         if self._setting(db, "admission_closed", False):
             return "resource_ledger_capacity"
+        if self._birth_priority_pending(db):
+            return "birth_admission_priority"
         if db.execute("SELECT 1 FROM grants WHERE member_id=? AND state!='ended'", (member_id,)).fetchone():
             return "member_busy"
         supply = self._setting(db, "supply")
@@ -303,8 +354,12 @@ class CoreResources:
         return None
 
     def _admission_reason(self, db, member_id, account_ref, route_id=None):
+        if self._setting(db, "host_admission_frozen", False):
+            return "host_exhaustion_admission_frozen"
         if self._setting(db, "admission_closed", False):
             return "resource_ledger_capacity"
+        if self._birth_priority_pending(db):
+            return "birth_admission_priority"
         if type(account_ref) is not str or not _ACCOUNT.fullmatch(account_ref):
             return "account_identity_unverified"
         if db.execute("SELECT 1 FROM grants WHERE member_id=? AND state!='ended'", (member_id,)).fetchone():
@@ -329,6 +384,8 @@ class CoreResources:
         prior = self._prior(db, operation_id, request)
         if prior is not None:
             return prior
+        if self._setting(db, "host_admission_frozen", False):
+            return _reply("rejected", reason="host_exhaustion_admission_frozen")
         if not self._admission_open(db):
             return _reply("rejected", reason="resource_ledger_capacity")
         reason = self._admission_reason(db, member_id, account_ref, route_id)
@@ -344,6 +401,181 @@ class CoreResources:
                                account_ref=account_ref, operation_id=operation_id)
         db.execute("INSERT OR REPLACE INTO rotation VALUES (?,?,0)", (member_id, revision))
         return self._record(db, operation_id, request, _reply("known", grant))
+
+    def request_birth_admission(self, request_id):
+        """Publish final human approval before model re-check or queue waiting."""
+        _identifier(request_id)
+        with self._database(write=True) as db:
+            pending = db.execute("SELECT state FROM birth_intents WHERE request_id=?", (request_id,)).fetchone()
+            if pending is None:
+                db.execute("INSERT INTO birth_intents VALUES (?,?,?)", (request_id, "pending", self._clock()))
+                self._event(db, "birth_admission_requested", operation_id=request_id)
+
+    def commit_birth(self, request_id, *, inspect_capacity, commit):
+        """Serialize final approved birth admission with routine resource grants."""
+        _identifier(request_id)
+        if not callable(inspect_capacity) or not callable(commit):
+            raise ValueError("Birth capacity and commit callbacks are required")
+        self.request_birth_admission(request_id)
+        with self._admission_gate.hold(birth=True), self._database(write=True) as db:
+            if self._setting(db, "host_admission_frozen", False):
+                return _reply("rejected", reason="host_exhaustion_admission_frozen")
+            capacity = inspect_capacity()
+            if type(capacity) is not dict or capacity.get("admissible") is not True:
+                reason = capacity.get("reason") if type(capacity) is dict else None
+                return _reply("rejected", reason=reason or "capacity_unavailable")
+            created = commit()
+            member = (created.get("result") or {}).get("member") or {} if type(created) is dict else {}
+            if (type(created) is dict and created.get("status") == "known"
+                    and member.get("identity_state") == "registered"
+                    and type(member.get("member_id")) is str):
+                db.execute("INSERT OR REPLACE INTO birth_commits VALUES (?,?)", (
+                    request_id, canonical({"request_id": request_id,
+                                           "member_id": member["member_id"]}),
+                ))
+                db.execute("UPDATE birth_intents SET state='committed',updated_at_ns=? WHERE request_id=?",
+                           (self._clock(), request_id))
+                self._event(db, "birth_committed", member_id=member["member_id"],
+                            operation_id=request_id)
+            return created
+
+    def cancel_birth_intent(self, request_id):
+        """Release routine admission from a finally approved birth that was withdrawn."""
+        _identifier(request_id)
+        with self._admission_gate.hold(birth=True), self._database(write=True) as db:
+            changed = db.execute("""UPDATE birth_intents SET state='withdrawn',updated_at_ns=?
+                WHERE request_id=? AND state='pending'""", (self._clock(), request_id)).rowcount
+            if changed:
+                self._event(db, "birth_admission_withdrawn", operation_id=request_id)
+
+    def freeze_admissions(self, reason, operation_id):
+        """Bypass routine queues and freeze new shared-capacity commitments."""
+        _identifier(operation_id)
+        if reason != "host_collapse_resource_use":
+            raise ValueError("Only host-exhaustion protection freezes admissions")
+        with self._database(write=True) as db:
+            self._set(db, "host_admission_frozen", True)
+            self._set(db, "host_admission_freeze_reason", reason)
+            self._event(db, "host_admission_frozen", operation_id=operation_id)
+            return _reply("known", {"admission_frozen": True, "reason": reason})
+
+    def restore_admissions(self, measurement, operation_id):
+        """Reopen only from a dated trusted observation of safe headroom."""
+        _identifier(operation_id)
+        if (type(measurement) is not dict or set(measurement) != {
+                "source", "observed_at_ns", "safe_headroom"}
+                or type(measurement["source"]) is not str or not measurement["source"]
+                or not _integer(measurement["observed_at_ns"], 1, self._clock())
+                or self._clock() - measurement["observed_at_ns"] > 3600 * 1_000_000_000
+                or type(measurement["safe_headroom"]) is not bool):
+            raise ValueError("A dated safe-headroom observation is required")
+        with self._database(write=True) as db:
+            if not measurement["safe_headroom"]:
+                return _reply("rejected", {"admission_frozen": True}, "safe_headroom_not_observed")
+            self._set(db, "host_admission_frozen", False)
+            self._set(db, "host_admission_freeze_reason", None)
+            self._event(db, "host_admission_restored", operation_id=operation_id)
+            return _reply("known", {"admission_frozen": False})
+
+    def _retained_view(self, db):
+        capacity = self._setting(db, "retained_capacity")
+        reserve = self._setting(db, "retained_alert_remaining", 0)
+        obligations = [dict(row) for row in db.execute(
+            "SELECT kind,reference,occupied_bytes,state,updated_at_ns FROM retained_obligations "
+            "WHERE state!='released' ORDER BY kind,reference")]
+        occupied = sum(item["occupied_bytes"] for item in obligations)
+        pressure = capacity is not None and occupied + reserve >= capacity
+        return {"capacity_bytes": capacity, "alert_remaining_bytes": reserve,
+                "occupied_bytes": occupied, "pressure": pressure, "alert": pressure,
+                "obligations": obligations}
+
+    def retained_admission_reason(self, *, new_storage=0):
+        if not _integer(new_storage):
+            raise ValueError("Invalid storage growth")
+        with self._database() as db:
+            if self._setting(db, "host_admission_frozen", False):
+                return "host_exhaustion_admission_frozen"
+            view = self._retained_view(db)
+            capacity = view["capacity_bytes"]
+            if (capacity is not None and view["occupied_bytes"] + new_storage
+                    + view["alert_remaining_bytes"] > capacity):
+                return "retained_storage_pressure"
+            return None
+
+    def configure_retained(self, capacity_bytes, alert_remaining_bytes, operation_id):
+        _identifier(operation_id)
+        if (not _integer(capacity_bytes, 1) or not _integer(alert_remaining_bytes)
+                or alert_remaining_bytes > capacity_bytes):
+            raise ValueError("A finite retained-storage envelope is required")
+        request = {"action": "configure_retained", "capacity_bytes": capacity_bytes,
+                   "alert_remaining_bytes": alert_remaining_bytes}
+        with self._database(write=True) as db:
+            prior = self._prior(db, operation_id, request)
+            if prior is not None:
+                return prior
+            self._set(db, "retained_capacity", capacity_bytes)
+            self._set(db, "retained_alert_remaining", alert_remaining_bytes)
+            view = self._retained_view(db)
+            self._event(db, "retained_storage_pressure" if view["pressure"]
+                        else "retained_storage_configured", operation_id=operation_id)
+            return self._record(db, operation_id, request, _reply("known", self._retained_view(db)))
+
+    def track_retained(self, kind, reference, occupied_bytes):
+        """Charge retained bytes; deletion scheduling never calls this a release."""
+        if type(kind) is not str or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", kind) is None:
+            raise ValueError("Invalid retained-storage kind")
+        _identifier(reference)
+        if not _integer(occupied_bytes):
+            raise ValueError("Invalid retained-storage occupancy")
+        with self._database(write=True) as db:
+            row = db.execute("SELECT * FROM retained_obligations WHERE kind=? AND reference=?",
+                             (kind, reference)).fetchone()
+            if row is not None and row["occupied_bytes"] == occupied_bytes and row["state"] == "charged":
+                return self._retained_view(db)
+            state = "releasing" if row is not None and row["state"] == "releasing" else "charged"
+            db.execute("INSERT OR REPLACE INTO retained_obligations VALUES (?,?,?,?,?)", (
+                kind, reference, occupied_bytes, state, self._clock(),
+            ))
+            self._event(db, "retained_storage_charged", operation_id=reference)
+            return self._retained_view(db)
+
+    def release_retained(self, kind, reference):
+        """Keep all bytes charged until an independent observed release arrives."""
+        _identifier(reference)
+        with self._database(write=True) as db:
+            row = db.execute("SELECT * FROM retained_obligations WHERE kind=? AND reference=?",
+                             (kind, reference)).fetchone()
+            if row is not None and row["state"] != "released":
+                db.execute("UPDATE retained_obligations SET state='releasing',updated_at_ns=? "
+                           "WHERE kind=? AND reference=?", (self._clock(), kind, reference))
+                self._event(db, "retained_storage_release_authorized", operation_id=reference)
+            return self._retained_view(db)
+
+    def observe_retained_release(self, kind, reference, released_bytes, operation_id):
+        _identifier(reference)
+        _identifier(operation_id)
+        if not _integer(released_bytes, 1):
+            raise ValueError("Observed released bytes must be positive")
+        request = {"action": "observe_retained_release", "kind": kind, "reference": reference,
+                   "released_bytes": released_bytes}
+        with self._admission_gate.hold(), self._database(write=True) as db:
+            prior = self._prior(db, operation_id, request)
+            if prior is not None:
+                return prior
+            row = db.execute("SELECT * FROM retained_obligations WHERE kind=? AND reference=?",
+                             (kind, reference)).fetchone()
+            if row is None:
+                response = _reply("unknown", reason="retained_obligation_unknown")
+            elif row["state"] == "charged":
+                response = _reply("rejected", reason="retained_release_not_authorized")
+            else:
+                remaining = max(0, row["occupied_bytes"] - released_bytes)
+                state = "released" if remaining == 0 else "releasing"
+                db.execute("UPDATE retained_obligations SET occupied_bytes=?,state=?,updated_at_ns=? "
+                           "WHERE kind=? AND reference=?", (remaining, state, self._clock(), kind, reference))
+                self._event(db, "retained_storage_release_observed", operation_id=operation_id)
+                response = _reply("known", self._retained_view(db))
+            return self._record(db, operation_id, request, response)
 
     def provider_feedback(self, account_ref, safe_metadata, *, route_id=None):
         """Tighten state from a real provider failure without extending assurance."""
@@ -401,7 +633,7 @@ class CoreResources:
                 or demand_hash is not None and (type(demand_hash) is not str
                     or re.fullmatch(r"[0-9a-f]{64}", demand_hash) is None)):
             raise ValueError("Invalid activity admission")
-        with self._database(write=True) as db:
+        with self._admission_gate.hold(), self._database(write=True) as db:
             return self._admit(db, member_id, account_ref, operation_id, binding_version, request_kind, demand_hash, route_id)
 
     def _admit_api_key(self, db, member_id, operation_id, demand_hash, connection_id, request_kind):
@@ -410,6 +642,8 @@ class CoreResources:
         prior = self._prior(db, operation_id, request)
         if prior is not None:
             return prior
+        if self._setting(db, "host_admission_frozen", False):
+            return _reply("rejected", reason="host_exhaustion_admission_frozen")
         if not self._admission_open(db):
             return _reply("rejected", reason="resource_ledger_capacity")
         reason = self._local_capacity_reason(db, member_id)
@@ -436,7 +670,7 @@ class CoreResources:
                 or demand_hash is not None and (type(demand_hash) is not str
                     or re.fullmatch(r"[0-9a-f]{64}", demand_hash) is None)):
             raise ValueError("Invalid API-key activity admission")
-        with self._database(write=True) as db:
+        with self._admission_gate.hold(), self._database(write=True) as db:
             return self._admit_api_key(db, member_id, operation_id, demand_hash, connection_id, request_kind)
 
     def begin(self, operation_id, execution_id):
@@ -629,12 +863,13 @@ class CoreResources:
         _identifier(operation_id)
         _identifier(command_id)
         request = {"action": "resume", "target_operation_id": operation_id}
-        with self._database(write=True) as db:
+        with self._admission_gate.hold(), self._database(write=True) as db:
             prior = self._prior(db, command_id, request)
             if prior is not None:
                 return prior
             grant = self._grant(db, operation_id)
-            reason = None
+            reason = ("host_exhaustion_admission_frozen"
+                      if self._setting(db, "host_admission_frozen", False) else None)
             unresolved = db.execute("SELECT 1 FROM dispatches WHERE operation_id=? AND state!='settled'",
                                     (operation_id,)).fetchone() is not None
             recovering = grant is not None and (grant["state"] == "unknown" or unresolved)
@@ -651,7 +886,11 @@ class CoreResources:
             if reason is None:
                 supply = self._setting(db, "supply")
                 occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
-                if supply is None:
+                if not grant["worker"] and self._birth_priority_pending(db):
+                    reason = "birth_admission_priority"
+                elif not grant["worker"] and not self._admission_open(db):
+                    reason = "resource_ledger_capacity"
+                elif supply is None:
                     reason = "resource_supply_unconfigured"
                 elif not grant["worker"] and occupied >= supply["worker_slots"] - supply["reserve_slots"]:
                     reason = "local_capacity_busy"
@@ -672,7 +911,7 @@ class CoreResources:
         if type(worker_quiescent) is not bool or state not in _STATES - {"active"} or reason is not None and (
                 type(reason) is not str or not re.fullmatch(r"[a-z0-9_]{1,100}", reason)):
             raise ValueError("Invalid activity outcome")
-        with self._database(write=True) as db:
+        with self._admission_gate.hold(), self._database(write=True) as db:
             grant = self._grant(db, operation_id)
             if grant is None:
                 return _reply("unknown", reason="activity_unknown")
@@ -690,6 +929,11 @@ class CoreResources:
             self._event(db, "activity_" + state, member_id=grant["member_id"],
                         account_ref=grant["account_ref"], operation_id=operation_id)
             return _reply("known", grant)
+
+    def revision(self):
+        """Read the monotonic ledger binding used by lifecycle commit re-checks."""
+        with self._database() as db:
+            return self._setting(db, "revision", 0)
 
     def snapshot(self, member_id=None):
         """Read authoritative local observations without inference or provider I/O."""
@@ -720,7 +964,11 @@ class CoreResources:
                 "ledger_storage": {"limit_bytes": _BYTES, "admission_bytes": _ADMISSION_BYTES,
                     "occupied_bytes": self._occupied_bytes(db),
                     "admission_closed": self._setting(db, "admission_closed", False)},
-                "hardware_reservation": "not_enforced_by_ledger"}
+                "hardware_reservation": "not_enforced_by_ledger",
+                "birth_commits": db.execute("SELECT COUNT(*) FROM birth_commits").fetchone()[0],
+                "admission_frozen": self._setting(db, "host_admission_frozen", False),
+                "admission_freeze_reason": self._setting(db, "host_admission_freeze_reason"),
+                "retained_storage": self._retained_view(db)}
 
     @staticmethod
     def _requests(requests):
@@ -880,6 +1128,7 @@ class CoreResources:
                 selected = judgment["candidate_id"]
                 decision["state"] = "model"
         with ExitStack() as guards:
+            guards.enter_context(self._admission_gate.hold())
             chosen = (preview["eligible"][int(selected.removeprefix("admit_"))]
                       if selected is not None and selected != "wait" else None)
             authorized = (True if chosen is None or commit_guard is None else
@@ -891,6 +1140,8 @@ class CoreResources:
             prior = self._prior(db, operation_id, request)
             if prior is not None:
                 return prior
+            if self._setting(db, "host_admission_frozen", False):
+                return _reply("rejected", reason="host_exhaustion_admission_frozen")
             if not self._admission_open(db):
                 return _reply("rejected", reason="resource_ledger_capacity")
             if self._setting(db, "revision", 0) != preview["snapshot_revision"]:
@@ -926,6 +1177,82 @@ class CoreResources:
             if request_hash is not None:
                 response["result"] = {**(response["result"] or {}), "request_hash": request_hash}
             return self._record(db, operation_id, request, response)
+
+    def allocate_joint(self, requests, operation_id, *, dispatch):
+        """Commit and dispatch each member independently without global rollback."""
+        _identifier(operation_id)
+        if not callable(dispatch):
+            raise ValueError("A joint dispatch callback is required")
+        requests = self._requests(requests)
+        if operation_id in {request["operation_id"] for request in requests}:
+            raise ValueError("Joint and activity operations must be distinct")
+        fingerprint = digest({"action": "allocate_joint", "requests": requests})
+        pending = []
+        with self._admission_gate.hold():
+            with self._database(write=True) as db:
+                row = db.execute("SELECT * FROM joint_plans WHERE operation_id=?", (operation_id,)).fetchone()
+                if row is not None:
+                    if row["fingerprint"] != fingerprint:
+                        return _reply("rejected", reason="operation_conflict")
+                    saved = json.loads(row["response"])
+                    return saved
+                interrupted = _reply("unknown", {"state": "dispatching"},
+                                     "joint_dispatch_reconciliation_required")
+                db.execute("INSERT INTO joint_plans VALUES (?,?,?)", (
+                    operation_id, fingerprint, canonical(interrupted),
+                ))
+            outcomes = []
+            for request in requests:
+                with self._database(write=True) as db:
+                    existing = self._grant(db, request["operation_id"])
+                    if request.get("admission") == "api_key":
+                        allocated = self._admit_api_key(
+                            db, request["member_id"], request["operation_id"],
+                            request.get("demand_hash"), request["connection_id"], "autonomous",
+                        )
+                    else:
+                        allocated = self._admit(
+                            db, request["member_id"], request["account_ref"], request["operation_id"],
+                            request["binding_version"], "autonomous", request.get("demand_hash"),
+                            request.get("route_id"),
+                        )
+                    if allocated["status"] == "known" and existing is None:
+                        pending.append((request, dict(allocated["result"])))
+                        outcomes.append({"member_id": request["member_id"],
+                                         "operation_id": request["operation_id"],
+                                         "state": "reserved"})
+                    elif allocated["status"] == "known":
+                        outcomes.append({"member_id": request["member_id"],
+                                         "operation_id": request["operation_id"],
+                                         "state": existing["state"]})
+                    else:
+                        outcomes.append({"member_id": request["member_id"],
+                                         "operation_id": request["operation_id"],
+                                         "state": "rejected", "reason": allocated["reason"]})
+        by_operation = {item["operation_id"]: item for item in outcomes}
+        for request, grant in pending:
+            try:
+                observed = dispatch(dict(grant))
+            except Exception:
+                observed = "unknown"
+            if observed not in {"known", "unknown", "rejected"}:
+                observed = "unknown"
+            if observed == "unknown":
+                settled = self.finish(request["operation_id"], "unknown", "joint_dispatch_unconfirmed")
+                grant = settled.get("result") or grant
+            elif observed == "rejected":
+                settled = self.finish(request["operation_id"], "ended", "joint_dispatch_refused",
+                                      worker_quiescent=True)
+                grant = settled.get("result") or grant
+            by_operation[request["operation_id"]].update({
+                "state": "unknown" if observed == "unknown" else grant["state"],
+                "reason": grant.get("reason"),
+            })
+        response = _reply("known", {"operation_id": operation_id, "outcomes": outcomes})
+        with self._database(write=True) as db:
+            db.execute("UPDATE joint_plans SET response=? WHERE operation_id=?",
+                       (canonical(response), operation_id))
+        return response
 
     def events(self, cursor=0, *, member_id=None, authorized_routes=()):
         if not _integer(cursor):
