@@ -19,7 +19,7 @@ Laya can never:
 - delete member data
 - authorize a copy of a member
 
-These exclusions are not emergency exceptions. A shortage, a failed check, a model answer, or a deterministic fallback cannot supply one of these four acts.
+These exclusions are not emergency exceptions. A shortage, a failed check, a model answer, or a deterministic fallback cannot supply one of these four acts. [D01/H6](D01_Individual_Identity_Birth_and_Lifecycle_H6.md) adds that unavailability of the named human does not transfer creation or termination to Laya or to any other decision model. Those powers wait. Core's reminder email, and the automatic withdrawal of an uncommitted queued birth or of a termination that has not reached Stage B, are not a Laya decision to create or terminate.
 
 ## 3. What Laya may do in D01
 
