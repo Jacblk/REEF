@@ -44,7 +44,7 @@ The birth commit itself remains a human-only creation under B04 and B37. Laya do
 
 Keep the deterministic fallback from D09/H5 §7. Model timeout, malformed output, abstention, a failed health check, or Laya being absent leaves that path available for work the fallback is already allowed to do.
 
-Fallback obeys the same exclusions. It does not create a member, terminate a member, delete member data, or authorize a copy. It does not treat a missing re-check as a pass. It does not treat Laya's absence as approval of a member's emergency-stop request. Missing authority is not repaired by falling back to a guess.
+Fallback obeys the same exclusions. It does not create a member, terminate a member, delete member data, or authorize a copy. It does not treat a missing re-check as a pass. It does not treat Laya's absence as approval of a member's emergency-stop request. Missing authority is not repaired by falling back to a guess. [D01/H7](D01_Individual_Identity_Birth_and_Lifecycle_H7.md) (B56, B59, B60) adds that Laya reads only non-private birth-request metadata and that, when Laya is unavailable, Core's deterministic rule checks run birth precheck and commit re-check without skipping checks and log fallback usage explicitly.
 
 ## 5. Known gap with the current code
 
