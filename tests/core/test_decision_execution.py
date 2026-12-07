@@ -81,8 +81,16 @@ class DecisionExecutionTests(unittest.TestCase):
                 for path in sorted(self.root.rglob("private.sqlite"))]
 
     def birth(self, core, backend=None):
-        created = core.execute_decision("commit_birth", self.op(), actor=dict(HUMAN),
-                                        name="Ada", note=NOTE)
+        request_id = self.op()
+        queued = core.execute_decision(
+            "queue_birth", self.op(), actor=dict(HUMAN),
+            request_id=request_id, intent="create_member", name="Ada", note=NOTE,
+        )
+        self.assertEqual(queued["status"], "known", queued)
+        self.assertEqual(queued["result"]["queued"], True, queued)
+        created = core.execute_decision(
+            "commit_birth", self.op(), actor=dict(HUMAN), request_id=request_id,
+        )
         self.assertEqual(created["status"], "known", created)
         self.assertEqual(created["result"]["state"], "executed")
         return created["result"]["member_id"]
@@ -103,7 +111,7 @@ class DecisionExecutionTests(unittest.TestCase):
                                             member_id=member, reason="Inspect the queue")
             self.assertEqual(ordered["result"]["state"], "executed", ordered)
             self.assertIs(ordered["result"]["human_review"], False)
-        self.assertEqual(vendor.calls, ["birth_recheck", "order_work"])
+        self.assertEqual(vendor.calls, ["birth_precheck", "birth_recheck", "order_work"])
         self.assertIsInstance(LocalDecisionAdapter("http://127.0.0.1:9"), DecisionModel)
 
     def test_local_laya_backend_executes_an_in_scope_approval(self):
@@ -137,7 +145,8 @@ class DecisionExecutionTests(unittest.TestCase):
         ordered = core.execute_decision("order_work", self.op(), actor=dict(HUMAN),
                                         member_id=member, reason="Inspect the queue")
         self.assertEqual(ordered["result"]["state"], "executed", ordered)
-        self.assertEqual([item["binding"]["purpose"] for item in requests], ["birth_recheck", "order_work"])
+        self.assertEqual([item["binding"]["purpose"] for item in requests],
+                         ["birth_precheck", "birth_recheck", "order_work"])
         self.assertNotIn(NOTE, json.dumps(requests))
 
     def test_excluded_acts_do_not_run_even_when_a_human_asks(self):
@@ -161,43 +170,74 @@ class DecisionExecutionTests(unittest.TestCase):
     def test_birth_is_queued_without_commit_and_recheck_gates_the_human_commit(self):
         backend = ScriptedBackend(lambda purpose, candidates: "queue" if purpose == "birth_precheck" else "defer")
         core = self.core(backend)
-        queued = core.execute_decision("queue_birth", self.op(), actor=dict(HUMAN), name="Ada", note=NOTE)
+        missing_req = core.execute_decision("commit_birth", self.op(), actor=dict(HUMAN), name="Ada", note=NOTE)
+        self.assertEqual(missing_req["reason"], "birth_request_required")
+        req_id = self.op()
+        queued = core.execute_decision("queue_birth", self.op(), actor=dict(HUMAN),
+                                       request_id=req_id, intent="create_member", name="Ada", note=NOTE)
         self.assertEqual(queued["result"]["queued"], True, queued)
         self.assertEqual(self.members(core), [])
         self.assertEqual(backend.calls[0]["candidates"], ["queue", "defer"])
         self.assertNotIn("create_member", backend.calls[0]["candidates"])
         self.assertNotIn(NOTE, json.dumps(backend.calls))
-        deferred = core.execute_decision("commit_birth", self.op(), actor=dict(HUMAN), name="Ada", note=NOTE)
+        deferred = core.execute_decision("commit_birth", self.op(), actor=dict(HUMAN), request_id=req_id)
         self.assertEqual(deferred["result"]["state"], "deferred", deferred)
         self.assertEqual(self.members(core), [])
-        blocked = self.core(ScriptedBackend(lambda purpose, candidates: "raise"))
-        self.assertEqual(blocked.execute_decision("commit_birth", self.op(), actor=dict(HUMAN),
-                                                  name="Ada", note=NOTE)["reason"], "recheck_missing")
-        missing = self.core(None)
-        self.assertEqual(missing.execute_decision("commit_birth", self.op(), actor=dict(HUMAN),
-                                                  name="Ada", note=NOTE)["reason"], "recheck_missing")
         member_actor = core.execute_decision("commit_birth", self.op(),
-                                            actor={"kind": "member", "member_id": "ab" * 16},
-                                            name="Ada", note=NOTE)
+                                             actor={"kind": "member", "member_id": "ab" * 16},
+                                             request_id=req_id)
         self.assertEqual(member_actor["reason"], "human_creation_required")
         hostile = self.core(ScriptedBackend(lambda purpose, candidates: "create_member"))
-        refused = hostile.execute_decision("commit_birth", self.op(), actor=dict(HUMAN), name="Ada", note=NOTE)
+        refused = hostile.execute_decision("commit_birth", self.op(), actor=dict(HUMAN), request_id=req_id)
         self.assertEqual(refused["reason"], "decision_excluded", refused)
-        self.assertEqual(self.members(core) + self.members(blocked) + self.members(missing) + self.members(hostile), [])
-        passing = ScriptedBackend(lambda purpose, candidates: "pass")
-        born = self.core(passing)
+        self.assertEqual(self.members(core) + self.members(hostile), [])
+
+        blocked = self.core(ScriptedBackend(lambda purpose, candidates: "raise"))
+        fallback_commit = blocked.execute_decision("commit_birth", self.op(), actor=dict(HUMAN), request_id=req_id)
+        self.assertEqual(fallback_commit["status"], "known", fallback_commit)
+        self.assertEqual(fallback_commit["result"]["state"], "executed")
+        self.assertIs(fallback_commit["result"]["fallback_used"], True)
+        self.assertEqual(len(self.members(blocked)), 1)
+
+        missing_root = self.folder / "missing-backend-core"
+        Core.provision(missing_root, kernel=self.folder / "kernel", model=None, principal=self.principal)
+        missing = Core(missing_root, principal=self.principal, host_boot=self.host_boot,
+                       model_access_factory=lambda *args, **kwargs: object(), decision_model=None)
+        missing_req_id = self.op()
+        missing_q = missing.execute_decision("queue_birth", self.op(), actor=dict(HUMAN),
+                                             request_id=missing_req_id, intent="create_member",
+                                             name="Ada", note=NOTE)
+        self.assertIs(missing_q["result"]["queued"], True)
+        self.assertIs(missing_q["result"]["fallback_used"], True)
+        missing_c = missing.execute_decision("commit_birth", self.op(), actor=dict(HUMAN),
+                                             request_id=missing_req_id)
+        self.assertEqual(missing_c["result"]["state"], "executed")
+        self.assertIs(missing_c["result"]["fallback_used"], True)
+        self.assertEqual(len(self.members(missing)), 1)
+
+        passing = ScriptedBackend(lambda purpose, candidates: candidates[0]["id"])
+        pass_root = self.folder / "passing-core"
+        Core.provision(pass_root, kernel=self.folder / "kernel", model="member-model", principal=self.principal)
+        born = Core(pass_root, principal=self.principal, host_boot=self.host_boot,
+                    model_access_factory=lambda *args, **kwargs: object(), decision_model=passing)
+        pass_req_id = self.op()
+        other_req_id = self.op()
+        born.execute_decision("queue_birth", self.op(), actor=dict(HUMAN),
+                              request_id=pass_req_id, intent="create_member", name="Ada", note=NOTE)
         first = born.execute_decision("commit_birth", operation := self.op(), actor=dict(HUMAN),
-                                      name="Ada", note=NOTE)
-        retry = born.execute_decision("commit_birth", operation, actor=dict(HUMAN), name="Ada", note=NOTE)
+                                      request_id=pass_req_id)
+        retry = born.execute_decision("commit_birth", operation, actor=dict(HUMAN),
+                                      request_id=pass_req_id)
         self.assertEqual(retry, first)
         self.assertEqual(len(self.members(born)), 1)
-        self.assertEqual(len(passing.calls), 1)
-        conflict = born.execute_decision("commit_birth", operation, actor=dict(HUMAN), name="Bea", note=NOTE)
+        self.assertEqual(len(passing.calls), 2)
+        conflict = born.execute_decision("commit_birth", operation, actor=dict(HUMAN),
+                                         request_id=other_req_id)
         self.assertEqual(conflict["reason"], "operation_conflict")
         self.assertEqual(len(self.members(born)), 1)
 
     def test_only_a_human_terminates_and_stage_b_recheck_cannot_decide_it(self):
-        backend = ScriptedBackend(lambda purpose, candidates: "pass")
+        backend = ScriptedBackend(lambda purpose, candidates: candidates[0]["id"])
         core = self.core(backend)
         member = self.birth(core)
         other = self.birth(core)
@@ -216,7 +256,7 @@ class DecisionExecutionTests(unittest.TestCase):
         stage_a = core.execute_decision("termination_stage_a", self.op(), actor=dict(HUMAN),
                                         member_id=member, intent="terminate")
         self.assertEqual(stage_a["result"]["stage"], "stage_a", stage_a)
-        self.assertEqual(len(backend.calls), 2)
+        self.assertEqual(len(backend.calls), 4)
         early = core.execute_decision("termination_stage_b", self.op(), actor=dict(HUMAN),
                                       member_id=other, intent="terminate")
         self.assertEqual(early["reason"], "termination_stage_a_required")
