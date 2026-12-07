@@ -4,7 +4,7 @@
 - Handoff version: H7, dated 2026-12-07.
 - Status: the owner confirmed the first-version birth-request contract: request fields, privacy split and visibility, local Core storage and retention, request states, the global birth queue with two-step approval, the 24-hour reminder trigger and clock-stop reply rule, deterministic Core fallback when Laya is unavailable, append-only stage recording, and alignment with the first-version stable-operation bar.
 - Confirmation: D01-019 through D01-023 add B56 through B60. B04, B06, and B37–B55 stay in force.
-- Basis: Michael's explicit confirmation on 2026-12-07 (Asia/Shanghai) of all 13 birth-request design rulings.
+- Basis: Michael's explicit confirmation on 2026-12-07 (Asia/Shanghai) of all 13 birth-request design rulings, together with his same-day clarification that the optional reviewer-note body is attached at submission only, treated as a human-only private/restricted note (excluded from Laya, all members, stage logs, and reminder emails), retained until explicit human deletion on `committed`, and discarded immediately on `withdrawn` or `rejected`.
 - Design source: `3991d5c2ae03d3ce1678da419b9dc8bff4f41f70`, shared baseline H25, decision register H95, integrated design H79, D01/H1–H6, D09/H6, and D10/H41.
 - Revision scope: define the birth-request contract that refines human-submitted birth inside B37 and B48. Do not treat this as choosing a database engine, setting numeric disk/duration quotas, configuring a mailbox, opening D05 or D07, or changing `main`.
 
@@ -12,20 +12,21 @@
 
 ### D01-019 / B56: Birth request fields, privacy split, and visibility
 
-A birth request carries a minimal structured set of fields split into management metadata and an optional private initial note:
+A birth request carries a minimal structured set of fields split into non-private management metadata, an optional private initial note for the new member, and an optional human-only private reviewer note:
 
 | Category | Fields | Rules and boundaries |
 | --- | --- | --- |
 | Required (mandatory or system-bound) | `request_id` (unique stable intent ID), authenticated `requester` identity, explicit `create_member` intent declaration | Retries reuse the same `request_id` and stay idempotent. Reusing a `request_id` with different parameters is rejected as a conflict. `requester` is bound from authentication—the named human in the first version (B04, B51)—never free-typed and never an existing member. Casual chat text is never a birth request. |
-| Optional | Initial display name, brief initial note / welcome context, brief reviewer note for the human approver | The initial display name may be omitted (leaving only the assigned ID) and may be changed by the member after birth. The initial note may be empty; it is strictly background or a non-binding suggestion/invitation, never a mandatory lifelong goal or preset personality (B05, B08). |
+| Optional | Initial display name, brief initial note / welcome context, brief reviewer note for the human approver | The initial display name may be omitted (leaving only the assigned ID) and may be changed by the member after birth. The initial note may be empty; it is strictly background or a non-binding suggestion/invitation, never a mandatory lifelong goal or preset personality (B05, B08). The reviewer note is optional and may be attached at submission time only (consistent with B58's ban on in-place edits; approval or rejection actions do not add a separate post-submission reviewer-note body); it is a human-only approval memo and is never delivered to the new member. |
 | Explicitly excluded | Fixed personality or permanent lifelong goals, model/brain or API-credential selection, member copy/fork parameters | Excluded to preserve member autonomy (B05, B08), keep first cognition after birth and local model credentials paused (B37, B48), and uphold the first-version ban on copying or forking members (B45). |
 | First-version resource terms | Core's default baseline allocation envelope plus finite-resource disclosure | Humans do not enter per-request byte or duration numbers in the first version. Every request notes that it runs under Core's baseline envelope with finite resources and no promise of unlimited growth or free permanent storage (B22), without reopening the paused resource-ledger measurements gap (B48). |
 
 **Privacy split and visibility:**
 
-- Management metadata (`request_id`, requester, timestamps, status, optional display name, reviewer note status, and presence/digest of any initial note—never the note body) is separated from the optional initial-note body.
-- The initial-note body is written only into the new member's private starting state upon atomic birth commit (B37). It never appears in Core's stage logs or in Core's reminder emails (B19, B54).
-- Only the named human and Core may access birth requests. Laya inspects only management metadata for capacity precheck and commit re-check, and never reads the private initial-note body. Existing members cannot view other birth requests.
+- Non-private management metadata (`request_id`, requester, timestamps, status, optional display name, and presence/digest only of any initial note and of any reviewer note—never either note body) is separated from both the optional initial-note body and the optional reviewer-note body.
+- The initial-note body is private content written only into the new member's private starting state upon atomic birth commit (B37). It never appears in Core's stage logs or in Core's reminder emails (B19, B54).
+- The reviewer-note body is a human-only private/restricted note separated from management metadata and from member private state. Only the named human may write it (at submission) and read it. Core handles it strictly within its entrusted scope for local durable storage and display to the named human, subject to B19's least-privilege rules and disclosed trust assumptions for the outer VM and host's most privileged operators. It never enters the new member's private starting state, never appears in Core's stage logs or Core's reminder emails (B19, B54), and confers no post-commit access to the member (B38).
+- Only the named human and Core may access birth requests. Laya inspects non-private management metadata only for capacity precheck and commit re-check, and never reads either the initial-note body or the reviewer-note body. Neither the newly born member (after commit) nor other existing members may view birth-request records or reviewer-note bodies.
 
 ### D01-020 / B57: Birth request storage and retention
 
@@ -34,7 +35,8 @@ Core stores birth requests durably on local storage inside the single outer VM (
 **Retention rules:**
 
 - Completed non-private workflow records (`committed`, `withdrawn`, `rejected`) are kept indefinitely with no automatic deletion until a human explicitly deletes or cleans them, consistent with B50's no-automatic-deletion rule.
-- Any optional private initial-note draft attached to a `withdrawn` or `rejected` request is discarded immediately when the request reaches `withdrawn` or `rejected`. No unused private draft is kept for an uncommitted member.
+- For a `committed` request, any attached human-only private reviewer-note body is kept in Core's local restricted birth-request storage—separated from the new member's private store and conferring no post-commit access to the member (B38)—until the named human explicitly deletes it.
+- Any optional private initial-note draft and any optional human-only private reviewer-note body attached to a `withdrawn` or `rejected` request are discarded immediately when the request reaches `withdrawn` or `rejected`. No unused private draft or reviewer-note body is kept for an uncommitted request.
 
 ### D01-021 / B58: Birth request states, global queue, immutability, and two-step approval
 
@@ -69,15 +71,15 @@ A birth request moves through five states—two in-progress and three irreversib
 
 ### D01-023 / B60: Append-only stage logging and first-version bar alignment
 
-Each birth request maintains two non-private structures: its current state and an append-only, non-overwriting stage event log. No private initial-note body is written into either structure.
+Each birth request maintains two non-private structures: its current state and an append-only, non-overwriting stage event log. Neither the private initial-note body nor the human-only private reviewer-note body is written into either structure.
 
 - **Common fields on every log entry:** `request_id`, stage/event type, timestamp, and actor/role (`named_human`, `core`, or `laya`). Requester and approver roles are disclosed separately even when held by the same person, consistent with B39.
 - **Stage-specific required fields:**
-  - **Submission:** requester identity, submission timestamp, optional display name, and whether an initial note is attached (with a digest, never body text).
+  - **Submission:** requester identity, submission timestamp, optional display name, and whether an initial note and/or reviewer note is attached (presence/digest only, never body text).
   - **Precheck / queue:** precheck outcome (queued, waiting reason, or rejected reason), queue timestamp, and whether Core's deterministic fallback was used.
   - **Reminder / clock-stop:** Core reminder send timestamp and fixed template identifier (no private content); if stopped, reply timestamp and channel (in-REEF action or email reply).
   - **Approval / commit:** approver identity, approval timestamp, commit re-check outcome (pass, or blocked/deferred reason, noting fallback if used), and atomic commit result (`member_id`, birth timestamp, and creator-rights-ended marker on success; honest failure or unknown status on interruption, with retries reusing the same `request_id`).
-  - **Withdrawal / rejection:** category and reason (`human_cancelled`, `timeout`, or `rejected`) and effective timestamp; for `timeout` withdrawals, the reminder send timestamp (aligning with B52), plus confirmation that the request left the queue uncommitted and any private draft note was discarded.
+  - **Withdrawal / rejection:** category and reason (`human_cancelled`, `timeout`, or `rejected`) and effective timestamp; for `timeout` withdrawals, the reminder send timestamp (aligning with B52), plus confirmation that the request left the queue uncommitted and any attached private initial-note draft and private reviewer-note body were discarded.
 
 **Alignment with the first-version stable-operation bar (B48):**
 
