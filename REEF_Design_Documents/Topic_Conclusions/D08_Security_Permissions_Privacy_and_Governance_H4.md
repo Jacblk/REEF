@@ -6,6 +6,7 @@
 - Handoff version: H4. This update records the confirmation for Q24 on the initial basis of governance authority and delegation of limited duties.
 - Date: 2026-11-12.
 - Status: Some principles have been confirmed. The specific responsibilities, authority, startup parameters, and execution mechanisms remain to be determined.
+- Later ruling, 2026-12-07: [D08/H7](D08_Security_Permissions_Privacy_and_Governance_H7.md) (D08-004 / B67) sets the first-version governance succession boundary: consistent with B51, the first version has no backup human and no governance successor for public governance rule maintenance under B20; routine authorized activities continue while the owner is offline, rule changes and new governance grants wait, and neither Core nor Laya assumes governance authority. Full multi-party Q24 succession and credential recovery stay open post-v1 alongside Q12.
 - Confirmed source: The user responded “1” to the previous request regarding “1. Using recommended routes: You will initiate the process, and subsequent actions will be carried out under limited role assignments”. This corresponds to D08/H3 §5.3.
 - This round of re-reading: Navigation H12, Shared Baseline H5, Register H12, Integrated Design H11, D08/H3 in full text; consistent with the previous round of archiving.
 - Confirmation Number: D08-002, included in the Shared Baseline B20.
