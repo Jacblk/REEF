@@ -24,7 +24,7 @@ Talk to Michael in Simplified Chinese for replies, explanations, questions, and 
 | `tests/` | `unittest` modules mirroring those trees, plus `tests/tools/` |
 | `tools/` | Repository checker, test runner, and the separate Laya CPU deployment |
 | `docs/` | Current architecture, contracts, development, and validation. `docs/provenance/` pins design blobs |
-| `.cursor/skills/` | Agent skills (`SKILL.md` in each folder). See [Skills](#skills) |
+| `.agents/skills/` | Agent skills (`SKILL.md` in each folder). See [Skills](#skills) |
 | `pyproject.toml` | Installs only the `reef` package, version `0.1.0` |
 
 Public imports are `reef.capabilities`, `reef.members`, `reef.memories`, `reef.brains`, `reef.habitats`, and `reef.core`. `contracts.py` exists for capabilities, memories, brains, and habitats. Members and core publish through `__init__.py` only. `_impl` and `_foundation` are private. The old `prototypes` paths are retired; there is no compatibility package.
@@ -97,7 +97,7 @@ When Michael has asked for a commit, push, or pull request, publish only on the 
 
 ## Skills
 
-Repo skills live in `.cursor/skills/<name>/SKILL.md`. At the start of a task and when the phase changes, pick a skill that fits, read its `SKILL.md`, and follow it. If none fits, continue without one. Skills are workflows, not extra permission.
+Repo skills live in `.agents/skills/<name>/SKILL.md`. At the start of a task and when the phase changes, pick a skill that fits, read its `SKILL.md`, and follow it. If none fits, continue without one. Skills are workflows, not extra permission.
 
 | Phase | Skill |
 | --- | --- |
