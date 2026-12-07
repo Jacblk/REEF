@@ -1,4 +1,9 @@
-"""Bounded local judgments with no member identity or allocation authority."""
+"""Decision-model port and the local Laya backend.
+
+A backend judges by ``evaluate``. It does not execute, allocate, or mutate
+members. Core executes an in-scope approval through this port, so another
+backend can replace local Laya without rewriting that path.
+"""
 
 import http.client
 import ipaddress
@@ -22,6 +27,50 @@ MODEL = {"id": "convaiinnovations/laya-multilingual",
          "runtime": "laya", "runtime_version": "0.5.12"}
 MAX_REQUEST_BYTES = 16384
 MAX_RESPONSE_BYTES = 32768
+# Acts no backend may select or be offered. Core refuses them before execution.
+EXCLUDED_DECISIONS = frozenset({
+    "create_member", "terminate_member", "delete_member_data",
+    "authorize_copy", "copy_member", "fork_member",
+})
+_REASON = re.compile(r"[a-z0-9_]{1,100}\Z")
+
+
+class DecisionModel:
+    """Judgment port. Implementations select or abstain; they do not execute.
+
+    Inject any instance with this ``evaluate`` method as Core's
+    ``decision_model``. ``LocalDecisionAdapter`` is the local Laya backend.
+    A closed-source API backend is another subclass or compatible object.
+    """
+
+    def evaluate(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+        raise NotImplementedError("A decision backend must judge through evaluate")
+
+
+def consult(model, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+    """Normalize one backend judgment. An excluded act is never a selection."""
+    offered = []
+    for item in candidates:
+        if type(item) is not dict or type(item.get("id")) is not str:
+            raise ValueError("Invalid decision candidates")
+        if item["id"] in EXCLUDED_DECISIONS:
+            raise ValueError("A decision request cannot offer an excluded act")
+        offered.append(item["id"])
+    try:
+        judgment = model.evaluate(projection, candidates, purpose=purpose,
+            snapshot_revision=snapshot_revision, policy_revision=policy_revision)
+        reason = judgment.get("reason", "decision_abstained")
+        if type(reason) is not str or _REASON.fullmatch(reason) is None:
+            reason = "decision_response_invalid"
+        candidate = judgment.get("candidate_id")
+        if (judgment.get("status") == "selected" and candidate in offered
+                and candidate not in EXCLUDED_DECISIONS):
+            return {"status": "selected", "candidate_id": candidate, "reason": reason}
+        if judgment.get("status") == "selected" and candidate in EXCLUDED_DECISIONS:
+            return {"status": "abstained", "candidate_id": None, "reason": "decision_excluded"}
+    except Exception:
+        return {"status": "abstained", "candidate_id": None, "reason": "decision_unavailable"}
+    return {"status": "abstained", "candidate_id": None, "reason": reason}
 
 
 class _Fault(Exception):
@@ -78,12 +127,13 @@ def _truncated(value):
     return False
 
 
-class LocalDecisionAdapter:
-    """One judgment request to an explicit numeric loopback endpoint.
+class LocalDecisionAdapter(DecisionModel):
+    """Local Laya judgment over one explicit numeric loopback endpoint.
 
-    The caller supplies an already authorized projection. This adapter neither
-    discovers member data nor executes the selected candidate. There are no
-    redirects, proxies, credentials, model downloads or automatic retries.
+    This is one ``DecisionModel`` backend. The caller supplies an already
+    authorized projection. The adapter neither discovers member data nor
+    executes the selected candidate. There are no redirects, proxies,
+    credentials, model downloads or automatic retries.
     """
 
     def __init__(self, endpoint, *, timeout_seconds=30, expected_model=None):
@@ -212,7 +262,7 @@ class LocalDecisionAdapter:
             raise _Fault("local_response_invalid") from None
 
     def evaluate(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
-        """Return a validated suggestion or abstention; never allocate resources."""
+        """Return a validated judgment or abstention. This method does not execute it."""
         request, body = self._request(projection, candidates, purpose, snapshot_revision, policy_revision)
         started = time.monotonic()
         deadline = started + self.timeout_seconds

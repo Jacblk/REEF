@@ -35,7 +35,8 @@ def parser():
     export.add_argument("--operation-id", required=True)
     serve = commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
     serve.add_argument("--decision-endpoint", default=os.environ.get("REEF_DECISION_ENDPOINT"),
-                       help="Existing local Laya endpoint; omission uses deterministic allocation")
+                       help="Existing local Laya endpoint. Omission leaves allocation on the "
+                            "deterministic fallback and does not pass lifecycle re-checks")
     service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership")
     service.add_argument("command", choices=("snapshot", "events", "lookup", "read", "habitat",
                                             "run", "resume", "interrupt", "allocate", "start", "stop",

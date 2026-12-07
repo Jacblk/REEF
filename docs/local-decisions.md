@@ -1,33 +1,81 @@
-# Core local decisions
+# Core decision model
 
-Core can request a bounded, read-only judgment from a local Laya process. The
-model has no member identity, guest tool catalog, credential broker or allocation
-authority. Core supplies an authorized projection and an already permitted set
-of candidates. A selected candidate is a suggestion; it does not reserve a slot,
-change a budget or dispatch a brain turn.
+Core executes an in-scope decision directly after the configured decision
+backend approves it. There is no further human approval step. The backend
+judges. It does not create members, terminate members, delete member data,
+authorize a copy, or write Core state itself.
 
-This is the first implementation slice of the
+`DecisionModel` is that port. Its only method is `evaluate`. `LocalDecisionAdapter`
+is the local Laya implementation. A later closed-source API is another class
+with the same method, injected as `decision_model`. Core's approve-and-execute
+path calls `evaluate` and does not mention a particular backend, so adding that
+API does not rewrite execution.
+
+`evaluate_decision` is a non-executing preview of an operator-supplied
+projection. `execute_decision` applies an in-scope approval. Resource admission
+uses the same port: when more than one feasible candidate remains, the backend
+selects one and Core commits the grant if the ledger is still current. An
+absent, abstaining, or invalid backend leaves the deterministic allocation
+fallback in place. That fallback does not perform a hard exclusion and does not
+treat a missing birth or termination re-check as a pass. A missing backend does
+not approve a member's emergency stop.
+
+This allocation behavior started as the
 [D09/H5 design](https://github.com/Jacblk/REEF/blob/7ada2fc15d03d27bf1fa986904cf6dd09d3732f3/REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H5.md).
-The separate [activity admission implementation](activity-admission.md) now
-supplies whole-turn account ownership, local worker permits, feasible candidate
+The separate [activity admission implementation](activity-admission.md) supplies
+whole-turn account ownership, local worker permits, feasible candidate
 selection, final resource rechecks and unresolved-effect accounting. The
-`evaluate_decision` operation below remains read-only. The separate
-[autonomous scheduler](autonomous-activity.md) requires member-owned wake rules;
-configuring a decision dependency alone does not wake a resting member.
+separate [autonomous scheduler](autonomous-activity.md) requires member-owned
+wake rules; configuring a decision dependency alone does not wake a resting
+member.
+
+## What the backend may decide
+
+Core offers the backend a closed candidate list for each request. A selection
+outside that list is not executed. The backend is never offered, and cannot
+cause, creating a member, terminating a member, deleting member data, or
+copying or forking a member.
+
+| Request | Who decides | What Core does |
+| --- | --- | --- |
+| Queue a birth | Backend may select `queue` | Records the queue. Does not create a member |
+| Commit a birth | Human actor, then a re-check | Creates the member only when the re-check selects `pass` |
+| Termination Stage A | Named human operator | Closes new wakes. The backend is not asked |
+| Termination Stage B | Human already decided; backend re-checks | Writes the seal only when the re-check selects `pass`. A failure blocks or defers |
+| Withdraw termination | Named human operator, before Stage B | Reopens admission |
+| Emergency stop, suspension, or isolation requested by a member | Backend must select `approve` | Executes that control and interrupts a current activity. No human review before or after. Refusal does not execute |
+| The same control issued by the named human operator | Human | Executes immediately, including interrupting a current activity. The backend is not asked |
+| The same control from the automatic catalog | Core | Executes immediately for exactly `serious_policy_violation`, `unrecoverable_failure`, `host_collapse_resource_use`, or `isolation_breach_endangers_host`. Each control has a reason, a scope, and an expiry |
+| Schedule a deletion | Backend, only after a human authorization | Records the schedule. Does not delete bytes |
+| Order non-terminal work | Backend selects `order` | Records the order. Does not dispatch a brain turn |
+
+Only a human actor can commit a birth or move a termination. A member cannot
+apply to end itself, or to end another member. `commit_birth` is the re-checked
+commit: after `pass`, it calls the existing human registry create. The backend
+is not that caller. Lifecycle operations for one member are serialized on that
+Core, and retries of the same operation are idempotent. A sealed member stays
+sealed. The record reports termination decided separately from execution
+confirmed stopped, and it does not claim an off-host stop. Sealing is not
+deletion and does not remove the registry identity. The first version does not
+copy or fork a member.
+
+The named human operator is the principal of the Core profile. The automatic
+catalog does not limit a member's request or a stop that principal issues.
 
 ## Operator interface
 
-`LocalDecisionAdapter` is exported from `reef.core`. It uses only the standard
-library; importing Core never imports PyTorch or downloads a model. The trusted
-embedding application explicitly injects the adapter:
+`DecisionModel` and `LocalDecisionAdapter` are exported from `reef.core`. The
+adapter uses only the standard library; importing Core never imports PyTorch
+or downloads a model. Select the local Laya backend by injecting it. Select a
+different backend by injecting another object with `evaluate`:
 
 ```python
 import os
-from reef.core import Core, LocalDecisionAdapter
+from reef.core import Core, DecisionModel, LocalDecisionAdapter
 
 adapter = LocalDecisionAdapter(os.environ["DECISION_ENDPOINT"], timeout_seconds=30)
 core = Core(os.environ["CORE_ROOT"], decision_model=adapter)
-judgment = core.evaluate_decision(
+preview = core.evaluate_decision(
     {"available_slots": 1, "oldest_eligible_request": "request_a"},
     [
         {"id": "admit_a", "description": "Admit request_a using the available slot."},
@@ -37,7 +85,20 @@ judgment = core.evaluate_decision(
     snapshot_revision="snapshot_1",
     policy_revision="policy_1",
 )
+
+class VendorDecisionModel(DecisionModel):
+    def evaluate(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+        chosen = candidates[0]["id"]
+        return {"status": "selected", "candidate_id": chosen, "reason": "vendor_selection"}
+
+# The same execute_decision path runs for either backend.
+vendor = Core(os.environ["CORE_ROOT"], decision_model=VendorDecisionModel())
 ```
+
+`serve --decision-endpoint` and `REEF_DECISION_ENDPOINT` construct
+`LocalDecisionAdapter` and pass it as `decision_model`. An absent endpoint
+leaves allocation on the deterministic fallback. It does not approve member
+stop requests or pass a birth or termination re-check.
 
 `CORE_ROOT` refers to an existing operator-owned Core profile. Set
 `DECISION_ENDPOINT` to the model service's numeric loopback HTTP endpoint on that
@@ -66,9 +127,9 @@ The response is either `selected` with one submitted candidate ID, or `abstained
 with no candidate. The adapter checks the full binding, pinned model identity,
 finite numeric values and bounded usage. Malformed, mismatched, truncated,
 unavailable or late responses cannot become selections. Invalid caller input
-raises `ValueError`; using Core without an injected decision model raises
-`RuntimeError`. Transport or service faults return an abstention with a stable
-reason. A local fault's `model` field is the expected configuration, not evidence
+raises `ValueError`. `evaluate_decision` without an injected decision model
+raises `RuntimeError`. Transport or service faults return an abstention with
+a stable reason. A local fault's `model` field is the expected configuration, not evidence
 that the model ran.
 
 The service validates token budgets before inference, including candidate option

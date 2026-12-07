@@ -3,8 +3,9 @@
 The Core service considers background activity while the desktop is closed.
 Members decide their wake and rest rules through their own authenticated
 capability session. Core derives opportunities from those rules and current
-evidence, and the existing allocator lets Laya choose between feasible resource
-arrangements. Laya does not choose a member's goals, read private conversation
+evidence, and the allocator asks the configured decision model to choose
+between feasible resource arrangements. Core commits that choice directly.
+The model does not choose a member's goals, read private conversation
 bodies, or decide whether that member should speak.
 
 This is Stage 6 of the [desktop implementation](desktop-service.md). It reuses

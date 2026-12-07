@@ -2,7 +2,7 @@
 
 from ._impl.model_access import CoreModelAccess
 from ._impl.api_keys import CoreApiKeyAccess
-from ._impl.decision import LocalDecisionAdapter
+from ._impl.decision import DecisionModel, LocalDecisionAdapter
 from ._impl.guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
 from ._impl.runtime import Core
 from ._impl.service import CoreService, CoreServiceClient
@@ -11,6 +11,6 @@ from ._impl.recovery_controls import RecoveryControls
 from ._impl.external_backup import ExternalBackup
 from ._impl.custody_disposal import CustodyDisposal
 
-__all__ = ["Core", "CoreApiKeyAccess", "CoreModelAccess", "CustodyDisposal", "GuestChannel",
-           "GuestWorkspaceAdapter", "LocalDecisionAdapter", "build_guest_image", "CoreService",
+__all__ = ["Core", "CoreApiKeyAccess", "CoreModelAccess", "CustodyDisposal", "DecisionModel",
+           "GuestChannel", "GuestWorkspaceAdapter", "LocalDecisionAdapter", "build_guest_image", "CoreService",
            "CoreServiceClient", "ExternalBackup", "RecoveryControls", "RecoveryView"]
