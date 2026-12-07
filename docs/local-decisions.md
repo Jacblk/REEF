@@ -15,12 +15,13 @@ API does not rewrite execution.
 projection. `execute_decision` applies an in-scope approval. Resource admission
 uses the same port: when more than one feasible candidate remains, the backend
 selects one and Core commits the grant if the ledger is still current. An
-absent, abstaining, or invalid backend leaves resource allocation and human
-birth precheck/re-check on Core's deterministic rule-based fallback
-(`fallback_used: true`). That fallback does not perform a hard exclusion, does
-not create a member without explicit named-human approval, does not treat a
-missing termination Stage-B re-check as a pass, and does not approve a member's
-emergency stop.
+absent, abstaining, or invalid backend leaves resource allocation, human
+birth precheck/re-check, and termination Stage-B commit re-check on Core's
+deterministic rule-based fallback (`fallback_used: true`). Stage-B fallback
+rechecks the named human, completed Stage A, target, non-withdrawal,
+non-timeout, and state consistency; a missing re-check is never silently a
+pass. Fallback does not perform a hard exclusion, create a member without
+explicit named-human approval, or approve a member's emergency stop.
 
 This allocation behavior started as the
 [D09/H5 design](https://github.com/Jacblk/REEF/blob/7ada2fc15d03d27bf1fa986904cf6dd09d3732f3/REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H5.md).
@@ -45,8 +46,8 @@ copying or forking a member.
 | Commit a birth (`commit_birth` / `approve_birth_request`) | Named human approves `request_id`, then commit re-check (backend or deterministic fallback) | Runs serial final birth commit (`member_id`, minimum starting state, creator rights ended) only after human approval and passing re-check |
 | Withdraw or reject a birth (`withdraw_birth`, `reject_birth`) | Named human (or 7-day reminder timeout when mailbox is configured) | Moves uncommitted request to `withdrawn` / `rejected` and immediately wipes attached private notes |
 | Termination Stage A | Named human operator | Closes new wakes. The backend is not asked |
-| Termination Stage B | Human already decided; backend re-checks | Writes the seal only when the re-check selects `pass`. A failure blocks or defers |
-| Withdraw termination | Named human operator, before Stage B | Reopens admission |
+| Termination Stage B | Human already decided; backend or explicit deterministic fallback re-checks | Writes the seal only after a current-state pass. Drift, exclusion, or failed deterministic checks block; an explicit model defer defers |
+| Withdraw termination | Named human operator before Stage B, or an active 7-day reminder timeout | Manual withdrawal reopens admission; timeout withdrawal enters indefinite `B55` suspension instead |
 | Emergency stop, suspension, or isolation requested by a member | Backend must select `approve` | Executes that control and interrupts a current activity. No human review before or after. Refusal does not execute |
 | The same control issued by the named human operator | Human | Executes immediately, including interrupting a current activity. The backend is not asked |
 | The same control from the automatic catalog | Core | Executes immediately for exactly `serious_policy_violation`, `unrecoverable_failure`, `host_collapse_resource_use`, or `isolation_breach_endangers_host`. Each control has a reason, a scope, and an expiry |
@@ -130,6 +131,84 @@ First-version human birth follows D01/H7 (`B56`-`B60`) and D01/H8 (`B61`):
   `actor_role` (`named_human`, `core`, or `laya`), and distinct `requester` and
   `approver` disclosures.
 
+## Lifecycle concurrency, timeouts, retention, and governance
+
+D01/H6 (`B51`-`B55`), D01/H8 (`B62`-`B66`), and D08/H7 (`B67`) add the
+first-version stable-operation rules below.
+
+- **Per-target precedence (`B63`):** Core automatic catalog containment and
+  named-human direct containment use the priority commit path and do not wait
+  for routine model evaluation. Their audit rows and reasons remain separate;
+  the strictest effective containment scope is reported without overwriting
+  either row. Termination Stage A and Stage B rank next. Stage A closes new
+  wakes, authorizations, and routine resource admissions; a later routine
+  member stop is audited as `superseded`. Stage B makes waiting non-terminal
+  work `voided` and never rolls back the seal. Member-approved containment
+  ranks ahead of routine work but is `already_satisfied` or `superseded` under
+  equal or stricter containment, including indefinite `B55` suspension.
+  Concurrent stops never become termination or deletion.
+- **Independent target queues:** A request against another member enters only
+  the target's queue. Mutual requests have no cross-member lock order and both
+  may execute. Each requester retains its own operation ID and audit. An
+  ineffective duplicate does not extend the original expiry. If the requester
+  is stopped, suspended, isolated, enters Stage A, or terminates before Laya
+  approval, Core rejects and logs `requester_invalidated`; an already approved
+  request continues through final re-check and execution.
+- **One admission/ledger commit gate (`B64`):** Final birth commits, routine
+  allocations, worker reacquisition, and observed capacity release pass through
+  the same Core admission gate. An approved birth waiting for final admission
+  has priority over routine new activity, but never revokes an existing grant.
+  Model evaluation occurs before final admission; real member and ledger
+  revisions bind every decision, and `decision_snapshot_changed` or
+  `allocation_snapshot_changed` discards a stale plan. The in-process gate gives
+  births priority; durable pending birth intents defer routine admissions
+  across Core instances, and the ledger write transaction serializes their
+  final commits. Deterministic resource fallback uses
+  this same gate. Member stop fallback never approves the stop.
+- **Host exhaustion and observed release:** A `host_collapse_resource_use`
+  automatic stop bypasses routine allocation and freezes new births and new
+  admissions. `Core.restore_resource_admissions` requires a trusted
+  `safe_headroom: true` observation no older than one hour. Stop, termination,
+  dispatch uncertainty,
+  and deletion authorization do not themselves release capacity. Unknown or
+  unconfirmed effects stay charged until quiescence/release is observed.
+- **Retained storage (`B62`):** Creator rights end at birth commit; the creator
+  and host-provider roles remain separate, and members use the shared host
+  pool. Sealed-member bytes and non-private birth workflow records remain in
+  `retained_storage.obligations`. `Core.configure_retained_storage` accepts an
+  operator-supplied authorized envelope and alert margin; the implementation
+  selects no numeric default. Pressure emits a non-private resource
+  event and rejects new birth/storage admission. Deleting a workflow record
+  changes its charge to `releasing`, not zero. Only an obligation already in
+  that authorized state can be reduced by `Core.observe_retained_release`
+  after independent release evidence. For sealed member data, the named human's
+  `authorize_deletion` with scope `sealed_member` performs that state transition
+  without deleting bytes. Core and Laya never automatically delete sealed data.
+- **No cross-member global transaction (`B65`):** `CoreResources.allocate_joint`
+  reserves and dispatches original member operations independently. A rejected
+  or `unknown` member never rolls back a successful member. Unknown dispatch
+  remains charged, and replaying the joint operation returns its original
+  receipt without repeating downstream dispatch.
+- **Named-human unavailability (`B51`-`B55`, `B66`):** There is no substitute or
+  successor for creation or termination. Queued births use the 24-hour reminder
+  wait; Stage A uses `Core.evaluate_termination_reminders` after one hour. The
+  same fixed, non-private Core reminder sender is used for both. A configured
+  sender must return successfully before the seven-day clock starts. With the
+  default paused mailbox (`birth_reminder_sender=None`), no reminder or timeout
+  clock starts. `Core.stop_termination_clock` and `Core.stop_birth_clock` accept
+  `in_reef` or `email_reply`; they only stop the clock and never commit. After
+  24 unattended hours a fresh reminder may start a new seven-day cycle. Timeout
+  withdrawal records `timeout`, reminder send time, and withdrawal time. A
+  timed-out birth leaves uncommitted and wipes both private notes; a timed-out
+  Stage A becomes `b55_indefinite`, with no B43 expiry, no seal, and no identity
+  removal until the named human resolves it.
+- **Owner-only governance (`B67`):** `Core.change_governance` permits public
+  rule maintenance and new governance grants only to the named human. Members,
+  Core automatic actors, and Laya cannot assume that role; role transfer and
+  authority expansion are not first-version fallback operations. Rejecting a
+  governance change does not block existing B43/B49 containment or authorized
+  resource management.
+
 ## Operator interface
 
 `DecisionModel` and `LocalDecisionAdapter` are exported from `reef.core`. The
@@ -165,10 +244,10 @@ vendor = Core(os.environ["CORE_ROOT"], decision_model=VendorDecisionModel())
 
 `serve --decision-endpoint` and `REEF_DECISION_ENDPOINT` construct
 `LocalDecisionAdapter` and pass it as `decision_model`. An absent endpoint
-leaves resource allocation and human birth precheck/re-check on Core's
-deterministic rule-based fallback (`fallback_used: true`). It never creates a
-member without explicit human approval, does not approve member stop requests,
-and does not pass a missing termination Stage-B re-check.
+leaves resource allocation, human birth precheck/re-check, and termination
+Stage-B re-check on Core's deterministic rule-based fallback
+(`fallback_used: true`). It never creates a member without explicit human
+approval, approves a member stop request, or skips a required Stage-B fact.
 
 `CORE_ROOT` refers to an existing operator-owned Core profile. Set
 `DECISION_ENDPOINT` to the model service's numeric loopback HTTP endpoint on that

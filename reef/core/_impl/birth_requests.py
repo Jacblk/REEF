@@ -190,7 +190,8 @@ class BirthRequestStore:
     """Durable Core birth-request queue, three-way privacy store, and stage log."""
 
     def __init__(self, root, model, *, clock, principal, commit_birth, check_capacity,
-                 lock, actor_validator, reminder_sender=None, lookup_birth=None):
+                 lock, actor_validator, reminder_sender=None, lookup_birth=None,
+                 resource_revision=None, birth_admission=None):
         if (not callable(clock) or not callable(commit_birth) or not callable(check_capacity)
                 or not callable(actor_validator)):
             raise ValueError("Birth request store requires clock, callbacks, and actor validator")
@@ -213,6 +214,9 @@ class BirthRequestStore:
         self._lock = lock
         self._actor = actor_validator
         self._reminder_sender = reminder_sender
+        self._resource_revision = resource_revision or (lambda: 0)
+        self._birth_admission = birth_admission
+        self._last_snapshot = None
         self._ready = False
 
     def _identifier(self, value, label):
@@ -281,6 +285,8 @@ class BirthRequestStore:
                 request_id TEXT,
                 settled INTEGER NOT NULL,
                 response TEXT NOT NULL)""")
+            db.execute("CREATE TABLE IF NOT EXISTS birth_revision (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO birth_revision VALUES (1,0)")
             known = {}
             for row in db.execute(
                     "SELECT request_id, state, reviewer_note_discarded FROM birth_requests").fetchall():
@@ -340,6 +346,7 @@ class BirthRequestStore:
             "INSERT INTO birth_events (request_id, stage, timestamp_ns, actor_role, payload) VALUES (?,?,?,?,?)",
             (request_id, stage, timestamp_ns, actor_role, canonical(payload)),
         )
+        db.execute("UPDATE birth_revision SET value=value+1 WHERE id=1")
 
     def _check_operation(self, db, operation_id, fingerprint):
         if db.execute("SELECT 1 FROM operations WHERE operation_id=?", (operation_id,)).fetchone() is not None:
@@ -476,13 +483,19 @@ class BirthRequestStore:
             projection["approver"] = approver
         return projection, capacity
 
+    def _current_snapshot(self):
+        with self._database() as db:
+            revision = db.execute("SELECT value FROM birth_revision WHERE id=1").fetchone()[0]
+        return "birth:" + str(revision) + ":ledger:" + str(self._resource_revision())
+
     def _consult_model(self, purpose, projection, options):
         if self._model is None:
             return None
         candidates = [{"id": ident, "description": text} for ident, text in options]
+        self._last_snapshot = self._current_snapshot()
         return consult(
             self._model, projection, candidates, purpose=purpose,
-            snapshot_revision="lifecycle", policy_revision="lifecycle-v1",
+            snapshot_revision=self._last_snapshot, policy_revision="lifecycle-v1",
         )
 
     def _submit_result(self, row, *, action="submit_birth", fallback_used=False):
@@ -971,11 +984,30 @@ class BirthRequestStore:
                 )
                 projection, _ = self._projection(db, row, action="birth_commit", approver=self._principal)
 
+            if self._birth_admission is not None:
+                self._birth_admission(request_id)
             judgment = self._consult_model(
                 "birth_recheck", projection,
                 (("pass", "Conditions for this human birth commit still hold."),
                  ("defer", "Defer the human birth commit without creating a member.")),
             )
+            if self._model is not None and self._current_snapshot() != self._last_snapshot:
+                now = self._clock()
+                with self._database(write=True) as db:
+                    self._append_event(db, request_id, "commit_recheck", now, "core", {
+                        "recheck_outcome": "stale", "reason": "decision_snapshot_changed",
+                        "commit_outcome": "not_committed", "fallback_used": False,
+                    })
+                    current = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
+                                         (request_id,)).fetchone()
+                    reply = _reply("rejected", {
+                        "state": "stale", "action": "commit_birth", "request_id": request_id,
+                        "birth_state": "queued", "fallback_used": False,
+                        "request": self._state_view(current),
+                    }, "decision_snapshot_changed")
+                    if operation_id is not None:
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, False, reply)
+                return reply
             if judgment is not None:
                 if judgment["reason"] == "decision_excluded":
                     now = self._clock()
@@ -1601,18 +1633,20 @@ class BirthRequestStore:
                                 },
                             )
                         continue
+                    sent_at = self._clock()
+                    payload["sent_at_ns"] = sent_at
                     with self._database(write=True) as db:
                         db.execute(
                             "UPDATE birth_requests SET reminder_sent_at_ns=?, reminder_template_id=? "
                             "WHERE request_id=? AND state='queued'",
-                            (now, BIRTH_REMINDER_TEMPLATE_ID, request_id),
+                            (sent_at, BIRTH_REMINDER_TEMPLATE_ID, request_id),
                         )
                         self._append_event(
-                            db, request_id, "reminder_sent", now, "core",
+                            db, request_id, "reminder_sent", sent_at, "core",
                             {
-                                "reminder_sent_at_ns": now,
+                                "reminder_sent_at_ns": sent_at,
                                 "template_id": BIRTH_REMINDER_TEMPLATE_ID,
-                                "timeout_deadline_ns": now + BIRTH_TIMEOUT_WAIT_NS,
+                                "timeout_deadline_ns": sent_at + BIRTH_TIMEOUT_WAIT_NS,
                             },
                         )
                     sent_ids.append(request_id)
@@ -1774,6 +1808,20 @@ class BirthRequestStore:
                 })
                 self._record_operation(db, operation_id, op_fingerprint, None, True, reply)
                 return reply
+
+    def retained_size(self, request_id):
+        """Measure the non-private workflow record without exposing note bodies."""
+        request_id = self._identifier(request_id, "request")
+        with self._lock:
+            if not self.path.exists():
+                return 0
+            self._ensure()
+            with self._database() as db:
+                row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                if row is None:
+                    return 0
+                value = {"request": self._state_view(row), "events": self._events_view(db, request_id)}
+                return len(canonical(value))
 
     def status(self, request_id=None, *, actor=None):
         """Read non-private birth-request state and stage events."""

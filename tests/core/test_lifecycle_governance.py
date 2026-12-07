@@ -1,0 +1,684 @@
+"""First-version lifecycle concurrency, retention, timeout, and governance rules."""
+
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from uuid import uuid4
+
+from reef.core import Core
+from reef.core._impl.birth_requests import BIRTH_REMINDER_WAIT_NS, BIRTH_TIMEOUT_WAIT_NS
+from reef.core._impl.resources import CoreResources
+
+
+HUMAN = {"kind": "human"}
+TERMINATION_REMINDER_WAIT_NS = 3600 * 1_000_000_000
+
+
+class ConcurrentBackend:
+    def __init__(self):
+        self.order_entered = threading.Event()
+        self.release_order = threading.Event()
+        self.control_entered = threading.Event()
+        self.release_control = threading.Event()
+        self.control_barrier = None
+
+    def evaluate(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+        if purpose == "order_work":
+            self.order_entered.set()
+            if not self.release_order.wait(5):
+                raise TimeoutError("order fixture was not released")
+            return {"status": "selected", "candidate_id": "order", "reason": "fixture"}
+        if purpose == "member_control":
+            if self.control_barrier is not None:
+                self.control_barrier.wait(5)
+            self.control_entered.set()
+            if not self.release_control.wait(5):
+                raise TimeoutError("control fixture was not released")
+            return {"status": "selected", "candidate_id": "approve", "reason": "fixture"}
+        return {"status": "selected", "candidate_id": candidates[0]["id"], "reason": "fixture"}
+
+
+class LifecycleGovernanceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="reef-lifecycle-governance-")
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        self.root = self.folder / "core"
+        kernel = self.folder / "kernel"
+        kernel.write_bytes(b"trusted-test-kernel")
+        kernel.chmod(0o600)
+        self.principal = "named-human-operator"
+        self.host_boot = str(uuid4())
+        Core.provision(self.root, kernel=kernel, model=None, max_members=4, principal=self.principal)
+        self.now = 1_700_000_000_000_000_000
+        self.reminders = []
+
+    def op(self):
+        return uuid4().hex
+
+    def core(self, *, root=None, decision_model=None, reminders=True):
+        return Core(
+            root or self.root,
+            principal=self.principal,
+            host_boot=self.host_boot,
+            model_access_factory=lambda *args, **kwargs: object(),
+            decision_model=decision_model,
+            decision_clock=lambda: self.now,
+            birth_reminder_sender=self.reminders.append if reminders else None,
+        )
+
+    def birth(self, core):
+        request_id = self.op()
+        queued = core.submit_birth_request(
+            {"request_id": request_id, "intent": "create_member"}, actor=dict(HUMAN),
+        )
+        self.assertEqual(queued["status"], "known", queued)
+        committed = core.approve_birth_request(request_id, self.op(), actor=dict(HUMAN))
+        self.assertEqual(committed["status"], "known", committed)
+        return committed["result"]["member_id"]
+
+    def private_bytes(self, member_id):
+        return (self.root / "members" / "private" / member_id / "private.sqlite").read_bytes()
+
+    def test_stage_a_reminder_clock_stop_timeout_and_indefinite_suspension(self):
+        core = self.core()
+        member_id = self.birth(core)
+        preserved = self.private_bytes(member_id)
+        stage_a = core.execute_decision(
+            "termination_stage_a", self.op(), actor=dict(HUMAN),
+            member_id=member_id, intent="terminate",
+        )
+        self.assertEqual(stage_a["result"]["stage"], "stage_a", stage_a)
+
+        self.now += TERMINATION_REMINDER_WAIT_NS - 1
+        early = core.evaluate_termination_reminders()
+        self.assertEqual(early["result"]["ready_member_ids"], [])
+        self.now += 1
+        ready = core.evaluate_termination_reminders()
+        self.assertEqual(ready["result"]["ready_member_ids"], [member_id])
+        self.assertEqual(ready["result"]["sent_member_ids"], [member_id])
+        self.assertEqual(len(self.reminders), 1)
+        self.assertEqual(self.reminders[0]["template_id"], "reef-termination-reminder-v1")
+        self.assertEqual(self.reminders[0]["member_id"], member_id)
+        self.assertNotIn("initial_note", self.reminders[0])
+        self.assertNotIn("reviewer_note", self.reminders[0])
+        first_sent = self.reminders[0]["sent_at_ns"]
+
+        self.now += 3 * 86400 * 1_000_000_000
+        stopped = core.stop_termination_clock(
+            member_id, self.op(), actor=dict(HUMAN), channel="email_reply",
+        )
+        self.assertEqual(stopped["result"]["committed"], False, stopped)
+        self.assertEqual(core.decision_status(member_id)["result"]["termination"]["stage"], "stage_a")
+        self.now += BIRTH_REMINDER_WAIT_NS
+        retriggered = core.evaluate_termination_reminders()
+        self.assertEqual(retriggered["result"]["sent_member_ids"], [member_id])
+        second_sent = self.reminders[-1]["sent_at_ns"]
+        self.assertGreater(second_sent, first_sent)
+
+        self.now = second_sent + BIRTH_TIMEOUT_WAIT_NS
+        timed_out = core.evaluate_termination_reminders()
+        self.assertEqual(timed_out["result"]["timed_out_member_ids"], [member_id])
+        status = core.decision_status(member_id)["result"]
+        self.assertEqual(status["termination"]["stage"], "withdrawn")
+        self.assertEqual(status["termination"]["withdrawal_reason"], "timeout")
+        self.assertEqual(status["suspension"], {
+            "kind": "b55_indefinite", "expires_at_ns": None,
+            "reminder_sent_at_ns": second_sent, "withdrawn_at_ns": self.now,
+        })
+        self.assertTrue(status["admissions_closed"])
+        self.assertEqual(
+            core.execute("members", "read", {"member_id": member_id})["result"]["member"]["identity_state"],
+            "registered",
+        )
+        self.assertEqual(self.private_bytes(member_id), preserved)
+        self.assertNotEqual(status["termination"]["record"], {"data_decision": "sealed_indefinitely"})
+
+        self.now += 365 * 86400 * 1_000_000_000
+        self.assertTrue(core.decision_status(member_id)["result"]["admissions_closed"])
+        self.assertIsNone(core.decision_status(member_id)["result"]["suspension"]["expires_at_ns"])
+
+    def test_priority_preempts_model_wait_and_preserves_independent_stop_audits(self):
+        backend = ConcurrentBackend()
+        core = self.core(decision_model=backend)
+        member_id = self.birth(core)
+        requester = self.birth(core)
+        outcome = []
+        worker = threading.Thread(target=lambda: outcome.append(core.execute_decision(
+            "order_work", self.op(), actor=dict(HUMAN), member_id=member_id, reason="routine work",
+        )))
+        worker.start()
+        self.assertTrue(backend.order_entered.wait(2))
+
+        human = core.execute_decision(
+            "emergency_stop", self.op(), actor=dict(HUMAN), member_id=member_id,
+            reason="named human containment", scope="member_execution",
+            expires_at_ns=self.now + 1000,
+        )
+        self.assertEqual(human["result"]["state"], "executed", human)
+        automatic = core.execute_decision(
+            "isolate", self.op(), actor={"kind": "core", "situation": "host_collapse_resource_use"},
+            member_id=member_id, reason="host protection", scope="host",
+            expires_at_ns=self.now + 2000,
+        )
+        self.assertEqual(automatic["result"]["state"], "executed", automatic)
+        controls = core.decision_status(member_id)["result"]["controls"]
+        self.assertEqual(len(controls), 2)
+        self.assertEqual({item["reason"] for item in controls},
+                         {"named human containment", "host protection"})
+        self.assertEqual(controls[-1]["effective_scope"], "isolate:host")
+        self.assertTrue(worker.is_alive())
+        backend.release_order.set()
+        worker.join(6)
+        self.assertFalse(worker.is_alive())
+        backend.release_control.set()
+        member_override = core.execute_decision(
+            "isolate", self.op(), actor={"kind": "member", "member_id": requester},
+            member_id=member_id, reason="member cannot override host containment",
+            scope="member_execution", expires_at_ns=self.now + 9000,
+        )
+        self.assertEqual(member_override["result"]["state"], "already_satisfied", member_override)
+        self.assertFalse(member_override["result"]["effective"])
+        self.assertNotEqual(core.decision_status(member_id)["result"]["termination"], {"stage": "sealed"})
+
+    def test_mutual_stop_has_no_cross_lock_and_preserves_honest_invalidation(self):
+        backend = ConcurrentBackend()
+        backend.control_barrier = threading.Barrier(2)
+        backend.release_control.set()
+        core = self.core(decision_model=backend)
+        first, second = self.birth(core), self.birth(core)
+        results = {}
+
+        def request(label, requester, target):
+            results[label] = core.execute_decision(
+                "suspend", self.op(), actor={"kind": "member", "member_id": requester},
+                member_id=target, reason="mutual containment", scope="member_execution",
+                expires_at_ns=self.now + 1000,
+            )
+
+        workers = [threading.Thread(target=request, args=("first", first, second)),
+                   threading.Thread(target=request, args=("second", second, first))]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(6)
+        self.assertTrue(all(not worker.is_alive() for worker in workers))
+        states = {item["result"]["state"] for item in results.values()}
+        self.assertLessEqual(states, {"executed", "blocked"})
+        self.assertIn("executed", states)
+        for result in results.values():
+            if result["result"]["state"] == "blocked":
+                self.assertEqual(result["reason"], "requester_invalidated")
+        self.assertTrue(any(core.decision_status(member)["result"]["admissions_closed"]
+                            for member in (first, second)))
+
+    def test_approved_request_continues_after_requester_invalidation(self):
+        backend = ConcurrentBackend()
+        backend.release_control.set()
+        core = self.core(decision_model=backend)
+        requester, target = self.birth(core), self.birth(core)
+        approved = threading.Event()
+
+        def invalidate_after_approval():
+            database = self.root / "decisions" / "lifecycle.sqlite3"
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    with closing(sqlite3.connect(database)) as db:
+                        row = db.execute("SELECT 1 FROM control_approvals LIMIT 1").fetchone()
+                except sqlite3.OperationalError:
+                    row = None
+                if row is not None:
+                    approved.set()
+                    core.execute_decision(
+                        "suspend", self.op(), actor=dict(HUMAN), member_id=requester,
+                        reason="invalidate approved requester", scope="member_execution",
+                        expires_at_ns=self.now + 1000,
+                    )
+                    return
+                time.sleep(0.001)
+            self.fail("approval was not persisted")
+
+        watcher = threading.Thread(target=invalidate_after_approval)
+        watcher.start()
+        result = core.execute_decision(
+            "suspend", self.op(), actor={"kind": "member", "member_id": requester},
+            member_id=target, reason="approved before invalidation", scope="member_execution",
+            expires_at_ns=self.now + 1000,
+        )
+        watcher.join(6)
+        self.assertFalse(watcher.is_alive())
+        self.assertTrue(approved.is_set())
+        self.assertEqual(result["result"]["state"], "executed", result)
+        self.assertTrue(core.decision_status(target)["result"]["admissions_closed"])
+
+    def test_unapproved_request_is_rejected_after_requester_invalidation(self):
+        backend = ConcurrentBackend()
+        core = self.core(decision_model=backend)
+        requester, target = self.birth(core), self.birth(core)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(core.execute_decision(
+            "suspend", self.op(), actor={"kind": "member", "member_id": requester},
+            member_id=target, reason="unapproved request", scope="member_execution",
+            expires_at_ns=self.now + 1000,
+        )))
+        worker.start()
+        self.assertTrue(backend.control_entered.wait(2))
+        core.execute_decision(
+            "suspend", self.op(), actor=dict(HUMAN), member_id=requester,
+            reason="requester invalidated", scope="member_execution", expires_at_ns=self.now + 1000,
+        )
+        backend.release_control.set()
+        worker.join(6)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result[0]["status"], "rejected", result[0])
+        self.assertEqual(result[0]["reason"], "requester_invalidated")
+        self.assertEqual(core.decision_status(target)["result"]["controls"], [])
+
+    def test_repeated_member_stop_does_not_extend_original_expiry(self):
+        backend = ConcurrentBackend()
+        backend.release_control.set()
+        core = self.core(decision_model=backend)
+        first, second, target = self.birth(core), self.birth(core), self.birth(core)
+        for requester, expiry in ((first, self.now + 100), (second, self.now + 10000)):
+            result = core.execute_decision(
+                "suspend", self.op(), actor={"kind": "member", "member_id": requester},
+                member_id=target, reason="independent request", scope="member_execution",
+                expires_at_ns=expiry,
+            )
+            self.assertEqual(result["status"], "known", result)
+        controls = core.decision_status(target)["result"]["controls"]
+        self.assertEqual(len(controls), 2)
+        self.assertEqual(controls[1]["resolution"], "already_satisfied")
+        self.assertFalse(controls[1]["effective"])
+        self.now += 100
+        self.assertFalse(core.decision_status(target)["result"]["admissions_closed"])
+
+    def test_stricter_member_isolation_executes_over_existing_suspension(self):
+        backend = ConcurrentBackend()
+        backend.release_control.set()
+        core = self.core(decision_model=backend)
+        first, second, target = self.birth(core), self.birth(core), self.birth(core)
+        for requester, action in ((first, "suspend"), (second, "isolate")):
+            result = core.execute_decision(
+                action, self.op(), actor={"kind": "member", "member_id": requester},
+                member_id=target, reason="independent containment", scope="member_execution",
+                expires_at_ns=self.now + 1000,
+            )
+            self.assertEqual(result["status"], "known", result)
+        controls = core.decision_status(target)["result"]["controls"]
+        self.assertEqual(controls[0]["resolution"], "executed")
+        self.assertEqual(controls[1]["resolution"], "executed")
+        self.assertEqual(controls[1]["effective_scope"], "isolate:member_execution")
+
+    def test_stage_a_supersedes_routine_stop_and_stage_b_voids_waiting_work(self):
+        backend = ConcurrentBackend()
+        core = self.core(decision_model=backend)
+        requester, target = self.birth(core), self.birth(core)
+        core.execute_decision(
+            "termination_stage_a", self.op(), actor=dict(HUMAN), member_id=target, intent="terminate",
+        )
+        backend.release_control.set()
+        covered = core.execute_decision(
+            "suspend", self.op(), actor={"kind": "member", "member_id": requester},
+            member_id=target, reason="covered by stage a", scope="member_execution",
+            expires_at_ns=self.now + 10000,
+        )
+        self.assertEqual(covered["result"]["state"], "superseded", covered)
+        self.assertFalse(core.decision_status(target)["result"]["controls"][-1]["effective"])
+        core.execute_decision("withdraw_termination", self.op(), actor=dict(HUMAN), member_id=target)
+
+        outcome = []
+        worker = threading.Thread(target=lambda: outcome.append(core.execute_decision(
+            "order_work", self.op(), actor=dict(HUMAN), member_id=target, reason="waiting work",
+        )))
+        worker.start()
+        self.assertTrue(backend.order_entered.wait(2))
+        core.execute_decision(
+            "termination_stage_a", self.op(), actor=dict(HUMAN), member_id=target, intent="terminate",
+        )
+        sealed = core.execute_decision(
+            "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=target, intent="terminate",
+        )
+        self.assertEqual(sealed["result"]["state"], "executed", sealed)
+        backend.release_order.set()
+        worker.join(6)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(outcome[0]["status"], "rejected", outcome[0])
+        self.assertEqual(outcome[0]["reason"], "termination_committed")
+        self.assertEqual(core.decision_status(target)["result"]["work_orders"], [])
+
+    def test_stage_b_deterministic_fallback_rechecks_and_logs_fallback(self):
+        core = self.core(decision_model=None)
+        member_id = self.birth(core)
+        core.execute_decision(
+            "termination_stage_a", self.op(), actor=dict(HUMAN), member_id=member_id, intent="terminate",
+        )
+        result = core.execute_decision(
+            "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member_id, intent="terminate",
+        )
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["state"], "executed")
+        self.assertIs(result["result"]["fallback_used"], True)
+        self.assertEqual(result["result"]["recheck"], {
+            "named_human": True, "stage_a_complete": True, "target_match": True,
+            "not_withdrawn": True, "not_timed_out": True, "state_consistent": True,
+        })
+
+    def test_member_control_uses_real_snapshot_and_rejects_revision_drift(self):
+        owner = self
+
+        class DriftingBackend:
+            def __init__(self):
+                self.core = None
+                self.target = None
+                self.bindings = []
+
+            def evaluate(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+                self.bindings.append(snapshot_revision)
+                if purpose == "member_control":
+                    self.core.execute_decision(
+                        "emergency_stop", owner.op(), actor=dict(HUMAN), member_id=self.target,
+                        reason="newer containment", scope="member_execution",
+                        expires_at_ns=owner.now + 5000,
+                    )
+                    return {"status": "selected", "candidate_id": "approve", "reason": "stale_approval"}
+                return {"status": "selected", "candidate_id": candidates[0]["id"], "reason": "fixture"}
+
+        backend = DriftingBackend()
+        core = self.core(decision_model=backend)
+        requester, target = self.birth(core), self.birth(core)
+        backend.core, backend.target = core, target
+        result = core.execute_decision(
+            "suspend", self.op(), actor={"kind": "member", "member_id": requester},
+            member_id=target, reason="stale member request", scope="member_execution",
+            expires_at_ns=self.now + 1000,
+        )
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertEqual(result["reason"], "decision_snapshot_changed")
+        self.assertNotIn("lifecycle", backend.bindings)
+        self.assertEqual(len(core.decision_status(target)["result"]["controls"]), 1)
+
+    def test_birth_recheck_publishes_priority_and_rejects_ledger_drift(self):
+        owner = self
+
+        class BirthDriftBackend:
+            def __init__(self):
+                self.core = None
+                self.priority_reason = None
+
+            def evaluate(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+                if purpose == "birth_recheck":
+                    other = CoreResources(owner.root, clock=lambda: owner.now)
+                    preview = other.preview([{"member_id": "a" * 32, "operation_id": "b" * 32,
+                        "admission": "api_key", "connection_id": "fixture"}])
+                    self.priority_reason = preview["excluded"][0]["reason"]
+                    self.core.configure_resources({"worker_slots": 1, "reserve_slots": 0,
+                        "source": "fixture", "observed_at_ns": owner.now}, owner.op())
+                    return {"status": "selected", "candidate_id": "pass", "reason": "stale"}
+                return {"status": "selected", "candidate_id": candidates[0]["id"], "reason": "fixture"}
+
+        backend = BirthDriftBackend()
+        core = self.core(decision_model=backend)
+        backend.core = core
+        request_id = self.op()
+        core.submit_birth_request({"request_id": request_id, "intent": "create_member"}, actor=dict(HUMAN))
+        result = core.approve_birth_request(request_id, self.op(), actor=dict(HUMAN))
+        self.assertEqual(result["reason"], "decision_snapshot_changed", result)
+        self.assertEqual(backend.priority_reason, "birth_admission_priority")
+        listed = core.execute("members", "list", {"cursor": "", "limit": 32})
+        self.assertEqual(listed["result"]["members"], [])
+
+    def test_birth_priority_shares_allocation_gate_and_stale_allocation_cannot_commit(self):
+        root = self.folder / "shared-gate"
+        root.mkdir(mode=0o700)
+        now = [1_000_000_000_000]
+        entered, release = threading.Event(), threading.Event()
+
+        class WaitingDecision:
+            def evaluate(self, projection, candidates, **binding):
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("allocation fixture was not released")
+                return {"status": "selected", "candidate_id": candidates[0]["id"], "reason": "fixture"}
+
+        ledger = CoreResources(root, decision_model=WaitingDecision(), clock=lambda: now[0])
+        supply = {"worker_slots": 1, "reserve_slots": 0,
+                  "source": "fixture", "observed_at_ns": now[0]}
+        self.assertEqual(ledger.configure(supply, "0" * 31 + "1")["status"], "known")
+        observation = {"source": "fixture", "observed_at_ns": now[0], "valid_for_seconds": 60,
+            "authorization": "authorized", "availability": "available", "included_only": "verified",
+            "experiment": {"configured_fraction": None, "enforcement": "verified",
+                           "measured_fraction": None}}
+        accounts = []
+        for index in range(2):
+            account = "openai:" + str(index) * 64
+            accounts.append(account)
+            self.assertEqual(ledger.observe(account, observation, f"{index + 2:032x}")["status"], "known")
+        requests = [{"member_id": f"{index + 1:032x}", "account_ref": account,
+                     "operation_id": f"{index + 10:032x}", "binding_version": 0}
+                    for index, account in enumerate(accounts)]
+        allocated = []
+        worker = threading.Thread(target=lambda: allocated.append(ledger.allocate(requests, "0" * 31 + "c")))
+        worker.start()
+        self.assertTrue(entered.wait(2))
+        birth_ledger = CoreResources(root, clock=lambda: now[0])
+        birth = birth_ledger.commit_birth(
+            "0" * 31 + "b",
+            inspect_capacity=lambda: {"admissible": True, "reason": None},
+            commit=lambda: {"status": "known", "result": {"member": {"member_id": "f" * 32,
+                                                                     "identity_state": "registered"}}},
+        )
+        self.assertEqual(birth["status"], "known", birth)
+        self.assertTrue(worker.is_alive())
+        release.set()
+        worker.join(6)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(allocated[0]["reason"], "allocation_snapshot_changed")
+        self.assertEqual(ledger.snapshot()["occupancy"]["workers"], 0)
+        self.assertEqual(ledger.snapshot()["birth_commits"], 1)
+
+    def test_host_exhaustion_freezes_admission_and_unknown_release_stays_charged(self):
+        root = self.folder / "host-freeze"
+        root.mkdir(mode=0o700)
+        ledger = CoreResources(root, clock=lambda: self.now)
+        supply = {"worker_slots": 1, "reserve_slots": 0,
+                  "source": "fixture", "observed_at_ns": self.now}
+        ledger.configure(supply, "0" * 31 + "1")
+        account = "openai:" + "a" * 64
+        observation = {"source": "fixture", "observed_at_ns": self.now, "valid_for_seconds": 60,
+            "authorization": "authorized", "availability": "available", "included_only": "verified",
+            "experiment": {"configured_fraction": None, "enforcement": "verified",
+                           "measured_fraction": None}}
+        ledger.observe(account, observation, "0" * 31 + "2")
+        first = ledger.admit("0" * 31 + "3", account, "0" * 31 + "4", binding_version=0)
+        self.assertEqual(first["status"], "known")
+        ledger.freeze_admissions("host_collapse_resource_use", "0" * 31 + "5")
+        ledger.finish("0" * 31 + "4", "held", "fixture_hold", worker_quiescent=True)
+        self.assertEqual(ledger.resume("0" * 31 + "4", "0" * 31 + "9")["reason"],
+                         "host_exhaustion_admission_frozen")
+        self.assertEqual(ledger.admit("0" * 31 + "6", account, "0" * 31 + "7",
+                                      binding_version=0)["reason"], "host_exhaustion_admission_frozen")
+        ledger.finish("0" * 31 + "4", "unknown", "release_unconfirmed")
+        measurement = {"source": "fixture", "observed_at_ns": self.now, "safe_headroom": True}
+        ledger.restore_admissions(measurement, "0" * 31 + "8")
+        self.assertEqual(ledger.admit("0" * 31 + "6", account, "0" * 31 + "7",
+                                      binding_version=0)["reason"], "account_busy")
+        self.assertEqual(ledger.snapshot()["occupancy"]["account_owners"], 1)
+        self.assertEqual(ledger.snapshot()["occupancy"]["workers"], 0)
+
+    def test_retained_storage_pressure_blocks_growth_until_observed_release(self):
+        core = self.core()
+        member_id = self.birth(core)
+        preserved = self.private_bytes(member_id)
+        retained = core.resource_snapshot()["retained_storage"]
+        self.assertGreater(retained["occupied_bytes"], 0)
+        self.assertIn("birth_record", {item["kind"] for item in retained["obligations"]})
+        core.execute_decision(
+            "termination_stage_a", self.op(), actor=dict(HUMAN), member_id=member_id, intent="terminate",
+        )
+        sealed = core.execute_decision(
+            "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member_id, intent="terminate",
+        )
+        self.assertEqual(sealed["status"], "known", sealed)
+        retained = core.resource_snapshot()["retained_storage"]
+        self.assertIn("sealed_member", {item["kind"] for item in retained["obligations"]})
+        occupied = retained["occupied_bytes"]
+        configured = core.configure_retained_storage(occupied + 512, 512, self.op())
+        self.assertEqual(configured["status"], "known", configured)
+        pressure = core.resource_snapshot()["retained_storage"]
+        self.assertTrue(pressure["pressure"])
+        self.assertTrue(pressure["alert"])
+        self.assertEqual(pressure["occupied_bytes"], occupied)
+        request_id = self.op()
+        blocked = core.submit_birth_request(
+            {"request_id": request_id, "intent": "create_member"}, actor=dict(HUMAN),
+        )
+        self.assertEqual(blocked["reason"], "retained_storage_pressure", blocked)
+        self.assertEqual(self.private_bytes(member_id), preserved)
+        before_authorized = core.resource_snapshot()["retained_storage"]["occupied_bytes"]
+        authorized = core.execute_decision(
+            "authorize_deletion", self.op(), actor=dict(HUMAN),
+            member_id=member_id, scope="sealed_member",
+        )
+        self.assertEqual(authorized["status"], "known", authorized)
+        sealed_obligation = next(item for item in core.resource_snapshot()["retained_storage"]["obligations"]
+                                 if item["kind"] == "sealed_member")
+        self.assertEqual(sealed_obligation["state"], "releasing")
+        self.assertEqual(core.resource_snapshot()["retained_storage"]["occupied_bytes"], before_authorized)
+        self.assertEqual(self.private_bytes(member_id), preserved)
+        birth_status = core.birth_request_status(request_id)["result"]["request"]
+        self.assertEqual(birth_status["state"], "rejected")
+        unauthorized = core.observe_retained_release("birth_record", request_id, 1, self.op())
+        self.assertEqual(unauthorized["reason"], "retained_release_not_authorized")
+        release = core.delete_birth_record(request_id, self.op(), actor=dict(HUMAN))
+        self.assertEqual(release["status"], "known", release)
+        occupied_before_release = core.resource_snapshot()["retained_storage"]["occupied_bytes"]
+        releasing = core.resource_snapshot()["retained_storage"]
+        self.assertEqual(releasing["occupied_bytes"], occupied_before_release)
+        obligation = next(item for item in releasing["obligations"]
+                          if item["kind"] == "birth_record" and item["reference"] == request_id)
+        self.assertEqual(obligation["state"], "releasing")
+        observed = core.observe_retained_release("birth_record", request_id,
+                                                 obligation["occupied_bytes"], self.op())
+        self.assertEqual(observed["status"], "known", observed)
+        self.assertLess(core.resource_snapshot()["retained_storage"]["occupied_bytes"], occupied_before_release)
+        self.assertEqual(self.private_bytes(member_id), preserved)
+
+    def test_joint_dispatch_unknown_does_not_roll_back_success_or_release_charge(self):
+        root = self.folder / "joint-dispatch"
+        root.mkdir(mode=0o700)
+        ledger = CoreResources(root, clock=lambda: self.now)
+        supply = {"worker_slots": 2, "reserve_slots": 0,
+                  "source": "fixture", "observed_at_ns": self.now}
+        ledger.configure(supply, "0" * 31 + "1")
+        observation = {"source": "fixture", "observed_at_ns": self.now, "valid_for_seconds": 60,
+            "authorization": "authorized", "availability": "available", "included_only": "verified",
+            "experiment": {"configured_fraction": None, "enforcement": "verified",
+                           "measured_fraction": None}}
+        requests = []
+        for index in range(2):
+            account = "openai:" + str(index + 1) * 64
+            ledger.observe(account, observation, f"{index + 2:032x}")
+            requests.append({"member_id": f"{index + 1:032x}", "account_ref": account,
+                             "operation_id": f"{index + 10:032x}", "binding_version": 0})
+        calls = []
+
+        def dispatch(grant):
+            calls.append(grant["member_id"])
+            return "unknown" if grant["member_id"] == f"{2:032x}" else "known"
+
+        joint_id = "0" * 31 + "c"
+        result = ledger.allocate_joint(requests, joint_id, dispatch=dispatch)
+        self.assertEqual(result["status"], "known", result)
+        outcomes = {item["member_id"]: item for item in result["result"]["outcomes"]}
+        self.assertEqual(outcomes[f"{1:032x}"]["state"], "active")
+        self.assertEqual(outcomes[f"{2:032x}"]["state"], "unknown")
+        snapshot = ledger.snapshot()
+        self.assertEqual(snapshot["occupancy"]["workers"], 2)
+        self.assertEqual(snapshot["occupancy"]["unresolved"], 1)
+        self.assertEqual(ledger.lookup(f"{10:032x}")["result"]["state"], "active")
+        replay = ledger.allocate_joint(requests, joint_id, dispatch=dispatch)
+        self.assertEqual(replay, result)
+        self.assertEqual(len(calls), 2)
+        ledger.finish(f"{10:032x}", "ended")
+        self.assertEqual(ledger.lookup(f"{11:032x}")["result"]["state"], "unknown")
+        self.assertEqual(ledger.snapshot()["occupancy"]["workers"], 1)
+
+    def test_only_named_human_changes_public_governance_without_blocking_stops(self):
+        core = self.core()
+        member_id = self.birth(core)
+        for actor in (
+            {"kind": "member", "member_id": member_id},
+            {"kind": "core", "situation": "unrecoverable_failure"},
+        ):
+            denied = core.change_governance(
+                "set_public_rule", self.op(), actor=actor,
+                value={"name": "admission", "rule": "deny_all"},
+            )
+            self.assertEqual(denied["status"], "rejected", denied)
+            self.assertEqual(denied["reason"], "governance_owner_required")
+        changed = core.change_governance(
+            "set_public_rule", self.op(), actor=dict(HUMAN),
+            value={"name": "admission", "rule": "existing_rules_remain"},
+        )
+        self.assertEqual(changed["status"], "known", changed)
+        ledger = CoreResources(self.root, clock=lambda: self.now)
+        supply = {"worker_slots": 1, "reserve_slots": 0,
+                  "source": "fixture", "observed_at_ns": self.now}
+        self.assertEqual(ledger.configure(supply, self.op())["status"], "known")
+        allocated = ledger.admit_api_key(member_id, self.op(), connection_id="existing-authorization")
+        self.assertEqual(allocated["status"], "known", allocated)
+        stop = core.execute_decision(
+            "emergency_stop", self.op(), actor=dict(HUMAN), member_id=member_id,
+            reason="existing emergency authority", scope="member_execution",
+            expires_at_ns=self.now + 1000,
+        )
+        self.assertEqual(stop["result"]["state"], "executed", stop)
+
+    def test_core_host_stop_freezes_real_birth_commit_until_safe_observation(self):
+        core = self.core()
+        member_id = self.birth(core)
+        stopped = core.execute_decision(
+            "isolate", self.op(), actor={"kind": "core", "situation": "host_collapse_resource_use"},
+            member_id=member_id, reason="host exhaustion", scope="host",
+            expires_at_ns=self.now + 1000,
+        )
+        self.assertEqual(stopped["result"]["state"], "executed", stopped)
+        self.assertTrue(core.resource_snapshot()["admission_frozen"])
+        request_id = self.op()
+        blocked = core.submit_birth_request(
+            {"request_id": request_id, "intent": "create_member"}, actor=dict(HUMAN),
+        )
+        self.assertEqual(blocked["reason"], "host_exhaustion_admission_frozen", blocked)
+        unsafe = core.restore_resource_admissions(
+            {"source": "fixture", "observed_at_ns": self.now, "safe_headroom": False}, self.op(),
+        )
+        self.assertEqual(unsafe["status"], "rejected")
+        restored = core.restore_resource_admissions(
+            {"source": "fixture", "observed_at_ns": self.now, "safe_headroom": True}, self.op(),
+        )
+        self.assertEqual(restored["status"], "known", restored)
+        self.assertFalse(core.resource_snapshot()["admission_frozen"])
+
+    def test_stage_a_paused_mailbox_never_starts_timeout(self):
+        core = self.core(reminders=False)
+        member_id = self.birth(core)
+        core.execute_decision(
+            "termination_stage_a", self.op(), actor=dict(HUMAN),
+            member_id=member_id, intent="terminate",
+        )
+        self.now += TERMINATION_REMINDER_WAIT_NS + 40 * 86400 * 1_000_000_000
+        result = core.evaluate_termination_reminders()
+        self.assertEqual(result["result"]["ready_member_ids"], [member_id])
+        self.assertEqual(result["result"]["sent_member_ids"], [])
+        self.assertEqual(result["result"]["timed_out_member_ids"], [])
+        self.assertEqual(core.decision_status(member_id)["result"]["termination"]["stage"], "stage_a")
+
+
+if __name__ == "__main__":
+    unittest.main()

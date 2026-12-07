@@ -273,9 +273,10 @@ class DecisionExecutionTests(unittest.TestCase):
             "decision_excluded")
         self.assertNotEqual(hostile.decision_status(member)["result"]["termination"]["stage"], "sealed")
         missing = self.core(None)
-        self.assertEqual(missing.execute_decision(
-            "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member, intent="terminate")["reason"],
-            "recheck_missing")
+        fallback = missing.execute_decision(
+            "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member, intent="terminate")
+        self.assertEqual(fallback["result"]["state"], "executed", fallback)
+        self.assertIs(fallback["result"]["fallback_used"], True)
         self.assertEqual(deferring.calls[0]["candidates"], ["pass", "defer"])
         self.assertNotIn("terminate_member", deferring.calls[0]["candidates"])
 
@@ -355,7 +356,8 @@ class DecisionExecutionTests(unittest.TestCase):
             reason="isolate me", scope="member_execution", expires_at_ns=expiry)["reason"],
             "decision_model_not_configured")
         self.assertEqual(absent.decision_status(member)["result"]["controls"], before)
-        approved = core.execute_decision("isolate", self.op(), actor={"kind": "member", "member_id": member},
+        requester = self.birth(core)
+        approved = core.execute_decision("isolate", self.op(), actor={"kind": "member", "member_id": requester},
                                          member_id=other, reason="isolate the other member",
                                          scope="member_execution", expires_at_ns=expiry)
         self.assertEqual(approved["result"]["state"], "executed", approved)

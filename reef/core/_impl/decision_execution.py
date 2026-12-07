@@ -2,8 +2,9 @@
 
 Core builds the candidate list, calls ``consult``, and performs the effect.
 A backend cannot change the effect by naming a different act. Hard exclusions
-are refused here, before any member mutation. A missing or failed re-check
-blocks or defers; it is not a birth, a termination, a deletion, or a copy.
+are refused here, before any member mutation. Deterministic Stage-B re-checks
+verify every required fact and log fallback explicitly; member stop requests
+are never approved by fallback. No fallback creates, deletes, or copies.
 """
 
 from contextlib import contextmanager
@@ -42,6 +43,9 @@ _BIRTH_ACTIONS = frozenset({
     "withdraw_birth", "reject_birth", "stop_birth_clock",
     "reorder_birth_queue", "edit_birth",
 })
+TERMINATION_REMINDER_WAIT_NS = 3600 * 1_000_000_000
+TERMINATION_TIMEOUT_WAIT_NS = 7 * 86400 * 1_000_000_000
+TERMINATION_REMINDER_TEMPLATE_ID = "reef-termination-reminder-v1"
 _PERFORMED = frozenset({
     *_BIRTH_ACTIONS,
     "termination_stage_a", "termination_stage_b",
@@ -79,7 +83,9 @@ class DecisionExecutor:
     """
 
     def __init__(self, root, model, *, clock, principal, commit_birth, read_member, halt_member,
-                 check_birth_capacity=None, birth_reminder_sender=None, lookup_birth=None):
+                 check_birth_capacity=None, birth_reminder_sender=None, lookup_birth=None,
+                 host_exhaustion=None, resource_revision=None, sealed_member=None,
+                 release_sealed=None, birth_admission=None):
         if (not callable(clock) or not callable(commit_birth) or not callable(read_member)
                 or not callable(halt_member)):
             raise ValueError("Decision execution requires a clock and member callbacks")
@@ -91,6 +97,11 @@ class DecisionExecutor:
         self._principal = principal
         self._commit_birth, self._read_member = commit_birth, read_member
         self._halt_member = halt_member
+        self._reminder_sender = birth_reminder_sender
+        self._host_exhaustion = host_exhaustion
+        self._resource_revision = resource_revision or (lambda: 0)
+        self._sealed_member = sealed_member
+        self._release_sealed = release_sealed
         self._guard = threading.Lock()
         self._locks = {}
         self._ready = False
@@ -106,7 +117,42 @@ class DecisionExecutor:
             actor_validator=self._actor,
             reminder_sender=birth_reminder_sender,
             lookup_birth=lookup_birth,
+            resource_revision=self._resource_revision,
+            birth_admission=birth_admission,
         )
+
+    def change_governance(self, action, operation_id, *, actor, value):
+        """Keep first-version public governance with the named human only."""
+        normalized = self._actor(actor)
+        operation_id = self._identifier(operation_id, "operation")
+        if action not in {"set_public_rule", "grant_authority", "transfer_role", "expand_authority"}:
+            raise ValueError("Unknown governance action")
+        if type(value) is not dict or len(canonical(value)) > 4096:
+            raise ValueError("A bounded governance value is required")
+        fingerprint = digest({"action": action, "actor": normalized, "value": value})
+        with self._member_lock("governance:global"):
+            self._ensure()
+            with self._database(write=True) as db:
+                prior = self._prior(db, operation_id, fingerprint)
+                if prior is not None:
+                    return prior
+                if normalized["kind"] != "human":
+                    result = _reply("rejected", {"state": "waiting_for_owner"},
+                                    "governance_owner_required")
+                elif action in {"transfer_role", "expand_authority"}:
+                    result = _reply("rejected", {"state": "waiting_for_owner"},
+                                    "governance_change_not_permitted")
+                else:
+                    db.execute("""INSERT INTO governance_events (
+                        operation_id, action, actor, at_ns, value
+                    ) VALUES (?,?,?,?,?)""", (
+                        operation_id, action, self._principal, self._clock(), canonical(value),
+                    ))
+                    result = _reply("known", {"state": "executed", "action": action,
+                                              "maintainer": self._principal, "value": value})
+                db.execute("INSERT INTO operations VALUES (?,?,?)",
+                           (operation_id, fingerprint, canonical(result)))
+                return result
 
     def blocks_admission(self, member_id):
         """True when this member must not receive a new wake or execution."""
@@ -153,6 +199,11 @@ class DecisionExecutor:
             "request": request, "channel": channel,
         })
         key = self._lock_key(action, member_id, operation_id)
+        if action in {"termination_stage_a", "termination_stage_b"} or (
+                action in _CONTROLS and normalized["kind"] in {"human", "core"}):
+            key = "priority:" + key
+        else:
+            key = "queue:" + key
         with self._member_lock(key):
             self._ensure()
             with self._database() as db:
@@ -256,12 +307,22 @@ class DecisionExecutor:
             return _reply("rejected", reason="termination_intent_required")
         if self._read_member(member_id) is None:
             return _reply("rejected", reason="member_unavailable")
+        now = self._clock()
         with self._database(write=True) as db:
             row = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
             if row is not None and row["stage"] == "sealed":
                 return _reply("rejected", reason="termination_committed")
-            db.execute("""INSERT INTO terminations VALUES (?, 'stage_a', NULL)
-                ON CONFLICT(member_id) DO UPDATE SET stage='stage_a', record=NULL""", (member_id,))
+            db.execute("""INSERT INTO terminations (
+                    member_id, stage, record, stage_a_at_ns, ready_since_ns
+                ) VALUES (?, 'stage_a', NULL, ?, ?)
+                ON CONFLICT(member_id) DO UPDATE SET
+                    stage='stage_a', record=NULL, stage_a_at_ns=excluded.stage_a_at_ns,
+                    ready_since_ns=excluded.ready_since_ns, reminder_sent_at_ns=NULL,
+                    reminder_template_id=NULL, clock_stopped_at_ns=NULL,
+                    clock_stop_channel=NULL, withdrawn_at_ns=NULL, withdrawal_reason=NULL""",
+                (member_id, now, now))
+            self._bump_revision(db, member_id)
+            self._lifecycle_event(db, member_id, operation_id, "termination_stage_a", "executed")
         return _reply("known", {"state": "executed", "action": "termination_stage_a",
                                 "member_id": member_id, "stage": "stage_a",
                                 "operation_id": operation_id, "admissions_closed": True})
@@ -275,33 +336,59 @@ class DecisionExecutor:
         if self._read_member(member_id) is None:
             return _reply("rejected", reason="member_unavailable")
         with self._database() as db:
-            row = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
         if row is None or row["stage"] == "withdrawn":
             return _reply("rejected", reason="termination_stage_a_required")
         if row["stage"] == "sealed":
             return _reply("rejected", reason="termination_committed")
-        blocked = self._recheck("termination_recheck",
-                                {"action": "termination_recheck", "member_id": member_id, "stage": "stage_a"},
-                                (("pass", "Conditions still hold for the named human's termination commit."),
-                                 ("defer", "Defer the termination commit without deciding termination.")))
-        if blocked is not None:
-            return blocked
-        record = {"identity": member_id,
-                  "request": {"operation_id": operation_id, "intent": "terminate"},
-                  "requested_by": self._principal, "decided_by": self._principal,
-                  "reviewed_by": self._principal, "final_status": "termination_decided",
-                  "authorizations_closed": True, "revocation_status": "closed",
-                  "stop_status": "not_confirmed", "execution_confirmed_stopped": False,
-                  "data_decision": "sealed_indefinitely", "private_content": False}
+        snapshot = self._decision_snapshot(member_id)
+        judgment = self._ask("termination_recheck",
+                             {"action": "termination_recheck", "member_id": member_id, "stage": "stage_a"},
+                             (("pass", "Conditions still hold for the named human's termination commit."),
+                              ("defer", "Defer the termination commit without deciding termination.")),
+                             snapshot_revision=snapshot)
+        if judgment is not None and judgment["reason"] == "decision_excluded":
+            return _reply("rejected", {"state": "blocked"}, "decision_excluded")
+        if (judgment is not None and judgment["status"] == "selected"
+                and judgment["candidate_id"] == "defer"):
+            return _reply("known", {"state": "deferred"}, judgment["reason"])
+        fallback_used = not (judgment is not None and judgment["status"] == "selected"
+                             and judgment["candidate_id"] == "pass")
+        if self._decision_snapshot(member_id) != snapshot:
+            return _reply("rejected", {"state": "stale"}, "decision_snapshot_changed")
         with self._database(write=True) as db:
-            current = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
-            if current is None or current["stage"] != "stage_a":
-                return _reply("rejected", {"state": "blocked"}, "termination_stage_a_required")
+            current = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            checks = {
+                "named_human": actor["kind"] == "human",
+                "stage_a_complete": current is not None and current["stage"] == "stage_a",
+                "target_match": current is not None and current["member_id"] == member_id,
+                "not_withdrawn": current is not None and current["withdrawal_reason"] is None,
+                "not_timed_out": current is not None and not (
+                    current["reminder_sent_at_ns"] is not None
+                    and self._clock() - current["reminder_sent_at_ns"] >= TERMINATION_TIMEOUT_WAIT_NS),
+                "state_consistent": self._member_revision(db, member_id) == snapshot[1],
+            }
+            if not all(checks.values()):
+                return _reply("rejected", {"state": "blocked", "recheck": checks},
+                              "termination_stage_a_required")
+            record = {"identity": member_id,
+                      "request": {"operation_id": operation_id, "intent": "terminate"},
+                      "requested_by": self._principal, "decided_by": self._principal,
+                      "reviewed_by": self._principal, "final_status": "termination_decided",
+                      "authorizations_closed": True, "revocation_status": "closed",
+                      "stop_status": "not_confirmed", "execution_confirmed_stopped": False,
+                      "data_decision": "sealed_indefinitely", "private_content": False}
+            if self._sealed_member is not None:
+                self._sealed_member(member_id)
             db.execute("UPDATE terminations SET stage='sealed', record=? WHERE member_id=?",
                        (canonical(record), member_id))
+            self._bump_revision(db, member_id)
+            self._lifecycle_event(db, member_id, operation_id, "termination_stage_b", "executed",
+                                  fallback_used=fallback_used, recheck=checks)
         return _reply("known", {"state": "executed", "action": "termination_stage_b",
                                 "member_id": member_id, "termination_decided": True,
-                                "execution_confirmed_stopped": False, "record": record})
+                                "execution_confirmed_stopped": False, "record": record,
+                                "fallback_used": fallback_used, "recheck": checks})
 
     def _withdraw(self, actor, member_id):
         refusal = self._human_termination(actor, member_id)
@@ -309,15 +396,129 @@ class DecisionExecutor:
             return refusal
         if self._read_member(member_id) is None:
             return _reply("rejected", reason="member_unavailable")
+        now = self._clock()
         with self._database(write=True) as db:
-            row = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
-            if row is None or row["stage"] == "withdrawn":
+            row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            if row is None:
                 return _reply("rejected", reason="termination_stage_a_required")
             if row["stage"] == "sealed":
                 return _reply("rejected", reason="termination_committed")
-            db.execute("UPDATE terminations SET stage='withdrawn', record=NULL WHERE member_id=?", (member_id,))
+            if row["stage"] == "withdrawn" and row["withdrawal_reason"] != "timeout":
+                return _reply("rejected", reason="termination_stage_a_required")
+            db.execute("""UPDATE terminations SET stage='withdrawn', record=NULL,
+                ready_since_ns=NULL, reminder_sent_at_ns=NULL, reminder_template_id=NULL,
+                clock_stopped_at_ns=NULL, clock_stop_channel=NULL, withdrawn_at_ns=?,
+                withdrawal_reason='human_cancelled' WHERE member_id=?""", (now, member_id))
+            self._bump_revision(db, member_id)
         return _reply("known", {"state": "executed", "action": "withdraw_termination",
-                                "member_id": member_id, "stage": "withdrawn"})
+                                "member_id": member_id, "stage": "withdrawn",
+                                "suspension_resolved": row["withdrawal_reason"] == "timeout"})
+
+    def evaluate_termination_reminders(self):
+        """Send due Stage-A reminders and withdraw only an active timeout clock."""
+        with self._member_lock("termination:reminders"):
+            self._ensure()
+            now = self._clock()
+            ready, sent, timed_out = [], [], []
+            with self._database(write=True) as db:
+                rows = db.execute("SELECT * FROM terminations WHERE stage='stage_a'").fetchall()
+                for row in rows:
+                    sent_at = row["reminder_sent_at_ns"]
+                    if sent_at is not None:
+                        if now - sent_at >= TERMINATION_TIMEOUT_WAIT_NS:
+                            db.execute("""UPDATE terminations SET stage='withdrawn',
+                                ready_since_ns=NULL, withdrawn_at_ns=?, withdrawal_reason='timeout'
+                                WHERE member_id=? AND stage='stage_a' AND reminder_sent_at_ns=?""",
+                                (now, row["member_id"], sent_at))
+                            self._bump_revision(db, row["member_id"])
+                            self._lifecycle_event(db, row["member_id"], None, "termination_timeout",
+                                "withdrawn", reason="timeout", reminder_sent_at_ns=sent_at,
+                                withdrawn_at_ns=now)
+                            timed_out.append(row["member_id"])
+                        continue
+                    ready_since = row["ready_since_ns"]
+                    if ready_since is not None and now - ready_since >= TERMINATION_REMINDER_WAIT_NS:
+                        ready.append(row["member_id"])
+            if self._reminder_sender is not None:
+                for member_id in ready:
+                    with self._database() as db:
+                        row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+                    if row is None or row["stage"] != "stage_a" or row["reminder_sent_at_ns"] is not None:
+                        continue
+                    payload = {
+                        "template_id": TERMINATION_REMINDER_TEMPLATE_ID,
+                        "member_id": member_id,
+                        "state": "stage_a",
+                        "ready_since_ns": row["ready_since_ns"],
+                        "sent_at_ns": now,
+                    }
+                    try:
+                        self._reminder_sender(payload)
+                    except Exception:
+                        with self._database(write=True) as db:
+                            self._lifecycle_event(db, member_id, None, "termination_reminder_failed",
+                                "waiting", reason="reminder_delivery_failed")
+                        continue
+                    sent_at = self._clock()
+                    payload["sent_at_ns"] = sent_at
+                    with self._database(write=True) as db:
+                        updated = db.execute("""UPDATE terminations SET reminder_sent_at_ns=?,
+                            reminder_template_id=? WHERE member_id=? AND stage='stage_a'
+                            AND reminder_sent_at_ns IS NULL""",
+                            (sent_at, TERMINATION_REMINDER_TEMPLATE_ID, member_id)).rowcount
+                        if updated:
+                            self._lifecycle_event(db, member_id, None, "termination_reminder_sent",
+                                "waiting", reminder_sent_at_ns=sent_at,
+                                timeout_deadline_ns=sent_at + TERMINATION_TIMEOUT_WAIT_NS)
+                            sent.append(member_id)
+            return _reply("known", {
+                "mailbox_configured": self._reminder_sender is not None,
+                "ready_member_ids": ready,
+                "sent_member_ids": sent,
+                "timed_out_member_ids": timed_out,
+            })
+
+    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel="in_reef"):
+        """Stop only the seven-day clock; Stage B still needs formal confirmation."""
+        normalized = self._actor(actor)
+        member_id = self._identifier(member_id, "member")
+        if channel not in {"in_reef", "email_reply"}:
+            raise ValueError("Unsupported clock-stop channel")
+        if operation_id is not None:
+            operation_id = self._identifier(operation_id, "operation")
+        with self._member_lock("termination:reminders"):
+            with self._member_lock("member:" + member_id):
+                self._ensure()
+                with self._database(write=True) as db:
+                    if normalized["kind"] != "human":
+                        return _reply("rejected", reason="human_termination_required")
+                    row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+                    if row is None or row["stage"] != "stage_a":
+                        return _reply("rejected", reason="termination_stage_a_required")
+                    if channel == "email_reply" and row["reminder_sent_at_ns"] is None:
+                        return _reply("rejected", reason="reminder_not_sent")
+                    now = self._clock()
+                    db.execute("""UPDATE terminations SET reminder_sent_at_ns=NULL,
+                        reminder_template_id=NULL, clock_stopped_at_ns=?, clock_stop_channel=?,
+                        ready_since_ns=? WHERE member_id=?""", (now, channel, now, member_id))
+                    self._bump_revision(db, member_id)
+                    self._lifecycle_event(db, member_id, operation_id, "termination_clock_stopped",
+                        "waiting", channel=channel, committed=False)
+                    return _reply("known", {
+                        "state": "executed", "action": "stop_termination_clock",
+                        "member_id": member_id, "stage": "stage_a", "committed": False,
+                        "clock_stopped_at_ns": now, "channel": channel,
+                    })
+
+    @staticmethod
+    def _containment_rank(action, scope):
+        action_rank = {"suspend": 1, "emergency_stop": 2, "isolate": 3}[action]
+        return action_rank, 1 if scope == "host" else 0
+
+    def _requester_invalidated(self, db, member_id):
+        if self._read_member(member_id) is None:
+            return True
+        return self._blocked(db, member_id)
 
     def _control(self, action, operation_id, actor, member_id, reason, scope, expires_at_ns):
         if member_id is None:
@@ -337,11 +538,12 @@ class DecisionExecutor:
                 return _reply("rejected", {"state": "blocked", "action": action, "executed": False},
                               "decision_model_not_configured")
             consulted = True
+            snapshot = self._decision_snapshot(member_id)
             judgment = self._ask("member_control", {
                 "action": action, "subject_member_id": member_id,
                 "requester_member_id": actor["member_id"], "scope": scope},
                 (("approve", "Approve this member's stop, suspension, or isolation request."),
-                 ("decline", "Do not execute this member's request.")))
+                 ("decline", "Do not execute this member's request.")), snapshot_revision=snapshot)
             if judgment["status"] != "selected" or judgment["candidate_id"] != "approve":
                 reason_text = "decision_not_approved"
                 if judgment["reason"] in _RECHECK_BLOCK:
@@ -349,6 +551,23 @@ class DecisionExecutor:
                 return _reply("known" if reason_text == "decision_not_approved" else "rejected",
                               {"state": "deferred" if reason_text == "decision_not_approved" else "blocked",
                                "action": action, "executed": False}, reason_text)
+            if self._decision_snapshot(member_id) != snapshot:
+                with self._database(write=True) as db:
+                    self._lifecycle_event(db, member_id, operation_id, action, "rejected",
+                                          reason="decision_snapshot_changed")
+                return _reply("rejected", {"state": "stale", "executed": False},
+                              "decision_snapshot_changed")
+            with self._database(write=True) as db:
+                approval_revision = self._member_revision(db, actor["member_id"])
+                if self._requester_invalidated(db, actor["member_id"]):
+                    self._lifecycle_event(db, member_id, operation_id, action, "rejected",
+                                          reason="requester_invalidated",
+                                          requester_member_id=actor["member_id"])
+                    return _reply("rejected", {"state": "blocked", "executed": False},
+                                  "requester_invalidated")
+                db.execute("INSERT INTO control_approvals VALUES (?,?,?,?)", (
+                    operation_id, actor["member_id"], approval_revision, self._clock(),
+                ))
         elif actor["kind"] == "human":
             situation = None
         elif actor["kind"] == "core":
@@ -358,12 +577,50 @@ class DecisionExecutor:
                               "automatic_stop_not_in_catalog")
         else:
             return _reply("rejected", reason="automatic_stop_only")
+
+        now = self._clock()
         with self._database(write=True) as db:
-            db.execute("""INSERT OR IGNORE INTO controls VALUES (?,?,?,?,?,?,?,?,?)""",
-                       (operation_id, member_id, action, actor["kind"], reason, scope,
-                        expires_at_ns, situation, int(consulted)))
-        # The control row is already durable. Halting the current turn must not
-        # reopen it, and it must not run while this database write is open.
+            termination = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            if termination is not None and termination["stage"] == "sealed":
+                return _reply("rejected", {"state": "voided", "executed": False}, "termination_committed")
+            resolution, effective = "executed", True
+            active = [row for row in db.execute(
+                "SELECT kind,scope,actor_kind FROM controls WHERE member_id=? AND effective=1 AND expires_at_ns>?",
+                (member_id, now))]
+            if actor["kind"] == "member" and termination is not None and (
+                    termination["stage"] == "stage_a" or termination["stage"] == "withdrawn"
+                    and termination["withdrawal_reason"] == "timeout"):
+                resolution, effective = "superseded", False
+            elif actor["kind"] == "member" and active:
+                strongest = max(self._containment_rank(row["kind"], row["scope"]) for row in active)
+                if (any(row["actor_kind"] in {"human", "core"} for row in active)
+                        or self._containment_rank(action, scope) <= strongest):
+                    resolution, effective = "already_satisfied", False
+            effective_action, effective_scope = action, scope
+            if active:
+                effective_action, effective_scope = max(
+                    [(action, scope), *((row["kind"], row["scope"]) for row in active)],
+                    key=lambda item: self._containment_rank(*item),
+                )
+            db.execute("""INSERT INTO controls (
+                operation_id, member_id, kind, actor_kind, reason, scope, expires_at_ns,
+                situation, model_consulted, requester_member_id, effective, resolution, effective_scope
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                operation_id, member_id, action, actor["kind"], reason, scope,
+                expires_at_ns, situation, int(consulted),
+                actor["member_id"] if actor["kind"] == "member" else None,
+                int(effective), resolution, effective_action + ":" + effective_scope,
+            ))
+            self._bump_revision(db, member_id)
+            self._lifecycle_event(db, member_id, operation_id, action, resolution,
+                                  reason=reason, effective=effective)
+        if not effective:
+            return _reply("known", {"state": resolution, "action": action, "member_id": member_id,
+                                    "operation_id": operation_id, "effective": False,
+                                    "effective_scope": effective_action + ":" + effective_scope,
+                                    "model_consulted": consulted, "human_review": False})
+        if situation == "host_collapse_resource_use" and self._host_exhaustion is not None:
+            self._host_exhaustion(operation_id)
         try:
             activity_interrupt = self._halt_member(member_id)
         except Exception:
@@ -371,9 +628,12 @@ class DecisionExecutor:
         if activity_interrupt not in {"idle", "interrupted", "not_confirmed"}:
             activity_interrupt = "not_confirmed"
         return _reply("known", {"state": "executed", "action": action, "member_id": member_id,
-                                "reason": reason, "scope": scope, "expires_at_ns": expires_at_ns,
-                                "situation": situation, "model_consulted": consulted,
-                                "human_review": False, "activity_interrupt": activity_interrupt})
+                                "operation_id": operation_id, "reason": reason, "scope": scope,
+                                "expires_at_ns": expires_at_ns, "situation": situation,
+                                "model_consulted": consulted, "human_review": False,
+                                "effective": True, "resolution": resolution,
+                                "effective_scope": effective_action + ":" + effective_scope,
+                                "activity_interrupt": activity_interrupt})
 
     def _authorize_deletion(self, actor, member_id, scope):
         if actor["kind"] != "human":
@@ -385,8 +645,15 @@ class DecisionExecutor:
         if self._read_member(member_id) is None:
             return _reply("rejected", reason="member_unavailable")
         with self._database(write=True) as db:
+            if scope == "sealed_member":
+                termination = db.execute("SELECT stage FROM terminations WHERE member_id=?",
+                                         (member_id,)).fetchone()
+                if termination is None or termination["stage"] != "sealed":
+                    return _reply("rejected", {"deleted": False}, "sealed_member_not_found")
             db.execute("""INSERT INTO deletions VALUES (?, ?, 'authorized')
                 ON CONFLICT(member_id, scope) DO NOTHING""", (member_id, scope))
+        if scope == "sealed_member" and self._release_sealed is not None:
+            self._release_sealed(member_id)
         return _reply("known", {"state": "executed", "action": "authorize_deletion",
                                 "member_id": member_id, "scope": scope, "deleted": False})
 
@@ -434,6 +701,12 @@ class DecisionExecutor:
             raise ValueError("Work to order requires a reason")
         if self._read_member(member_id) is None:
             return _reply("rejected", reason="member_unavailable")
+        with self._database() as db:
+            termination = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            if termination is not None and termination["stage"] == "sealed":
+                return _reply("rejected", {"state": "voided"}, "termination_committed")
+            if self._blocked(db, member_id):
+                return _reply("rejected", {"state": "blocked"}, "member_execution_held")
         judgment = self._ask("order_work", {"action": "order_work", "member_id": member_id},
                              (("order", "Order this non-terminal work item."),
                               ("defer", "Leave this work unordered.")))
@@ -443,7 +716,15 @@ class DecisionExecutor:
         if judgment["status"] != "selected" or judgment["candidate_id"] != "order":
             return _reply("known", {"state": "deferred", "action": "order_work"}, judgment["reason"])
         with self._database(write=True) as db:
+            termination = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            if termination is not None and termination["stage"] == "sealed":
+                self._lifecycle_event(db, member_id, operation_id, "order_work", "voided",
+                                      reason="termination_committed")
+                return _reply("rejected", {"state": "voided"}, "termination_committed")
+            if self._blocked(db, member_id):
+                return _reply("rejected", {"state": "blocked"}, "member_execution_held")
             db.execute("INSERT OR IGNORE INTO work VALUES (?,?)", (operation_id, member_id))
+            self._bump_revision(db, member_id)
         return _reply("known", {"state": "executed", "action": "order_work", "member_id": member_id,
                                 "human_review": False})
 
@@ -461,22 +742,18 @@ class DecisionExecutor:
             return _reply("rejected", reason="human_termination_required")
         return None
 
-    def _ask(self, purpose, projection, options):
+    def _ask(self, purpose, projection, options, *, snapshot_revision=None):
         if self._model is None:
             return None
+        if snapshot_revision is None:
+            member_id = projection.get("member_id") or projection.get("subject_member_id")
+            snapshot_revision = (self._decision_snapshot(member_id) if member_id is not None
+                                 else "birth:global:ledger:" + str(self._resource_revision()))
         candidates = [{"id": ident, "description": text} for ident, text in options]
+        if type(snapshot_revision) is tuple:
+            snapshot_revision = self._snapshot_text(snapshot_revision)
         return consult(self._model, projection, candidates, purpose=purpose,
-                       snapshot_revision="lifecycle", policy_revision="lifecycle-v1")
-
-    def _recheck(self, purpose, projection, options):
-        """Return a block or deferral. ``None`` means the re-check selected pass."""
-        judgment = self._ask(purpose, projection, options)
-        if judgment is None or judgment["reason"] in _RECHECK_BLOCK:
-            reason = "decision_excluded" if judgment is not None and judgment["reason"] == "decision_excluded" else "recheck_missing"
-            return _reply("rejected", {"state": "blocked"}, reason)
-        if judgment["status"] == "selected" and judgment["candidate_id"] == "pass":
-            return None
-        return _reply("known", {"state": "deferred"}, judgment["reason"])
+                       snapshot_revision=snapshot_revision, policy_revision="lifecycle-v1")
 
     def _actor(self, actor):
         if type(actor) is not dict:
@@ -522,13 +799,70 @@ class DecisionExecutor:
                 operation_id TEXT PRIMARY KEY, member_id TEXT NOT NULL, kind TEXT NOT NULL,
                 actor_kind TEXT NOT NULL, reason TEXT NOT NULL, scope TEXT NOT NULL,
                 expires_at_ns INTEGER NOT NULL, situation TEXT, model_consulted INTEGER NOT NULL)""")
+            control_columns = {row["name"] for row in db.execute("PRAGMA table_info(controls)")}
+            if "requester_member_id" not in control_columns:
+                db.execute("ALTER TABLE controls ADD COLUMN requester_member_id TEXT")
+            if "effective" not in control_columns:
+                db.execute("ALTER TABLE controls ADD COLUMN effective INTEGER NOT NULL DEFAULT 1")
+            if "resolution" not in control_columns:
+                db.execute("ALTER TABLE controls ADD COLUMN resolution TEXT NOT NULL DEFAULT 'executed'")
+            if "effective_scope" not in control_columns:
+                db.execute("ALTER TABLE controls ADD COLUMN effective_scope TEXT")
             db.execute("""CREATE TABLE IF NOT EXISTS terminations (
                 member_id TEXT PRIMARY KEY, stage TEXT NOT NULL, record TEXT)""")
+            termination_columns = {row["name"] for row in db.execute("PRAGMA table_info(terminations)")}
+            for name in (
+                "stage_a_at_ns", "ready_since_ns", "reminder_sent_at_ns",
+                "clock_stopped_at_ns", "withdrawn_at_ns",
+            ):
+                if name not in termination_columns:
+                    db.execute("ALTER TABLE terminations ADD COLUMN " + name + " INTEGER")
+            for name in ("reminder_template_id", "clock_stop_channel", "withdrawal_reason"):
+                if name not in termination_columns:
+                    db.execute("ALTER TABLE terminations ADD COLUMN " + name + " TEXT")
+            db.execute("""CREATE TABLE IF NOT EXISTS lifecycle_events (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT, member_id TEXT NOT NULL,
+                operation_id TEXT, kind TEXT NOT NULL, outcome TEXT NOT NULL,
+                at_ns INTEGER NOT NULL, payload TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS deletions (
                 member_id TEXT NOT NULL, scope TEXT NOT NULL, state TEXT NOT NULL,
                 PRIMARY KEY (member_id, scope))""")
             db.execute("CREATE TABLE IF NOT EXISTS work (operation_id TEXT PRIMARY KEY, member_id TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS member_revisions (
+                member_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS control_approvals (
+                operation_id TEXT PRIMARY KEY, requester_member_id TEXT NOT NULL,
+                requester_revision INTEGER NOT NULL, approved_at_ns INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS governance_events (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL,
+                action TEXT NOT NULL, actor TEXT NOT NULL, at_ns INTEGER NOT NULL, value TEXT NOT NULL)""")
         self._ready = True
+
+    @staticmethod
+    def _member_revision(db, member_id):
+        row = db.execute("SELECT revision FROM member_revisions WHERE member_id=?", (member_id,)).fetchone()
+        return 0 if row is None else row["revision"]
+
+    def _bump_revision(self, db, member_id):
+        revision = self._member_revision(db, member_id) + 1
+        db.execute("INSERT OR REPLACE INTO member_revisions VALUES (?,?)", (member_id, revision))
+        return revision
+
+    def _decision_snapshot(self, member_id):
+        with self._database() as db:
+            revision = self._member_revision(db, member_id)
+        return member_id, revision, self._resource_revision()
+
+    @staticmethod
+    def _snapshot_text(snapshot):
+        return str(snapshot[0]) + ":" + str(snapshot[1]) + ":ledger:" + str(snapshot[2])
+
+    def _lifecycle_event(self, db, member_id, operation_id, kind, outcome, **payload):
+        db.execute("""INSERT INTO lifecycle_events (
+            member_id, operation_id, kind, outcome, at_ns, payload
+        ) VALUES (?,?,?,?,?,?)""", (
+            member_id, operation_id, kind, outcome, payload.pop("at_ns", self._clock()), canonical(payload),
+        ))
 
     @contextmanager
     def _database(self, *, write=False):
@@ -573,17 +907,18 @@ class DecisionExecutor:
         return json.loads(row["response"])
 
     def _blocked(self, db, member_id):
-        row = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
-        if row is not None and row["stage"] in {"stage_a", "sealed"}:
+        row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+        if row is not None and (row["stage"] in {"stage_a", "sealed"}
+                or row["stage"] == "withdrawn" and row["withdrawal_reason"] == "timeout"):
             return True
-        return db.execute("SELECT 1 FROM controls WHERE member_id=? AND expires_at_ns>? LIMIT 1",
+        return db.execute("SELECT 1 FROM controls WHERE member_id=? AND effective=1 AND expires_at_ns>? LIMIT 1",
                           (member_id, self._clock())).fetchone() is not None
 
     def _empty_status(self, member_id):
         result = {"queued_births": []}
         if member_id is not None:
             result.update(admissions_closed=False, controls=[], termination=None,
-                          deletions=[], work_orders=[])
+                          suspension=None, deletions=[], work_orders=[])
         return result
 
     def _status(self, db, member_id):
@@ -596,18 +931,38 @@ class DecisionExecutor:
             return result
         result["admissions_closed"] = self._blocked(db, member_id)
         result["controls"] = [{
-            "action": row["kind"], "actor_kind": row["actor_kind"], "reason": row["reason"],
-            "scope": row["scope"], "expires_at_ns": row["expires_at_ns"],
+            "operation_id": row["operation_id"], "action": row["kind"],
+            "actor_kind": row["actor_kind"], "requester_member_id": row["requester_member_id"],
+            "reason": row["reason"], "scope": row["scope"], "expires_at_ns": row["expires_at_ns"],
             "situation": row["situation"], "model_consulted": bool(row["model_consulted"]),
-        } for row in db.execute("SELECT * FROM controls WHERE member_id=? ORDER BY operation_id", (member_id,))]
-        row = db.execute("SELECT stage, record FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            "effective": bool(row["effective"]), "resolution": row["resolution"],
+            "effective_scope": row["effective_scope"] or row["kind"] + ":" + row["scope"],
+        } for row in db.execute("SELECT * FROM controls WHERE member_id=? ORDER BY rowid", (member_id,))]
+        row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
         if row is None:
             result["termination"] = None
+            result["suspension"] = None
         else:
             record = json.loads(row["record"]) if row["record"] is not None else None
             result["termination"] = {"stage": row["stage"], "record": record,
                                      "termination_decided": row["stage"] == "sealed",
-                                     "execution_confirmed_stopped": False if row["stage"] == "sealed" else None}
+                                     "execution_confirmed_stopped": False if row["stage"] == "sealed" else None,
+                                     "withdrawal_reason": row["withdrawal_reason"],
+                                     "stage_a_at_ns": row["stage_a_at_ns"],
+                                     "reminder": {
+                                         "ready_since_ns": row["ready_since_ns"],
+                                         "sent_at_ns": row["reminder_sent_at_ns"],
+                                         "template_id": row["reminder_template_id"],
+                                         "clock_stopped_at_ns": row["clock_stopped_at_ns"],
+                                         "clock_stop_channel": row["clock_stop_channel"],
+                                         "clock_active": row["stage"] == "stage_a"
+                                             and row["reminder_sent_at_ns"] is not None,
+                                     }}
+            result["suspension"] = ({
+                "kind": "b55_indefinite", "expires_at_ns": None,
+                "reminder_sent_at_ns": row["reminder_sent_at_ns"],
+                "withdrawn_at_ns": row["withdrawn_at_ns"],
+            } if row["stage"] == "withdrawn" and row["withdrawal_reason"] == "timeout" else None)
         result["deletions"] = [{"scope": item["scope"], "state": item["state"]} for item in db.execute(
             "SELECT scope, state FROM deletions WHERE member_id=? ORDER BY scope", (member_id,))]
         result["work_orders"] = [item["operation_id"] for item in db.execute(
