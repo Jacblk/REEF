@@ -1,8 +1,10 @@
 """Member lifecycle behavior through the public capability Session."""
 
+from contextlib import closing
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import json
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -200,6 +202,32 @@ class MemberRegistryTests(unittest.TestCase):
         reply = self.session.execute("members", {"version": 1, "action": "read",
             "operation_id": uuid4().hex, "arguments": {"member_id": uuid4().hex}})
         self.assertEqual(reply["reason"], "invalid_command")
+
+    def test_empty_display_name_and_initial_note_carry_non_binding_provenance(self):
+        for invalid in ("   ", "bad\nname", "\x00"):
+            with self.subTest(invalid=invalid):
+                refused = self.create(operation=uuid4().hex, arguments={**self.arguments, "name": invalid})
+                self.assertEqual(refused["status"], "rejected")
+                self.assertEqual(refused["reason"], "invalid_name")
+        created = self.create(operation=uuid4().hex, arguments={
+            "name": "", "initial_note": "", "storage_bytes": 1024 * 1024, "retention_seconds": 3600})
+        self.assertEqual(created["status"], "known", created)
+        member = created["result"]["member"]
+        self.assertEqual(member["name"], "")
+        self.assertRegex(member["member_id"], r"[0-9a-f]{32}\Z")
+        with closing(sqlite3.connect(self.root / "private" / member["member_id"] / "private.sqlite")) as db:
+            row = db.execute("SELECT seed FROM meta").fetchone()
+        seed = json.loads(row[0])
+        self.assertEqual(seed, {
+            "note": "",
+            "provenance": {
+                "source": "creator_initial_note",
+                "personal_experience": False,
+                "binding": "non_binding",
+                "implicit_inheritance": "none",
+            },
+        })
+        self.assertNotIn("operator", json.dumps(seed))
 
 
 if __name__ == "__main__":

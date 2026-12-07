@@ -38,7 +38,7 @@ harness requires affirmative evidence before continuing past a mutating tool.
 Import `MemberRegistry`, `MembersAdapter` and `LocalRuntime` from `reef.members`.
 The version 1 capability supports `create`, `read`, `rename`, `remove` and `activate`:
 
-- `create` reserves finite capacity, initializes immutable private material and commits one identity under the original operation.
+- `create` reserves finite capacity, initializes immutable private material (including explicit non-binding creator provenance `creator_initial_note` when an optional `initial_note` is present, with zero implicit inheritance) and commits one identity under the original operation. An empty display name (`""`) leaves only the assigned `member_id`.
 - `read` observes permitted metadata without launching work or returning private notes.
 - `rename` changes operator-managed display metadata under an original operation. The member ID, immutable initialization, its digests and runtime bindings stay unchanged. Replaying an older rename does not restore an obsolete name.
 - `remove` permanently tombstones an identity. New activity is refused, including replays that could otherwise finish preparing the member. Definitions, original operations, private material and reservations remain for audit; removal does not itself stop an already running external process. Core requires a confirmed stopped habitat before removal.
@@ -47,7 +47,8 @@ The version 1 capability supports `create`, `read`, `rename`, `remove` and `acti
 Private initialization precedes registration. Current authority is rechecked at
 admission, registration and process dispatch. Expiry blocks new activity; it does
 not terminate identity or delete data. Pending creation and unknown activation
-retain their reservations. Read and lookup do not advance business state.
+retain their reservations. Read, `inspect_capacity`, `inspect_admission`, and
+lookup do not advance business state.
 
 The local member profile relies on the trusted OS account. Separate private stores
 alone do not establish per-member OS isolation. The core-managed mode adds an
@@ -471,22 +472,33 @@ backend. `evaluate_decision` previews an operator-supplied projection and does
 not execute it. `execute_decision` asks the same port and executes an in-scope
 approval directly, with no further human approval step.
 
-The standard-library adapter sends only the projection and candidates Core
-built to a numeric loopback service. Exact request bindings, model identity,
-response size and an absolute deadline are checked before a judgment is
-accepted. Core checks its current profile before and after the call.
+The standard-library adapter sends only the non-private projection and
+candidates Core built to a numeric loopback service. Exact request bindings,
+model identity, response size and an absolute deadline are checked before a
+judgment is accepted. Core checks its current profile before and after the call.
 Unavailable, malformed or late service responses abstain. Abstention does not
-approve a member stop and does not pass a birth or termination re-check.
+approve a member stop and does not pass a termination Stage-B re-check; for
+human birth precheck and birth commit re-check, unavailable or abstaining
+responses fall back deterministically (`fallback_used: true`) without ever
+bypassing human approval or missing capacity checks.
 
 The backend cannot create a member, terminate a member, delete member data, or
-authorize a copy. A human commits birth only after a passing re-check. A human
-terminates in two stages; the re-check before Stage B can only block or defer.
-Member emergency stops run only when the backend selects approval. A stop from
-the profile principal, or from the closed automatic catalog, runs without the
-backend. Lifecycle operations for one member are serialized. The allocator uses
-the same port for feasible preauthorized opportunities and commits a grant only
-after current-state admission. Previews do not allocate or dispatch work.
-See [local decision contracts and deployment](local-decisions.md).
+authorize a copy. Human birth requests (`submit_birth_request` /
+`approve_birth_request` and `execute_decision`) bind to a unique `request_id`,
+forbid in-place edits and excluded goal/model/credential/copy/manual-quota
+fields, separate non-private management metadata and append-only `birth_events`
+from uncommitted `initial_note` drafts and human-only `reviewer_note` bodies,
+and commit globally serially from one birth queue without requiring an
+external model or OAuth configuration; queued birth reminders track 24-hour
+readiness while waiting without silent withdrawal while mailbox credentials
+remain unconfigured. A human terminates in two stages; the re-check before
+Stage B can only block or defer. Member emergency stops run only when the backend
+selects approval. A stop from the profile principal, or from the closed
+automatic catalog, runs without the backend. Lifecycle operations for one
+member are serialized. The allocator uses the same port for feasible
+preauthorized opportunities and commits a grant only after current-state
+admission. Previews do not allocate or dispatch work. See
+[local decision contracts and deployment](local-decisions.md).
 
 ## Experimental lifecycle
 

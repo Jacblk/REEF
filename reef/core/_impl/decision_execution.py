@@ -17,14 +17,13 @@ import threading
 import unicodedata
 
 from reef._foundation import canonical, digest, safe_directory
-from reef.members import MembersAdapter
 
+from .birth_requests import BirthRequestStore
 from .decision import EXCLUDED_DECISIONS, consult
 
 
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _SCOPE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
-_BIRTH = {"name": str, "initial_note": str, "storage_bytes": 1048576, "retention_seconds": 2678400}
 _BYTES = 8 * 1024 * 1024
 _CONTROLS = frozenset({"emergency_stop", "suspend", "isolate"})
 _RECHECK_BLOCK = frozenset({
@@ -38,8 +37,14 @@ AUTO_STOP_CATALOG = frozenset({
     "host_collapse_resource_use",
     "isolation_breach_endangers_host",
 })
+_BIRTH_ACTIONS = frozenset({
+    "submit_birth", "queue_birth", "precheck_birth", "commit_birth",
+    "withdraw_birth", "reject_birth", "stop_birth_clock",
+    "reorder_birth_queue", "edit_birth",
+})
 _PERFORMED = frozenset({
-    "queue_birth", "commit_birth", "termination_stage_a", "termination_stage_b",
+    *_BIRTH_ACTIONS,
+    "termination_stage_a", "termination_stage_b",
     "withdraw_termination", "emergency_stop", "suspend", "isolate",
     "authorize_deletion", "schedule_deletion", "order_work",
 })
@@ -67,12 +72,14 @@ def _private(path, *, directory=False):
 class DecisionExecutor:
     """Serialize one member's lifecycle and apply only in-scope approvals.
 
-    ``commit_birth`` is the existing human registry commit. It runs only after
-    a human actor's re-check selects ``pass``. The backend is never the caller
+    ``commit_birth`` is the existing human registry commit. It runs serially
+    under the global birth queue lock only after the named human's explicit
+    approval and a passing commit re-check. The backend is never the caller
     that starts that commit.
     """
 
-    def __init__(self, root, model, *, clock, principal, commit_birth, read_member, halt_member):
+    def __init__(self, root, model, *, clock, principal, commit_birth, read_member, halt_member,
+                 check_birth_capacity=None, birth_reminder_sender=None, lookup_birth=None):
         if (not callable(clock) or not callable(commit_birth) or not callable(read_member)
                 or not callable(halt_member)):
             raise ValueError("Decision execution requires a clock and member callbacks")
@@ -87,6 +94,19 @@ class DecisionExecutor:
         self._guard = threading.Lock()
         self._locks = {}
         self._ready = False
+
+        def default_birth_capacity():
+            return {"admissible": True, "reason": None, "occupied_members": 0,
+                    "max_members": 1, "occupied_bytes": 0, "capacity_bytes": 1048576}
+
+        self.births = BirthRequestStore(
+            root, model, clock=clock, principal=principal, commit_birth=commit_birth,
+            check_capacity=check_birth_capacity or default_birth_capacity,
+            lock=self._member_lock("birth:global"),
+            actor_validator=self._actor,
+            reminder_sender=birth_reminder_sender,
+            lookup_birth=lookup_birth,
+        )
 
     def blocks_admission(self, member_id):
         """True when this member must not receive a new wake or execution."""
@@ -107,7 +127,8 @@ class DecisionExecutor:
             return _reply("known", self._status(db, member_id))
 
     def execute(self, action, operation_id, *, actor, member_id=None, name=None, note=None,
-                reason=None, scope=None, expires_at_ns=None, intent=None):
+                reason=None, scope=None, expires_at_ns=None, intent=None,
+                request_id=None, reviewer_note=None, request=None, channel=None):
         if action in EXCLUDED_DECISIONS:
             normalized = self._actor(actor)
         elif action in _PERFORMED:
@@ -117,10 +138,19 @@ class DecisionExecutor:
         operation_id = self._identifier(operation_id, "operation")
         if member_id is not None:
             member_id = self._identifier(member_id, "member")
+        if action in _BIRTH_ACTIONS and action != "edit_birth":
+            with self._member_lock("birth:global"):
+                self._ensure()
+                return self._execute_birth(
+                    action, operation_id, actor=actor, name=name, note=note,
+                    reason=reason, intent=intent, request_id=request_id,
+                    reviewer_note=reviewer_note, request=request, channel=channel,
+                )
         fingerprint = digest({
             "action": action, "actor": normalized, "member_id": member_id, "name": name,
             "note": note, "reason": reason, "scope": scope, "expires_at_ns": expires_at_ns,
-            "intent": intent,
+            "intent": intent, "request_id": request_id, "reviewer_note": reviewer_note,
+            "request": request, "channel": channel,
         })
         key = self._lock_key(action, member_id, operation_id)
         with self._member_lock(key):
@@ -144,12 +174,64 @@ class DecisionExecutor:
                 db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, encoded))
             return result
 
+    def _execute_birth(self, action, operation_id, *, actor, name, note, reason,
+                       intent, request_id, reviewer_note, request, channel):
+        if action in {"submit_birth", "queue_birth"}:
+            if request is not None:
+                return self.births.submit(request, actor=actor, operation_id=operation_id,
+                                          action_label=action)
+            payload = {"request_id": request_id if request_id is not None else operation_id}
+            if intent is not None:
+                payload["intent"] = intent
+            if name is not None:
+                payload["display_name"] = name
+            if note is not None:
+                payload["initial_note"] = note
+            if reviewer_note is not None:
+                payload["reviewer_note"] = reviewer_note
+            return self.births.submit(payload, actor=actor, operation_id=operation_id,
+                                      action_label=action)
+        if action == "precheck_birth":
+            return self.births.precheck(request_id if request_id is not None else operation_id,
+                                        actor=actor, operation_id=operation_id)
+        if action == "commit_birth":
+            extra = {key: value for key, value in (
+                ("display_name", name), ("initial_note", note), ("reviewer_note", reviewer_note)
+            ) if value is not None}
+            if request is not None:
+                extra["request"] = request
+            return self.births.commit(
+                request_id, actor=actor, operation_id=operation_id,
+                intent="approve_birth" if intent is None else intent,
+                extra_fields=extra,
+            )
+        if action == "withdraw_birth":
+            return self.births.withdraw(request_id, actor=actor, operation_id=operation_id)
+        if action == "reject_birth":
+            extra = {key: value for key, value in (
+                ("display_name", name), ("initial_note", note), ("reviewer_note", reviewer_note)
+            ) if value is not None}
+            if request is not None:
+                extra["request"] = request
+            return self.births.reject(request_id, actor=actor, operation_id=operation_id,
+                                      reason=reason, extra_fields=extra)
+        if action == "stop_birth_clock":
+            return self.births.stop_clock(
+                request_id, actor=actor,
+                channel="in_reef" if channel is None else channel,
+                operation_id=operation_id,
+            )
+        if action == "reorder_birth_queue":
+            return self.births.reorder_queue(operation_id, actor=actor, request_id=request_id)
+        raise ValueError("Unknown birth decision action")
+
     def _perform(self, action, operation_id, actor, member_id, name, note, reason, scope,
                  expires_at_ns, intent):
-        if action == "queue_birth":
-            return self._queue_birth(operation_id, actor, name, note)
-        if action == "commit_birth":
-            return self._commit(operation_id, actor, name, note)
+        if action == "edit_birth":
+            refusal = self._human_creation(actor)
+            if refusal is not None:
+                return refusal
+            return _reply("rejected", reason="birth_edit_not_permitted")
         if action == "termination_stage_a":
             return self._stage_a(operation_id, actor, member_id, intent)
         if action == "termination_stage_b":
@@ -165,43 +247,6 @@ class DecisionExecutor:
         if action == "order_work":
             return self._order_work(operation_id, actor, member_id, reason)
         raise ValueError("Unknown decision action")
-
-    def _queue_birth(self, operation_id, actor, name, note):
-        refusal = self._human_creation(actor)
-        if refusal is not None:
-            return refusal
-        self._birth_fields(name, note)
-        judgment = self._ask("birth_precheck", {"action": "queue_birth"},
-                             (("queue", "Queue this human birth request without creating a member."),
-                              ("defer", "Leave the birth request unqueued.")))
-        if judgment is None:
-            return _reply("rejected", {"state": "blocked", "action": "queue_birth", "queued": False},
-                          "decision_model_not_configured")
-        if judgment["status"] != "selected" or judgment["candidate_id"] != "queue":
-            return _reply("known", {"state": "deferred", "action": "queue_birth", "queued": False},
-                          judgment["reason"])
-        with self._database(write=True) as db:
-            db.execute("INSERT OR IGNORE INTO births VALUES (?, 'queued')", (operation_id,))
-        return _reply("known", {"state": "executed", "action": "queue_birth", "queued": True})
-
-    def _commit(self, operation_id, actor, name, note):
-        refusal = self._human_creation(actor)
-        if refusal is not None:
-            return refusal
-        self._birth_fields(name, note)
-        judgment = self._recheck("birth_recheck", {"action": "birth_commit"},
-                                 (("pass", "Conditions for this human birth commit still hold."),
-                                  ("defer", "Defer the human birth commit without creating a member.")))
-        if judgment is not None:
-            return judgment
-        created = self._commit_birth(name, note, operation_id)
-        if created.get("status") != "known":
-            return created
-        member = (created.get("result") or {}).get("member") or {}
-        member_id = member.get("member_id")
-        if type(member_id) is not str:
-            return created
-        return _reply("known", {"state": "executed", "action": "commit_birth", "member_id": member_id})
 
     def _stage_a(self, operation_id, actor, member_id, intent):
         refusal = self._human_termination(actor, member_id)
@@ -416,14 +461,6 @@ class DecisionExecutor:
             return _reply("rejected", reason="human_termination_required")
         return None
 
-    def _birth_fields(self, name, note):
-        try:
-            MembersAdapter.commands["create"].validate(
-                {"name": name, "initial_note": note, "storage_bytes": _BIRTH["storage_bytes"],
-                 "retention_seconds": _BIRTH["retention_seconds"]})
-        except (TypeError, ValueError):
-            raise ValueError("Invalid birth request") from None
-
     def _ask(self, purpose, projection, options):
         if self._model is None:
             return None
@@ -457,8 +494,8 @@ class DecisionExecutor:
         raise ValueError("A decision actor is required")
 
     def _lock_key(self, action, member_id, operation_id):
-        if action in EXCLUDED_DECISIONS or action in {"queue_birth", "commit_birth"}:
-            return "birth:" + operation_id
+        if action in EXCLUDED_DECISIONS or action in _BIRTH_ACTIONS:
+            return "birth:global"
         if member_id is None:
             raise ValueError("A member is required")
         return "member:" + member_id
@@ -479,19 +516,8 @@ class DecisionExecutor:
     def _ensure(self):
         if self._ready:
             return
-        self.root.mkdir(mode=0o700, exist_ok=True)
-        safe_directory(self.root)
-        _private(self.root, directory=True)
-        try:
-            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(descriptor)
+        self.births._ensure()
         with self._database(write=True) as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS operations (
-                operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, response TEXT NOT NULL)""")
-            db.execute("CREATE TABLE IF NOT EXISTS births (operation_id TEXT PRIMARY KEY, state TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS controls (
                 operation_id TEXT PRIMARY KEY, member_id TEXT NOT NULL, kind TEXT NOT NULL,
                 actor_kind TEXT NOT NULL, reason TEXT NOT NULL, scope TEXT NOT NULL,
@@ -519,6 +545,8 @@ class DecisionExecutor:
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("PRAGMA foreign_keys=ON")
             page_size = db.execute("PRAGMA page_size").fetchone()[0]
             db.execute("PRAGMA max_page_count=" + str(_BYTES // page_size))
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -531,6 +559,11 @@ class DecisionExecutor:
             db.close()
 
     def _prior(self, db, operation_id, fingerprint):
+        if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='birth_operations'").fetchone()
+                is not None):
+            if db.execute("SELECT 1 FROM birth_operations WHERE operation_id=?",
+                          (operation_id,)).fetchone() is not None:
+                return _reply("rejected", reason="operation_conflict")
         row = db.execute("SELECT fingerprint, response FROM operations WHERE operation_id=?",
                          (operation_id,)).fetchone()
         if row is None:
@@ -554,8 +587,11 @@ class DecisionExecutor:
         return result
 
     def _status(self, db, member_id):
-        result = {"queued_births": [row["operation_id"] for row in db.execute(
-            "SELECT operation_id FROM births WHERE state='queued' ORDER BY operation_id")]}
+        has_births = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='birth_requests'"
+        ).fetchone() is not None
+        queued = [row["request_id"] for row in self.births._queued_rows(db)] if has_births else []
+        result = {"queued_births": queued}
         if member_id is None:
             return result
         result["admissions_closed"] = self._blocked(db, member_id)

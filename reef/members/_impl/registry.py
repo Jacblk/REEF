@@ -140,6 +140,37 @@ class MemberRegistry:
                 return Outcome("rejected", reason="not_authorized")
             return Outcome("known", {"capacity": self._limits(configuration)})
 
+    def inspect_admission(self, context, *, storage_bytes=1048576, retention_seconds=2678400):
+        """Check current registry headroom without mutating configuration or state."""
+        if (type(storage_bytes) is not int or storage_bytes <= 0
+                or type(retention_seconds) is not int or retention_seconds <= 0):
+            raise ValueError("Positive admission probe dimensions are required")
+        if not self._allowed(context, "capacity", {}, None):
+            return Outcome("rejected", reason="not_authorized")
+        with self._connect() as database:
+            configuration = self._configuration(database)
+            if (not self._capacity_operator(database, context, configuration)
+                    or not self._allowed(context, "capacity", {}, None)):
+                return Outcome("rejected", reason="not_authorized")
+            definitions = [json.loads(item[0]) for item in database.execute("SELECT definition FROM members")]
+            occupied_members = len(definitions)
+            occupied_bytes = sum(item["storage_bytes"] for item in definitions)
+            reason = None
+            if (occupied_members >= configuration["max_members"]
+                    or occupied_bytes + storage_bytes > configuration["capacity_bytes"]):
+                reason = "capacity_unavailable"
+            elif retention_seconds > configuration["max_retention_seconds"]:
+                reason = "retention_not_admitted"
+            return Outcome("known", {
+                "admissible": reason is None,
+                "reason": reason,
+                "occupied_members": occupied_members,
+                "max_members": configuration["max_members"],
+                "occupied_bytes": occupied_bytes,
+                "capacity_bytes": configuration["capacity_bytes"],
+                "max_retention_seconds": configuration["max_retention_seconds"],
+            })
+
     def recovery_snapshot(self, context):
         """Hold a write barrier while yielding bounded operator recovery metadata."""
         from reef.members._impl.recovery import snapshot
@@ -281,9 +312,23 @@ class MemberRegistry:
                 return Outcome("rejected", reason="member_unavailable")
             return self._observation(database, row, operation)
 
+    @staticmethod
+    def _initial_seed(initial_note):
+        return {
+            "note": initial_note,
+            "provenance": {
+                "source": "creator_initial_note",
+                "personal_experience": False,
+                "binding": "non_binding",
+                "implicit_inheritance": "none",
+            },
+        }
+
     def _create(self, context, arguments, operation_id):
-        if not arguments["name"].strip() or not arguments["name"].isprintable():
+        name = arguments["name"]
+        if not name.isprintable() or (name != "" and not name.strip()):
             return Outcome("rejected", reason="invalid_name")
+        seed = self._initial_seed(arguments["initial_note"])
         key, request_hash = self._key(context, operation_id), digest(arguments)
         with self._connect(write=True) as database:
             configuration = self._configuration(database)
@@ -307,11 +352,11 @@ class MemberRegistry:
                 if not self._allowed(context, "create", arguments, operation_id):
                     return Outcome("rejected", reason="not_authorized")
                 now = self.clock()
-                definition = {"member_id": uuid4().hex, "name": arguments["name"],
+                definition = {"member_id": uuid4().hex, "name": name,
                     "created_at_ns": now, "retention_until_ns": now + arguments["retention_seconds"] * 10**9,
                     "storage_bytes": arguments["storage_bytes"], "runtime_profile": PROFILE,
                     "registry_id": configuration["registry_id"], "creation_key": key,
-                    "initial_sha256": digest({"note": arguments["initial_note"]})}
+                    "initial_sha256": digest(seed)}
                 database.execute("INSERT INTO members VALUES (?,?,?,?,?,NULL)",
                     (definition["member_id"], context.principal, context.scope, canonical(definition), "preparing"))
                 database.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,NULL)",
@@ -324,7 +369,9 @@ class MemberRegistry:
             return Outcome("rejected", reason="retention_expired")
         if not self._allowed(context, "create", arguments, operation_id):
             return Outcome("rejected", reason="not_authorized")
-        receipt = self.runtime.prepare(row["member_id"], {"note": arguments["initial_note"]}, definition)
+        legacy_seed = {"note": arguments["initial_note"]}
+        prepared_seed = legacy_seed if definition["initial_sha256"] == digest(legacy_seed) else seed
+        receipt = self.runtime.prepare(row["member_id"], prepared_seed, definition)
         if (receipt["member_id"] != row["member_id"] or receipt["seed_sha256"] != definition["initial_sha256"]
                 or receipt["binding_sha256"] != digest(definition)):
             return Outcome("unknown", reason="private_preparation_unconfirmed")

@@ -15,10 +15,12 @@ API does not rewrite execution.
 projection. `execute_decision` applies an in-scope approval. Resource admission
 uses the same port: when more than one feasible candidate remains, the backend
 selects one and Core commits the grant if the ledger is still current. An
-absent, abstaining, or invalid backend leaves the deterministic allocation
-fallback in place. That fallback does not perform a hard exclusion and does not
-treat a missing birth or termination re-check as a pass. A missing backend does
-not approve a member's emergency stop.
+absent, abstaining, or invalid backend leaves resource allocation and human
+birth precheck/re-check on Core's deterministic rule-based fallback
+(`fallback_used: true`). That fallback does not perform a hard exclusion, does
+not create a member without explicit named-human approval, does not treat a
+missing termination Stage-B re-check as a pass, and does not approve a member's
+emergency stop.
 
 This allocation behavior started as the
 [D09/H5 design](https://github.com/Jacblk/REEF/blob/7ada2fc15d03d27bf1fa986904cf6dd09d3732f3/REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H5.md).
@@ -38,8 +40,10 @@ copying or forking a member.
 
 | Request | Who decides | What Core does |
 | --- | --- | --- |
-| Queue a birth | Backend may select `queue` | Records the queue. Does not create a member |
-| Commit a birth | Human actor, then a re-check | Creates the member only when the re-check selects `pass` |
+| Submit or precheck a birth (`submit_birth`, `queue_birth`, `precheck_birth`) | Named human submits; backend (or deterministic fallback) prechecks `queue` / `defer` | Records the `request_id`-bound request and places admitted items in the global birth queue without creating a member |
+| Reorder the birth queue (`reorder_birth_queue`) | Named human selects an item, or backend promotes a queued item | Reorders non-terminal queued items without creating a member |
+| Commit a birth (`commit_birth` / `approve_birth_request`) | Named human approves `request_id`, then commit re-check (backend or deterministic fallback) | Runs serial final birth commit (`member_id`, minimum starting state, creator rights ended) only after human approval and passing re-check |
+| Withdraw or reject a birth (`withdraw_birth`, `reject_birth`) | Named human (or 7-day reminder timeout when mailbox is configured) | Moves uncommitted request to `withdrawn` / `rejected` and immediately wipes attached private notes |
 | Termination Stage A | Named human operator | Closes new wakes. The backend is not asked |
 | Termination Stage B | Human already decided; backend re-checks | Writes the seal only when the re-check selects `pass`. A failure blocks or defers |
 | Withdraw termination | Named human operator, before Stage B | Reopens admission |
@@ -49,18 +53,82 @@ copying or forking a member.
 | Schedule a deletion | Backend, only after a human authorization | Records the schedule. Does not delete bytes |
 | Order non-terminal work | Backend selects `order` | Records the order. Does not dispatch a brain turn |
 
-Only a human actor can commit a birth or move a termination. A member cannot
-apply to end itself, or to end another member. `commit_birth` is the re-checked
-commit: after `pass`, it calls the existing human registry create. The backend
-is not that caller. Lifecycle operations for one member are serialized on that
-Core, and retries of the same operation are idempotent. A sealed member stays
-sealed. The record reports termination decided separately from execution
-confirmed stopped, and it does not claim an off-host stop. Sealing is not
-deletion and does not remove the registry identity. The first version does not
-copy or fork a member.
+Only a human actor can submit, withdraw, reject, or commit a birth or move a
+termination. A member cannot apply to end itself, or to end another member.
+`commit_birth` (and `Core.approve_birth_request`) is the re-checked human
+commit bound to an existing `queued` `request_id`: when the backend is absent,
+unavailable, invalid, or abstaining, Core runs deterministic rule-based
+precheck and commit re-check fallbacks (`fallback_used: true`) without ever
+creating a member without human approval. After a passing re-check, Core commits
+through the member registry without requiring an external model provider or OAuth
+credential; the backend is never that caller. Final birth commits execute
+globally serially under one birth queue lock, lifecycle operations for one
+member are serialized on that Core, and retries of the same operation or
+`request_id` with identical inputs are idempotent. A sealed member stays sealed.
+The record reports termination decided separately from execution confirmed
+stopped, and it does not claim an off-host stop. Sealing is not deletion and
+does not remove the registry identity. The first version does not copy or fork a
+member.
 
 The named human operator is the principal of the Core profile. The automatic
 catalog does not limit a member's request or a stop that principal issues.
+
+## Birth request contract
+
+First-version human birth follows D01/H7 (`B56`-`B60`) and D01/H8 (`B61`):
+
+- **Structured fields and exclusions:** Every request requires a unique
+  32-character hex `request_id`, system-bound human `requester`, and explicit
+  `intent: "create_member"` (ordinary chat text is never accepted). Optional
+  fields are `display_name` (may be omitted or `""`, leaving only the assigned
+  `member_id`), `initial_note` (brief non-binding background), and
+  submission-only `reviewer_note`. Fixed personality or lifelong-goal fields,
+  model/brain/API credential selections, copy/fork/private-state seeds, manual
+  byte or duration quotas, and unknown extra fields are rejected. Valid requests
+  disclose Core's default baseline envelope (`core_default_baseline_v1`) with
+  finite resources and no promise of unlimited growth or permanent free
+  storage.
+- **Zero implicit inheritance (`B61`):** A newly born member inherits no
+  identity, governance role, external credential, brain binding, ordinary
+  conversation, group membership, memory, or autonomy rule from the creator,
+  host, or existing members. When an optional `initial_note` is attached, atomic
+  birth commit stores it in the new member's private store with explicit
+  non-binding provenance (`source: "creator_initial_note"`,
+  `personal_experience: false`, `binding: "non_binding"`,
+  `implicit_inheritance: "none"`).
+- **Three-way privacy split and retention:** Outer-VM storage under
+  `decisions/` separates (1) non-private management metadata and append-only
+  `birth_events` in `lifecycle.sqlite3` (holding `initial_note` and
+  `reviewer_note` presence and SHA-256 digests only, never bodies), (2)
+  uncommitted `initial_note` drafts under `decisions/initial_notes/` (moved into
+  member private state only at atomic `committed` and zero-wiped on commit,
+  withdrawal, or rejection), and (3) human-only `reviewer_note` files under
+  `decisions/reviewer_notes/`. Only the named human reads or (at submission)
+  writes `reviewer_note`; it never enters backend projections, stage logs,
+  reminders, or member private stores. Completed non-private records remain
+  indefinitely until `Core.delete_birth_record`; post-commit `reviewer_note`
+  files remain until `Core.delete_birth_reviewer_note`; uncommitted notes are
+  zero-wiped immediately on `withdrawn` or `rejected`.
+- **Five states, immutability, and global queue:** Requests transition through
+  `submitted`, `queued`, `committed`, `withdrawn`, and `rejected`. Replaying
+  identical `request_id` inputs returns current state idempotently; reusing the
+  same `request_id` with modified inputs rejects with `request_conflict`. In-place
+  edits (including post-submission `reviewer_note` additions on approve/reject)
+  are rejected (`birth_edit_not_permitted`); updates require `withdraw_birth_request`
+  (`human_cancelled`) and resubmission with a fresh `request_id`. Final commits
+  drain one global queue (`queued_births`) serially.
+- **24-hour reminder readiness, paused mailbox, and stage log:** Core records
+  when a queued request becomes ready (`ready_since_ns`). After 24 hours without
+  approval or withdrawal, reminder evaluation reports readiness and, when a
+  reminder sender is configured, emits a non-private payload
+  (`reef-birth-reminder-v1`) and starts the 7-day timeout clock. While mailbox
+  setup remains unconfigured (`birth_reminder_sender=None`), Core sends no
+  email, starts no 7-day clock, and never silently withdraws waiting requests.
+  `stop_birth_clock` (`in_reef` or `email_reply`) stops the 7-day clock without
+  triggering commit and restarts a fresh 24-hour cycle. Every lifecycle transition
+  appends to `birth_events` with `request_id`, `stage`, `timestamp_ns`,
+  `actor_role` (`named_human`, `core`, or `laya`), and distinct `requester` and
+  `approver` disclosures.
 
 ## Operator interface
 
@@ -97,8 +165,10 @@ vendor = Core(os.environ["CORE_ROOT"], decision_model=VendorDecisionModel())
 
 `serve --decision-endpoint` and `REEF_DECISION_ENDPOINT` construct
 `LocalDecisionAdapter` and pass it as `decision_model`. An absent endpoint
-leaves allocation on the deterministic fallback. It does not approve member
-stop requests or pass a birth or termination re-check.
+leaves resource allocation and human birth precheck/re-check on Core's
+deterministic rule-based fallback (`fallback_used: true`). It never creates a
+member without explicit human approval, does not approve member stop requests,
+and does not pass a missing termination Stage-B re-check.
 
 `CORE_ROOT` refers to an existing operator-owned Core profile. Set
 `DECISION_ENDPOINT` to the model service's numeric loopback HTTP endpoint on that

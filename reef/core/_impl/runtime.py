@@ -177,11 +177,13 @@ class Core:
                  model_access_factory=CoreModelAccess, habitat_factory=QemuManager,
                  image_builder=build_guest_image, channel_factory=GuestChannel,
                  api_model_access_factory=None, memory_disclosure=None, decision_model=None,
-                 decision_clock=None, api_key_providers=None):
+                 decision_clock=None, api_key_providers=None, birth_reminder_sender=None):
         if decision_model is not None and not callable(getattr(decision_model, "evaluate", None)):
             raise ValueError("A trusted decision model adapter is required")
         if decision_clock is not None and not callable(decision_clock):
             raise ValueError("A decision clock is required")
+        if birth_reminder_sender is not None and not callable(birth_reminder_sender):
+            raise ValueError("A birth reminder sender must be callable")
         self._decision_clock = time.time_ns if decision_clock is None else decision_clock
         self._api_key_providers = validate_catalog(
             API_KEY_PROVIDERS if api_key_providers is None else api_key_providers)
@@ -246,9 +248,14 @@ class Core:
         from .autonomy import AutonomyStore
         self._autonomy = AutonomyStore(self.root)
         from .decision_execution import DecisionExecutor
-        self._decisions = DecisionExecutor(self.root, decision_model, clock=self._decision_clock,
-            principal=self.context.principal, commit_birth=self.create_member,
-            read_member=self._registered_member, halt_member=self._halt_member_execution)
+        self._decisions = DecisionExecutor(
+            self.root, decision_model, clock=self._decision_clock,
+            principal=self.context.principal, commit_birth=self._commit_birth_member,
+            read_member=self._registered_member, halt_member=self._halt_member_execution,
+            check_birth_capacity=self._check_birth_capacity,
+            birth_reminder_sender=birth_reminder_sender,
+            lookup_birth=self._lookup_birth_member,
+        )
 
     @owned_mutation
     def open_private(self, member_id, operation_id):
@@ -847,17 +854,23 @@ class Core:
 
     @owned_mutation
     def execute_decision(self, action, operation_id, *, actor, member_id=None, name=None, note=None,
-                         reason=None, scope=None, expires_at_ns=None, intent=None):
+                         reason=None, scope=None, expires_at_ns=None, intent=None,
+                         request_id=None, reviewer_note=None, request=None, channel=None):
         """Execute one in-scope approval, or refuse an excluded act.
 
         The decision backend is consulted only through its judgment port.
-        Human birth commit and termination Stage B run only after a passing
-        re-check. A missing or failed re-check blocks or defers and does not
-        decide. No further human approval is added after an in-scope approval.
+        Human birth commit runs serially after explicit human approval and
+        commit re-check (with deterministic fallback when the backend is
+        unavailable). Termination Stage B runs only after a passing re-check.
+        No further human approval is added after an in-scope approval.
         """
         self._current(exact=True)
-        result = self._decisions.execute(action, operation_id, actor=actor, member_id=member_id,
-            name=name, note=note, reason=reason, scope=scope, expires_at_ns=expires_at_ns, intent=intent)
+        result = self._decisions.execute(
+            action, operation_id, actor=actor, member_id=member_id,
+            name=name, note=note, reason=reason, scope=scope, expires_at_ns=expires_at_ns,
+            intent=intent, request_id=request_id, reviewer_note=reviewer_note,
+            request=request, channel=channel,
+        )
         self._current(exact=True)
         return result
 
@@ -865,6 +878,122 @@ class Core:
         """Read lifecycle controls without asking a decision backend."""
         self._current()
         return self._decisions.status(member_id)
+
+    @owned_mutation
+    def submit_birth_request(self, request, *, actor):
+        """Submit, precheck, and queue a structured human birth request."""
+        self._current(exact=True)
+        result = self._decisions.births.submit(request, actor=actor)
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def precheck_birth_request(self, request_id, operation_id=None, *, actor):
+        """Re-run precheck and queuing for a submitted birth request."""
+        self._current(exact=True)
+        result = self._decisions.births.precheck(request_id, actor=actor, operation_id=operation_id)
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def approve_birth_request(self, request_id, operation_id=None, *, actor,
+                              intent="approve_birth", **extra):
+        """Explicitly approve and serially commit one queued birth request."""
+        self._current(exact=True)
+        result = self._decisions.births.commit(
+            request_id, actor=actor, operation_id=operation_id, intent=intent, extra_fields=extra,
+        )
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def withdraw_birth_request(self, request_id, operation_id=None, *, actor):
+        """Voluntarily withdraw an uncommitted birth request (human_cancelled)."""
+        self._current(exact=True)
+        result = self._decisions.births.withdraw(request_id, actor=actor, operation_id=operation_id)
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def reject_birth_request(self, request_id, operation_id=None, *, actor, reason=None, **extra):
+        """Explicitly reject a non-terminal birth request."""
+        self._current(exact=True)
+        result = self._decisions.births.reject(
+            request_id, actor=actor, operation_id=operation_id, reason=reason, extra_fields=extra,
+        )
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def stop_birth_clock(self, request_id, operation_id=None, *, actor, channel="in_reef"):
+        """Stop the 7-day timeout clock without committing the birth request."""
+        self._current(exact=True)
+        result = self._decisions.births.stop_clock(
+            request_id, actor=actor, channel=channel, operation_id=operation_id,
+        )
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def evaluate_birth_reminders(self):
+        """Evaluate 24h reminder readiness, paused-mailbox waiting, and 7-day timeouts."""
+        self._current(exact=True)
+        result = self._decisions.births.evaluate_reminders()
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def reorder_birth_queue(self, operation_id, *, actor, request_id=None):
+        """Reorder non-terminal queued birth requests without creating members."""
+        self._current(exact=True)
+        result = self._decisions.births.reorder_queue(operation_id, actor=actor, request_id=request_id)
+        self._current(exact=True)
+        return result
+
+    def birth_request_status(self, request_id=None, *, actor=None):
+        """Read non-private birth-request state and stage events."""
+        self._current()
+        return self._decisions.births.status(request_id, actor=actor)
+
+    def read_birth_reviewer_note(self, request_id, *, actor):
+        """Read the human-only restricted reviewer note for one birth request."""
+        self._current()
+        return self._decisions.births.read_reviewer_note(request_id, actor=actor)
+
+    @owned_mutation
+    def delete_birth_reviewer_note(self, request_id, operation_id, *, actor):
+        """Explicitly delete a retained human-only reviewer note after commit."""
+        self._current(exact=True)
+        result = self._decisions.births.delete_reviewer_note(request_id, operation_id, actor=actor)
+        self._current(exact=True)
+        return result
+
+    @owned_mutation
+    def delete_birth_record(self, request_id, operation_id, *, actor):
+        """Explicitly delete a completed non-private birth workflow record."""
+        self._current(exact=True)
+        result = self._decisions.births.delete_record(request_id, operation_id, actor=actor)
+        self._current(exact=True)
+        return result
+
+    def _check_birth_capacity(self):
+        observed = self.members.inspect_admission(
+            self.context, storage_bytes=1048576, retention_seconds=2678400,
+        )
+        if observed.status != "known" or type(observed.result) is not dict:
+            return {"admissible": False, "reason": observed.reason or "capacity_unavailable",
+                    "occupied_members": 0, "max_members": 0, "occupied_bytes": 0, "capacity_bytes": 0}
+        return observed.result
+
+    def _lookup_birth_member(self, request_id):
+        return self.members.lookup(self.context, request_id)
+
+    def _commit_birth_member(self, name, note, operation_id):
+        arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576, "retention_seconds": 2678400}
+        MembersAdapter.commands["create"].validate(arguments)
+        if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
+            raise ValueError("An original creation operation ID is required")
+        return self.execute("members", "create", arguments, operation_id)
 
     def _halt_member_execution(self, member_id):
         """Interrupt the current turn after a stop, suspension, or isolation.
