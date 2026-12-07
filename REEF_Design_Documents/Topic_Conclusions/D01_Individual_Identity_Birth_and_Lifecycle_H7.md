@@ -94,7 +94,7 @@ Each birth request maintains two non-private structures: its current state and a
 | Storage engine choice | Still unchosen. B57 requires durable local Core storage separate from member private state, without selecting a specific database engine. |
 | Resource-ledger measurements and numeric quotas | Still paused (B48). B56 uses Core's default baseline envelope in the first version. |
 | Mailbox setup and credentials | Still paused (B48, B54). No email address or credential is recorded. Until configured, no reminder is sent and the 7-day clock does not start. |
-| Laya's hard exclusions and code gap | B47 and B48. Laya still never creates, terminates, deletes member data, or authorizes copies. The read-only advisory Laya code on `main` still blocks the first-version bar. |
+| Laya's hard exclusions and execution interface | B47 and B48. Laya still never creates, terminates, deletes member data, or authorizes copies. The earlier read-only advisory Laya gap on `main` was closed on 2026-12-07 by [PR #34](https://github.com/Jacblk/REEF/pull/34) (`d5447168ddaacfade7b18913e60043609178649c`), which adds direct execution of in-scope approvals and no longer blocks the first-version bar. |
 | Termination, emergency stops, and sealed data | B06, B17, B39–B43, B49–B50, B52–B55. Unchanged. |
 | Inheritance and resource responsibility | Still open, as B04 and B38 left them. |
 | Cross-member concurrency outside the birth queue | Still open outside one member's lifecycle queue (B44) and serial birth commits (B58). |
