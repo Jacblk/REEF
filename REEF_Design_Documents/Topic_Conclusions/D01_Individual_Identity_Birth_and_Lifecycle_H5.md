@@ -123,9 +123,9 @@ If Laya is unavailable, the deterministic fallback remains. Fallback does not cr
 | Automatic-stop catalog | Closed by D10/H41 (B49) at four situations. The catalog does not limit a member's request about itself or about another member, or a stop issued by the named human. |
 | Inheritance and resource responsibility | Open, as B04 already left them. |
 | Named-human succession | Decided by [D01/H6](D01_Individual_Identity_Birth_and_Lifecycle_H6.md) (B51–B55). The first version has no successor. Creation and termination wait. An uncommitted queued birth, and a termination that has finished Stage A but not Stage B, withdraw seven days after Core sends the reminder, unless the named human replies. A withdrawn Stage A leaves the member suspended. That suspension is not termination. |
-| Birth request fields and storage engine | Not adopted. The commit is the atomic save of the identity record and the minimum starting state. |
+| Birth request fields and storage engine | Partially decided by [D01/H7](D01_Individual_Identity_Birth_and_Lifecycle_H7.md) (B56–B60): first-version birth-request fields, privacy split, local durable Core storage, retention, workflow, and stage logging are decided. The specific storage engine remains unchosen. |
 | First-cognition permission | B18 still governs limited startup permission. First cognition is after birth and is not birth. |
-| Cross-member concurrency | Not settled. B44 serializes one member's lifecycle operations. |
+| Cross-member concurrency | Partially settled by [D01/H7](D01_Individual_Identity_Birth_and_Lifecycle_H7.md) (B58) for birth requests (one global birth queue with serial final birth commits). Other cross-member concurrency remains open. B44 serializes one member's lifecycle operations. |
 
 ## 4. Relationship to the earlier D01 packages
 

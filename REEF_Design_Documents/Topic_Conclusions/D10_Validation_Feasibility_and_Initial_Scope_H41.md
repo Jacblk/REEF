@@ -4,6 +4,7 @@
 - Handoff version: H41, dated 2026-12-06.
 - Status: the owner confirmed what the first version must be able to carry out before it may be called ready for stable operation, and what that bar does not include.
 - Later ruling, 2026-12-07: [D01/H6](D01_Individual_Identity_Birth_and_Lifecycle_H6.md) decides what happens when the named human is unavailable. This package's defer table does not list succession for that named human. D01/H6 does not add the question to the defer table, and it does not open D05 or D07.
+- Later ruling, 2026-12-07: [D01/H7](D01_Individual_Identity_Birth_and_Lifecycle_H7.md) (B56–B60) defines first-version birth-request fields, local durable Core storage and retention, workflow, fallback, and append-only stage logging as refinements of "Human-submitted birth" inside B48, while keeping outbound reminder email in the paused mailbox-credentials gap (B54) with no new blocker.
 - Confirmation: D10-002 through D10-004 add B48 through B50. B37–B47 stay in force. D10-001/B26 stays the historical layered direction and is not a prerequisite for this bar.
 - Basis: Michael's explicit rulings on 2026-12-06, after [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) and [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md).
 - Design source: `46581f00c1cae053bd878b19ce8087a3f8a097fb`, shared baseline H23, decision register H93, integrated design H77, and D10/H1–H40.
