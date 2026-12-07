@@ -3,6 +3,7 @@
 - Topic: D10 | Validation, feasibility, and initial scope.
 - Handoff version: H41, dated 2026-12-06.
 - Status: the owner confirmed what the first version must be able to carry out before it may be called ready for stable operation, and what that bar does not include.
+- Later ruling, 2026-12-07: [D01/H6](D01_Individual_Identity_Birth_and_Lifecycle_H6.md) decides what happens when the named human is unavailable. This package's defer table does not list succession for that named human. D01/H6 does not add the question to the defer table, and it does not open D05 or D07.
 - Confirmation: D10-002 through D10-004 add B48 through B50. B37–B47 stay in force. D10-001/B26 stays the historical layered direction and is not a prerequisite for this bar.
 - Basis: Michael's explicit rulings on 2026-12-06, after [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) and [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md).
 - Design source: `46581f00c1cae053bd878b19ce8087a3f8a097fb`, shared baseline H23, decision register H93, integrated design H77, and D10/H1–H40.
@@ -89,7 +90,7 @@ This package records the requirement and the gap. It does not change that code o
 | Item | Status |
 | --- | --- |
 | Who may create a member | B04. Only a human member. |
-| Who may terminate a member | B06 and B39. Only a human, and currently the named human. A member cannot request its own termination. |
+| Who may terminate a member | B06 and B39. Only a human, and currently the named human. A member cannot request its own termination. [D01/H6](D01_Individual_Identity_Birth_and_Lifecycle_H6.md) adds that the first version has no successor when that human is unavailable. |
 | Member copy or fork | B45. Not in the first version. |
 | Laya's hard exclusions | B47. No create, terminate, delete member data, or authorize a copy. |
 | Birth commit, two-stage termination, per-member queue, total state loss | B37, B40, B44, and B46. They are inside the must table. |

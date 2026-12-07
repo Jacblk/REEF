@@ -4,6 +4,7 @@
 - Handoff version: H5, dated 2026-12-06.
 - Status: the owner confirmed the first-version lifecycle rules below. Later the same day, [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) closes the automatic-stop catalog, decides indefinite seal until a human deletes, and defers off-host proof from the first-version bar.
 - Later ruling, 2026-12-06: sentences in this package that leave the catalog items, the retention period, or off-host proof open are the status before D10/H41. B37–B47 stay in force. The Laya design-versus-code gap blocks calling the system ready for stable operation. This package still does not change `main`.
+- Later ruling, 2026-12-07: [D01/H6](D01_Individual_Identity_Birth_and_Lifecycle_H6.md) decides named-human unavailability. Sentences in this package that leave a succession procedure for the named human undesigned are the status before D01/H6.
 - Confirmation: D01-004 through D01-013 add B37 through B46. B47 records Laya's role and is stated here and in [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md). D01-002/B04 and D01-003/B06 stay in force.
 - Basis: Michael's explicit rulings on 2026-12-06, including the same-day addition that Laya may perform the re-check at commit, the same-day amendment of emergency stop, suspension, and isolation, and the same-day decision that a member may request a stop of another member.
 - Design source: `e02527ce7da0d31aab991bb2ac0ba066982ac884`, shared baseline H22, decision register H92, integrated design H76, and D01/H1–H4.
@@ -27,7 +28,7 @@ Being the creator does not leave a later power to read, rewrite, or manage that 
 
 One named human decides. That human is currently the owner, Michael. The record discloses who requested, who decided, and who reviewed, including when that is the same person.
 
-Only a human may terminate. A member cannot request its own termination. That limit is already B06. This ruling names the decider and requires the three roles to be visible even when one person holds all of them. It does not design a later succession procedure for replacing that named human.
+Only a human may terminate. A member cannot request its own termination. That limit is already B06. This ruling names the decider and requires the three roles to be visible even when one person holds all of them. It did not design a successor. [D01/H6](D01_Individual_Identity_Birth_and_Lifecycle_H6.md) (B51) decides that point: the first version has no successor human. Creation and termination wait until the named human returns.
 
 ### D01-007 / B40: Two stages, and no waiting period
 
@@ -121,7 +122,7 @@ If Laya is unavailable, the deterministic fallback remains. Fallback does not cr
 | Retention (Q16) | Decided by D10/H41 (B50). The seal lasts indefinitely until a human decides to delete. There is no automatic deletion and no default numbered retention period. Only a human may decide to delete. |
 | Automatic-stop catalog | Closed by D10/H41 (B49) at four situations. The catalog does not limit a member's request about itself or about another member, or a stop issued by the named human. |
 | Inheritance and resource responsibility | Open, as B04 already left them. |
-| Named-human succession | The decider is currently Michael. A procedure for naming a successor is not adopted. |
+| Named-human succession | Decided by [D01/H6](D01_Individual_Identity_Birth_and_Lifecycle_H6.md) (B51–B55). The first version has no successor. Creation and termination wait. An uncommitted queued birth, and a termination that has finished Stage A but not Stage B, withdraw seven days after Core sends the reminder, unless the named human replies. A withdrawn Stage A leaves the member suspended. That suspension is not termination. |
 | Birth request fields and storage engine | Not adopted. The commit is the atomic save of the identity record and the minimum starting state. |
 | First-cognition permission | B18 still governs limited startup permission. First cognition is after birth and is not birth. |
 | Cross-member concurrency | Not settled. B44 serializes one member's lifecycle operations. |
