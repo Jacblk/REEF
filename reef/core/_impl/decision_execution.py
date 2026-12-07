@@ -72,8 +72,9 @@ class DecisionExecutor:
     that starts that commit.
     """
 
-    def __init__(self, root, model, *, clock, principal, commit_birth, read_member):
-        if not callable(clock) or not callable(commit_birth) or not callable(read_member):
+    def __init__(self, root, model, *, clock, principal, commit_birth, read_member, halt_member):
+        if (not callable(clock) or not callable(commit_birth) or not callable(read_member)
+                or not callable(halt_member)):
             raise ValueError("Decision execution requires a clock and member callbacks")
         if type(principal) is not str or not principal.strip():
             raise ValueError("The named human operator must be explicit")
@@ -82,6 +83,7 @@ class DecisionExecutor:
         self._model, self._clock = model, clock
         self._principal = principal
         self._commit_birth, self._read_member = commit_birth, read_member
+        self._halt_member = halt_member
         self._guard = threading.Lock()
         self._locks = {}
         self._ready = False
@@ -315,10 +317,18 @@ class DecisionExecutor:
             db.execute("""INSERT OR IGNORE INTO controls VALUES (?,?,?,?,?,?,?,?,?)""",
                        (operation_id, member_id, action, actor["kind"], reason, scope,
                         expires_at_ns, situation, int(consulted)))
+        # The control row is already durable. Halting the current turn must not
+        # reopen it, and it must not run while this database write is open.
+        try:
+            activity_interrupt = self._halt_member(member_id)
+        except Exception:
+            activity_interrupt = "not_confirmed"
+        if activity_interrupt not in {"idle", "interrupted", "not_confirmed"}:
+            activity_interrupt = "not_confirmed"
         return _reply("known", {"state": "executed", "action": action, "member_id": member_id,
                                 "reason": reason, "scope": scope, "expires_at_ns": expires_at_ns,
                                 "situation": situation, "model_consulted": consulted,
-                                "human_review": False})
+                                "human_review": False, "activity_interrupt": activity_interrupt})
 
     def _authorize_deletion(self, actor, member_id, scope):
         if actor["kind"] != "human":
@@ -370,7 +380,7 @@ class DecisionExecutor:
 
     def _order_work(self, operation_id, actor, member_id, reason):
         if actor["kind"] not in {"human", "member"}:
-            return _reply("rejected", reason="automatic_stop_only")
+            return _reply("rejected", reason="decision_actor_not_permitted")
         if actor["kind"] == "member" and actor["member_id"] != member_id:
             return _reply("rejected", reason="member_unavailable")
         if member_id is None:

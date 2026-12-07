@@ -298,6 +298,7 @@ class DecisionExecutionTests(unittest.TestCase):
         self.assertEqual(human["result"]["state"], "executed", human)
         self.assertFalse(human["result"]["model_consulted"])
         self.assertIs(human["result"]["human_review"], False)
+        self.assertEqual(human["result"]["activity_interrupt"], "idle")
         self.assertEqual(len(backend.calls), calls)
         declined = ScriptedBackend(lambda purpose, candidates: "decline")
         quiet = self.core(declined)

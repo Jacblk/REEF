@@ -43,18 +43,21 @@ copying or forking a member.
 | Termination Stage A | Named human operator | Closes new wakes. The backend is not asked |
 | Termination Stage B | Human already decided; backend re-checks | Writes the seal only when the re-check selects `pass`. A failure blocks or defers |
 | Withdraw termination | Named human operator, before Stage B | Reopens admission |
-| Emergency stop, suspension, or isolation requested by a member | Backend must select `approve` | Executes that control. No human review before or after. Refusal does not execute |
-| The same control issued by the named human operator | Human | Executes immediately. The backend is not asked |
+| Emergency stop, suspension, or isolation requested by a member | Backend must select `approve` | Executes that control and interrupts a current activity. No human review before or after. Refusal does not execute |
+| The same control issued by the named human operator | Human | Executes immediately, including interrupting a current activity. The backend is not asked |
 | The same control from the automatic catalog | Core | Executes immediately for exactly `serious_policy_violation`, `unrecoverable_failure`, `host_collapse_resource_use`, or `isolation_breach_endangers_host`. Each control has a reason, a scope, and an expiry |
 | Schedule a deletion | Backend, only after a human authorization | Records the schedule. Does not delete bytes |
 | Order non-terminal work | Backend selects `order` | Records the order. Does not dispatch a brain turn |
 
 Only a human actor can commit a birth or move a termination. A member cannot
-apply to end itself, or to end another member. Lifecycle operations for one
-member are serialized, and retries of the same operation are idempotent. A
-sealed member stays sealed; the record reports termination decided separately
-from execution confirmed stopped, and it does not claim an off-host stop.
-Sealing is not deletion. The first version does not copy or fork a member.
+apply to end itself, or to end another member. `commit_birth` is the re-checked
+commit: after `pass`, it calls the existing human registry create. The backend
+is not that caller. Lifecycle operations for one member are serialized on that
+Core, and retries of the same operation are idempotent. A sealed member stays
+sealed. The record reports termination decided separately from execution
+confirmed stopped, and it does not claim an off-host stop. Sealing is not
+deletion and does not remove the registry identity. The first version does not
+copy or fork a member.
 
 The named human operator is the principal of the Core profile. The automatic
 catalog does not limit a member's request or a stop that principal issues.

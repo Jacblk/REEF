@@ -248,7 +248,7 @@ class Core:
         from .decision_execution import DecisionExecutor
         self._decisions = DecisionExecutor(self.root, decision_model, clock=self._decision_clock,
             principal=self.context.principal, commit_birth=self.create_member,
-            read_member=self._registered_member)
+            read_member=self._registered_member, halt_member=self._halt_member_execution)
 
     @owned_mutation
     def open_private(self, member_id, operation_id):
@@ -865,6 +865,23 @@ class Core:
         """Read lifecycle controls without asking a decision backend."""
         self._current()
         return self._decisions.status(member_id)
+
+    def _halt_member_execution(self, member_id):
+        """Interrupt the current turn after a stop, suspension, or isolation.
+
+        No active turn is an idle stop. A failure does not undo the control.
+        """
+        try:
+            outcome = self.brain(member_id, "interrupt", operation_id=uuid4().hex)
+        except Exception:
+            return "not_confirmed"
+        if type(outcome) is not dict:
+            return "not_confirmed"
+        if outcome.get("reason") == "target_activity_not_active":
+            return "idle"
+        if outcome.get("status") == "known":
+            return "interrupted"
+        return "not_confirmed"
 
     def _registered_member(self, member_id):
         observed = self.members.execute(self.context, "read", {"member_id": member_id}, None)
