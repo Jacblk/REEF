@@ -120,7 +120,7 @@ class ResourceTests(unittest.TestCase):
         self.assertCountEqual(["known", "rejected"], [result["status"] for result in results])
         self.assertEqual(1, self.ledger.snapshot()["occupancy"]["account_owners"])
 
-    def test_allocation_rechecks_snapshot_after_laya_selection(self):
+    def test_allocation_rechecks_snapshot_after_model_selection(self):
         self.provision()
         second_account = "openai:" + "b" * 64
         self.ledger.observe(second_account, self.observation(), identity(902))
@@ -179,7 +179,7 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(1, snapshot["occupancy"]["unresolved"])
         self.assertEqual("activity_not_active", reopened.dispatch(identity(10), identity(30), kind="model")["reason"])
 
-    def test_laya_cannot_bypass_an_eligible_member_indefinitely(self):
+    def test_model_cannot_bypass_an_eligible_member_indefinitely(self):
         self.provision(slots=1)
         second = "openai:" + "b" * 64
         self.ledger.observe(second, self.observation(), identity(902))
@@ -195,7 +195,10 @@ class ResourceTests(unittest.TestCase):
                      "operation_id": identity(20), "binding_version": 0}]
         chosen = []
         for round_number in range(4):
-            grant = ledger.allocate(requests, identity(50 + round_number))["result"]["grant"]
+            allocated = ledger.allocate(requests, identity(50 + round_number))
+            if round_number == 0:
+                self.assertEqual("model", allocated["result"]["decision"]["state"])
+            grant = allocated["result"]["grant"]
             chosen.append(grant["member_id"])
             ledger.finish(grant["operation_id"], "ended")
             for request in requests:

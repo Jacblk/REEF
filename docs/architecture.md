@@ -14,7 +14,7 @@ full design history maintained on `design`.
 | Memories | `MemoryStore`, `MemoriesAdapter`, `SyntheticMemoryProfile` | Retain immutable synthetic revisions and original receipts; order adoption, withdrawal, trusted source observations and disclosure admission |
 | Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
 | Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Reserve and operate an independent QEMU runtime and private disk for a registered member |
-| Core | Core orchestration, `CoreModelAccess`, `LocalDecisionAdapter` | Own OAuth profiles, authorize member model access, allocate habitats, connect the harness to guest tools and request bounded local judgments |
+| Core | Core orchestration, `CoreModelAccess`, `DecisionModel`, `LocalDecisionAdapter` | Own OAuth profiles, authorize member model access, allocate habitats, connect the harness to guest tools, and execute in-scope decision-model approvals |
 
 The brains module exposes reusable `ReefAgentBackend`, `OpenAIPlanOAuth` and
 `OpenAIResponsesModel` implementations. In the core-managed mode, core owns their
@@ -30,12 +30,14 @@ and [Reef-owned execution](reef-agent.md).
 and safe-directory handling. It contains no member lifecycle or brain state
 machine. Only `reef` implementation and its focused tests may import it.
 
-The optional Core decision adapter calls a separately deployed local model using
-only standard-library HTTP. Its read-only interface accepts operator-authorized
-projections and permitted candidates. It does not use a member model connection
-or grant execution authority. Third-party inference dependencies remain outside
-the `reef` runtime. The root `pyproject.toml` installs only `reef` and declares
-no runtime dependencies and no extra for those packages. See [local decisions](local-decisions.md).
+Core executes an in-scope decision directly after the injected `DecisionModel`
+approves it. `LocalDecisionAdapter` is the local Laya backend and calls a
+separately deployed model with standard-library HTTP. Another backend implements
+the same `evaluate` method. The backend does not use a member model connection,
+and it cannot create a member, terminate a member, delete member data, or
+authorize a copy. Third-party inference dependencies remain outside the `reef`
+runtime. The root `pyproject.toml` installs only `reef` and declares no runtime
+dependencies and no extra for those packages. See [local decisions](local-decisions.md).
 
 ## Dependency direction
 

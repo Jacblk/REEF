@@ -456,24 +456,36 @@ resume, and acceptance does not prove prior effects ended.
 
 The allocator admits supported one-worker grants for preauthorized work in
 running Habitats. Candidate feasibility, persistent rotation, final revision
-checks and durable accounting remain Core responsibilities when Laya selects an
-option. This is not hardware reservation or live resizing. The
+checks and durable accounting remain Core responsibilities when the decision
+backend selects an option. Core commits that in-scope selection directly. This
+is not hardware reservation or live resizing. The
 [autonomous opportunity source](autonomous-activity.md) reuses this allocator;
 ordinary-memory quota enforcement remains in the memory store. See
 [activity policy, evidence and migration](activity-admission.md).
 
-## Core local judgments
+## Core decision execution
 
-Core accepts an explicit `decision_model` dependency and exposes read-only
-`evaluate_decision`. The standard-library `LocalDecisionAdapter` sends only the
-operator-supplied projection and candidates to a numeric loopback service. Exact
-request bindings, model identity, response size and an absolute deadline are
-checked before returning a suggestion. Core checks its current profile before
-and after evaluation. Unavailable, malformed or late service responses abstain.
-No member identity, resource grant or brain dispatch is created by this path.
-The separate Core allocator can use the same adapter for feasible preauthorized
-opportunities, then commit a grant only after current-state admission. Resource
-reads and ordinary judgment previews do not allocate or dispatch work.
+Core accepts an explicit `decision_model` dependency. Any object with
+`evaluate` satisfies `DecisionModel`; `LocalDecisionAdapter` is the local Laya
+backend. `evaluate_decision` previews an operator-supplied projection and does
+not execute it. `execute_decision` asks the same port and executes an in-scope
+approval directly, with no further human approval step.
+
+The standard-library adapter sends only the projection and candidates Core
+built to a numeric loopback service. Exact request bindings, model identity,
+response size and an absolute deadline are checked before a judgment is
+accepted. Core checks its current profile before and after the call.
+Unavailable, malformed or late service responses abstain. Abstention does not
+approve a member stop and does not pass a birth or termination re-check.
+
+The backend cannot create a member, terminate a member, delete member data, or
+authorize a copy. A human commits birth only after a passing re-check. A human
+terminates in two stages; the re-check before Stage B can only block or defer.
+Member emergency stops run only when the backend selects approval. A stop from
+the profile principal, or from the closed automatic catalog, runs without the
+backend. Lifecycle operations for one member are serialized. The allocator uses
+the same port for feasible preauthorized opportunities and commits a grant only
+after current-state admission. Previews do not allocate or dispatch work.
 See [local decision contracts and deployment](local-decisions.md).
 
 ## Experimental lifecycle

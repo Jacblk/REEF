@@ -1,8 +1,10 @@
 """Finite local accounting and durable whole-turn account ownership.
 
 Core supplies authorized observations. The ledger does not probe a provider,
-estimate a subscription balance, reserve operating-system memory, or execute a
-selected allocation. SQLite transactions are the final admission ordering point.
+estimate a subscription balance, or reserve operating-system memory. A decision
+backend may select a feasible grant; this ledger commits that selection only
+after its own current-state checks. SQLite transactions are the final admission
+ordering point.
 """
 
 from contextlib import contextmanager, ExitStack
@@ -16,6 +18,8 @@ import stat
 import time
 
 from reef._foundation import canonical, digest, safe_directory
+
+from .decision import consult
 
 
 _BYTES = 16 * 1024 * 1024
@@ -868,20 +872,13 @@ class CoreResources:
             projection = {"worker_package": 1, "eligible_count": preview["eligible_count"],
                           "fairness_forced": preview["fairness_forced"],
                           "candidate_order": "persistent_member_rotation"}
-            try:
-                judgment = self._decision_model.evaluate(projection, preview["candidates"],
-                    purpose="resource_admission", snapshot_revision=str(preview["snapshot_revision"]),
-                    policy_revision=preview["policy_revision"])
-                reason = judgment.get("reason", "decision_abstained")
-                if type(reason) is not str or not re.fullmatch(r"[a-z0-9_]{1,100}", reason):
-                    reason = "decision_response_invalid"
-                decision["reason"] = reason
-                if judgment.get("status") == "selected" and judgment.get("candidate_id") in {
-                        item["id"] for item in preview["candidates"]}:
-                    selected = judgment["candidate_id"]
-                    decision["state"] = "laya"
-            except Exception:
-                decision["reason"] = "decision_unavailable"
+            judgment = consult(self._decision_model, projection, preview["candidates"],
+                purpose="resource_admission", snapshot_revision=str(preview["snapshot_revision"]),
+                policy_revision=preview["policy_revision"])
+            decision["reason"] = judgment["reason"]
+            if judgment["status"] == "selected":
+                selected = judgment["candidate_id"]
+                decision["state"] = "model"
         with ExitStack() as guards:
             chosen = (preview["eligible"][int(selected.removeprefix("admit_"))]
                       if selected is not None and selected != "wait" else None)

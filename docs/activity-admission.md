@@ -154,8 +154,10 @@ preauthorized work for running Habitats. Core derives the effective bindings and
 feasible opportunities; clients do not supply authoritative account availability.
 The allocator compares supported one-worker arrangements, with persistent member
 rotation and bounded bypass. One eligible arrangement uses the deterministic
-path. Where a choice remains, the injected `LocalDecisionAdapter` may rank the
-submitted feasible candidates. Unavailable or invalid selection uses the
+path. Where a choice remains, the injected `DecisionModel` selects among the
+feasible candidates and Core commits that grant directly when the ledger is
+still current. `LocalDecisionAdapter` is the local Laya backend; another
+backend uses the same commit path. Unavailable or invalid selection uses the
 deterministic fallback; missing eligibility evidence still blocks the request.
 
 Selection is followed by a transaction that rechecks the current ledger revision
@@ -173,8 +175,9 @@ deterministic allocation path available when all required facts are present.
 The existing [Laya deployment and measurements](local-decisions-benchmark.md)
 remain historical dependency evidence. They do not establish live allocation
 quality, VM contention acceptance or current machine headroom. The current
-decision projection reports the observed Laya, fallback or blocked path; merely
-loading the model is not evidence that an allocation was committed.
+decision projection reports the observed model selection, deterministic
+fallback, or blocked path; merely loading the model is not evidence that an
+allocation was committed.
 
 ## Reads, events and stop
 

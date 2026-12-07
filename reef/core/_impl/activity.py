@@ -37,6 +37,13 @@ def _settle(core, original_id, outcome, *, worker_quiescent=False):
 
 def operate(core, member_id, action, **options):
     """Keep control, lookup and new dispatch on the same original identities."""
+    if action in {"run", "resume"}:
+        try:
+            held = core._decisions.blocks_admission(member_id)
+        except ValueError:
+            held = False
+        if held:
+            return reply("rejected", reason="member_execution_held")
     operation_id = options.get("operation_id")
     if action not in {"run", "resume", "interrupt"}:
         return core._operate_brain(member_id, action, **options)

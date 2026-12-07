@@ -177,9 +177,12 @@ class Core:
                  model_access_factory=CoreModelAccess, habitat_factory=QemuManager,
                  image_builder=build_guest_image, channel_factory=GuestChannel,
                  api_model_access_factory=None, memory_disclosure=None, decision_model=None,
-                 api_key_providers=None):
+                 decision_clock=None, api_key_providers=None):
         if decision_model is not None and not callable(getattr(decision_model, "evaluate", None)):
             raise ValueError("A trusted decision model adapter is required")
+        if decision_clock is not None and not callable(decision_clock):
+            raise ValueError("A decision clock is required")
+        self._decision_clock = time.time_ns if decision_clock is None else decision_clock
         self._api_key_providers = validate_catalog(
             API_KEY_PROVIDERS if api_key_providers is None else api_key_providers)
         self._decision_model = decision_model
@@ -242,6 +245,10 @@ class Core:
         self._resources = CoreResources(self.root, decision_model=decision_model)
         from .autonomy import AutonomyStore
         self._autonomy = AutonomyStore(self.root)
+        from .decision_execution import DecisionExecutor
+        self._decisions = DecisionExecutor(self.root, decision_model, clock=self._decision_clock,
+            principal=self.context.principal, commit_birth=self.create_member,
+            read_member=self._registered_member)
 
     @owned_mutation
     def open_private(self, member_id, operation_id):
@@ -518,6 +525,8 @@ class Core:
         candidates, authorities = [], {}
         for original, request in by_id.items():
             member = request["member_id"]
+            if self._decisions.blocks_admission(member):
+                return account_reply("rejected", reason="member_execution_held"), None
             observed = self._read_brain(member)
             if observed["status"] != "known":
                 return account_reply("rejected", reason="member_observation_unavailable"), None
@@ -694,6 +703,9 @@ class Core:
         for candidate in current["result"]["candidates"]:
             member = candidate["member_id"]
             reason = None
+            if self._decisions.blocks_admission(member):
+                self._autonomy.block(member, "member_execution_held")
+                continue
             if not self._autonomous_source_valid(member, candidate["source"]):
                 self._autonomy.reconcile(member, candidate["operation_id"], "refused",
                                          reason="autonomous_source_unavailable")
@@ -819,11 +831,11 @@ class Core:
             yield self
 
     def evaluate_decision(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
-        """Evaluate an operator-supplied projection without changing resources.
+        """Preview an operator-supplied projection without executing it.
 
         The trusted operator owns disclosure of the supplied data. Neither
-        this method nor the adapter discovers member content, grants a selected
-        plan or changes the profile. Decisions stay outside member tool catalogs.
+        this method nor the backend discovers member content or changes the
+        profile. In-scope execution is ``execute_decision``.
         """
         self._current(exact=True)
         if self._decision_model is None:
@@ -832,6 +844,46 @@ class Core:
             snapshot_revision=snapshot_revision, policy_revision=policy_revision)
         self._current(exact=True)
         return result
+
+    @owned_mutation
+    def execute_decision(self, action, operation_id, *, actor, member_id=None, name=None, note=None,
+                         reason=None, scope=None, expires_at_ns=None, intent=None):
+        """Execute one in-scope approval, or refuse an excluded act.
+
+        The decision backend is consulted only through its judgment port.
+        Human birth commit and termination Stage B run only after a passing
+        re-check. A missing or failed re-check blocks or defers and does not
+        decide. No further human approval is added after an in-scope approval.
+        """
+        self._current(exact=True)
+        result = self._decisions.execute(action, operation_id, actor=actor, member_id=member_id,
+            name=name, note=note, reason=reason, scope=scope, expires_at_ns=expires_at_ns, intent=intent)
+        self._current(exact=True)
+        return result
+
+    def decision_status(self, member_id=None):
+        """Read lifecycle controls without asking a decision backend."""
+        self._current()
+        return self._decisions.status(member_id)
+
+    def _registered_member(self, member_id):
+        observed = self.members.execute(self.context, "read", {"member_id": member_id}, None)
+        if observed.status != "known":
+            return None
+        member = observed.result["member"]
+        if member["identity_state"] != "registered":
+            return None
+        return member
+
+    def _lifecycle_closed(self, capability, action, arguments):
+        if type(arguments) is not dict:
+            return False
+        member_id = arguments.get("member_id")
+        if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
+            return False
+        watched = (capability == "members" and action == "activate"
+                   or capability == "habitats" and action in {"allocate", "start"})
+        return watched and self._decisions.blocks_admission(member_id)
 
     def _current(self, *, exact=False):
         current = _profile(self.root)
@@ -1563,6 +1615,8 @@ class Core:
             except (ValueError, TypeError):
                 return {"status": "rejected", "reason": "invalid_arguments", "operation": None, "result": None}
             return self.remove_member(arguments["member_id"], operation_id)
+        if self._lifecycle_closed(capability, action, arguments):
+            return {"status": "rejected", "reason": "member_execution_held", "operation": None, "result": None}
         command = {"version": 1, "action": action, "arguments": arguments}
         if operation_id is not None:
             command["operation_id"] = operation_id

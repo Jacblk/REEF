@@ -63,10 +63,12 @@ request was refused while the old forward was still active, and a later request
 succeeded. Restart revalidated the original five model artifacts, confirming that
 loading had not rewritten the pinned tokenizer configuration.
 
-The service is a Core-owned judgment dependency. Automatic resource allocation,
-fair scheduling, execution permits and decision calibration are not enabled.
-These measurements do not establish throughput under saturation or latency while
-member VMs and other host workloads compete for resources.
+That benchmark exercised `Core.evaluate_decision` as a preview. It did not
+allocate resources, schedule fairly, or calibrate decisions. Those limits
+belong to this measurement. The current execution contract is
+[local decisions](local-decisions.md). These measurements do not establish
+throughput under saturation or latency while member VMs and other host
+workloads compete for resources.
 
 ## Original evidence identities
 

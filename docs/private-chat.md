@@ -136,8 +136,8 @@ records, operations and attributed bytes under the same writer transaction.
 Withdrawn and superseded revisions remain charged. Receipts, source grants and
 collection/index attribution also consume capacity. SQLite growth and temporary
 journal headroom receive separate checks. A failed growth request leaves the
-previous accepted records intact; Laya cannot authorize deletion or bypass these
-checks.
+previous accepted records intact; a decision backend cannot authorize deletion
+or bypass these checks.
 
 Ordinary growth leaves bounded control space inside the same ceilings for
 withdrawal, clearing selections and restricting an acquired source grant. These
