@@ -46,11 +46,11 @@ Keep the deterministic fallback from D09/H5 §7. Model timeout, malformed output
 
 Fallback obeys the same exclusions. It does not create a member, terminate a member, delete member data, or authorize a copy. It does not treat a missing re-check as a pass. It does not treat Laya's absence as approval of a member's emergency-stop request. Missing authority is not repaired by falling back to a guess. [D01/H7](D01_Individual_Identity_Birth_and_Lifecycle_H7.md) (B56, B59, B60) adds that Laya reads only non-private birth-request metadata and that, when Laya is unavailable, Core's deterministic rule checks run birth precheck and commit re-check without skipping checks and log fallback usage explicitly.
 
-## 5. Known gap with the current code
+## 5. Implementation status on `main` (gap closed by PR #34)
 
-The current code on `main` still treats Laya as read-only advisory. As of `70a548fa0425a6e5d3ca3fb04ea20e51317fc00e`, [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/70a548fa0425a6e5d3ca3fb04ea20e51317fc00e/docs/local-decisions.md) says Core can request a bounded, read-only judgment, that the model has no allocation authority, and that a selected candidate is a suggestion which does not reserve a slot, change a budget, or dispatch a brain turn.
+At H6 (`70a548fa0425a6e5d3ca3fb04ea20e51317fc00e`), `main` still treated Laya as read-only advisory: [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/70a548fa0425a6e5d3ca3fb04ea20e51317fc00e/docs/local-decisions.md) said Core could request a bounded, read-only judgment, that the model had no allocation authority, and that a selected candidate was a suggestion. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) recorded that gap as a block on calling the system ready for stable operation.
 
-That implementation matches an earlier, narrower reading of D09/H5. It does not implement this ruling. [D10/H41](D10_Validation_Feasibility_and_Initial_Scope_H41.md) makes the gap a block on calling the system ready for stable operation. Until `main` implements this in-force role, that bar is not met. This package does not change that code or `main`.
+On 2026-12-07, [PR #34](https://github.com/Jacblk/REEF/pull/34) (`d5447168ddaacfade7b18913e60043609178649c`) closed that gap on `main`. As documented in [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/d5447168ddaacfade7b18913e60043609178649c/docs/local-decisions.md), `execute_decision` and resource allocation now execute in-scope decision-model approvals directly through `DecisionModel.evaluate` / `LocalDecisionAdapter` with no further human approval step, while enforcing the hard exclusions in §2, preserving the deterministic allocation fallback, and keeping `evaluate_decision` as a non-executing preview.
 
 ## 6. What H5 still owns
 

@@ -5,6 +5,7 @@
 - Status: the owner confirmed what the first version must be able to carry out before it may be called ready for stable operation, and what that bar does not include.
 - Later ruling, 2026-12-07: [D01/H6](D01_Individual_Identity_Birth_and_Lifecycle_H6.md) decides what happens when the named human is unavailable. This package's defer table does not list succession for that named human. D01/H6 does not add the question to the defer table, and it does not open D05 or D07.
 - Later ruling, 2026-12-07: [D01/H7](D01_Individual_Identity_Birth_and_Lifecycle_H7.md) (B56–B60) defines first-version birth-request fields, local durable Core storage and retention, workflow, fallback, and append-only stage logging as refinements of "Human-submitted birth" inside B48, while keeping outbound reminder email in the paused mailbox-credentials gap (B54) with no new blocker.
+- Implementation update, 2026-12-07: [PR #34](https://github.com/Jacblk/REEF/pull/34) (`d5447168ddaacfade7b18913e60043609178649c`) added direct execution of in-scope decision-model approvals (`execute_decision` and resource allocation) on `main`, closing the read-only advisory Laya gap recorded in §2.
 - Confirmation: D10-002 through D10-004 add B48 through B50. B37–B47 stay in force. D10-001/B26 stays the historical layered direction and is not a prerequisite for this bar.
 - Basis: Michael's explicit rulings on 2026-12-06, after [D01/H5](D01_Individual_Identity_Birth_and_Lifecycle_H5.md) and [D09/H6](D09_Core_Local_Decision_Model_Resource_Allocation_H6.md).
 - Design source: `46581f00c1cae053bd878b19ce8087a3f8a097fb`, shared baseline H23, decision register H93, integrated design H77, and D10/H1–H40.
@@ -27,7 +28,7 @@ The system must be able to carry out all of the following:
 | Total state loss | The same member continues. The loss is disclosed: what was lost, when, and what the member continues from. The loss is not termination and not a new birth (B46). |
 | Laya's in-force role | Laya may manage, allocate, and approve in scope. Core executes those decisions directly. Laya still cannot create a member, terminate a member, delete member data, or authorize a copy (B47). |
 
-The following are not part of this bar. They may be done later. Leaving them undone does not by itself keep the first version from meeting the bar, except for the Laya gap in §2, which does block the claim.
+The following are not part of this bar. They may be done later. Leaving them undone does not by itself keep the first version from meeting the bar. (The read-only advisory Laya gap originally recorded in §2 was closed on `main` on 2026-12-07 by [PR #34](https://github.com/Jacblk/REEF/pull/34).)
 
 | Not part of this bar | What the ruling does |
 | --- | --- |
@@ -76,15 +77,13 @@ After termination, data is sealed indefinitely until a human decides to delete i
 
 Sealing is not deletion. B17 still makes the terminated identity unrestorable. This ruling does not choose a storage layout.
 
-## 2. The Laya gap blocks the bar
+## 2. The Laya requirement and resolved code gap
 
 The in-force role is B47. Laya may manage, allocate, and approve in scope. Core executes those decisions directly. Laya still cannot create a member, terminate a member, delete member data, or authorize a copy.
 
-Until `main` implements that role, the first-version stable-operation bar is not met. This is a known, blocking gap.
+At H41 (`70a548fa0425a6e5d3ca3fb04ea20e51317fc00e`), `main` still treated Laya as read-only advisory: [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/70a548fa0425a6e5d3ca3fb04ea20e51317fc00e/docs/local-decisions.md) said Core could request a bounded, read-only judgment and that a selected candidate was a suggestion. That gap blocked the first-version stable-operation bar.
 
-Current `main`, at `70a548fa0425a6e5d3ca3fb04ea20e51317fc00e`, still treats Laya as read-only advisory. [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/70a548fa0425a6e5d3ca3fb04ea20e51317fc00e/docs/local-decisions.md) says Core can request a bounded, read-only judgment and that a selected candidate is a suggestion. That code does not implement B47.
-
-This package records the requirement and the gap. It does not change that code or `main`.
+On 2026-12-07, [PR #34](https://github.com/Jacblk/REEF/pull/34) (`d5447168ddaacfade7b18913e60043609178649c`) closed that gap on `main`. As documented in [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/d5447168ddaacfade7b18913e60043609178649c/docs/local-decisions.md), `execute_decision` and resource allocation now execute in-scope decision-model approvals directly through `DecisionModel.evaluate` / `LocalDecisionAdapter` with no further human approval step, while enforcing B47's hard exclusions and keeping `evaluate_decision` as a non-executing preview. The earlier read-only advisory Laya gap therefore no longer blocks this bar.
 
 ## 3. What this package does not reopen
 
@@ -108,7 +107,7 @@ H40 remains the evidence package for the deferral-and-recall attempt. H2 remains
 | --- | --- |
 | `Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H41.md` | This confirmation. Current D10 entry for the first-version stable-operation bar. |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H5.md` | Source for B37–B46. H41 closes the catalog and Q16, which H5 had left open, and defers the off-host proof H5 had left open. |
-| `Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H6.md` | Source for B47. H41 records that the code gap blocks this bar. |
+| `Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H6.md` | Source for B47. H41 originally recorded the read-only advisory code gap as blocking this bar (closed on `main` by [PR #34](https://github.com/Jacblk/REEF/pull/34)). |
 | `01_Shared_Baseline.md` | H23 → H24. Adds B48–B50 and aligns B41–B43 and B47 with those rulings. |
 | `02_Decision_Register.md` | H93 → H94. Records B48–B50. Counts become B50/P58/Q34/R5. |
 | `03_Integrated_Design.md` | H77 → H78. Section 74 states this bar. |
