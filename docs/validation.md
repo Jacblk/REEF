@@ -84,3 +84,30 @@ Historical proof packages use the auditor and frozen source inventory from their
 pinned design revision. Current auditors check the new layout and source inventory;
 they are not a compatibility layer for old packages. Changing an auditor or import
 path never repairs missing historical raw data or converts partial acceptance into a pass.
+
+## First-version stable-operation bar (`B48`)
+
+The automated local acceptance suite in
+[test_v1_stable_operation_bar.py](../tests/core/test_v1_stable_operation_bar.py)
+and the focused total-state-loss suite in
+[test_total_state_loss.py](../tests/core/test_total_state_loss.py) exercise all
+six `D10/H41` (`B48`) Must capabilities (with `B51`–`B67` refinements) against
+real local `Core` instances, durable SQLite stores, simulated clocks, and
+controlled `DecisionModel` doubles (including loopback HTTP
+`LocalDecisionAdapter`):
+
+| `B48` Must item | Automated local acceptance coverage | Still deferred / outside local fixture scope |
+| --- | --- | --- |
+| 1. Human-submitted birth (`B04/B37/B38/B56`–`B61`) | Two-step submit/queue/explicit-approve atomic commit, serial global birth queue, creator rights ended at commit, `initial_note` non-personal-experience provenance and zero implicit inheritance, human-only `reviewer_note` isolation and immediate wipe on withdrawal/rejection, offline Laya deterministic fallback, append-only non-private stage log, and rejection of non-human/excluded fields | Live outbound reminder email delivery (paused mailbox credentials) |
+| 2. Named-human termination & indefinite seal (`B06/B17/B39`–`B42/B50/B52`–`B55/B62/B66`) | Two-stage immediate termination, three-role disclosure, pre-Stage-B withdrawal, Stage-B indefinite seal and unrestorable identity (`B17`), minimal non-private verification record separating `termination_decided` from `execution_confirmed_stopped`, retained-storage charging without auto-deletion, 1h Stage-A reminder + clock-stop reply + 24h re-trigger + 7-day timeout into `B55` indefinite suspension, paused-mailbox waiting, and offline Stage-B deterministic fallback | Off-host independent stop proof (`Q12`), live reminder email transport |
+| 3. Three stop paths & closed catalog (`B43/B49/B63`) | Member self/cross-member stop approved by Laya with no human review (and refused when Laya declines or is offline), immediate named-human stop, closed four-situation automatic Core catalog (rejecting out-of-catalog triggers), reason/scope/expiry without termination or deletion, mutual stops without deadlock, and mid-flight requester invalidation | Off-host containment enforcement (`Q12`) |
+| 4. Per-member serialization & cross-member concurrency (`B44/B58/B63`–`B65`) | Per-member lifecycle serialization, commit re-check, idempotent retry, per-target precedence, shared serialized Core resource admission gate with birth priority, revision-drift stale-plan rejection, and cross-member independent commits with no global rollback | Cross-member collaboration/inbox concurrency (`D07`), multi-host concurrency (`Q12`) |
+| 5. Total private-state loss continuation (`B46`) | Missing, empty, and corrupt private runtime and/or private memory stores continuing under the same `member_id` with persisted non-private disclosure (`what_lost`, `detected_at_ns`, `continued_from`), explicit non-birth baseline distinction, restart persistence, idempotent re-check, disclosure injection into continuing turns, corrupt-file preservation without auto-deletion, `B19` per-member privacy, and strict `B17` refusal for sealed/removed identities | Full host-loss recovery (`G3`) and independent external backup hardware tests |
+| 6. Laya in-force role, hard exclusions & v1 governance (`B47/B51/B67`) | Direct execution of in-scope Laya approvals over `DecisionModel` / `LocalDecisionAdapter`, strict refusal of all four hard exclusions, owner-only `change_governance` with no v1 successor, and verification that deferred/paused gaps do not block v1 Must capabilities | Live vendor model/OAuth credentials, live CPU/GPU Laya service inference, live KVM Habitat instances, live numeric resource-ledger measurements, `D05` self-modification, `D07` social/payment, and post-v1 multi-party `Q24` succession |
+
+These tests run as part of the default `product` suite
+(`python -B tools/run_tests.py`). Passing them verifies the local Core lifecycle,
+storage, and decision-execution contracts; it does not establish live provider
+authentication, real mailbox transport, KVM guest isolation, or host-loss
+hardware recovery.
+

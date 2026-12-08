@@ -495,9 +495,17 @@ remain unconfigured. A human terminates in two stages; the re-check before
 Stage B can only block or defer. Member emergency stops run only when the backend
 selects approval. A stop from the profile principal, or from the closed
 automatic catalog, runs without the backend. Lifecycle operations for one
-member are serialized. The allocator uses the same port for feasible
-preauthorized opportunities and commits a grant only after current-state
-admission. Previews do not allocate or dispatch work. See
+member are serialized. When a registered, non-terminated member loses its
+private runtime or configured memory store (missing, empty, or corrupt),
+`Core.continue_after_private_state_loss` (and automatic continuation on
+unblocked execution paths) continues under the same `member_id` without
+triggering termination or a new birth, persists non-private disclosures
+(`what_lost`, `detected_at_ns`, `continued_from`) distinct from birth-initial
+state, preserves corrupt bytes without automatic deletion, and strictly refuses
+to revive Stage-B `sealed` or registry `removed` identities (`B17`). The
+allocator uses the same port for feasible preauthorized opportunities and
+commits a grant only after current-state admission. Previews do not allocate or
+dispatch work. See
 [local decision contracts and deployment](local-decisions.md).
 
 ## Experimental lifecycle

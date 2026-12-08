@@ -2,6 +2,7 @@
 
 import json
 
+from reef._foundation import digest
 from reef.capabilities.contracts import json_copy
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 
@@ -104,6 +105,34 @@ class SyntheticMemoryContext:
             items.append({"role": "user", "content": json.dumps({"type": "member_memory",
                 "mode": selected["mode"], "requirement": selected["requirement"],
                 "record": record}, sort_keys=True)})
+        disclosure_reader = getattr(self.core, "state_loss_disclosures", None)
+        if callable(disclosure_reader):
+            response = disclosure_reader(call.member_id)
+            disclosures = (response.get("result", {}).get("disclosures", [])
+                           if type(response) is dict else response)
+            for disclosure in disclosures:
+                token = "state_loss:" + disclosure["event_id"]
+                eligible.append(token)
+                selection.append({
+                    "mode": "exact",
+                    "requirement": "required",
+                    "record_id": disclosure["event_id"],
+                    "revision": digest(disclosure),
+                    "dependencies": [token],
+                })
+                items.append({
+                    "role": "user",
+                    "content": json.dumps({
+                        "type": "private_state_loss_disclosure",
+                        "member_id": call.member_id,
+                        "event_id": disclosure["event_id"],
+                        "what_lost": disclosure["what_lost"],
+                        "detected_at_ns": disclosure["detected_at_ns"],
+                        "continued_from": disclosure["continued_from"],
+                        "is_fresh_birth": False,
+                        "reconstructed_private_state": False,
+                    }, sort_keys=True),
+                })
         manifest = {**self._binding(call), "head": catalog["head"], "source_epoch": observed["epoch"],
                     "records": [{"record_id": record["record_id"], "revision": record["revision"],
                                  "source": record["source"]} for record in records.values()],

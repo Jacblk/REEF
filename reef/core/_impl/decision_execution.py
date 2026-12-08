@@ -154,6 +154,109 @@ class DecisionExecutor:
                            (operation_id, fingerprint, canonical(result)))
                 return result
 
+    def member_lock(self, member_id):
+        """Return the per-member lifecycle lock used to serialize operations."""
+        return self._member_lock("member:" + self._identifier(member_id, "member"))
+
+    def is_terminated_sealed(self, member_id):
+        """True when formal termination Stage B has permanently sealed this member."""
+        return self.termination_stage(member_id) == "sealed"
+
+    @staticmethod
+    def _has_table(db, name):
+        return db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,),
+        ).fetchone() is not None
+
+    def termination_stage(self, member_id):
+        """Read current termination stage for one member without mutating storage."""
+        self._identifier(member_id, "member")
+        if not self.path.exists():
+            return None
+        with self._database() as db:
+            if not self._has_table(db, "terminations"):
+                return None
+            row = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            return None if row is None else row["stage"]
+
+    def state_loss_disclosures(self, member_id):
+        """Read persisted non-private state-loss disclosures for one member."""
+        self._identifier(member_id, "member")
+        if not self.path.exists():
+            return []
+        with self._database() as db:
+            return self._state_loss_rows(db, member_id)
+
+    def lookup_state_loss_operation(self, operation_id, member_id):
+        """Return an original state-loss continuation receipt or conflict, if present."""
+        operation_id = self._identifier(operation_id, "operation")
+        member_id = self._identifier(member_id, "member")
+        if not self.path.exists():
+            return None
+        fingerprint = digest({"action": "continue_after_private_state_loss", "member_id": member_id})
+        with self._database() as db:
+            if not self._has_table(db, "operations"):
+                if self._has_table(db, "birth_operations") and db.execute(
+                        "SELECT 1 FROM birth_operations WHERE operation_id=?", (operation_id,),
+                ).fetchone() is not None:
+                    return _reply("rejected", reason="operation_conflict")
+                return None
+            return self._prior(db, operation_id, fingerprint)
+
+    def record_state_loss(self, member_id, response, *, disclosure=None, operation_id=None,
+                          extra_disclosures=()):
+        """Persist non-private state-loss disclosures while enforcing Stage-B finality."""
+        member_id = self._identifier(member_id, "member")
+        if operation_id is not None:
+            operation_id = self._identifier(operation_id, "operation")
+        fingerprint = (digest({"action": "continue_after_private_state_loss", "member_id": member_id})
+                       if operation_id is not None else None)
+        with self._member_lock("member:" + member_id):
+            self._ensure()
+            with self._database(write=True) as db:
+                if operation_id is not None:
+                    prior = self._prior(db, operation_id, fingerprint)
+                    if prior is not None:
+                        return prior
+                row = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+                if row is not None and row["stage"] == "sealed":
+                    return _reply("rejected", {"member_id": member_id, "revived": False, "b17_enforced": True},
+                                  "termination_committed")
+                entries = []
+                if disclosure is not None:
+                    entries.append((member_id, disclosure))
+                entries.extend(extra_disclosures)
+                for target_id, item in entries:
+                    target_id = self._identifier(target_id, "member")
+                    target_term = db.execute("SELECT stage FROM terminations WHERE member_id=?",
+                                             (target_id,)).fetchone()
+                    if target_term is not None and target_term["stage"] == "sealed":
+                        continue
+                    db.execute("""INSERT OR IGNORE INTO state_loss_disclosures (
+                        event_id, member_id, detected_at_ns, what_lost, continued_from, record
+                    ) VALUES (?,?,?,?,?,?)""", (
+                        item["event_id"], target_id, item["detected_at_ns"],
+                        canonical(item["what_lost"]), canonical(item["continued_from"]),
+                        canonical(item),
+                    ))
+                    self._lifecycle_event(
+                        db, target_id, operation_id if target_id == member_id else None,
+                        "private_state_loss_continued", "continued",
+                        at_ns=item["detected_at_ns"], event_id=item["event_id"],
+                        what_lost=item["what_lost"], continued_from=item["continued_from"],
+                        private_content=False,
+                    )
+                    self._bump_revision(db, target_id)
+                disclosures = self._state_loss_rows(db, member_id)
+                if type(response.get("result")) is dict:
+                    response = {**response, "result": {**response["result"], "disclosures": disclosures}}
+                if operation_id is not None:
+                    encoded = canonical(response)
+                    if len(encoded) > 32768:
+                        raise ValueError("Decision receipt exceeds its budget")
+                    db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, encoded))
+                return response
+
     def blocks_admission(self, member_id):
         """True when this member must not receive a new wake or execution."""
         self._identifier(member_id, "member")
@@ -836,7 +939,23 @@ class DecisionExecutor:
             db.execute("""CREATE TABLE IF NOT EXISTS governance_events (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL,
                 action TEXT NOT NULL, actor TEXT NOT NULL, at_ns INTEGER NOT NULL, value TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS state_loss_disclosures (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL,
+                member_id TEXT NOT NULL, detected_at_ns INTEGER NOT NULL,
+                what_lost TEXT NOT NULL, continued_from TEXT NOT NULL, record TEXT NOT NULL)""")
         self._ready = True
+
+    @staticmethod
+    def _state_loss_rows(db, member_id):
+        if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='state_loss_disclosures'"
+        ).fetchone() is None:
+            return []
+        rows = db.execute(
+            "SELECT record FROM state_loss_disclosures WHERE member_id=? ORDER BY sequence",
+            (member_id,),
+        ).fetchall()
+        return [json.loads(row["record"]) for row in rows]
 
     @staticmethod
     def _member_revision(db, member_id):
@@ -907,10 +1026,13 @@ class DecisionExecutor:
         return json.loads(row["response"])
 
     def _blocked(self, db, member_id):
-        row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
-        if row is not None and (row["stage"] in {"stage_a", "sealed"}
-                or row["stage"] == "withdrawn" and row["withdrawal_reason"] == "timeout"):
-            return True
+        if self._has_table(db, "terminations"):
+            row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            if row is not None and (row["stage"] in {"stage_a", "sealed"}
+                    or row["stage"] == "withdrawn" and row["withdrawal_reason"] == "timeout"):
+                return True
+        if not self._has_table(db, "controls"):
+            return False
         return db.execute("SELECT 1 FROM controls WHERE member_id=? AND effective=1 AND expires_at_ns>? LIMIT 1",
                           (member_id, self._clock())).fetchone() is not None
 
@@ -918,13 +1040,13 @@ class DecisionExecutor:
         result = {"queued_births": []}
         if member_id is not None:
             result.update(admissions_closed=False, controls=[], termination=None,
-                          suspension=None, deletions=[], work_orders=[])
+                          suspension=None, deletions=[], work_orders=[],
+                          state_loss_disclosures=[], continued_after_total_state_loss=False,
+                          continuation_state="birth_initial")
         return result
 
     def _status(self, db, member_id):
-        has_births = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='birth_requests'"
-        ).fetchone() is not None
+        has_births = self._has_table(db, "birth_requests")
         queued = [row["request_id"] for row in self.births._queued_rows(db)] if has_births else []
         result = {"queued_births": queued}
         if member_id is None:
@@ -937,8 +1059,9 @@ class DecisionExecutor:
             "situation": row["situation"], "model_consulted": bool(row["model_consulted"]),
             "effective": bool(row["effective"]), "resolution": row["resolution"],
             "effective_scope": row["effective_scope"] or row["kind"] + ":" + row["scope"],
-        } for row in db.execute("SELECT * FROM controls WHERE member_id=? ORDER BY rowid", (member_id,))]
-        row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+        } for row in db.execute("SELECT * FROM controls WHERE member_id=? ORDER BY rowid", (member_id,))] if self._has_table(db, "controls") else []
+        row = (db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+               if self._has_table(db, "terminations") else None)
         if row is None:
             result["termination"] = None
             result["suspension"] = None
@@ -963,8 +1086,14 @@ class DecisionExecutor:
                 "reminder_sent_at_ns": row["reminder_sent_at_ns"],
                 "withdrawn_at_ns": row["withdrawn_at_ns"],
             } if row["stage"] == "withdrawn" and row["withdrawal_reason"] == "timeout" else None)
-        result["deletions"] = [{"scope": item["scope"], "state": item["state"]} for item in db.execute(
+        result["deletions"] = ([{"scope": item["scope"], "state": item["state"]} for item in db.execute(
             "SELECT scope, state FROM deletions WHERE member_id=? ORDER BY scope", (member_id,))]
-        result["work_orders"] = [item["operation_id"] for item in db.execute(
+            if self._has_table(db, "deletions") else [])
+        result["work_orders"] = ([item["operation_id"] for item in db.execute(
             "SELECT operation_id FROM work WHERE member_id=? ORDER BY operation_id", (member_id,))]
+            if self._has_table(db, "work") else [])
+        disclosures = self._state_loss_rows(db, member_id)
+        result["state_loss_disclosures"] = disclosures
+        result["continued_after_total_state_loss"] = bool(disclosures)
+        result["continuation_state"] = "post_total_state_loss" if disclosures else "birth_initial"
         return result

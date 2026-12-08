@@ -208,6 +208,23 @@ first-version stable-operation rules below.
   authority expansion are not first-version fallback operations. Rejecting a
   governance change does not block existing B43/B49 containment or authorized
   resource management.
+- **Total private-state loss continuation (`B46`):** When a registered,
+  non-terminated member's private runtime store (`members/private/<member_id>/private.sqlite`)
+  or configured private memory store (`memories/memories.sqlite`) is missing,
+  empty, or unreadable/corrupt, `Core.continue_after_private_state_loss`
+  (and automatic continuation on unblocked member execution paths) keeps the
+  exact same `member_id` running without triggering termination or forging a new
+  birth. Core persists non-private disclosure records (`what_lost`,
+  `detected_at_ns`, and `continued_from`) in `decisions/lifecycle.sqlite3`,
+  exposes them through `Core.decision_status`, `Core.inspect_private_state`, and
+  `Core.state_loss_disclosures` (enforcing `B19` per-member boundaries), and
+  injects explicit non-private disclosure items into continuing memory-backed
+  turns. Reinitialized private storage marks `post_total_state_loss` with
+  `is_fresh_birth: false` and `reconstructed_private_state: false`, preserving
+  any unreadable bytes in an owner-private sibling directory rather than
+  deleting them. Formal Stage-B `sealed` or registry `removed` identities are
+  strictly refused (`B17`) and can never be revived through this path, nor does
+  continuation lift active containment, Stage-A holds, or `B55` suspension.
 
 ## Operator interface
 
