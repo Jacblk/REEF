@@ -266,6 +266,150 @@ class LocalRuntime:
                 raise ValueError("Private member binding differs")
         return True
 
+    def inspect_private_state(self, member_id, binding):
+        """Inspect local private runtime health without mutating or creating files."""
+        path = self._path(member_id)
+        if type(binding) is not dict or binding.get("member_id") != member_id:
+            raise ValueError("Binding must identify the inspected member")
+        expected_binding = _digest(binding)
+        if not os.path.lexists(path.parent):
+            return {"state": "missing", "healthy": False, "reason": "private_store_missing",
+                    "baseline": None, "loss_disclosure": None}
+        _directory(path.parent)
+        for candidate in (path, path.with_name(path.name + "-journal"), path.with_name(path.name + "-wal"),
+                          path.with_name(path.name + "-shm")):
+            if not os.path.lexists(candidate):
+                continue
+            info = candidate.lstat()
+            if (candidate.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or candidate.resolve(strict=True) != candidate):
+                raise ValueError("Invalid private database object")
+            if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
+                raise ValueError("Private database permissions differ")
+        if not os.path.lexists(path):
+            return {"state": "missing", "healthy": False, "reason": "private_store_missing",
+                    "baseline": None, "loss_disclosure": None}
+        if path.lstat().st_size == 0:
+            return {"state": "empty", "healthy": False, "reason": "private_store_empty",
+                    "baseline": None, "loss_disclosure": None}
+        try:
+            with closing(_connect(path)) as db:
+                meta = _metadata(db, member_id)
+                if meta["binding_sha256"] != expected_binding:
+                    return {"state": "corrupt", "healthy": False, "reason": "private_store_unreadable",
+                            "baseline": None, "loss_disclosure": None}
+                db.execute("SELECT COUNT(*) FROM activation").fetchone()
+                db.execute("SELECT COUNT(*) FROM observations").fetchone()
+                seed = json.loads(meta["seed"])
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, json.JSONDecodeError):
+            return {"state": "corrupt", "healthy": False, "reason": "private_store_unreadable",
+                    "baseline": None, "loss_disclosure": None}
+        post_loss = seed.get("state") == "post_total_state_loss"
+        return {
+            "state": "ok",
+            "healthy": True,
+            "reason": None,
+            "baseline": "post_total_state_loss" if post_loss else "birth_initial",
+            "loss_disclosure": seed.get("loss_disclosure") if post_loss else None,
+        }
+
+    def reinitialize_after_loss(self, member_id, binding, disclosure):
+        """Reinitialize an active member's lost private store with explicit disclosure.
+
+        Never overwrites a healthy store, never deletes pre-existing corrupt bytes
+        (preserving them in a private sibling directory), and never forges a
+        birth-initial state or claims private content was reconstructed.
+        """
+        path = self._path(member_id)
+        if type(binding) is not dict or binding.get("member_id") != member_id:
+            raise ValueError("Binding must identify the continuing member")
+        if (type(disclosure) is not dict
+                or not {"event_id", "what_lost", "detected_at_ns", "continued_from"} <= set(disclosure)):
+            raise ValueError("Explicit state-loss disclosure metadata is required")
+        event_id = _identifier(disclosure["event_id"])
+        status = self.inspect_private_state(member_id, binding)
+        if status["healthy"]:
+            return {"reinitialized": False, "baseline": status["baseline"], "quarantined": False}
+        continuation_seed = {
+            "state": "post_total_state_loss",
+            "is_fresh_birth": False,
+            "is_historical_recovery": False,
+            "reconstructed_private_state": False,
+            "continued_from": disclosure["continued_from"],
+            "loss_disclosure": {
+                "event_id": event_id,
+                "what_lost": disclosure["what_lost"],
+                "detected_at_ns": disclosure["detected_at_ns"],
+                "continued_from": disclosure["continued_from"],
+            },
+        }
+        seed_text, bound_text = _canonical(continuation_seed), _canonical(binding)
+        expected = {
+            "member_id": member_id,
+            "seed_sha256": _digest(continuation_seed),
+            "binding_sha256": _digest(binding),
+        }
+        if not os.path.lexists(path.parent):
+            path.parent.mkdir(mode=0o700)
+            _sync_directory(self.root)
+        _directory(path.parent)
+        quarantined = False
+        sidecars = (path, path.with_name(path.name + "-journal"), path.with_name(path.name + "-wal"),
+                    path.with_name(path.name + "-shm"))
+        existing_corrupt = [item for item in sidecars if os.path.lexists(item)]
+        if existing_corrupt:
+            quarantine_root = path.parent / "preserved_corrupt"
+            if not os.path.lexists(quarantine_root):
+                quarantine_root.mkdir(mode=0o700)
+            _directory(quarantine_root)
+            target_dir = quarantine_root / event_id
+            if not os.path.lexists(target_dir):
+                target_dir.mkdir(mode=0o700)
+            _directory(target_dir)
+            for item in existing_corrupt:
+                item.rename(target_dir / item.name)
+            _sync_directory(target_dir)
+            _sync_directory(quarantine_root)
+            _sync_directory(path.parent)
+            quarantined = True
+        temporary = Path(tempfile.mkdtemp(prefix="." + member_id + "-", suffix=".continuing", dir=self.root))
+        temporary_path = temporary / DATABASE
+        try:
+            descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(descriptor)
+            with closing(_connect(temporary_path)) as db:
+                db.execute("PRAGMA journal_mode=DELETE")
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE meta (member_id TEXT PRIMARY KEY, version INTEGER NOT NULL, seed TEXT NOT NULL, "
+                           "seed_sha256 TEXT NOT NULL, binding TEXT NOT NULL, binding_sha256 TEXT NOT NULL)")
+                db.execute("CREATE TABLE activation (activation_id TEXT PRIMARY KEY, expires_ns INTEGER NOT NULL, "
+                           "host_boot TEXT NOT NULL, reserved_ns INTEGER NOT NULL, launcher_pid INTEGER NOT NULL, "
+                           "launcher_start TEXT NOT NULL, worker_delay REAL NOT NULL, state TEXT NOT NULL, "
+                           "pid INTEGER, process_start TEXT, started_ns INTEGER, completion TEXT)")
+                db.execute("CREATE TABLE observations (activation_id TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                db.execute("INSERT INTO meta VALUES (?,1,?,?,?,?)",
+                           (member_id, seed_text, expected["seed_sha256"], bound_text, expected["binding_sha256"]))
+                db.execute("COMMIT")
+            _sync_directory(temporary)
+            if os.path.lexists(path):
+                raise FileExistsError(path)
+            temporary_path.rename(path)
+            _sync_directory(path.parent)
+            return {
+                "reinitialized": True,
+                "baseline": "post_total_state_loss",
+                "quarantined": quarantined,
+                "receipt": expected,
+            }
+        finally:
+            if temporary.exists():
+                if temporary_path.exists():
+                    temporary_path.unlink()
+                journal = temporary_path.with_name(DATABASE + "-journal")
+                if journal.exists():
+                    journal.unlink()
+                temporary.rmdir()
+
     def start(self, member_id, activation_id, *, expires_ns, authorize=None):
         """Reserve once and recheck the trusted caller's authority before dispatch.
 

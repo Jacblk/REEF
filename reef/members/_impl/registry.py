@@ -177,6 +177,50 @@ class MemberRegistry:
 
         return snapshot(self, context)
 
+    def inspect_private_state(self, context, member_id):
+        """Inspect one member's private runtime health without mutating storage."""
+        if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
+            return Outcome("rejected", reason="invalid_arguments")
+        if not self._allowed(context, "read", {"member_id": member_id}, None):
+            return Outcome("rejected", reason="not_authorized")
+        with self._connect() as database:
+            row = self._member(database, member_id)
+            if not self._visible(context, row):
+                return Outcome("rejected", reason="member_unavailable")
+            definition = json.loads(row["definition"])
+            identity_state = row["identity_state"]
+        status = self.runtime.inspect_private_state(member_id, definition)
+        return Outcome("known", {
+            "member_id": member_id,
+            "identity_state": identity_state,
+            "private_runtime": status,
+        })
+
+    def continue_after_private_state_loss(self, context, member_id, disclosure):
+        """Reinitialize an active registered member's lost private store under the same ID."""
+        if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
+            return Outcome("rejected", reason="invalid_arguments")
+        if not self._allowed(context, "read", {"member_id": member_id}, None):
+            return Outcome("rejected", reason="not_authorized")
+        with self._connect() as database:
+            configuration = self._configuration(database)
+            if not self._capacity_operator(database, context, configuration):
+                return Outcome("rejected", reason="not_authorized")
+            row = self._member(database, member_id)
+            if not self._visible(context, row):
+                return Outcome("rejected", reason="member_unavailable")
+            if row["identity_state"] == "removed":
+                return Outcome("rejected", reason="member_removed")
+            if row["identity_state"] != "registered":
+                return Outcome("rejected", reason="member_not_registered")
+            definition = json.loads(row["definition"])
+        result = self.runtime.reinitialize_after_loss(member_id, definition, disclosure)
+        return Outcome("known", {
+            "member_id": member_id,
+            "identity_state": "registered",
+            **result,
+        })
+
     def expand_capacity(self, context, *, max_members, capacity_bytes, max_active, operation_id):
         """Atomically grow admission limits and retain an operator audit receipt.
 

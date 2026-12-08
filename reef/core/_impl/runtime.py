@@ -216,6 +216,8 @@ class Core:
         self._model_access_factory = model_access_factory
         self.members = MemberRegistry(self.root / "members", authorize=self._operator_authority)
         self.context = Context(principal, "members:" + self.members.config["registry_id"], host_boot)
+        self._memory_disclosure = memory_disclosure
+        self._memory_store_loss = None
         memory_profile = self.profile.get("synthetic_memory")
         self.memories = None
         self._memory_context = None
@@ -223,12 +225,16 @@ class Core:
             if (type(memory_profile) is not dict or memory_profile.get("version") != 1
                     or not callable(memory_disclosure)):
                 raise ValueError("Synthetic memory requires its explicit disclosure policy")
-            SyntheticMemoryProfile(**{key: value for key, value in memory_profile.items() if key != "version"})
-            self.memories = MemoryStore(self.root / "memories", authorize=self._memory_authority)
-            if (asdict(self.memories.profile) != {key: value for key, value in memory_profile.items() if key != "version"}
-                    or self.memories.config["scope"] != self.context.scope):
-                raise ValueError("Synthetic memory profile differs from its original store")
-            self._memory_context = SyntheticMemoryContext(self, memory_disclosure)
+            profile = SyntheticMemoryProfile(**{key: value for key, value in memory_profile.items() if key != "version"})
+            inspection = MemoryStore.inspect_store(self.root / "memories", profile=profile, scope=self.context.scope)
+            if inspection["healthy"]:
+                self.memories = MemoryStore(self.root / "memories", authorize=self._memory_authority)
+                if (asdict(self.memories.profile) != asdict(profile)
+                        or self.memories.config["scope"] != self.context.scope):
+                    raise ValueError("Synthetic memory profile differs from its original store")
+                self._memory_context = SyntheticMemoryContext(self, memory_disclosure)
+            else:
+                self._memory_store_loss = inspection
         elif self.profile.get("ordinary_memory") is not None:
             with _configuration_lock(self.root):
                 self._open_ordinary_memory()
@@ -295,6 +301,46 @@ class Core:
         conversations = store(self)
         return conversations.create_group(conversations.human_id, title, operation_id)
 
+    def _configured_memory_profile(self):
+        memory_profile = self.profile.get("synthetic_memory")
+        if memory_profile is not None:
+            if type(memory_profile) is not dict or memory_profile.get("version") != 1:
+                raise ValueError("Invalid synthetic memory custody")
+            return "synthetic", SyntheticMemoryProfile(
+                **{key: value for key, value in memory_profile.items() if key != "version"}
+            )
+        ordinary_profile = self.profile.get("ordinary_memory")
+        if ordinary_profile is not None:
+            if type(ordinary_profile) is not dict or ordinary_profile.get("version") != 1:
+                raise ValueError("Invalid ordinary memory custody")
+            return "ordinary", OrdinaryMemoryProfile(
+                **{key: value for key, value in ordinary_profile.items() if key != "version"}
+            )
+        return None, None
+
+    def _reopen_memory_store(self):
+        from .ordinary_memory import OrdinaryMemoryContext
+
+        kind, profile = self._configured_memory_profile()
+        if kind == "synthetic":
+            if not callable(self._memory_disclosure):
+                raise ValueError("Synthetic memory requires its explicit disclosure policy")
+            self.memories = MemoryStore(self.root / "memories", authorize=self._memory_authority)
+            if (asdict(self.memories.profile) != asdict(profile)
+                    or self.memories.config["scope"] != self.context.scope):
+                raise ValueError("Synthetic memory profile differs from its original store")
+            self._memory_context = SyntheticMemoryContext(self, self._memory_disclosure)
+            self._memory_store_loss = None
+        elif kind == "ordinary":
+            self.memories = MemoryStore(self.root / "memories", authorize=self._memory_authority,
+                                       source_authority=self._ordinary_source_authority,
+                                       source_admission=lambda ctx: self.conversation_admission(ctx.principal))
+            if (asdict(self.memories.profile) != asdict(profile)
+                    or self.memories.config["scope"] != self.context.scope):
+                raise ValueError("Ordinary memory differs from its original custody")
+            self._memory_context = OrdinaryMemoryContext(self)
+            self._memory_store_loss = None
+
     def _open_ordinary_memory(self):
         from .ordinary_memory import OrdinaryMemoryContext
 
@@ -302,8 +348,15 @@ class Core:
         if type(configuration) is not dict or configuration.get("version") != 1:
             raise ValueError("Invalid ordinary memory custody")
         profile = OrdinaryMemoryProfile(**{key: value for key, value in configuration.items() if key != "version"})
-        if self.profile.get("ordinary_memory_pending") is True and not (self.root / "memories").exists():
+        pending = self.profile.get("ordinary_memory_pending") is True
+        if pending and not (self.root / "memories").exists():
             MemoryStore.provision(self.root / "memories", profile=profile, scope=self.context.scope)
+        inspection = MemoryStore.inspect_store(self.root / "memories", profile=profile, scope=self.context.scope)
+        if not inspection["healthy"]:
+            if pending:
+                raise ValueError("Ordinary memory differs from its original custody")
+            self._memory_store_loss = inspection
+            return
         self.memories = MemoryStore(self.root / "memories", authorize=self._memory_authority,
                                    source_authority=self._ordinary_source_authority,
                                    source_admission=lambda ctx: self.conversation_admission(ctx.principal))
@@ -311,7 +364,8 @@ class Core:
                 or self.memories.config["scope"] != self.context.scope):
             raise ValueError("Ordinary memory differs from its original custody")
         self._memory_context = OrdinaryMemoryContext(self)
-        if self.profile.get("ordinary_memory_pending") is True:
+        self._memory_store_loss = None
+        if pending:
             # The intent predates creation. Only an exact, fully provisioned
             # store completes it; an unrelated or partial directory is refused.
             self._save_profile({key: value for key, value in self.profile.items()
@@ -473,7 +527,9 @@ class Core:
             usage = conversations.snapshot_usage(member_id or conversations.human_id)
             if usage["status"] == "known":
                 result["history"].update(usage["result"], state="available")
-            if member_id is not None:
+            if self.memories is None:
+                result["lasting_memory"].update(state="private_state_lost")
+            elif member_id is not None:
                 memory = self.memories.capacity(Context(member_id, self.context.scope, self.context.guest_boot))
                 if memory.status == "known":
                     result["lasting_memory"].update(memory.result,
@@ -927,6 +983,309 @@ class Core:
         self._current()
         return self._decisions.status(member_id)
 
+    def _check_disclosure_actor(self, member_id, actor):
+        identifier(member_id)
+        if actor is None:
+            return True
+        normalized = self._decisions._actor(actor)
+        if normalized["kind"] == "human":
+            return True
+        if normalized["kind"] == "member":
+            return normalized["member_id"] == member_id
+        return False
+
+    def _active_member_ids(self):
+        members, cursor = [], ""
+        while True:
+            page = self.members.execute(self.context, "list", {"cursor": cursor, "limit": 32}, None)
+            if page.status != "known":
+                break
+            for item in page.result["members"]:
+                if (item["identity_state"] == "registered"
+                        and not self._decisions.is_terminated_sealed(item["member_id"])):
+                    members.append(item["member_id"])
+            cursor = page.result["next_cursor"]
+            if not cursor:
+                break
+        return members
+
+    def state_loss_disclosures(self, member_id, *, actor=None):
+        """Read persisted non-private B46 state-loss disclosures for one member."""
+        self._current()
+        identifier(member_id)
+        if not self._check_disclosure_actor(member_id, actor):
+            return {"status": "rejected", "result": None, "reason": "member_unavailable"}
+        observed = self.members.execute(self.context, "read", {"member_id": member_id}, None)
+        if observed.status != "known":
+            return {"status": "rejected", "result": None, "reason": "member_unavailable"}
+        disclosures = self._decisions.state_loss_disclosures(member_id)
+        return {
+            "status": "known",
+            "result": {
+                "member_id": member_id,
+                "disclosures": disclosures,
+                "continued_after_total_state_loss": bool(disclosures),
+                "continuation_state": "post_total_state_loss" if disclosures else "birth_initial",
+                "is_fresh_birth": not bool(disclosures),
+                "private_content": False,
+            },
+            "reason": None,
+        }
+
+    def inspect_private_state(self, member_id, *, actor=None):
+        """Inspect one member's private runtime and memory stores without mutating disk."""
+        self._current()
+        identifier(member_id)
+        if not self._check_disclosure_actor(member_id, actor):
+            return {"status": "rejected", "result": None, "reason": "member_unavailable"}
+        observed = self.members.inspect_private_state(self.context, member_id)
+        if observed.status != "known":
+            return {"status": "rejected", "result": None, "reason": observed.reason}
+        identity_state = observed.result["identity_state"]
+        runtime_status = observed.result["private_runtime"]
+        termination_stage = self._decisions.termination_stage(member_id)
+        b17_sealed = termination_stage == "sealed" or identity_state == "removed"
+        continuation_permitted = identity_state == "registered" and termination_stage != "sealed"
+        memory_kind, memory_profile = self._configured_memory_profile()
+        if memory_profile is None:
+            memory_status = {"state": "not_configured", "healthy": True, "reason": None}
+        else:
+            memory_status = MemoryStore.inspect_store(
+                self.root / "memories", profile=memory_profile, scope=self.context.scope,
+            )
+        what_lost = []
+        if not runtime_status["healthy"]:
+            what_lost.append({
+                "store": "member_private_runtime",
+                "condition": runtime_status["state"],
+                "reason": runtime_status["reason"],
+                "private_content_reconstructed": False,
+            })
+        if memory_profile is not None and not memory_status["healthy"]:
+            what_lost.append({
+                "store": "member_private_memory",
+                "condition": memory_status["state"],
+                "reason": memory_status["reason"],
+                "private_content_reconstructed": False,
+            })
+        disclosures = self._decisions.state_loss_disclosures(member_id)
+        post_loss = bool(disclosures) or runtime_status.get("baseline") == "post_total_state_loss"
+        return {
+            "status": "known",
+            "result": {
+                "member_id": member_id,
+                "identity_state": identity_state,
+                "termination_stage": termination_stage,
+                "b17_sealed": b17_sealed,
+                "continuation_permitted": continuation_permitted,
+                "stores": {
+                    "member_private_runtime": runtime_status,
+                    "member_private_memory": {**memory_status, "kind": memory_kind},
+                },
+                "loss_detected": bool(what_lost),
+                "what_lost": what_lost,
+                "state_loss_disclosures": disclosures,
+                "continued_after_total_state_loss": post_loss,
+                "continuation_state": "post_total_state_loss" if post_loss else "birth_initial",
+                "is_fresh_birth": not post_loss and not bool(what_lost),
+                "private_content": False,
+            },
+            "reason": None,
+        }
+
+    @owned_mutation
+    def continue_after_private_state_loss(self, member_id, operation_id=None):
+        """Continue the same member after total private-state loss with explicit disclosure.
+
+        Enforces B46 (same member_id continues, no termination, no new birth, explicit
+        persisted disclosure of what_lost/detected_at_ns/continued_from, never forges
+        birth-initial state) and B17 (Stage-B sealed or removed identities can never be
+        revived or modified via this path).
+        """
+        self._current(exact=True)
+        identifier(member_id)
+        if operation_id is not None:
+            identifier(operation_id)
+        with self._decisions.member_lock(member_id):
+            if operation_id is not None:
+                prior = self._decisions.lookup_state_loss_operation(operation_id, member_id)
+                if prior is not None:
+                    return prior
+            observed = self.members.inspect_private_state(self.context, member_id)
+            if observed.status != "known":
+                return {"status": "rejected", "result": None, "reason": observed.reason}
+            identity_state = observed.result["identity_state"]
+            termination_stage = self._decisions.termination_stage(member_id)
+            if termination_stage == "sealed":
+                return {
+                    "status": "rejected",
+                    "result": {"member_id": member_id, "revived": False, "b17_enforced": True},
+                    "reason": "termination_committed",
+                }
+            if identity_state == "removed":
+                return {
+                    "status": "rejected",
+                    "result": {"member_id": member_id, "revived": False, "b17_enforced": True},
+                    "reason": "member_removed",
+                }
+            if identity_state != "registered":
+                return {
+                    "status": "rejected",
+                    "result": {"member_id": member_id, "revived": False},
+                    "reason": "member_not_registered",
+                }
+            runtime_status = observed.result["private_runtime"]
+            memory_kind, memory_profile = self._configured_memory_profile()
+            memory_status = (
+                MemoryStore.inspect_store(self.root / "memories", profile=memory_profile, scope=self.context.scope)
+                if memory_profile is not None else {"state": "not_configured", "healthy": True, "reason": None}
+            )
+            what_lost = []
+            if not runtime_status["healthy"]:
+                what_lost.append({
+                    "store": "member_private_runtime",
+                    "condition": runtime_status["state"],
+                    "reason": runtime_status["reason"],
+                    "private_content_reconstructed": False,
+                })
+            if memory_profile is not None and not memory_status["healthy"]:
+                what_lost.append({
+                    "store": "member_private_memory",
+                    "condition": memory_status["state"],
+                    "reason": memory_status["reason"],
+                    "private_content_reconstructed": False,
+                })
+            if not what_lost:
+                if memory_profile is not None and self.memories is None:
+                    self._reopen_memory_store()
+                disclosures = self._decisions.state_loss_disclosures(member_id)
+                post_loss = bool(disclosures) or runtime_status.get("baseline") == "post_total_state_loss"
+                response = {
+                    "status": "known",
+                    "result": {
+                        "state": "continued" if post_loss else "healthy",
+                        "member_id": member_id,
+                        "identity_preserved": True,
+                        "termination_triggered": False,
+                        "new_birth_created": False,
+                        "is_fresh_birth": not post_loss,
+                        "reconstructed_private_state": False,
+                        "newly_detected": False,
+                        "continuation_state": "post_total_state_loss" if post_loss else "birth_initial",
+                        "disclosure": disclosures[-1] if disclosures else None,
+                        "disclosures": disclosures,
+                        "private_content": False,
+                    },
+                    "reason": None,
+                }
+                if operation_id is not None:
+                    response = self._decisions.record_state_loss(
+                        member_id, response, disclosure=None, operation_id=operation_id,
+                    )
+                self._current(exact=True)
+                return response
+
+            event_id = operation_id or uuid4().hex
+            detected_at_ns = self._decision_clock()
+            continued_from = {
+                "state": "post_total_state_loss_baseline",
+                "baseline_kind": "verified_empty_continuation_baseline",
+                "member_id": member_id,
+                "preserved_identity": True,
+                "is_fresh_birth": False,
+                "is_historical_recovery": False,
+                "reconstructed_private_state": False,
+                "reinitialized_stores": [item["store"] for item in what_lost],
+            }
+            disclosure = {
+                "event_id": event_id,
+                "member_id": member_id,
+                "what_lost": what_lost,
+                "detected_at_ns": detected_at_ns,
+                "continued_from": continued_from,
+                "termination_triggered": False,
+                "new_birth_created": False,
+                "is_fresh_birth": False,
+                "reconstructed_private_state": False,
+                "private_content": False,
+            }
+            if not runtime_status["healthy"]:
+                continued_runtime = self.members.continue_after_private_state_loss(
+                    self.context, member_id, disclosure,
+                )
+                if continued_runtime.status != "known":
+                    return {"status": "rejected", "result": None, "reason": continued_runtime.reason}
+            extra_disclosures = []
+            if memory_profile is not None and not memory_status["healthy"]:
+                MemoryStore.reinitialize_after_loss(
+                    self.root / "memories", profile=memory_profile,
+                    scope=self.context.scope, event_id=event_id,
+                )
+                self._reopen_memory_store()
+                memory_only_loss = [item for item in what_lost if item["store"] == "member_private_memory"]
+                for other_id in self._active_member_ids():
+                    if other_id == member_id:
+                        continue
+                    other_event_id = digest([event_id, other_id])[:32]
+                    other_continued_from = {
+                        "state": "post_total_state_loss_baseline",
+                        "baseline_kind": "verified_empty_continuation_baseline",
+                        "member_id": other_id,
+                        "preserved_identity": True,
+                        "is_fresh_birth": False,
+                        "is_historical_recovery": False,
+                        "reconstructed_private_state": False,
+                        "reinitialized_stores": ["member_private_memory"],
+                    }
+                    other_disclosure = {
+                        "event_id": other_event_id,
+                        "member_id": other_id,
+                        "what_lost": memory_only_loss,
+                        "detected_at_ns": detected_at_ns,
+                        "continued_from": other_continued_from,
+                        "termination_triggered": False,
+                        "new_birth_created": False,
+                        "is_fresh_birth": False,
+                        "reconstructed_private_state": False,
+                        "private_content": False,
+                    }
+                    extra_disclosures.append((other_id, other_disclosure))
+            response = {
+                "status": "known",
+                "result": {
+                    "state": "continued",
+                    "member_id": member_id,
+                    "identity_preserved": True,
+                    "termination_triggered": False,
+                    "new_birth_created": False,
+                    "is_fresh_birth": False,
+                    "reconstructed_private_state": False,
+                    "newly_detected": True,
+                    "continuation_state": "post_total_state_loss",
+                    "disclosure": disclosure,
+                    "disclosures": [],
+                    "private_content": False,
+                },
+                "reason": None,
+            }
+            persisted = self._decisions.record_state_loss(
+                member_id, response, disclosure=disclosure,
+                operation_id=operation_id, extra_disclosures=extra_disclosures,
+            )
+            self._current(exact=True)
+            return persisted
+
+    def _ensure_private_state_for_continuation(self, member_id):
+        """Automatically continue an unblocked active member if its private state was lost."""
+        if (type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None
+                or self._decisions.blocks_admission(member_id)
+                or self._decisions.is_terminated_sealed(member_id)):
+            return
+        inspected = self.inspect_private_state(member_id)
+        if (inspected["status"] == "known" and inspected["result"]["continuation_permitted"]
+                and inspected["result"]["loss_detected"]):
+            self.continue_after_private_state_loss(member_id)
+
     def _sync_birth_retained(self, request_id):
         if type(request_id) is str and re.fullmatch(r"[0-9a-f]{32}", request_id):
             size = self._decisions.births.retained_size(request_id)
@@ -1070,7 +1429,7 @@ class Core:
 
     def _retain_sealed_member(self, member_id):
         private = self.root / "members" / "private" / member_id
-        occupied = sum(path.stat().st_size for path in private.rglob("*") if path.is_file())
+        occupied = sum(path.stat().st_size for path in private.rglob("*") if path.is_file()) if private.exists() else 0
         self._resources.track_retained("sealed_member", member_id, occupied)
 
     def _release_sealed_member(self, member_id):
@@ -1880,6 +2239,10 @@ class Core:
             return self.remove_member(arguments["member_id"], operation_id)
         if self._lifecycle_closed(capability, action, arguments):
             return {"status": "rejected", "reason": "member_execution_held", "operation": None, "result": None}
+        if (type(arguments) is dict and (
+                capability == "members" and action == "activate"
+                or capability == "habitats" and action == "start")):
+            self._ensure_private_state_for_continuation(arguments.get("member_id"))
         command = {"version": 1, "action": action, "arguments": arguments}
         if operation_id is not None:
             command["operation_id"] = operation_id
@@ -1896,6 +2259,7 @@ class Core:
         """Bind all file/process tools to the verified, assigned guest only."""
         if not self._member_available(member_id):
             raise PermissionError("Member unavailable")
+        self._ensure_private_state_for_continuation(member_id)
         allocation = self.habitats.allocation(self.context, member_id)
         if allocation.state != "running":
             raise PermissionError("Member habitat is not running")
@@ -1985,7 +2349,10 @@ class Core:
         A captured generation fences delayed writes after a route generation changes.
         """
         self._current()
-        if self.memories is None or not self._member_available(member_id):
+        if not self._member_available(member_id):
+            raise PermissionError("Member synthetic memory is unavailable")
+        self._ensure_private_state_for_continuation(member_id)
+        if self.memories is None:
             raise PermissionError("Member synthetic memory is unavailable")
         observed = self._read_brain(member_id)
         if observed["status"] != "known":
@@ -2286,6 +2653,8 @@ class Core:
             return observed
         if action in {"run", "resume"} and self.member_account(member_id)["state"] != "bound":
             return account_reply("rejected", reason="account_binding_unresolved")
+        if action in {"run", "resume"}:
+            self._ensure_private_state_for_continuation(member_id)
         if action in {"lookup", "events"}:
             with self._brain_reader(member_id) as session:
                 if action == "lookup":
