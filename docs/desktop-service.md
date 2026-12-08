@@ -139,6 +139,85 @@ visible. The panel does not claim hardware reservation or implemented chat/memor
 quotas on profiles that have not enabled ordinary conversations. Enabled profiles
 show charged chat history and ordinary memory custody separately.
 
+## First-version lifecycle and state-loss control
+
+All requests arriving over the protected local `control.sock` transport run as
+the authenticated named human (`actor={"kind": "human"}`). Clients cannot supply
+or forge an `actor` field, and `birth_clock_stop` / `termination_clock_stop`
+always use `channel="in_reef"` (stopping the clock without committing).
+
+| Area | `CoreService` RPC & `service <command>` CLI actions |
+| --- | --- |
+| Two-step birth (`B56`–`B61`) | `birth_submit`, `birth_precheck`, `birth_approve`, `birth_withdraw`, `birth_reject`, `birth_clock_stop`, `birth_reorder`, `birth_status`, `birth_reviewer_note_read`, `birth_reviewer_note_delete`, `birth_record_delete` |
+| Containment, termination & deletion (`B39`–`B44`, `B49`–`B55`, `B62`–`B66`) | `lifecycle_status`, `lifecycle_control` (`--control-action emergency_stop\|suspend\|isolate`), `termination_stage_a`, `termination_stage_b`, `termination_withdraw`, `termination_clock_stop`, `deletion_authorize`, `deletion_schedule` |
+| Retained storage, governance & `B46` state loss (`B17`, `B46`, `B62`, `B64`, `B67`) | `retained_storage_configure`, `retained_storage_release`, `resource_admissions_restore`, `governance_change` (`--governance-action`), `private_state_inspect`, `state_loss_disclosures`, `state_loss_continue` |
+
+Example pure-CLI lifecycle commands:
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" service birth_submit \
+  --request-id "$REQUEST_ID" --intent create_member --display-name "Ada" \
+  --initial-note-file "$INITIAL_NOTE_FILE" --reviewer-note-file "$REVIEWER_NOTE_FILE"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service birth_reviewer_note_read \
+  --request-id "$REQUEST_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service birth_approve \
+  --request-id "$REQUEST_ID" --operation-id "$APPROVE_OP_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service birth_reviewer_note_delete \
+  --request-id "$REQUEST_ID" --operation-id "$DELETE_NOTE_OP_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service lifecycle_control \
+  --control-action emergency_stop --member "$MEMBER_ID" --operation-id "$STOP_OP_ID" \
+  --reason "operator stop" --scope member_execution --expires-at-ns "$EXPIRES_AT_NS"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service termination_stage_a \
+  --member "$MEMBER_ID" --operation-id "$STAGE_A_OP_ID" --intent terminate
+python -B -m reef.core --root "$REEF_CORE_ROOT" service termination_stage_b \
+  --member "$MEMBER_ID" --operation-id "$STAGE_B_OP_ID" --intent terminate
+python -B -m reef.core --root "$REEF_CORE_ROOT" service private_state_inspect \
+  --member "$MEMBER_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service state_loss_continue \
+  --member "$MEMBER_ID" --operation-id "$CONTINUE_OP_ID"
+```
+
+### Non-private `snapshot` boundary and note privacy
+
+`service snapshot` extends the wire-bounded response with strictly non-private
+lifecycle summaries:
+
+- `births`: mailbox configuration flag, active reminder-timer indicator, global
+  queue order, state counts (`submitted`, `queued`, `in_progress`,
+  `ready_for_reminder`, `clock_active`, `committed`, `withdrawn`, `rejected`),
+  and allowlisted non-private request metadata (`initial_note_present`,
+  `initial_note_sha256`, `initial_note_discarded`, `reviewer_note_present`,
+  `reviewer_note_sha256`, `reviewer_note_discarded`, timestamps, and reminder
+  status).
+- `lifecycle`: `terminations` (`stage_a`, `sealed`, and `b55_suspended` member
+  IDs and counts), `active_controls` (`B43`/`B49` active containment summaries),
+  `retained_storage` (capacity, alert margin, occupied bytes, pressure/alert
+  flags, obligation count, and host admission freeze state), `reminders`
+  (explicit `paused_unconfigured` state and `timeout_clock_started: false` while
+  the mailbox remains unconfigured under `B54`), and `state_loss` (`B46`
+  affected member counts and total disclosure counts).
+- Per-member `members[].lifecycle`: `admissions_closed`, active control count,
+  termination stage, `B55` suspension flag, deletion states, and per-member
+  `B46` `state_loss` summary (`disclosure_count`,
+  `continued_after_total_state_loss`, `continuation_state`,
+  `latest_detected_at_ns`).
+
+**Privacy red line:** `initial_note` and `reviewer_note` plaintext never enter
+`snapshot`, `birth_status`, service receipt summaries (`_summary`), the local
+service ledger (`service/receipts.sqlite3` `receipts` and `events`), or the
+non-private decision tables (`decisions/lifecycle.sqlite3`). The named human
+reads `reviewer_note` only on demand through `birth_reviewer_note_read`.
+
+### Background reminder evaluation
+
+The `CoreService` maintenance loop periodically invokes `poll_reminders()`,
+which evaluates `Core.evaluate_birth_reminders()` and
+`Core.evaluate_termination_reminders()`. When the reminder mailbox is
+unconfigured (`B54`), evaluation is a safe no-op: no email is sent, no seven-day
+timeout clock starts, and no waiting birth request or Stage-A termination is
+silently withdrawn. Exceptions during reminder evaluation are isolated so they
+never terminate the service loop or release the Core execution lock.
+
 ## Boot startup
 
 [The system service example](../tools/reef-core.service.example) runs as the

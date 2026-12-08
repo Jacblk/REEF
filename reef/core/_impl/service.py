@@ -18,6 +18,7 @@ import struct
 import sys
 import threading
 import time
+import unicodedata
 from uuid import uuid4
 
 from reef._foundation import canonical, digest, safe_directory
@@ -29,6 +30,9 @@ from .runtime import ModelNotConfigured
 
 FRAME_BYTES = 131072
 _ID = re.compile(r"[0-9a-f]{32}\Z")
+_REASON = re.compile(r"[a-z0-9_]{1,100}\Z")
+_SCOPE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+_HUMAN_ACTOR = {"kind": "human"}
 _RETENTION_NS = 30 * 86400 * 1_000_000_000
 _LEDGER_BYTES = 16 * 1024 * 1024
 _MUTATIONS = {"run", "resume", "interrupt", "activity_stop", "allocate", "start", "stop"}
@@ -38,6 +42,29 @@ _ACCOUNT_MUTATIONS = {"account_register", "account_bind", "account_verify", "acc
 _CONVERSATIONS = {"conversation_open", "conversations", "conversation_history",
                   "conversation_send", "conversation_lookup", "group_create", "group_read",
                   "group_manage", "invitations", "invitation_respond"}
+_LIFECYCLE_READS = {
+    "birth_status", "birth_reviewer_note_read", "lifecycle_status",
+    "private_state_inspect", "state_loss_disclosures",
+}
+_LIFECYCLE_MUTATIONS = {
+    "birth_submit", "birth_precheck", "birth_approve", "birth_withdraw",
+    "birth_reject", "birth_clock_stop", "birth_reorder",
+    "birth_reviewer_note_delete", "birth_record_delete",
+    "lifecycle_control", "termination_stage_a", "termination_stage_b",
+    "termination_withdraw", "termination_clock_stop",
+    "deletion_authorize", "deletion_schedule",
+    "retained_storage_configure", "retained_storage_release",
+    "resource_admissions_restore", "governance_change", "state_loss_continue",
+}
+_LIFECYCLE_ACTIONS = _LIFECYCLE_READS | _LIFECYCLE_MUTATIONS
+_LIFECYCLE_CONTROL_ACTIONS = frozenset({"emergency_stop", "suspend", "isolate"})
+_GOVERNANCE_ACTIONS = frozenset({"set_public_rule", "grant_authority", "transfer_role", "expand_authority"})
+
+
+def _text(value, maximum):
+    return (type(value) is str and 0 < len(value) <= maximum and value.isprintable()
+            and bool(value.strip())
+            and not any(unicodedata.category(char) in {"Cc", "Cs"} for char in value))
 
 
 def _reply(status, result=None, reason=None):
@@ -82,6 +109,8 @@ class CoreService:
         self.core = core
         self.root = core.root
         self._lock = threading.RLock()
+        self._inflight_condition = threading.Condition(self._lock)
+        self._inflight = 0
         self._workers = {}
         self._active = {}
         self._controls = set()
@@ -95,6 +124,9 @@ class CoreService:
         self._autonomy_worker = None
         self._autonomy_status = {"state": "not_checked", "reason": None}
         self._autonomy_retry_at = 0.0
+        self._reminder_gate = threading.Lock()
+        self._reminder_status = {"state": "not_checked", "reason": None}
+        self._next_reminder_at = 0.0
 
     @contextmanager
     def _database(self):
@@ -194,11 +226,29 @@ class CoreService:
             workers = list(self._workers.values())
         for worker in workers:
             worker.join()
+        with self._lock:
+            while self._inflight > 0:
+                self._inflight_condition.wait()
         self._sign_in.close()
         with self._lock:
             self._sync_sign_ins()
         self._opened = False
         return self._owner.__exit__(*error)
+
+    @contextmanager
+    def _track_lifecycle(self, *, mutating):
+        with self._lock:
+            if mutating and self._closing:
+                yield False
+                return
+            self._inflight += 1
+        try:
+            yield True
+        finally:
+            with self._lock:
+                self._inflight -= 1
+                if self._inflight == 0:
+                    self._inflight_condition.notify_all()
 
     @staticmethod
     def _view(row):
@@ -216,6 +266,15 @@ class CoreService:
                    (op, member, state, now))
 
     def _validate(self, action, arguments):
+        if action == "birth_submit":
+            if ("actor" in arguments or "request_id" not in arguments or "intent" not in arguments
+                    or type(arguments["request_id"]) is not str
+                    or not _ID.fullmatch(arguments["request_id"])
+                    or type(arguments["intent"]) is not str):
+                raise ValueError("Invalid birth submission")
+            if len(canonical(arguments).encode("ascii")) > FRAME_BYTES // 2:
+                raise ValueError("Command is too large")
+            return
         fields = {
             "recovery_status": set(), "recovery_lookup": {"operation_id"},
             "recovery_export_metadata": {"destination", "operation_id"},
@@ -242,7 +301,39 @@ class CoreService:
             "account_verify": {"account_id", "operation_id"},
             "account_refresh": {"account_id", "operation_id"},
             "login_start": {"account_id", "operation_id"}, "login_status": {"operation_id"},
-            "login_cancel": {"operation_id", "target_operation_id"}}
+            "login_cancel": {"operation_id", "target_operation_id"},
+            "birth_precheck": {"request_id", "operation_id"},
+            "birth_approve": {"request_id", "operation_id"},
+            "birth_withdraw": {"request_id", "operation_id"},
+            "birth_reject": {"request_id", "operation_id"},
+            "birth_clock_stop": {"request_id", "operation_id"},
+            "birth_reorder": {"operation_id"},
+            "birth_status": set(),
+            "birth_reviewer_note_read": {"request_id"},
+            "birth_reviewer_note_delete": {"request_id", "operation_id"},
+            "birth_record_delete": {"request_id", "operation_id"},
+            "lifecycle_status": set(),
+            "lifecycle_control": {"action", "member_id", "operation_id", "reason", "scope", "expires_at_ns"},
+            "termination_stage_a": {"member_id", "operation_id", "intent"},
+            "termination_stage_b": {"member_id", "operation_id", "intent"},
+            "termination_withdraw": {"member_id", "operation_id"},
+            "termination_clock_stop": {"member_id", "operation_id"},
+            "deletion_authorize": {"member_id", "scope", "operation_id"},
+            "deletion_schedule": {"member_id", "scope", "operation_id"},
+            "retained_storage_configure": {"capacity_bytes", "alert_remaining_bytes", "operation_id"},
+            "retained_storage_release": {"kind", "reference", "released_bytes", "operation_id"},
+            "resource_admissions_restore": {"measurement", "operation_id"},
+            "governance_change": {"action", "operation_id", "value"},
+            "private_state_inspect": {"member_id"},
+            "state_loss_disclosures": {"member_id"},
+            "state_loss_continue": {"member_id", "operation_id"}}
+        optional_fields = {
+            "birth_approve": {"intent"},
+            "birth_reject": {"reason"},
+            "birth_reorder": {"request_id"},
+            "birth_status": {"request_id"},
+            "lifecycle_status": {"member_id"},
+        }
         if action in {"resources", "resource_events"}:
             allowed = {"member_id"} | ({"cursor"} if action == "resource_events" else set())
             if set(arguments) - allowed or action == "resource_events" and (
@@ -269,6 +360,9 @@ class CoreService:
         elif action == "conversation_send":
             if not fields[action] <= set(arguments) or set(arguments) - fields[action] - {"mentions", "membership_id"}:
                 raise ValueError("Invalid send fields")
+        elif action in optional_fields:
+            if not fields[action] <= set(arguments) or set(arguments) - fields[action] - optional_fields[action]:
+                raise ValueError("Invalid command fields")
         elif action not in fields or set(arguments) != fields[action]:
             raise ValueError("Invalid command fields")
         if len(canonical(arguments).encode("ascii")) > FRAME_BYTES // 2:
@@ -276,7 +370,8 @@ class CoreService:
         if "destination" in arguments and (type(arguments["destination"]) is not str
                 or not arguments["destination"] or len(arguments["destination"]) > 4096):
             raise ValueError("Invalid recovery destination")
-        for name in ("member_id", "account_id", "operation_id", "target_operation_id", "conversation_id", "invitation_id", "membership_id"):
+        for name in ("member_id", "account_id", "operation_id", "target_operation_id",
+                     "conversation_id", "invitation_id", "membership_id", "request_id", "reference"):
             if name in arguments and (type(arguments[name]) is not str or not _ID.fullmatch(arguments[name])):
                 raise ValueError("Invalid identifier")
         if action in {"conversations", "invitations"} and (type(arguments["cursor"]) is not str
@@ -317,14 +412,56 @@ class CoreService:
                     or type(cursor["epoch"]) is not str or type(cursor["after"]) is not int
                     or cursor["after"] < 0):
                 raise ValueError("Invalid event cursor")
+        if action == "birth_approve" and "intent" in arguments and (
+                type(arguments["intent"]) is not str or len(arguments["intent"]) > 160):
+            raise ValueError("Invalid birth approval intent")
+        if action == "birth_reject" and "reason" in arguments and (
+                type(arguments["reason"]) is not str or _REASON.fullmatch(arguments["reason"]) is None):
+            raise ValueError("Invalid birth rejection reason")
+        if action in {"termination_stage_a", "termination_stage_b"} and (
+                type(arguments["intent"]) is not str or len(arguments["intent"]) > 160):
+            raise ValueError("Invalid termination intent")
+        if action == "lifecycle_control":
+            if (type(arguments["action"]) is not str or arguments["action"] not in _LIFECYCLE_CONTROL_ACTIONS
+                    or not _text(arguments["reason"], 160)
+                    or type(arguments["scope"]) is not str or _SCOPE.fullmatch(arguments["scope"]) is None
+                    or type(arguments["expires_at_ns"]) is not int
+                    or not 0 < arguments["expires_at_ns"] <= 2**63 - 1):
+                raise ValueError("Invalid lifecycle control")
+        if action in {"deletion_authorize", "deletion_schedule"} and (
+                type(arguments["scope"]) is not str or _SCOPE.fullmatch(arguments["scope"]) is None):
+            raise ValueError("Invalid deletion scope")
+        if action == "retained_storage_configure":
+            cap, alert = arguments["capacity_bytes"], arguments["alert_remaining_bytes"]
+            if type(cap) is not int or cap < 1 or type(alert) is not int or not 0 <= alert <= cap:
+                raise ValueError("Invalid retained storage envelope")
+        if action == "retained_storage_release":
+            if (type(arguments["kind"]) is not str or _SCOPE.fullmatch(arguments["kind"]) is None
+                    or type(arguments["released_bytes"]) is not int or arguments["released_bytes"] < 1):
+                raise ValueError("Invalid retained storage release")
+        if action == "resource_admissions_restore":
+            measurement = arguments["measurement"]
+            if (type(measurement) is not dict
+                    or set(measurement) != {"source", "observed_at_ns", "safe_headroom"}
+                    or type(measurement["source"]) is not str or not measurement["source"].strip()
+                    or len(measurement["source"]) > 128
+                    or type(measurement["observed_at_ns"]) is not int or measurement["observed_at_ns"] < 1
+                    or type(measurement["safe_headroom"]) is not bool):
+                raise ValueError("Invalid admission restore measurement")
+        if action == "governance_change":
+            if (type(arguments["action"]) is not str or arguments["action"] not in _GOVERNANCE_ACTIONS
+                    or type(arguments["value"]) is not dict or len(canonical(arguments["value"])) > 4096):
+                raise ValueError("Invalid governance change")
 
-    def request(self, action, **arguments):
+    def request(self, action, /, **arguments):
         if not self._opened:
             raise RuntimeError("Service is not open")
         try:
             self._validate(action, arguments)
             if action in _MUTATIONS:
                 return self._submit(action, arguments)
+            if action in _LIFECYCLE_ACTIONS:
+                return self._lifecycle_request(action, arguments)
             with self._lock:
                 self._sync_sign_ins()
                 if action == "recovery_status":
@@ -372,6 +509,98 @@ class CoreService:
             return _reply("rejected", reason="service_access_unavailable")
         except (OSError, sqlite3.Error):
             return _reply("unknown", reason="service_storage_unavailable")
+
+    def _lifecycle_request(self, action, arguments):
+        """Dispatch named-human lifecycle, storage, governance, and state-loss RPCs.
+
+        Requests always run as the authenticated named human (never caller-supplied
+        actors). Private birth notes never enter service receipts, events, or
+        snapshots; Core's own durable stores own three-way privacy and idempotency.
+        """
+        mutating = action in _LIFECYCLE_MUTATIONS
+        with self._track_lifecycle(mutating=mutating) as admitted:
+            if not admitted:
+                return _reply("rejected", reason="service_stopping")
+            actor = dict(_HUMAN_ACTOR)
+            if action == "birth_submit":
+                return self.core.submit_birth_request(dict(arguments), actor=actor)
+            if action == "birth_precheck":
+                return self.core.precheck_birth_request(
+                    arguments["request_id"], arguments["operation_id"], actor=actor)
+            if action == "birth_approve":
+                extra = {"intent": arguments["intent"]} if "intent" in arguments else {}
+                return self.core.approve_birth_request(
+                    arguments["request_id"], arguments["operation_id"], actor=actor, **extra)
+            if action == "birth_withdraw":
+                return self.core.withdraw_birth_request(
+                    arguments["request_id"], arguments["operation_id"], actor=actor)
+            if action == "birth_reject":
+                return self.core.reject_birth_request(
+                    arguments["request_id"], arguments["operation_id"], actor=actor,
+                    reason=arguments.get("reason"))
+            if action == "birth_clock_stop":
+                return self.core.stop_birth_clock(
+                    arguments["request_id"], arguments["operation_id"], actor=actor, channel="in_reef")
+            if action == "birth_reorder":
+                return self.core.reorder_birth_queue(
+                    arguments["operation_id"], actor=actor, request_id=arguments.get("request_id"))
+            if action == "birth_status":
+                return self.core.birth_request_status(arguments.get("request_id"), actor=actor)
+            if action == "birth_reviewer_note_read":
+                return self.core.read_birth_reviewer_note(arguments["request_id"], actor=actor)
+            if action == "birth_reviewer_note_delete":
+                return self.core.delete_birth_reviewer_note(
+                    arguments["request_id"], arguments["operation_id"], actor=actor)
+            if action == "birth_record_delete":
+                return self.core.delete_birth_record(
+                    arguments["request_id"], arguments["operation_id"], actor=actor)
+            if action == "lifecycle_status":
+                return self.core.decision_status(arguments.get("member_id"))
+            if action == "lifecycle_control":
+                return self.core.execute_decision(
+                    arguments["action"], arguments["operation_id"], actor=actor,
+                    member_id=arguments["member_id"], reason=arguments["reason"],
+                    scope=arguments["scope"], expires_at_ns=arguments["expires_at_ns"])
+            if action in {"termination_stage_a", "termination_stage_b"}:
+                return self.core.execute_decision(
+                    action, arguments["operation_id"], actor=actor,
+                    member_id=arguments["member_id"], intent=arguments["intent"])
+            if action == "termination_withdraw":
+                return self.core.execute_decision(
+                    "withdraw_termination", arguments["operation_id"], actor=actor,
+                    member_id=arguments["member_id"])
+            if action == "termination_clock_stop":
+                return self.core.stop_termination_clock(
+                    arguments["member_id"], arguments["operation_id"], actor=actor, channel="in_reef")
+            if action == "deletion_authorize":
+                return self.core.execute_decision(
+                    "authorize_deletion", arguments["operation_id"], actor=actor,
+                    member_id=arguments["member_id"], scope=arguments["scope"])
+            if action == "deletion_schedule":
+                return self.core.execute_decision(
+                    "schedule_deletion", arguments["operation_id"], actor=actor,
+                    member_id=arguments["member_id"], scope=arguments["scope"])
+            if action == "retained_storage_configure":
+                return self.core.configure_retained_storage(
+                    arguments["capacity_bytes"], arguments["alert_remaining_bytes"],
+                    arguments["operation_id"])
+            if action == "retained_storage_release":
+                return self.core.observe_retained_release(
+                    arguments["kind"], arguments["reference"], arguments["released_bytes"],
+                    arguments["operation_id"])
+            if action == "resource_admissions_restore":
+                return self.core.restore_resource_admissions(
+                    arguments["measurement"], arguments["operation_id"])
+            if action == "governance_change":
+                return self.core.change_governance(
+                    arguments["action"], arguments["operation_id"], actor=actor,
+                    value=arguments["value"])
+            if action == "private_state_inspect":
+                return self.core.inspect_private_state(arguments["member_id"], actor=actor)
+            if action == "state_loss_disclosures":
+                return self.core.state_loss_disclosures(arguments["member_id"], actor=actor)
+            return self.core.continue_after_private_state_loss(
+                arguments["member_id"], operation_id=arguments["operation_id"])
 
     def _accounts_page(self, cursor):
         snapshot = self.core.accounts_snapshot()
@@ -532,8 +761,52 @@ class CoreService:
             finally:
                 self._workers.pop(operation_id, None)
 
+    @staticmethod
+    def _birth_snapshot_item(item):
+        """Allowlist strictly non-private birth metadata; never include note bodies."""
+        reminder = item.get("reminder") or {}
+        return {
+            "request_id": item["request_id"],
+            "state": item["state"],
+            "display_name": item.get("display_name"),
+            "requester": item.get("requester"),
+            "approver": item.get("approver"),
+            "queue_order": item.get("queue_order"),
+            "submitted_at_ns": item.get("submitted_at_ns"),
+            "queued_at_ns": item.get("queued_at_ns"),
+            "ready_since_ns": item.get("ready_since_ns"),
+            "approved_at_ns": item.get("approved_at_ns"),
+            "committed_at_ns": item.get("committed_at_ns"),
+            "member_id": item.get("member_id"),
+            "creator_rights_ended": bool(item.get("creator_rights_ended")),
+            "terminal_at_ns": item.get("terminal_at_ns"),
+            "terminal_reason": item.get("terminal_reason"),
+            "initial_note_present": bool(item.get("initial_note_present")),
+            "initial_note_sha256": item.get("initial_note_sha256"),
+            "initial_note_discarded": bool(item.get("initial_note_discarded")),
+            "reviewer_note_present": bool(item.get("reviewer_note_present")),
+            "reviewer_note_sha256": item.get("reviewer_note_sha256"),
+            "reviewer_note_discarded": bool(item.get("reviewer_note_discarded")),
+            "reviewer_note_deleted_at_ns": item.get("reviewer_note_deleted_at_ns"),
+            "reminder": {
+                "mailbox_configured": bool(reminder.get("mailbox_configured")),
+                "ready": bool(reminder.get("ready")),
+                "sent_at_ns": reminder.get("sent_at_ns"),
+                "timeout_due_at_ns": reminder.get("timeout_due_at_ns"),
+                "clock_stopped_at_ns": reminder.get("clock_stopped_at_ns"),
+                "clock_stop_channel": reminder.get("clock_stop_channel"),
+                "clock_active": bool(reminder.get("clock_active")),
+            },
+        }
+
     def _snapshot(self):
         members, cursor = [], ""
+        now_decision = self.core._decision_clock()
+        stage_a_members, sealed_members, b55_members = [], [], []
+        active_controls = []
+        termination_clock_active_count = 0
+        state_loss_members = []
+        total_state_loss_disclosures = 0
         while True:
             page = self.core.execute("members", "list", {"cursor": cursor, "limit": 32})
             if page["status"] != "known":
@@ -543,11 +816,60 @@ class CoreService:
                 observed = self.core.brain(member, "read")
                 brain = _summary(observed)
                 habitat = _summary(self.core.execute("habitats", "read", {"member_id": member}))
+                decision_reply = self.core.decision_status(member)
+                decision = (decision_reply.get("result") or {}) if decision_reply.get("status") == "known" else {}
+                termination = decision.get("termination") or {}
+                term_stage = termination.get("stage")
+                term_clock_active = bool((termination.get("reminder") or {}).get("clock_active"))
+                if term_stage == "stage_a":
+                    stage_a_members.append(member)
+                    if term_clock_active:
+                        termination_clock_active_count += 1
+                elif term_stage == "sealed":
+                    sealed_members.append(member)
+                b55_suspended = decision.get("suspension") is not None
+                if b55_suspended:
+                    b55_members.append(member)
+                member_active_controls = [
+                    ctrl for ctrl in decision.get("controls", [])
+                    if ctrl.get("effective") and type(ctrl.get("expires_at_ns")) is int
+                    and ctrl["expires_at_ns"] > now_decision
+                ]
+                for ctrl in member_active_controls:
+                    active_controls.append({
+                        "member_id": member,
+                        "operation_id": ctrl.get("operation_id"),
+                        "action": ctrl.get("action"),
+                        "actor_kind": ctrl.get("actor_kind"),
+                        "scope": ctrl.get("scope"),
+                        "effective_scope": ctrl.get("effective_scope"),
+                        "expires_at_ns": ctrl.get("expires_at_ns"),
+                        "situation": ctrl.get("situation"),
+                    })
+                disclosures = decision.get("state_loss_disclosures") or []
+                disclosure_count = len(disclosures)
+                if disclosure_count:
+                    state_loss_members.append(member)
+                    total_state_loss_disclosures += disclosure_count
                 row = {"member_id": member, "display_name": item["name"],
                     "identity_state": item["identity_state"],
                     "brain_state": brain["brain_state"] or brain["reason"] or "unavailable",
                     "habitat_state": habitat["habitat_state"] or habitat["reason"] or "unavailable",
-                    "autonomy": self.core.autonomous_snapshot(member)}
+                    "autonomy": self.core.autonomous_snapshot(member),
+                    "lifecycle": {
+                        "admissions_closed": bool(decision.get("admissions_closed")),
+                        "active_control_count": len(member_active_controls),
+                        "termination_stage": term_stage,
+                        "termination_clock_active": term_clock_active,
+                        "b55_suspended": b55_suspended,
+                        "deletions": list(decision.get("deletions") or []),
+                        "state_loss": {
+                            "disclosure_count": disclosure_count,
+                            "continued_after_total_state_loss": bool(decision.get("continued_after_total_state_loss")),
+                            "continuation_state": decision.get("continuation_state", "birth_initial"),
+                            "latest_detected_at_ns": disclosures[-1].get("detected_at_ns") if disclosures else None,
+                        },
+                    }}
                 route = None
                 if observed["status"] == "known":
                     route = self.core._route(member, (observed.get("result") or {}).get("brain") or {})
@@ -565,14 +887,81 @@ class CoreService:
             sequence = self._event_end(db)
         accounts = self.core.accounts_snapshot()
         resources = self.core.resource_snapshot()
+        retained = resources.get("retained_storage") or {
+            "capacity_bytes": None, "alert_remaining_bytes": 0,
+            "occupied_bytes": 0, "pressure": False, "alert": False, "obligations": [],
+        }
+        birth_reply = self.core.birth_request_status(actor=dict(_HUMAN_ACTOR))
+        birth_data = (birth_reply.get("result") or {}) if birth_reply.get("status") == "known" else {}
+        birth_items = [self._birth_snapshot_item(item) for item in birth_data.get("requests", [])]
+        mailbox_configured = bool(birth_data.get("mailbox_configured"))
+        birth_clock_active_count = sum(1 for item in birth_items if item["reminder"]["clock_active"])
+        births_summary = {
+            "mailbox_configured": mailbox_configured,
+            "reminder_timer_active": birth_clock_active_count > 0,
+            "queue": list(birth_data.get("queue", [])),
+            "counts": {
+                "total": len(birth_items),
+                "submitted": sum(1 for item in birth_items if item["state"] == "submitted"),
+                "queued": sum(1 for item in birth_items if item["state"] == "queued"),
+                "in_progress": sum(1 for item in birth_items if item["state"] in {"submitted", "queued"}),
+                "ready_for_reminder": sum(1 for item in birth_items if item["reminder"]["ready"]),
+                "clock_active": birth_clock_active_count,
+                "committed": sum(1 for item in birth_items if item["state"] == "committed"),
+                "withdrawn": sum(1 for item in birth_items if item["state"] == "withdrawn"),
+                "rejected": sum(1 for item in birth_items if item["state"] == "rejected"),
+            },
+            "requests": birth_items,
+        }
+        lifecycle_summary = {
+            "terminations": {
+                "stage_a_member_ids": stage_a_members,
+                "sealed_member_ids": sealed_members,
+                "b55_suspended_member_ids": b55_members,
+                "counts": {
+                    "stage_a": len(stage_a_members),
+                    "sealed": len(sealed_members),
+                    "b55_suspended": len(b55_members),
+                },
+            },
+            "active_controls": active_controls,
+            "retained_storage": {
+                "capacity_bytes": retained.get("capacity_bytes"),
+                "alert_remaining_bytes": retained.get("alert_remaining_bytes", 0),
+                "occupied_bytes": retained.get("occupied_bytes", 0),
+                "pressure": bool(retained.get("pressure")),
+                "alert": bool(retained.get("alert")),
+                "obligation_count": len(retained.get("obligations") or []),
+                "admission_frozen": bool(resources.get("admission_frozen", False)),
+                "admission_freeze_reason": resources.get("admission_freeze_reason"),
+            },
+            "reminders": {
+                "mailbox_configured": mailbox_configured,
+                "state": "configured" if mailbox_configured else "paused_unconfigured",
+                "timeout_clock_started": (birth_clock_active_count + termination_clock_active_count) > 0,
+                "birth_clock_active_count": birth_clock_active_count,
+                "termination_clock_active_count": termination_clock_active_count,
+                "last_evaluation": dict(self._reminder_status),
+            },
+            "state_loss": {
+                "affected_member_count": len(state_loss_members),
+                "total_disclosure_count": total_state_loss_disclosures,
+                "affected_member_ids": state_loss_members,
+            },
+        }
         return _reply("known", self._snapshot_projection({"service": {"state": "stopping" if self._closing else "ready",
                       "started_at_ns": self._started_ns, "epoch": self._epoch,
                       "instance_id": self._epoch, "pid": os.getpid(), "retention": self._retention,
-                      "autonomy": dict(self._autonomy_status)},
+                      "autonomy": dict(self._autonomy_status),
+                      "reminders": dict(self._reminder_status)},
                       "members": members, "conversations": [], "conversations_available": True,
                       "accounts": accounts["accounts"], "account_bindings": accounts["bindings"],
                       "resources": {"revision": resources["revision"], "occupancy": resources["occupancy"],
-                                    "limits": resources["limits"]},
+                                    "limits": resources["limits"],
+                                    "admission_frozen": bool(resources.get("admission_frozen", False)),
+                                    "retained_storage": dict(lifecycle_summary["retained_storage"])},
+                      "births": births_summary,
+                      "lifecycle": lifecycle_summary,
                       "default_model": self.core.default_model_status(),
                       "recovery": self.core.recovery_status(),
                       "login_attempts": self._sign_in.snapshot(),
@@ -590,15 +979,36 @@ class CoreService:
         collections = ("members", "accounts", "account_bindings", "login_attempts", "operations")
         result = {**snapshot, **{name: list(snapshot[name]) for name in collections}}
         counts = {name: len(result[name]) for name in collections}
+        birth_requests_count = None
+        if isinstance(result.get("births"), dict) and isinstance(result["births"].get("requests"), list):
+            active_births = [item for item in result["births"]["requests"]
+                             if item.get("state") in {"submitted", "queued"}]
+            terminal_births = [item for item in result["births"]["requests"]
+                               if item.get("state") not in {"submitted", "queued"}]
+            birth_requests_count = len(active_births) + len(terminal_births)
+            result["births"] = {**result["births"], "requests": active_births + terminal_births}
+        active_controls_count = None
+        if isinstance(result.get("lifecycle"), dict) and isinstance(result["lifecycle"].get("active_controls"), list):
+            controls = list(result["lifecycle"]["active_controls"])
+            active_controls_count = len(controls)
+            result["lifecycle"] = {**result["lifecycle"], "active_controls": controls}
         result["operations"] = [{key: value for key, value in operation.items() if key != "outcome"}
                                 for operation in result["operations"]]
         active = [item for item in result["login_attempts"] if item["state"] in {"starting", "waiting"}]
         terminal = [item for item in result["login_attempts"] if item["state"] not in {"starting", "waiting"}]
         result["login_attempts"] = active + terminal[:32]
         while True:
-            result["snapshot_truncated"] = {
+            truncated = {
                 name: {"available_in_window": counts[name], "returned": len(result[name])}
                 for name in collections if len(result[name]) < counts[name]}
+            if birth_requests_count is not None and len(result["births"]["requests"]) < birth_requests_count:
+                truncated["births"] = {"available_in_window": birth_requests_count,
+                                       "returned": len(result["births"]["requests"])}
+            if (active_controls_count is not None
+                    and len(result["lifecycle"]["active_controls"]) < active_controls_count):
+                truncated["active_controls"] = {"available_in_window": active_controls_count,
+                                                "returned": len(result["lifecycle"]["active_controls"])}
+            result["snapshot_truncated"] = truncated
             envelope = {"request_id": "0" * 32, **_reply("known", result)}
             if len((canonical(envelope) + "\n").encode("ascii")) <= FRAME_BYTES:
                 return result
@@ -608,6 +1018,10 @@ class CoreService:
                 result["operations"].pop()
             elif len(result["login_attempts"]) > len(active):
                 result["login_attempts"].pop()
+            elif birth_requests_count is not None and result["births"]["requests"]:
+                result["births"]["requests"].pop()
+            elif active_controls_count is not None and result["lifecycle"]["active_controls"]:
+                result["lifecycle"]["active_controls"].pop()
             else:
                 for name in ("accounts", "members", "account_bindings", "login_attempts"):
                     if result[name]:
@@ -810,6 +1224,77 @@ class CoreService:
                 with self._lock:
                     self._autonomy_status = {"state": "unavailable",
                                              "reason": "autonomy_observation_unavailable"}
+            if time.monotonic() >= self._next_reminder_at:
+                try:
+                    self.poll_reminders()
+                except Exception:
+                    with self._lock:
+                        self._reminder_status = {"state": "unavailable",
+                                                 "reason": "reminder_evaluation_unavailable"}
+
+    def poll_reminders(self):
+        """Evaluate birth and termination reminders without breaking execution ownership.
+
+        When the reminder mailbox is paused/unconfigured (B54), Core performs a safe
+        no-op: no email is sent, no 7-day timeout clock starts, and nothing is
+        silently withdrawn. Failures never break the service loop or execution lock.
+        """
+        if not self._opened:
+            raise RuntimeError("Service is not open")
+        if not self._reminder_gate.acquire(blocking=False):
+            return _reply("known", {"state": "evaluation_in_progress"})
+        try:
+            with self._lock:
+                if self._closing:
+                    return _reply("rejected", reason="service_stopping")
+            birth_result = None
+            termination_result = None
+            failed = False
+            try:
+                birth_outcome = self.core.evaluate_birth_reminders()
+                if isinstance(birth_outcome, dict) and birth_outcome.get("status") == "known":
+                    birth_result = birth_outcome.get("result") or {}
+                else:
+                    failed = True
+            except Exception:
+                failed = True
+            try:
+                termination_outcome = self.core.evaluate_termination_reminders()
+                if isinstance(termination_outcome, dict) and termination_outcome.get("status") == "known":
+                    termination_result = termination_outcome.get("result") or {}
+                else:
+                    failed = True
+            except Exception:
+                failed = True
+            self._next_reminder_at = time.monotonic() + 60.0
+            if failed:
+                status = {"state": "unavailable", "reason": "reminder_evaluation_unavailable"}
+                with self._lock:
+                    self._reminder_status = status
+                return _reply("unknown", {"birth": birth_result, "termination": termination_result,
+                                          "status": status}, "reminder_evaluation_unavailable")
+            mailbox_configured = bool(
+                (birth_result or {}).get("mailbox_configured")
+                or (termination_result or {}).get("mailbox_configured")
+            )
+            status = {
+                "state": "evaluated",
+                "reason": None,
+                "mailbox_configured": mailbox_configured,
+                "observed_at_ns": time.time_ns(),
+                "birth_ready_count": len((birth_result or {}).get("ready_request_ids", [])),
+                "birth_sent_count": len((birth_result or {}).get("sent_request_ids", [])),
+                "birth_timed_out_count": len((birth_result or {}).get("timed_out_request_ids", [])),
+                "termination_ready_count": len((termination_result or {}).get("ready_member_ids", [])),
+                "termination_sent_count": len((termination_result or {}).get("sent_member_ids", [])),
+                "termination_timed_out_count": len((termination_result or {}).get("timed_out_member_ids", [])),
+            }
+            with self._lock:
+                self._reminder_status = status
+            return _reply("known", {"birth": birth_result, "termination": termination_result,
+                                    "status": status})
+        finally:
+            self._reminder_gate.release()
 
     def _recover_autonomous_workers(self):
         """Use exclusive startup ownership, never a quiet UI, as quiescence proof.
@@ -976,6 +1461,12 @@ class CoreService:
                         self._retention = self.core.maintain_conversations()
                     except (OSError, ValueError, sqlite3.Error):
                         self._retention = {"state": "unavailable", "reason": "retention_storage_unavailable"}
+                    try:
+                        self.poll_reminders()
+                    except Exception:
+                        with self._lock:
+                            self._reminder_status = {"state": "unavailable",
+                                                     "reason": "reminder_evaluation_unavailable"}
                     next_maintenance = time.monotonic() + 60
                 try:
                     peer, _ = listener.accept()
@@ -1042,7 +1533,7 @@ class CoreServiceClient:
             raise ValueError("Invalid client wait")
         self.timeout_seconds = timeout_seconds
 
-    def request(self, action, **arguments):
+    def request(self, action, /, **arguments):
         if not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED"):
             raise OSError("The protected service transport requires Linux")
         safe_directory(self.root)
