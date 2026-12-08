@@ -20,8 +20,10 @@ The behavior under test is the current
 [desktop service](desktop-service.md), [system-browser sign-in](browser-signin.md),
 [private chat](private-chat.md), [groups](group-chat.md),
 [activity admission](activity-admission.md), [local decisions](local-decisions.md),
-and [restricted recovery](restricted-recovery.md). This checklist does not
-change those contracts.
+[restricted recovery](restricted-recovery.md), the
+[first-version lifecycle controls](desktop-service.md#first-version-lifecycle-and-state-loss-control),
+and the optional [Core reminder mailbox](reminder-mailbox.md). This checklist
+does not change those contracts.
 
 ## Evidence collector
 
@@ -83,6 +85,12 @@ sign-in links, tokens, or provider bodies into them.
 | OS, Core, Laya, and recovery headroom | Not run |
 | Per-member 1 GiB / 168 h history limits | Not run |
 | Physical disk occupancy and recovery peaks | Not run |
+| Birth request two-step submission, global queue, and serial approval | Not run |
+| Human-only `reviewer_note` on-demand read and explicit delete | Not run |
+| Birth voluntary withdrawal and human emergency containment | Not run |
+| Two-stage termination and deletion authorization | Not run |
+| Total private-state loss disclosure and continuation | Not run |
+| Reminder mailbox default paused state and optional live clock-stop | Not run |
 
 Operator:
 
@@ -680,6 +688,294 @@ the files remain.
 
 Not run
 
+## Birth request two-step submission, global queue, and serial approval
+
+### Preconditions
+
+Use a disposable acceptance profile with capacity for the intended members.
+Creating requests and committing births are mutations and need the operator's
+authorization. Prepare distinct non-binding `initial_note` text and human-only
+`reviewer_note` text that can be recognized in accidental disclosure without
+using real private information. The mailbox is not required for this item.
+See [first-version lifecycle control](desktop-service.md#first-version-lifecycle-and-state-loss-control).
+
+### Steps
+
+1. In the desktop birth queue, submit two requests with display names and
+   `initial_note` values, and at least one `reviewer_note`. Repeat the second
+   submission through `service birth_submit` with its original request ID and a
+   private note file. Use a deferred precheck case, then run
+   `service birth_precheck` with a fresh operation ID to queue it.
+2. Record `birth_status` after each transition. Confirm submission and precheck
+   do not create a member. Observe the global FIFO queue, promote one request
+   through the desktop and `service birth_reorder`, and record the new order.
+3. Select one queued request and use the desktop's explicit final approval
+   confirmation. Repeat equivalent approval for another request through
+   `service birth_approve` with a new operation ID. If concurrent approvals are
+   authorized, issue two at once and observe their serial commit receipts.
+4. Inspect the desktop, `service snapshot`, `service events`, and ordinary
+   non-private service logs for both note bodies. Read only the non-private
+   note-presence flags and hashes. Do not attach private note contents to the
+   evidence.
+
+### Expected result
+
+The two-step precheck produces `submitted` or `queued` without committing a
+member. Queue order is global and an explicit reorder is reflected in desktop
+and CLI reads. Final named-human approval commits one request at a time,
+returns `birth_state: committed` and a member ID, and ends creator rights for
+that request. An approval is not triggered by submission, precheck, queue
+reorder, or a reminder. `initial_note` and `reviewer_note` plaintext never
+appear in `snapshot`, service events, `birth_status`, or non-private logs.
+
+### Evidence
+
+Request IDs, queue snapshots before and after reorder, precheck and approval
+operation receipts, member IDs, and photographs of the two-step desktop flow.
+Include the redacted disclosure inspection, not note bodies.
+
+### Result
+
+Not run
+
+## Human-only reviewer note on-demand read and explicit delete
+
+### Preconditions
+
+Use one queued request with a known test `reviewer_note`, then retain a second
+committed request with its reviewer note still present. The ordinary queue
+view must not already display the note. On-demand reads and deletion are
+explicit named-human actions.
+
+### Steps
+
+1. Open the request in the desktop without choosing **View reviewer note**.
+   Confirm the note is absent from the list, stage log, and snapshot.
+2. Choose **View reviewer note**, verify that the modal loads the test note on
+   demand, and close it. Repeat the read with
+   `service birth_reviewer_note_read --request-id "$REQUEST_ID"`.
+3. Delete only the reviewer note through the desktop for one request and
+   `service birth_reviewer_note_delete` for the other, using fresh operation
+   IDs. Read the note state and request state again.
+4. Reopen the desktop and inspect queue order, committed state, and non-private
+   events. Do not delete the birth record for this item.
+
+### Expected result
+
+The note is hidden by default and appears only after the explicit control or
+on-demand command. Closing the viewer removes its ephemeral desktop copy.
+Explicit deletion discards the reviewer note and records its non-private
+deletion metadata. It does not change queue order, withdraw a queued request,
+alter a committed member, or delete the non-private birth record. A later
+on-demand read reports that the note is absent and discarded.
+
+### Evidence
+
+Photographs before opening and after closing the viewer, redacted read/delete
+receipts, and before/after `birth_status` showing unchanged queue or committed
+state. Do not include the note body in retained evidence.
+
+### Result
+
+Not run
+
+## Birth voluntary withdrawal and human emergency containment
+
+### Preconditions
+
+Use disposable queued requests containing uncommitted test initial and
+reviewer notes, plus a running or idle test member for containment. Authorize
+each withdrawal and containment mutation separately from any later Stage-B or
+deletion action. Record the member's private storage inventory without reading
+its contents.
+
+### Steps
+
+1. Withdraw one request in the desktop and another with
+   `service birth_withdraw`. Reuse each original operation ID once to inspect
+   idempotent behavior. Read `birth_status` and the global queue afterward.
+2. Verify the uncommitted private draft files are no longer present through
+   the documented discarded flags and operator file-presence check. Do not copy
+   their former contents into evidence.
+3. For the test member, exercise `emergency_stop`, `suspend`, and `isolate` in
+   the desktop lifecycle tab and through `service lifecycle_control`, with a
+   non-private reason, explicit scope, future expiry, and fresh operation IDs.
+4. Read `lifecycle_status`, `snapshot`, and the non-private audit events after
+   each action. Confirm the member's private storage remains present and no
+   termination seal or deletion authorization was added by containment.
+
+### Expected result
+
+Voluntary withdrawal leaves the request uncommitted, removes it from the
+queue, records `human_cancelled`, and discards both uncommitted private notes.
+Containment records clean non-private audit events with the selected action,
+scope, expiry, and named-human actor. It preserves operator containment and
+private data without silently sealing, terminating, deleting, or fabricating
+an execution-stop confirmation.
+
+### Evidence
+
+Withdrawal receipts and queue reads, discarded-note flags, containment
+operation receipts, redacted lifecycle events, and before/after private-storage
+presence and size observations.
+
+### Result
+
+Not run
+
+## Two-stage termination and deletion authorization
+
+### Preconditions
+
+Use a disposable member with no unresolved work. Stage A, Stage B, withdrawal,
+deletion authorization, and scheduling are separate explicit mutations. Do not
+run physical disposal in this item. Review the desktop's distinction between
+termination decided, execution confirmed stopped, sealing, and deletion.
+
+### Steps
+
+1. Start Stage A in the desktop, then repeat the Stage-A workflow for a second
+   disposable member with `service termination_stage_a`. Record immediate
+   admission closure and the absence of a sealed record.
+2. After a reminder exists, use the desktop and
+   `service termination_clock_stop` to stop only the seven-day clock. Confirm
+   `channel: in_reef`, `committed: false`, and continued Stage-A state.
+3. Withdraw the first member's Stage A with
+   `service termination_withdraw`; confirm admission reopens and no seal was
+   created. Re-enter Stage A only if needed for the next check.
+4. Formally confirm Stage B for the second member. Read the minimal seal record
+   and `lifecycle_status`. If a timeout-withdrawn `B55` suspension case is
+   separately authorized, observe that it remains suspended and is not
+   represented as an ordinary clean withdrawal.
+5. Attempt deletion scheduling before authorization, then use
+   `deletion_authorize` and `deletion_schedule` with explicit scope and fresh
+   operation IDs. Confirm these controls remain separate from the Stage-B seal.
+
+### Expected result
+
+Stage A waits without sealing. In-REEF clock-stop resets only the reminder
+clock and never commits Stage B. Human withdrawal cancels Stage A cleanly.
+Formal Stage-B confirmation seals the member indefinitely, records
+`data_decision: sealed_indefinitely`, and keeps `execution_confirmed_stopped`
+false. A `B55` timeout suspension remains visibly suspended. Scheduling is
+refused before authorization; later authorization and scheduling return
+`deleted: false` and do not conflate sealing with physical deletion.
+
+### Evidence
+
+Stage-A, clock-stop, withdrawal, and Stage-B receipts; lifecycle snapshots;
+the seal record; any separately authorized `B55` observation; and deletion
+authorization/scheduling receipts showing no automatic byte deletion.
+
+### Result
+
+Not run
+
+## Total private-state loss disclosure and continuation
+
+### Preconditions
+
+Use a disposable active member whose private state may be intentionally removed
+under a separately authorized loss drill. Keep a sealed member as a negative
+control if available. This item does not reconstruct or restore lost private
+content and must not run on a custody profile.
+
+### Steps
+
+1. Record the member ID and non-private baseline status. Under the authorized
+   drill, remove the member's private-state directory without altering its
+   public member identity.
+2. Use desktop **Inspect private state** and
+   `service private_state_inspect`. Read the structured total-private-state-loss
+   disclosure and continuation status in desktop and CLI.
+3. Choose **Continue same identity (B46)** and repeat through
+   `service state_loss_continue` with a fresh operation ID. Read
+   `state_loss_disclosures` and `snapshot` before and after reopening the
+   desktop.
+4. Attempt continuation for the sealed negative control. Confirm no lost state
+   is invented and no disclosure is silently cleared.
+
+### Expected result
+
+Desktop and CLI surface a structured, non-silent disclosure describing what was
+lost, when it was detected, and the continuation basis. Explicit continuation
+preserves the same identity, is neither a fresh birth nor a termination, and
+reports `post_total_state_loss` without claiming reconstructed private state.
+The disclosure remains visible after restart. Sealed-member continuation is
+refused and does not revive or recreate private state.
+
+### Evidence
+
+Redacted inspect, disclosure, and continuation receipts; desktop photographs;
+the original operation ID; and negative-control output. Include no recovered
+or fabricated private content.
+
+### Result
+
+Not run
+
+## Reminder mailbox default paused state and optional live clock-stop
+
+### Preconditions
+
+Part (a) needs no mailbox account and performs no SMTP/IMAP calls. Start the
+normal system unit without `--reminder-mailbox-config` and with
+`REEF_REMINDER_MAILBOX_CONFIG` unset. Prepare one queued birth and one Stage-A
+termination whose reminder waits have elapsed without advancing the host clock
+improperly.
+
+Part (b) is a separately authorized live mailbox test. Follow
+[reminder mailbox operations](reminder-mailbox.md). Use a dedicated test
+mailbox and the named human's own single test recipient, never a member-owned
+address. Keep the version-1 JSON and separate password files outside the
+checkout at mode `0600` or `0400`. Configure verified TLS and finite timeouts;
+do not record addresses, passwords, raw authentication responses, subjects, or
+bodies in evidence.
+
+### Steps
+
+1. Part (a): boot Core with no mailbox configuration. Read `service snapshot`
+   and birth/termination reminder status after the normal reminder evaluation.
+   Observe the service's network activity only through authorized local test
+   controls; do not substitute an offline mock for this native check.
+2. Leave the requests waiting beyond their reminder readiness. Confirm no
+   outbound reminder and no seven-day timeout withdrawal occurs.
+3. Part (b), only with separate authorization: install the owner-private live
+   configuration, enable the commented unit setting or pass the CLI option, and
+   restart Core through the planned service procedure. Trigger a fixed birth
+   reminder and a Stage-A termination reminder.
+4. As the named human, reply to each exact reminder. Allow the background
+   poller to run before timeout evaluation. Then read `birth_status`,
+   `lifecycle_status`, and the non-secret reply summary in `snapshot`.
+5. Inspect the fixed outbound structure without retaining private evidence.
+   Confirm no member email tool or recipient choice became available. Do not
+   test approval by email except to verify that reply text cannot invoke it.
+
+### Expected result
+
+Part (a): `mailbox_configured: false`, state `paused_unconfigured`, zero
+outbound mail, no seven-day timeout clock started, and no silent withdrawal.
+
+Part (b): delivery uses the fixed non-private template solely to the named
+human's configured address. Each valid correlated reply records
+`channel: email_reply`, `committed: false`, and stops only its active seven-day
+clock. Neither birth commit nor Stage-B termination occurs, regardless of
+reply wording. IMAP or SMTP failures expose only non-secret status and do not
+stop the Core service.
+
+### Evidence
+
+Part (a) snapshots and authorized zero-network observation. Part (b) redacted
+fixed-template metadata, clock-stop receipts and counts, pre/post lifecycle
+status, and a statement of the separately authorized live-test scope. Exclude
+addresses, credentials, subjects, bodies, and raw authentication responses.
+
+### Result
+
+Part (a), default paused state: Not run
+
+Part (b), optional live delivery and clock-stop: Not run
+
 ## What still requires the target VM
 
 The collector and these pages can be reviewed and tested on any machine. The
@@ -699,6 +995,18 @@ not perform them:
   capacity refusal.
 - `du` peaks for the Core root, recovery copies, and Habitat disks, including
   a later authorized export or dispose.
+- Desktop and CLI two-step birth submission, global queue ordering/reorder,
+  serial final approval, and non-disclosure of both private note bodies.
+- On-demand human-only reviewer-note viewing and explicit note-only deletion.
+- Voluntary birth withdrawal, private-draft discard, and named-human
+  `emergency_stop`, `suspend`, and `isolate` containment with intact data.
+- Stage-A waiting, in-REEF clock-stop, withdrawal, formal Stage-B indefinite
+  sealing, `B55` suspension, and separately gated deletion authorization.
+- Structured `B46` total-private-state-loss disclosure and explicit same-
+  identity continuation on the target desktop and CLI.
+- Default zero-network paused-mailbox behavior and, only under separate
+  authorization, live fixed-format delivery and email-reply clock-stop without
+  birth or Stage-B commitment.
 
 A person fills the result fields. The JSON report is the attached evidence,
 not the decision.

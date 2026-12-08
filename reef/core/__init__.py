@@ -10,7 +10,9 @@ from ._impl.recovery import RecoveryView
 from ._impl.recovery_controls import RecoveryControls
 from ._impl.external_backup import ExternalBackup
 from ._impl.custody_disposal import CustodyDisposal
+from ._impl.reminder_mailbox import ReminderMailbox, ReminderMailboxError
 
 __all__ = ["Core", "CoreApiKeyAccess", "CoreModelAccess", "CustodyDisposal", "DecisionModel",
-           "GuestChannel", "GuestWorkspaceAdapter", "LocalDecisionAdapter", "build_guest_image", "CoreService",
+           "GuestChannel", "GuestWorkspaceAdapter", "LocalDecisionAdapter", "ReminderMailbox",
+           "ReminderMailboxError", "build_guest_image", "CoreService",
            "CoreServiceClient", "ExternalBackup", "RecoveryControls", "RecoveryView"]
