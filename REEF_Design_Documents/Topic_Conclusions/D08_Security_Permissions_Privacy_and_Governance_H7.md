@@ -3,6 +3,7 @@
 - Topic: D08 | Security, Permissions, Privacy, and Governance.
 - Handoff version: H7, dated 2026-12-07.
 - Status: the owner confirmed the first-version boundary for governance succession under Q24 / B20, aligning public governance rule maintenance with B51's no-successor rule for creation and termination while leaving full multi-party governance succession and recovery open post-v1.
+- Implementation update, 2026-12-07–2026-12-08: [PR #42](https://github.com/Jacblk/REEF/pull/42) (`c604d1624f64f17de1653dc04f4288d04d91da2a`) implemented the B67 owner-only first-version governance boundary on `main` (`Core.change_governance`, rejecting non-owner takeover, role transfer, and authority expansion without blocking B43/B49 stops or authorized resource management), and [PR #43](https://github.com/Jacblk/REEF/pull/43) (`b942d42bd56ea14cf310af9826defa3a299520c0`) verified it inside the B48 local acceptance suite. Full multi-party Q24 succession and Q12 off-host freshness proof remain open post-v1.
 - Confirmation: D08-004 adds B67. Companion [D01/H8](D01_Individual_Identity_Birth_and_Lifecycle_H8.md) (D01-024 through D01-029) adds B61 through B66 in the same round. B19, B20, B21, B43, B47, B49, and B51 stay in force.
 - Basis: Michael's explicit confirmation on 2026-12-07 of checklist item C1 in the combined first-version lifecycle and governance boundary round.
 - Design source: `c5110e8f66c11f1d2c8f29be784781f6bc0395ee`, shared baseline H26, decision register H96, integrated design H80, D08/H1–H6, D01/H6, and D09/H6.
