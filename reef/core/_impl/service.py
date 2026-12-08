@@ -105,8 +105,9 @@ class CoreService:
     unresolved receipt. It never means a remote operation was cancelled.
     """
 
-    def __init__(self, core):
+    def __init__(self, core, *, reminder_reply_poller=None):
         self.core = core
+        self._reminder_reply_poller = reminder_reply_poller
         self.root = core.root
         self._lock = threading.RLock()
         self._inflight_condition = threading.Condition(self._lock)
@@ -127,6 +128,8 @@ class CoreService:
         self._reminder_gate = threading.Lock()
         self._reminder_status = {"state": "not_checked", "reason": None}
         self._next_reminder_at = 0.0
+        self._reminder_stop = threading.Event()
+        self._reminder_worker = None
 
     @contextmanager
     def _database(self):
@@ -202,12 +205,24 @@ class CoreService:
             self._autonomy_worker = threading.Thread(target=self._autonomy_loop,
                 name="reef-autonomy", daemon=False)
             self._autonomy_worker.start()
+            self._reminder_stop.clear()
+            self._reminder_worker = threading.Thread(target=self._reminder_loop,
+                name="reef-reminders", daemon=False)
+            self._reminder_worker.start()
             return self
         except BaseException:
             failure = sys.exc_info()
             self._opened = False
             self._autonomy_stop.set()
+            autonomy_worker = self._autonomy_worker
+            if autonomy_worker is not None and autonomy_worker.ident is not None:
+                autonomy_worker.join()
             self._autonomy_worker = None
+            self._reminder_stop.set()
+            reminder_worker = self._reminder_worker
+            if reminder_worker is not None and reminder_worker.ident is not None:
+                reminder_worker.join()
+            self._reminder_worker = None
             sign_in = getattr(self, "_sign_in", None)
             try:
                 if sign_in is not None:
@@ -220,6 +235,9 @@ class CoreService:
         with self._lock:
             self._closing = True
             self._autonomy_stop.set()
+            self._reminder_stop.set()
+        if self._reminder_worker is not None:
+            self._reminder_worker.join()
         if self._autonomy_worker is not None:
             self._autonomy_worker.join()
         with self._lock:
@@ -1224,13 +1242,28 @@ class CoreService:
                 with self._lock:
                     self._autonomy_status = {"state": "unavailable",
                                              "reason": "autonomy_observation_unavailable"}
-            if time.monotonic() >= self._next_reminder_at:
-                try:
-                    self.poll_reminders()
-                except Exception:
-                    with self._lock:
-                        self._reminder_status = {"state": "unavailable",
-                                                 "reason": "reminder_evaluation_unavailable"}
+
+    def _reminder_loop(self):
+        while not self._reminder_stop.wait(1.0):
+            if time.monotonic() < self._next_reminder_at:
+                continue
+            try:
+                self.poll_reminders()
+            except Exception:
+                with self._lock:
+                    self._reminder_status = {"state": "unavailable",
+                                             "reason": "reminder_evaluation_unavailable"}
+
+    @staticmethod
+    def _reply_poll_summary(result):
+        state = result.get("state") if isinstance(result, dict) else None
+        if type(state) is not str or _REASON.fullmatch(state) is None:
+            state = "unavailable"
+        summary = {"reply_poll_state": state}
+        for name in ("birth_clock_stopped_count", "termination_clock_stopped_count"):
+            value = result.get(name) if isinstance(result, dict) else 0
+            summary[name] = value if type(value) is int and value >= 0 else 0
+        return summary
 
     def poll_reminders(self):
         """Evaluate birth and termination reminders without breaking execution ownership.
@@ -1250,6 +1283,17 @@ class CoreService:
             birth_result = None
             termination_result = None
             failed = False
+            reply_summary = {
+                "reply_poll_state": "not_configured",
+                "birth_clock_stopped_count": 0,
+                "termination_clock_stopped_count": 0,
+            }
+            if self._reminder_reply_poller is not None:
+                try:
+                    reply_summary = self._reply_poll_summary(
+                        self._reminder_reply_poller.poll_replies(self.core))
+                except Exception:
+                    reply_summary["reply_poll_state"] = "unavailable"
             try:
                 birth_outcome = self.core.evaluate_birth_reminders()
                 if isinstance(birth_outcome, dict) and birth_outcome.get("status") == "known":
@@ -1268,7 +1312,8 @@ class CoreService:
                 failed = True
             self._next_reminder_at = time.monotonic() + 60.0
             if failed:
-                status = {"state": "unavailable", "reason": "reminder_evaluation_unavailable"}
+                status = {"state": "unavailable", "reason": "reminder_evaluation_unavailable",
+                          **reply_summary}
                 with self._lock:
                     self._reminder_status = status
                 return _reply("unknown", {"birth": birth_result, "termination": termination_result,
@@ -1288,6 +1333,7 @@ class CoreService:
                 "termination_ready_count": len((termination_result or {}).get("ready_member_ids", [])),
                 "termination_sent_count": len((termination_result or {}).get("sent_member_ids", [])),
                 "termination_timed_out_count": len((termination_result or {}).get("timed_out_member_ids", [])),
+                **reply_summary,
             }
             with self._lock:
                 self._reminder_status = status
@@ -1461,12 +1507,6 @@ class CoreService:
                         self._retention = self.core.maintain_conversations()
                     except (OSError, ValueError, sqlite3.Error):
                         self._retention = {"state": "unavailable", "reason": "retention_storage_unavailable"}
-                    try:
-                        self.poll_reminders()
-                    except Exception:
-                        with self._lock:
-                            self._reminder_status = {"state": "unavailable",
-                                                     "reason": "reminder_evaluation_unavailable"}
                     next_maintenance = time.monotonic() + 60
                 try:
                     peer, _ = listener.accept()

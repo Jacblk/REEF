@@ -11,7 +11,9 @@ The fifth adds [groups, invitations, roles and directed mention wakes](group-cha
 The sixth adds [member-authorized autonomous activity](autonomous-activity.md).
 The next H2 slice adds [scoped export and restricted recovery](restricted-recovery.md).
 Its desktop status separates local export, external coverage and recovery
-readiness. Operational backup deployment remains separate work.
+readiness. Operational backup deployment remains separate work. The optional
+[Core reminder mailbox](reminder-mailbox.md) remains paused unless an operator
+explicitly supplies an owner-private configuration.
 
 The `reef` package still uses only the Python standard library. The Tk desktop
 and console launcher live in `tools/`; they are not installed with `reef` and do
@@ -210,13 +212,19 @@ reads `reviewer_note` only on demand through `birth_reviewer_note_read`.
 
 ### Background reminder evaluation
 
-The `CoreService` maintenance loop periodically invokes `poll_reminders()`,
-which evaluates `Core.evaluate_birth_reminders()` and
-`Core.evaluate_termination_reminders()`. When the reminder mailbox is
-unconfigured (`B54`), evaluation is a safe no-op: no email is sent, no seven-day
-timeout clock starts, and no waiting birth request or Stage-A termination is
-silently withdrawn. Exceptions during reminder evaluation are isolated so they
-never terminate the service loop or release the Core execution lock.
+A guarded background reminder thread periodically invokes `poll_reminders()`;
+the socket accept thread does not wait for SMTP/IMAP I/O. Direct calls stay
+synchronous for deterministic tests. When the optional
+[reminder mailbox](reminder-mailbox.md) is configured, reply polling runs first
+and can stop a seven-day clock before
+`Core.evaluate_birth_reminders()` and
+`Core.evaluate_termination_reminders()` evaluate timeout withdrawal. Reply
+failures degrade to a non-secret `unavailable` status without preventing
+outbound evaluation. When the mailbox is unconfigured (`B54`), evaluation is a
+safe no-op: no email is sent, no seven-day timeout clock starts, and no waiting
+birth request or Stage-A termination is silently withdrawn. Exceptions during
+reminder evaluation are isolated so they never terminate the service loop or
+release the Core execution lock.
 
 ### Local desktop lifecycle and B46 panels
 

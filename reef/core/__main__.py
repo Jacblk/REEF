@@ -15,7 +15,7 @@ from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
 from reef.core._impl.api_providers import ApiKeyRegistrationError
 from reef.core._impl.runtime import Core, ModelNotConfigured
 from reef.core._impl.service import CoreService, CoreServiceClient
-from reef.core import LocalDecisionAdapter, RecoveryView
+from reef.core import LocalDecisionAdapter, RecoveryView, ReminderMailbox
 
 
 def parser():
@@ -37,6 +37,9 @@ def parser():
     serve.add_argument("--decision-endpoint", default=os.environ.get("REEF_DECISION_ENDPOINT"),
                        help="Existing local Laya endpoint. Omission leaves allocation and birth checks on the "
                             "deterministic fallback and does not approve member stops or pass termination re-checks")
+    serve.add_argument("--reminder-mailbox-config", type=Path,
+                       default=os.environ.get("REEF_REMINDER_MAILBOX_CONFIG"),
+                       help="Owner-private reminder mailbox JSON outside the checkout; omission keeps reminders paused")
     service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership")
     service.add_argument("command", choices=(
         "snapshot", "events", "lookup", "read", "habitat",
@@ -301,7 +304,11 @@ def run(options):
             for number in (signal.SIGINT, signal.SIGTERM):
                 previous[number] = signal.signal(number, lambda *_: stop.set())
             adapter = LocalDecisionAdapter(options.decision_endpoint) if options.decision_endpoint else None
-            with CoreService(Core(options.root, decision_model=adapter)) as service:
+            mailbox = (ReminderMailbox.from_config_file(
+                options.reminder_mailbox_config, state_root=options.root)
+                if options.reminder_mailbox_config else None)
+            core = Core(options.root, decision_model=adapter, birth_reminder_sender=mailbox)
+            with CoreService(core, reminder_reply_poller=mailbox) as service:
                 service.serve_forever(stop_event=stop)
             return {"status": "known", "result": {"service_stopped": True}}
         finally:

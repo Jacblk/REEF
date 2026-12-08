@@ -13,6 +13,7 @@ Group=reef-admin
 WorkingDirectory=/REPLACE/REEF_CHECKOUT
 ExecStart=/REPLACE/REEF_PYTHON -B -m reef.core --root /REPLACE/REEF_CORE_ROOT serve
 Environment=PYTHONUNBUFFERED=1
+# Environment=REEF_REMINDER_MAILBOX_CONFIG=/REPLACE/REEF_REMINDER_MAILBOX_CONFIG
 UMask=0077
 LimitCORE=0
 NoNewPrivileges=true
