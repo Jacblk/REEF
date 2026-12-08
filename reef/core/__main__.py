@@ -38,15 +38,25 @@ def parser():
                        help="Existing local Laya endpoint. Omission leaves allocation and birth checks on the "
                             "deterministic fallback and does not approve member stops or pass termination re-checks")
     service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership")
-    service.add_argument("command", choices=("snapshot", "events", "lookup", "read", "habitat",
-                                            "run", "resume", "interrupt", "allocate", "start", "stop",
-                                            "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
-                                            "login_start", "login_status", "login_cancel", "resources",
-                                            "resource_events", "activity_stop", "conversation_open",
-                                            "conversations", "conversation_history", "conversation_send",
-                                            "conversation_lookup", "group_create", "group_read", "group_manage",
-                                            "invitations", "invitation_respond", "recovery_status",
-                                            "recovery_lookup", "recovery_export_metadata"))
+    service.add_argument("command", choices=(
+        "snapshot", "events", "lookup", "read", "habitat",
+        "run", "resume", "interrupt", "allocate", "start", "stop",
+        "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
+        "login_start", "login_status", "login_cancel", "resources",
+        "resource_events", "activity_stop", "conversation_open",
+        "conversations", "conversation_history", "conversation_send",
+        "conversation_lookup", "group_create", "group_read", "group_manage",
+        "invitations", "invitation_respond", "recovery_status",
+        "recovery_lookup", "recovery_export_metadata",
+        "birth_submit", "birth_precheck", "birth_approve", "birth_withdraw",
+        "birth_reject", "birth_clock_stop", "birth_reorder", "birth_status",
+        "birth_reviewer_note_read", "birth_reviewer_note_delete", "birth_record_delete",
+        "lifecycle_status", "lifecycle_control",
+        "termination_stage_a", "termination_stage_b", "termination_withdraw", "termination_clock_stop",
+        "deletion_authorize", "deletion_schedule",
+        "retained_storage_configure", "retained_storage_release", "resource_admissions_restore",
+        "governance_change",
+        "private_state_inspect", "state_loss_disclosures", "state_loss_continue"))
     service.add_argument("--member", dest="member_id")
     service.add_argument("--destination", help="New private local recovery staging directory")
     service.add_argument("--operation-id")
@@ -67,6 +77,39 @@ def parser():
     service.add_argument("--decision", choices=("accept", "decline"))
     service.add_argument("--before", type=int)
     service.add_argument("--limit", type=int)
+    service.add_argument("--request-id", dest="request_id", help="32-char lowercase hex birth request ID")
+    service.add_argument("--intent", help="Explicit intent (create_member, approve_birth, or terminate)")
+    service.add_argument("--display-name", dest="display_name", help="Optional display name for birth_submit")
+    service.add_argument("--initial-note", dest="initial_note", help="Optional non-binding initial note for birth_submit")
+    service.add_argument("--initial-note-file", dest="initial_note_file", type=Path,
+                         help="UTF-8 file containing the optional initial note for birth_submit")
+    service.add_argument("--reviewer-note", dest="reviewer_note", help="Optional human-only reviewer note for birth_submit")
+    service.add_argument("--reviewer-note-file", dest="reviewer_note_file", type=Path,
+                         help="UTF-8 file containing the optional human-only reviewer note for birth_submit")
+    service.add_argument("--reason", help="Non-private rejection reason code or lifecycle control reason")
+    service.add_argument("--control-action", dest="control_action",
+                         choices=("emergency_stop", "suspend", "isolate"),
+                         help="Direct named-human containment action for lifecycle_control")
+    service.add_argument("--scope", help="Containment or deletion scope (lowercase snake_case)")
+    service.add_argument("--expires-at-ns", dest="expires_at_ns", type=int,
+                         help="Future expiry timestamp in nanoseconds for lifecycle_control")
+    service.add_argument("--capacity-bytes", dest="capacity_bytes", type=int,
+                         help="Authorized retained-storage capacity in bytes")
+    service.add_argument("--alert-remaining-bytes", dest="alert_remaining_bytes", type=int,
+                         help="Retained-storage alert remaining margin in bytes")
+    service.add_argument("--kind", help="Retained-storage obligation kind (e.g. birth_record or sealed_member)")
+    service.add_argument("--reference", help="32-char lowercase hex retained-storage obligation reference")
+    service.add_argument("--released-bytes", dest="released_bytes", type=int,
+                         help="Independently observed released bytes for retained_storage_release")
+    service.add_argument("--measurement", help="JSON safe-headroom measurement object for resource_admissions_restore")
+    service.add_argument("--measurement-file", dest="measurement_file", type=Path,
+                         help="UTF-8 JSON file containing the safe-headroom measurement object")
+    service.add_argument("--governance-action", dest="governance_action",
+                         choices=("set_public_rule", "grant_authority", "transfer_role", "expand_authority"),
+                         help="Owner-only first-version governance action for governance_change")
+    service.add_argument("--value", help="JSON object value for governance_change")
+    service.add_argument("--value-file", dest="value_file", type=Path,
+                         help="UTF-8 JSON file containing the value object for governance_change")
     measured = commands.add_parser("measure-resources", help="Record a finite worker envelope from host CPU supply")
     measured.add_argument("--operation-id", required=True)
     evidence = commands.add_parser("observe-resources", help="Import verified operator route evidence from a private JSON file")
@@ -185,6 +228,14 @@ def _register_api_key(core, connection_id, provider, model, reasoning_effort):
     return {"status": "known", "result": registered}
 
 
+def _read_utf8_file(path, limit, label):
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(label + " exceeds its byte limit")
+    return data.decode("utf-8")
+
+
 def run(options):
     if options.action == "recovery-stage":
         return {"status": "known", "result": RecoveryView.stage(options.bundle, options.root,
@@ -195,7 +246,9 @@ def run(options):
         arguments = {name: getattr(options, name) for name in (
             "destination",
             "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
-            "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id")
+            "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
+            "request_id", "intent", "display_name", "reason", "scope", "expires_at_ns",
+            "capacity_bytes", "alert_remaining_bytes", "kind", "reference", "released_bytes")
             if getattr(options, name, None) is not None}
         if options.cursor is not None:
             arguments["cursor"] = options.cursor if options.command in {"accounts", "conversations", "invitations"} else json.loads(options.cursor)
@@ -207,11 +260,39 @@ def run(options):
             arguments.setdefault("before", 0)
             arguments.setdefault("limit", 32)
         if getattr(options, "body_file", None) is not None:
-            with options.body_file.open("rb") as stream:
-                body = stream.read(8193)
-            if len(body) > 8192:
-                raise ValueError("Message exceeds its byte limit")
-            arguments["body"] = body.decode("utf-8")
+            arguments["body"] = _read_utf8_file(options.body_file, 8192, "Message")
+        control_action = getattr(options, "control_action", None)
+        governance_action = getattr(options, "governance_action", None)
+        if control_action is not None and governance_action is not None:
+            raise ValueError("Only one action option may be specified")
+        if control_action is not None:
+            arguments["action"] = control_action
+        elif governance_action is not None:
+            arguments["action"] = governance_action
+        for field, file_field, limit, label in (
+            ("initial_note", "initial_note_file", 16384, "Initial note"),
+            ("reviewer_note", "reviewer_note_file", 16384, "Reviewer note"),
+        ):
+            inline = getattr(options, field, None)
+            file_path = getattr(options, file_field, None)
+            if inline is not None and file_path is not None:
+                raise ValueError(label + " cannot be supplied both inline and from a file")
+            if file_path is not None:
+                arguments[field] = _read_utf8_file(file_path, limit, label)
+            elif inline is not None:
+                arguments[field] = inline
+        for field, file_field, limit, label in (
+            ("measurement", "measurement_file", 16384, "Measurement"),
+            ("value", "value_file", 16384, "Governance value"),
+        ):
+            inline = getattr(options, field, None)
+            file_path = getattr(options, file_field, None)
+            if inline is not None and file_path is not None:
+                raise ValueError(label + " cannot be supplied both inline and from a file")
+            if file_path is not None:
+                arguments[field] = json.loads(_read_utf8_file(file_path, limit, label))
+            elif inline is not None:
+                arguments[field] = json.loads(inline)
         return CoreServiceClient(options.root).request(options.command, **arguments)
     if options.action == "serve":
         stop = threading.Event()
@@ -358,6 +439,8 @@ def main():
     except Exception:
         result = {"status": "rejected", "reason": "core_configuration_or_access_unavailable"}
     print(json.dumps(result, ensure_ascii=True, sort_keys=True), flush=True)
+    if options.action == "service" and options.command == "birth_reviewer_note_read":
+        return 0 if result["status"] == "known" else 2
     details = result.get("result")
     state = details.get("operation_state", details.get("state")) if isinstance(details, dict) else None
     return 0 if result["status"] == "known" and state not in {"failed", "unknown", "queued", "running", "auth_required", "held"} else 2

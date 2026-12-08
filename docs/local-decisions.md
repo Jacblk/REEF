@@ -282,6 +282,25 @@ before committing an allocation. It admits only supported local worker packages
 for independently authorized work; it cannot enlarge provider allowance or bypass
 a stopped turn.
 
+### Local `CoreService` RPC and CLI
+
+When `reef.core serve` owns execution, the same-UID `control.sock` transport and
+`python -B -m reef.core --root ... service <command>` expose the full
+first-version lifecycle and `B46` state-loss surface (`birth_*`,
+`lifecycle_status`, `lifecycle_control`, `termination_*`, `deletion_*`,
+`retained_storage_*`, `resource_admissions_restore`, `governance_change`,
+`private_state_inspect`, `state_loss_disclosures`, and `state_loss_continue`).
+Every request runs strictly as the authenticated named human
+(`actor={"kind": "human"}`); clients cannot supply an `actor` override, and
+clock stops are fixed to `channel="in_reef"`. The service background loop
+evaluates birth and termination reminders safely while preserving paused-mailbox
+semantics (`B54`). Non-private `snapshot` summaries expose birth queue counts,
+termination/suspension/control summaries, retained-storage alerts, mailbox
+reminder status, and `B46` disclosure counts while keeping `initial_note` and
+`reviewer_note` bodies strictly out of `snapshot`, `birth_status`, `_summary`,
+and service receipt/event logs. See
+[Core service and local desktop](desktop-service.md#first-version-lifecycle-and-state-loss-control).
+
 ## Request and result contract
 
 The `reef-decision-v1` envelope binds a fresh request ID, purpose, snapshot
