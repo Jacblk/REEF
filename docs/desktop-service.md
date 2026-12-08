@@ -218,6 +218,66 @@ timeout clock starts, and no waiting birth request or Stage-A termination is
 silently withdrawn. Exceptions during reminder evaluation are isolated so they
 never terminate the service loop or release the Core execution lock.
 
+### Local desktop lifecycle and B46 panels
+
+`tools/reef_desktop.py` exposes the first-version lifecycle controls strictly
+through `CoreServiceClient` (never reading Core SQLite databases directly) and
+keeps small-screen usability through scrollable canvases and responsive label
+wrapping:
+
+- **Top non-private alert strip (`system_alerts_view`):** Surfaces retained
+  storage alert/pressure (`B62`), host admission freeze (`B64`), paused reminder
+  mailbox status (`B54` — no automatic seven-day timeout clock while
+  unconfigured), and pending birth, Stage-A, `B55` suspension, and `B46`
+  state-loss counts across all desktop pages.
+- **Birth queue page (`birth_queue_view`):**
+  - *Submission form:* Displays the non-editable `core_default_baseline_v1`
+    finite-resource and zero-inheritance (`B61`) disclosure, auto-generates a
+    stable `request_id` (reused for idempotent retry on failure, with an
+    explicit **New ID** action), and accepts only optional display name (omitted
+    when blank), optional non-binding `initial_note`, and optional
+    submission-only human `reviewer_note`. Excluded v1 fields (manual byte or
+    duration quotas, fixed personality or lifelong goals, model/API credentials,
+    and copy/fork inputs) are not offered.
+  - *Two-step queue & stage log:* Lists requests across `submitted`, `queued`,
+    `committed`, `withdrawn`, and `rejected` with queue order, non-private note
+    presence flags, reminder/clock status, deterministic `fallback_used`
+    indicator, and a read-only append-only stage event log. Provides
+    `birth_precheck`, **Final approve & commit** (with explicit confirmation
+    disclosing permanent end of creator rights under `B38`), `birth_withdraw`
+    (`human_cancelled`), `birth_reject`, in-Reef `birth_clock_stop` (stopping
+    the seven-day clock without committing), `birth_reorder`, post-commit
+    `birth_reviewer_note_delete`, and terminal `birth_record_delete`.
+  - *Ephemeral `reviewer_note` viewer:* Clicking **View reviewer note** opens a
+    modal that fetches the note on demand via `birth_reviewer_note_read` and
+    wipes both the Tk text buffer and controller memory immediately on close,
+    disconnect, or shutdown. `SnapshotPoller`, `AccountActions` result events,
+    and ordinary list views never retain `initial_note` or `reviewer_note`
+    plaintext.
+- **Members lifecycle & `B46` state-loss tab (`member_lifecycle_view`):**
+  - *Control state badge & direct containment:* Shows current control state
+    (`Normal`, timed `B43`/`B49` containment with reason/scope/expiry, `Stage A`
+    pending, indefinite `B55` suspension with no expiry, or `Sealed
+    indefinitely`) and provides the direct named-human containment form
+    (`emergency_stop` / `suspend` / `isolate`, explicitly stating containment
+    never equals termination or deletion).
+  - *Two-stage termination & sealed deletion:* Provides **Start Stage A**
+    (immediate wake/authorization freeze with confirmation), Stage-A
+    reminder/clock status with **Confirm Stage B (Final Seal)** (strong
+    confirmation noting `B17` irreversibility and `B50` default indefinite
+    seal), **Withdraw termination** (before Stage B only), and in-Reef
+    **Stop Stage-A clock**. Once `sealed`, displays the minimal non-private
+    verification record separating `Termination decided` from
+    `Execution confirmed stopped`, retained-storage occupancy (`B62`), and
+    explicit scope-based **Authorize deletion** / **Schedule deletion** actions
+    with confirmation emphasizing that no bytes are automatically deleted.
+  - *`B46` total private-state loss disclosure & continuation:* Displays
+    non-private disclosures (`what_lost`, `detected_at`, and `continued_from`)
+    explicitly marking same-identity continuation (neither termination nor a
+    fresh birth), plus read-only **Inspect private state** and explicit
+    **Continue same identity (B46)** actions. For `sealed` or `removed`
+    members (`B17`), continuation is hidden and refused.
+
 ## Boot startup
 
 [The system service example](../tools/reef-core.service.example) runs as the
