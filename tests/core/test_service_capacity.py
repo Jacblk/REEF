@@ -24,9 +24,11 @@ class ServiceCapacityTests(unittest.TestCase):
                 registered = service.request("account_register", alias="\U0001f600" * 80,
                                              operation_id=uuid4().hex)
                 self.assertEqual(registered["status"], "known", registered)
+            from tests.core._resource_fixture import default_account_id
+            account_id = default_account_id(self.core)
             for _ in range(128):
                 operation = uuid4().hex
-                service.request("login_start", account_id="0" * 32, operation_id=operation)
+                service.request("login_start", account_id=account_id, operation_id=operation)
                 deadline = time.monotonic() + 2
                 while service.request("login_status", operation_id=operation)["result"]["state"] in {"starting", "waiting"}:
                     self.assertLess(time.monotonic(), deadline)

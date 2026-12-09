@@ -60,7 +60,7 @@ class DecisionExecutionTests(unittest.TestCase):
         kernel.write_bytes(b"trusted-test-kernel")
         kernel.chmod(0o600)
         self.principal, self.host_boot = "decision-operator", str(uuid4())
-        Core.provision(self.root, kernel=kernel, model="member-model", principal=self.principal)
+        Core.provision(self.root, kernel=kernel, principal=self.principal)
         self.now = 1_000_000_000_000
 
     def core(self, backend, clock=None):
@@ -103,7 +103,7 @@ class DecisionExecutionTests(unittest.TestCase):
         duck = ScriptedBackend(lambda purpose, candidates: candidates[0]["id"])
         for backend in (vendor, duck):
             root = self.folder / backend.__class__.__name__
-            Core.provision(root, kernel=self.folder / "kernel", model="member-model", principal=self.principal)
+            Core.provision(root, kernel=self.folder / "kernel", principal=self.principal)
             core = Core(root, principal=self.principal, host_boot=self.host_boot,
                         model_access_factory=lambda *args, **kwargs: object(), decision_model=backend)
             member = self.birth(core)
@@ -200,7 +200,7 @@ class DecisionExecutionTests(unittest.TestCase):
         self.assertEqual(len(self.members(blocked)), 1)
 
         missing_root = self.folder / "missing-backend-core"
-        Core.provision(missing_root, kernel=self.folder / "kernel", model=None, principal=self.principal)
+        Core.provision(missing_root, kernel=self.folder / "kernel", principal=self.principal)
         missing = Core(missing_root, principal=self.principal, host_boot=self.host_boot,
                        model_access_factory=lambda *args, **kwargs: object(), decision_model=None)
         missing_req_id = self.op()
@@ -217,7 +217,7 @@ class DecisionExecutionTests(unittest.TestCase):
 
         passing = ScriptedBackend(lambda purpose, candidates: candidates[0]["id"])
         pass_root = self.folder / "passing-core"
-        Core.provision(pass_root, kernel=self.folder / "kernel", model="member-model", principal=self.principal)
+        Core.provision(pass_root, kernel=self.folder / "kernel", principal=self.principal)
         born = Core(pass_root, principal=self.principal, host_boot=self.host_boot,
                     model_access_factory=lambda *args, **kwargs: object(), decision_model=passing)
         pass_req_id = self.op()

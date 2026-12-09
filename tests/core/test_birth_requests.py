@@ -76,7 +76,7 @@ class BirthRequestTests(unittest.TestCase):
     def provision(self, root=None, *, model=None, max_members=8, memory_profile=None):
         target = root or self.root
         Core.provision(
-            target, kernel=self.kernel, model=model, max_members=max_members,
+            target, kernel=self.kernel, max_members=max_members,
             principal=self.principal, memory_profile=memory_profile,
         )
         return target
@@ -107,7 +107,8 @@ class BirthRequestTests(unittest.TestCase):
     def test_five_states_two_step_approval_and_no_model_credentials_needed(self):
         self.provision(model=None, max_members=4)
         bare = self.open_core(decision_model=None)
-        self.assertEqual(bare.default_model_status()["state"], "not_configured")
+        self.assertIsNone(bare.default_connection())
+        self.assertEqual(bare.registered_connection_ids(), [])
 
         req1 = self.make_request(
             display_name="Ada",
@@ -370,6 +371,8 @@ class BirthRequestTests(unittest.TestCase):
             model_access_factory=fake_access_factory,
             decision_clock=lambda: self.now,
         )
+        core.register_openai("gpt-5-route", model="gpt-5-core", reasoning_effort="max")
+        core.set_default_connection("gpt-5-route")
 
         # Populate an existing member M1 with connection, verified account binding,
         # private chat, group membership, ordinary memory, and autonomy rules.

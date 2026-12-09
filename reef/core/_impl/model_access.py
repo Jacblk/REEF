@@ -33,7 +33,8 @@ class _MemberModelPolicy:
         if (not isinstance(context, Context) or not callable(getattr(members, "execute", None))
                 or type(models) is not tuple or len(models) > 128
                 or len(set(models)) != len(models)
-                or any(type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
+                or any(type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:/-]{1,200}", model) is None
+                       or ".." in model or model.startswith("/") or model.endswith("/")
                        for model in models)
                 or not callable(model_factory) or not callable(clock)):
             raise ValueError("Core model access requires trusted registry, context and model configuration")
@@ -142,6 +143,10 @@ class CoreModelAccess(_MemberModelPolicy):
     def refresh(self, *, refresh_window_seconds=30):
         """Explicit operator renewal, serialized by the existing OAuth profile."""
         return self._oauth.refresh(refresh_window_seconds=refresh_window_seconds)
+
+    def logout(self):
+        """Revoke the saved refresh token when possible and clear OAuth tokens."""
+        return self._oauth.logout()
 
     def catalog(self):
         """Operator-only account choices, filtered by the core's model policy."""

@@ -174,7 +174,7 @@ class MemoryHoldTests(unittest.TestCase):
             context_window_overrides={"fixture-model": 4096, "fixture-roomy": 20000})
         member = self.member()
         record = self.record("Required original evidence: " + "x" * 3900)
-        self.allow_source(member, record["source"], recipients=[self.core.memory_recipient(),
+        self.allow_source(member, record["source"], recipients=[self.core.memory_recipient("reef-core"),
                           self.core.memory_recipient("roomy")])
         self.commit(member, 0, record=record, adopt=True, initial="required")
         original, repair = uuid4().hex, uuid4().hex

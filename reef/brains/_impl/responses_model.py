@@ -92,59 +92,92 @@ def _context_metadata(model):
 class OpenAIResponsesModel:
     """One step with optional reasoning policy selected by the trusted owner.
 
+    Supports both the OpenAI OAuth subscription route (``auth_method="oauth"``)
+    and standard OpenAI API-key authentication (``auth_method="api_credentials"``).
     None preserves the provider default. Explicit values must be supported by
-    both the Responses API and the selected model. The Codex client option ultra
-    includes delegation policy and is not a valid literal Responses effort.
-    Accepted values pass through exactly, without fallback or normalization.
+    both the Responses API and the selected model. Accepted values pass through
+    exactly, without fallback or normalization.
     """
 
     endpoint = "https://api.openai.com/v1/responses"
+    default_credential_ref = "reef-core-openai-api-key"
 
-    def __init__(self, broker, *, reasoning_effort=None, transport=_exchange):
+    def __init__(self, broker, *, reasoning_effort=None, transport=_exchange,
+                 auth_method="oauth", endpoint=None, credential_ref=None):
         if reasoning_effort is not None and (type(reasoning_effort) is not str or reasoning_effort not in {
                 "none", "minimal", "low", "medium", "high", "xhigh", "max"}):
             raise ValueError("Invalid OpenAI reasoning effort")
+        if auth_method not in {"oauth", "api_credentials"}:
+            raise ValueError("Invalid OpenAI authentication method")
+        resolved_endpoint = self.endpoint if endpoint is None else endpoint
+        parsed = urlsplit(resolved_endpoint) if type(resolved_endpoint) is str else None
+        if parsed is None or parsed.scheme != "https" or not parsed.hostname:
+            raise ValueError("A valid HTTPS Responses endpoint is required")
+        if credential_ref is not None and (type(credential_ref) is not str or not credential_ref
+                or len(credential_ref) > 200 or not credential_ref.isprintable()):
+            raise ValueError("Invalid credential reference")
         self.broker, self.transport = broker, transport
         self.reasoning_effort = reasoning_effort
+        self.auth_method = auth_method
+        self.endpoint = resolved_endpoint
+        self.credential_ref = credential_ref
 
     def _headers(self, reference):
-        lease = self.broker.acquire(reference, "oauth")
+        target = self.credential_ref if reference is None and self.credential_ref is not None else reference
+        lease = self.broker.acquire(target, self.auth_method)
         return {"Authorization": "Bearer " + lease.access_token,
                 "Content-Type": "application/json", "Accept": "text/event-stream"}
 
-    def catalog(self, credential_ref):
+    def _models_endpoint(self):
+        if self.endpoint.endswith("/responses"):
+            return self.endpoint[:-len("/responses")] + "/models"
+        return "https://api.openai.com/v1/models"
+
+    def catalog(self, credential_ref=None):
         """Return current account choices; this does not establish inference access."""
         headers = self._headers(credential_ref)
         headers["Accept"] = "application/json"
         try:
-            status, data = self.transport(urlsplit("https://api.openai.com/v1/models"), None,
+            status, data = self.transport(urlsplit(self._models_endpoint()), None,
                 headers, {"timeout_seconds": 30, "max_response_bytes": 1048576}, lambda *args: True, {}, method="GET")
             self._status(status, data, secret=headers["Authorization"][7:])
             value = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
-            if type(value) is not dict or type(value.get("models")) is not list:
+            if type(value) is not dict:
                 raise ValueError()
             if _contains_secret(value, headers["Authorization"][7:]):
                 raise ModelError("model_catalog_credential_rejected")
             result = []
             seen = set()
-            for model in value["models"]:
-                if type(model) is not dict:
-                    raise ValueError()
-                if model.get("visibility") == "list":
-                    if type(model.get("slug")) is not str or type(model.get("display_name")) is not str:
+            if type(value.get("models")) is list:
+                for model in value["models"]:
+                    if type(model) is not dict:
                         raise ValueError()
-                    if model["slug"] in seen:
-                        raise ValueError("Duplicate model identifier")
-                    seen.add(model["slug"])
-                    result.append({"slug": model["slug"], "display_name": model["display_name"],
-                                   **_context_metadata(model)})
-            return result
+                    if model.get("visibility") == "list":
+                        if type(model.get("slug")) is not str or type(model.get("display_name")) is not str:
+                            raise ValueError()
+                        if model["slug"] in seen:
+                            raise ValueError("Duplicate model identifier")
+                        seen.add(model["slug"])
+                        result.append({"slug": model["slug"], "display_name": model["display_name"],
+                                       **_context_metadata(model)})
+                return result
+            if type(value.get("data")) is list:
+                for model in value["data"]:
+                    if type(model) is not dict or type(model.get("id")) is not str or not model["id"]:
+                        raise ValueError()
+                    slug = model["id"]
+                    if slug in seen:
+                        continue
+                    seen.add(slug)
+                    result.append({"slug": slug, "display_name": slug})
+                return result
+            raise ValueError()
         except (AuthRequired, RefreshUnknown, ModelError):
             raise
         except Exception:
             raise ModelError("model_catalog_unavailable") from None
 
-    def context_limits(self, model, *, credential_ref):
+    def context_limits(self, model, *, credential_ref=None):
         """Explicit account-metadata request; never infer limits from a model name."""
         if type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None:
             raise ModelError("model_request_invalid")
@@ -198,9 +231,9 @@ class OpenAIResponsesModel:
                 or max_output_tokens is not None and (type(max_output_tokens) is not int
                     or not 1 <= max_output_tokens <= 100000000)):
             raise ModelError("model_request_invalid")
-        if max_output_tokens is not None:
-            # This direct subscription route does not support that field. Do
-            # not silently omit an output safeguard required by the caller.
+        if max_output_tokens is not None and self.auth_method == "oauth":
+            # The direct OAuth subscription route does not support that field.
+            # Do not silently omit an output safeguard required by the caller.
             raise ModelError("subscription_output_limit_unsupported")
         try:
             items = json_copy(input_items, MODEL_REQUEST_MAX_BYTES)
@@ -216,6 +249,8 @@ class OpenAIResponsesModel:
                     raise ValueError()
             payload = {"model": model, "input": items, "store": False, "stream": True,
                        "include": ["reasoning.encrypted_content"]}
+            if max_output_tokens is not None:
+                payload["max_output_tokens"] = max_output_tokens
             if self.reasoning_effort is not None:
                 payload["reasoning"] = {"effort": self.reasoning_effort}
             if catalog:

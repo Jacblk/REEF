@@ -4,8 +4,25 @@ import time
 from uuid import uuid4
 
 
-def observe(core, account_id="0" * 32):
-    return core.observe_resources(account_id, {
+def default_account_id(core):
+    accounts = core.accounts_snapshot()["accounts"]
+    if not accounts:
+        created = core.register_account("Fixture OpenAI OAuth account", uuid4().hex)
+        return created["result"]["account"]["account_id"]
+    return accounts[0]["account_id"]
+
+
+def bind_default_account(core, member_id):
+    binding = core.member_account(member_id)
+    if binding["state"] == "unbound":
+        account_id = default_account_id(core)
+        core.bind_account(member_id, account_id, 0, uuid4().hex)
+    return core.member_account(member_id)
+
+
+def observe(core, account_id=None):
+    target = default_account_id(core) if account_id is None else account_id
+    return core.observe_resources(target, {
         "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns(),
         "valid_for_seconds": 3600, "authorization": "authorized", "availability": "available",
         "included_only": "verified", "experiment": {"configured_fraction": .15,
@@ -16,6 +33,7 @@ def prepare(core):
     if core.resource_snapshot()["supply"] is None:
         core.configure_resources({"worker_slots": 2, "reserve_slots": 0,
             "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns()}, uuid4().hex)
-        core.verify_account("0" * 32)
-        observe(core)
+        account_id = default_account_id(core)
+        core.verify_account(account_id)
+        observe(core, account_id)
     return core

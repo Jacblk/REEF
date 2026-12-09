@@ -5,7 +5,7 @@ from reef._foundation import digest
 from reef.brains import BrainsAdapter
 
 from .accounts import identifier, reply
-from .routes import api_key_route, subscription_route
+from .routes import direct_route, subscription_route
 
 
 def api_key_ready(core, connection):
@@ -58,9 +58,11 @@ def operate(core, member_id, action, **options):
     owner = core._resources.owner(member_id)
     connection = _connection(core, member_id, observed)
     if connection is None:
+        if action == "interrupt" and owner is None and observed["result"]["brain"]["state"] == "unbound":
+            return reply("rejected", reason="target_activity_not_active")
         return reply("rejected", reason="model_not_configured")
     subscription = subscription_route(connection)
-    api_key = api_key_route(connection)
+    api_key = direct_route(connection)
     target = options.get("target_operation_id")
     target_grant = core._resources.lookup(target) if action == "interrupt" and target is not None else {}
     managed_target = (target_grant.get("result") or {}).get("member_id") == member_id
@@ -70,7 +72,7 @@ def operate(core, member_id, action, **options):
         return core._operate_brain(member_id, action, **options)
     if not subscription and action != "interrupt" and not (
             api_key and owner is not None and owner.get("admission") == "api_key"):
-        # A rotated API-key route cannot replace an unresolved subscription turn.
+        # A rotated direct route cannot replace an unresolved subscription turn.
         return reply("rejected", reason="original_activity_unresolved")
     if action == "interrupt":
         target = options.get("target_operation_id")
@@ -168,7 +170,7 @@ def reserve(core, member_id, operation_id, objective):
         prior_grant = prior.get("result") or {}
         demand_hash = digest(objective) if objective is not None else None
         request_kind = prior_grant.get("request_kind", "human")
-        if api_key_route(connection):
+        if direct_route(connection):
             result = core._resources.admit_api_key(member_id, operation_id,
                 connection_id=connection["connection_id"], demand_hash=demand_hash,
                 request_kind=request_kind)
@@ -189,7 +191,7 @@ def dispatch(core, call, kind, dispatch_id):
         if grant["status"] != "known" or not isinstance(grant.get("result"), dict):
             return False
         return _admit_dispatch(core, call, original, grant["result"], kind, dispatch_id)
-    if not api_key_route(call.connection):
+    if not direct_route(call.connection):
         return True
     grant = core._resources.lookup(original)
     if grant["status"] != "known" or not isinstance(grant.get("result"), dict):
@@ -221,7 +223,7 @@ def _admit_dispatch(core, call, original, grant, kind, dispatch_id):
 def settle_dispatch(core, call, kind, dispatch_id, state):
     original = call.original_operation_id or call.turn_id or call.operation_id
     if not subscription_route(call.connection):
-        if not api_key_route(call.connection):
+        if not direct_route(call.connection):
             return
         grant = core._resources.lookup(original)
         if grant["status"] != "known" or (grant.get("result") or {}).get("admission") != "api_key":

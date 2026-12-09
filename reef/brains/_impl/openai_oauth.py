@@ -61,6 +61,8 @@ def _http(method, url, body=None, headers=None):
         except (ValueError, TypeError, AttributeError, UnicodeError):
             pass
         raise AuthRequired("oauth_http_%d" % status)
+    if not payload.strip():
+        return {}
     try:
         value = _json(payload)
         if type(value) is not dict:
@@ -405,6 +407,58 @@ class OpenAIPlanOAuth:
                 self._write(retained)
             raise
         return self._record(response, record, client_id=record["client_id"], nonce=None)
+
+    def logout(self):
+        """Revoke the saved refresh token when possible, then clear OAuth tokens.
+
+        Adapted from microsoft/FreeHand (src/freehand/runtime/auth.py), MIT License.
+        Preserves the issued ``client_id`` and ``ext_agent_host_id`` so returning
+        sign-in keeps the same application registration.
+        """
+        with self.locked():
+            record = self._read() or {}
+            refresh_token = record.get("refresh_token")
+            client_id = record.get("client_id")
+            if not refresh_token or not client_id:
+                cleared = {key: value for key, value in record.items() if key not in {
+                    "access_token", "refresh_token", "id_token", "expires_ns",
+                    "reef_refresh_state", "auth_failure"}}
+                if cleared != record:
+                    self._write(cleared)
+                return {"state": "auth_required", "revoked": True}
+            revoked = False
+            for attempt in range(3):
+                try:
+                    discovery = self._request("GET", ISSUER + "/.well-known/openid-configuration")
+                    endpoint = discovery.get("revocation_endpoint") if type(discovery) is dict else None
+                    if type(endpoint) is not str or not endpoint:
+                        break
+                    self._request("POST", endpoint, urlencode({
+                        "token": refresh_token, "token_type_hint": "refresh_token",
+                        "client_id": client_id}).encode("ascii"),
+                        {"Content-Type": "application/x-www-form-urlencoded"})
+                    revoked = True
+                    break
+                except AuthRequired as error:
+                    message = str(error)
+                    if message.startswith("oauth_http_"):
+                        try:
+                            code = int(message.split("_")[-1])
+                        except ValueError:
+                            break
+                        if code < 500:
+                            break
+                    else:
+                        break
+                except Exception:
+                    pass
+                if attempt < 2:
+                    time.sleep(0.1 * (attempt + 1))
+            retained = {key: value for key, value in record.items() if key not in {
+                "access_token", "refresh_token", "id_token", "expires_ns",
+                "reef_refresh_state", "auth_failure"}}
+            self._write(retained)
+            return {"state": "auth_required", "revoked": revoked}
 
     def begin_login(self, *, port=0):
         return LoginAttempt(self, port=port)

@@ -11,7 +11,7 @@ import re
 
 from reef._foundation import canonical, recovery_read
 
-from .accounts import LEGACY_ACCOUNT, identifier
+from .accounts import identifier
 
 
 _LIMIT = 64 * 1024**2
@@ -102,7 +102,7 @@ def _accounts(core, budget):
         if owners:
             operation["member_id"] = owners.pop()
         operations.append(budget.add(operation))
-    return {"state": "captured", "default_account_id": LEGACY_ACCOUNT,
+    return {"state": "captured",
         "accounts": [budget.add(_pick(item, _ACCOUNT)) for _, item in sorted(value["accounts"].items())],
         "bindings": [budget.add(_pick(item, _BINDING)) for _, item in sorted(value["bindings"].items())],
         "operations": operations}

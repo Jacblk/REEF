@@ -361,15 +361,15 @@ authorization and the harness's operation guard. Only model observations return
 to the caller. Login, account status, catalog access and refresh remain trusted
 core operator actions; guest tools cannot select or acquire a credential.
 
-The `CodexAppServerBackend` adapter registers `codex_app_server/2/external_runtime`
-for an explicitly configured local Codex process. Codex manages OAuth in its
-dedicated home; this path does not acquire or refresh tokens through REEF's
-credential broker. Operator login is explicit and separate from member commands.
-The initial profile requests read-only sandboxing, denies approval escalation,
-and preserves REEF operation identity independently of native turn IDs. Only
-matching terminal turn evidence establishes completion; uncertain dispatch is
-never replayed. Explicit session resume does not resolve an unknown turn after
-process loss. See the [Codex operator guide](codex-app-server.md).
+Multi-provider API-key presets (`OpenAI`, `Anthropic`, `DeepSeek`, `OpenRouter`,
+`Gemini`, `Kimi`, `Qwen`, `Zai`, `Zhipu`, `MiniMax`, `xAI`, `Groq`, `Mistral`),
+Custom HTTPS endpoints, and loopback unauthenticated local endpoints
+(`auth_method="none"`, e.g. `Ollama` and `LMStudio`) share one core registration
+and dispatch contract (`CoreApiKeyAccess`, `build_adapter_factory`). Preset
+`default_model` values are optional, and Core roots may initialize without a
+global default model. External agent runtimes connect through `ACPBackend`; the
+legacy `CodexAppServerBackend` adapter has been retired. See
+[model connections and authentication](model-authentication.md).
 
 ## Core and habitats
 

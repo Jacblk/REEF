@@ -1,5 +1,5 @@
 [Unit]
-Description=REEF Core ChatGPT OAuth maintenance
+Description=REEF Core optional OpenAI OAuth maintenance
 
 [Service]
 Type=oneshot

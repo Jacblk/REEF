@@ -1,5 +1,5 @@
 [Unit]
-Description=Check REEF Core ChatGPT OAuth credentials every minute
+Description=Check REEF Core optional OpenAI OAuth credentials every minute
 
 [Timer]
 OnCalendar=*-*-* *:*:00

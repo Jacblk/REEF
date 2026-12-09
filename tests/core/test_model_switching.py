@@ -52,8 +52,10 @@ class ModelSwitchingTests(unittest.TestCase):
     def test_original_rebind_replay_preserves_a_later_route_and_rejects_changed_request(self):
         self.core.register_openai("second", model="fixture-second", reasoning_effort="none")
         self.core.register_openai("third", model="fixture-third", reasoning_effort="none")
+        from tests.core._resource_fixture import bind_default_account
         created = self.core.create_member("Stable owner", "Keep the original creation receipt.", uuid4().hex)
         member = created["result"]["member"]["member_id"]
+        bind_default_account(self.core, member)
         first = self.core.rebind_model(member, "reef-core", 0, uuid4().hex)
         self.assertEqual(first["result"]["brain"]["generation"], 1)
         operation = uuid4().hex

@@ -261,7 +261,7 @@ class AutonomousRuntimeTests(unittest.TestCase):
             "authorization", "availability", "included_only", "experiment")}
         fields["observed_at_ns"] = time.time_ns()
         fields["experiment"] = {**fields["experiment"], "measured_fraction": .02}
-        self.known(self.core.observe_resources("0" * 32, fields, uuid4().hex))
+        self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
         candidates = self.candidates()
         self.assertEqual(1, len(candidates))
         self.assertEqual("resource", candidates[0]["source"]["kind"])
@@ -318,13 +318,13 @@ class AutonomousRuntimeTests(unittest.TestCase):
             "authorization", "availability", "included_only", "experiment")}
         fields["observed_at_ns"] = time.time_ns()
         fields["experiment"] = {**fields["experiment"], "measured_fraction": .02}
-        self.known(self.core.observe_resources("0" * 32, fields, uuid4().hex))
+        self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
         selected = self.known(self.core.select_autonomous(self.candidates(), uuid4().hex))["selected"]
 
         def allowance_changed(request):
             fields["observed_at_ns"] = time.time_ns()
             fields["experiment"] = {**fields["experiment"], "measured_fraction": .03}
-            self.known(self.core.observe_resources("0" * 32, fields, uuid4().hex))
+            self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
             return self.choose("tools.connect", {"capability": "resources"}, "inspect-current-allowance")(request)
 
         self.steps.extend((allowance_changed, self.choose("resources.read", {}, "read-current-allowance"),
@@ -370,7 +370,7 @@ class AutonomousRuntimeTests(unittest.TestCase):
             fields = {key: observation[key] for key in ("source", "observed_at_ns", "valid_for_seconds",
                 "authorization", "availability", "included_only", "experiment")}
             fields.update(availability="limited", observed_at_ns=time.time_ns())
-            self.known(self.core.observe_resources("0" * 32, fields, uuid4().hex))
+            self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
             return self.choose("tools.connect", {"capability": "resources"}, "observe-hard-limit")(request)
 
         self.steps.append(allowance_exhausted)
@@ -464,7 +464,7 @@ class AutonomousRuntimeTests(unittest.TestCase):
             "availability", "included_only", "experiment")}
         fields["observed_at_ns"] = time.time_ns()
         fields["included_only"] = "unverified"
-        self.known(self.core.observe_resources("0" * 32, fields, uuid4().hex))
+        self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
         self.assertEqual([], self.candidates())
         self.assertEqual("auth_required", self.core.autonomous_snapshot(paid)["reason"])
         self.assertEqual("included_only_unverified", self.core.autonomous_snapshot(oauth)["reason"])

@@ -9,28 +9,29 @@ second principal or grant authority beyond the member's existing policy.
 
 | Location | Responsibility | Data retained there |
 | --- | --- | --- |
-| Core host | OAuth login and refresh, model requests, agent loop, authorization, habitat allocation and recovery | Protected OAuth profile, member/brain/habitat journals and full harness context |
+| Core host | Credential management (API keys, local loopback routes, optional OpenAI OAuth), model requests, agent loop, authorization, habitat allocation and recovery | Protected core credential store, member/brain/habitat journals and full harness context |
 | Member QEMU guest | Capability validation and delegated file/process execution | Member workspace and original guest-tool operation journal |
-| OpenAI | Application authentication and one requested inference step | The request context allowed by the documented stateless OAuth route |
+| Model provider (remote HTTPS or local loopback) | One requested inference step under the connection's configured protocol | The request context allowed by the connection's route |
 
-Provider implementation remains reusable in `reef.brains`. `CoreModelAccess`
-owns its OAuth, CredentialBroker and model instances in the core-managed profile;
-source-code location does not grant credential ownership to a member. Its
-`for_member(member_id, authorize)` proxy validates the existing MemberRegistry
-identity, retention, model policy and request limits. It rechecks member
-authorization and the harness guard when dispatching inference.
+Provider implementation remains reusable in `reef.brains`. `CoreApiKeyAccess`
+and `CoreModelAccess` own provider credentials, `CredentialBroker`, and model
+instances in the core-managed profile; source-code location does not grant
+credential ownership to a member. Their `for_member(member_id, authorize)` proxy
+validates the existing `MemberRegistry` identity, retention, model policy and
+request limits. It rechecks member authorization and the harness guard when
+dispatching inference.
 
-The proxy always selects the core-owned credential reference. A member cannot
-choose another account, ask for a token lease, refresh a session or perform login.
-Operator account status, login and refresh remain separate core actions. The
-current direct OAuth route, namespaced tools and streaming restrictions are
-unchanged from the [agent guide](reef-agent.md#authentication-and-model-access).
+The proxy always selects the core-owned credential reference (or no credential
+for `auth_method="none"` local loopback connections). A member cannot choose
+another account, ask for a token lease, refresh a session or perform login.
+Operator credential and connection management stay separate core actions; see
+[model connections and authentication](model-authentication.md).
 
 Credentials stay on the core host. They are excluded from guest images, guest
 disks, shared directories, tool frames and guest process environments. The guest
-image contains its member binding and execution runtime, not the OAuth profile,
-brain store or harness journal. No host filesystem share is enabled by the QEMU
-profile.
+image contains its member binding and execution runtime, not the credential
+store, brain store or harness journal. No host filesystem share is enabled by
+the QEMU profile.
 
 ## Guest execution
 
@@ -50,9 +51,9 @@ authority inside the guest does not imply network or installation permission.
 Adding such capabilities requires an explicit delegated profile; neither model
 text nor a newly written script can change the core's grant.
 
-The existing local member bootstrap, filesystem-only agent operator and Codex
-app-server integration remain supported alternatives. They do not acquire QEMU
-isolation merely because these modules exist.
+The existing local member bootstrap and filesystem-only agent operator remain
+supported alternatives. They do not acquire QEMU isolation merely because these
+modules exist.
 
 ## Original operations and recovery
 
@@ -128,28 +129,27 @@ readable Linux kernel with built-in virtio block, ext4 and serial support. QEMU,
 BusyBox, Python and `mkfs.ext4` must already be available; the operator does not
 install packages.
 
-`init` does not require a model. Omitting `--model` writes format `reef-core-v1`
-with no top-level `model` field and no built-in `reef-core` connection. Nothing
-fills that omission with a placeholder slug. `login`, `status` and `refresh` still
-belong to the OAuth account. `models` returns `model_not_configured` and does not
-call the provider. `create` without `--connection` returns the same reason until
-a default connection exists.
+`init` writes format `reef-core-v1` with no top-level `model` field and no
+built-in `reef-core` connection. Nothing fills that omission with a placeholder
+slug. `models` returns `model_not_configured` until a connection is registered
+and selected (or passed with `--connection`), and `create` without `--connection`
+returns the same reason until a fallback connection is chosen.
 
 ```sh
 python -m reef.core --root "$CORE_ROOT" init --kernel "$GUEST_KERNEL" --max-members 2
 python -m reef.core --root "$CORE_ROOT" connections
 ```
 
-Set `MODEL` only when this root should also keep the built-in ChatGPT connection
-named `reef-core`. An existing root that already stores a model, including one
-initialized with `gpt-6.1-sol`, keeps that field and that implicit default.
-Opening it does not rewrite the profile. Do not run `init` again on that root.
+Then configure one or more explicit provider connections — an API-key preset, a
+local loopback endpoint (`auth_method=none`), or an optional OpenAI OAuth route
+(see [Model authentication](model-authentication.md)):
 
 ```sh
-python -m reef.core --root "$CORE_ROOT" init --kernel "$GUEST_KERNEL" --model "$MODEL" --max-members 2
-python -m reef.core --root "$CORE_ROOT" login --port "$CALLBACK_PORT"
-python -m reef.core --root "$CORE_ROOT" status
-python -m reef.core --root "$CORE_ROOT" models
+python -m reef.core --root "$CORE_ROOT" login anthropic --model "$MODEL"
+python -m reef.core --root "$CORE_ROOT" login ollama --model "$LOCAL_MODEL"
+python -m reef.core --root "$CORE_ROOT" register-openai --connection openai-main --model "$OPENAI_MODEL" --reasoning-effort max
+python -m reef.core --root "$CORE_ROOT" login openai-oauth --port "$CALLBACK_PORT"
+python -m reef.core --root "$CORE_ROOT" models --connection openai-main
 ```
 
 The login listener runs on the core host's loopback interface. For a remote core,
@@ -304,46 +304,36 @@ systemctl --user disable --now reef-oauth-refresh.timer
 Disabling the timer does not interrupt an already-running refresh. Allow that
 bounded invocation to settle before maintenance of the credential profile.
 
-## Add an API-key member
+## Add an API-key or local-model member
 
-API-key providers share one registration path. Each vendor is a row in
+Provider presets share one registration path in
 [`reef/core/_impl/api_providers.py`](../reef/core/_impl/api_providers.py):
-provider name, official HTTPS endpoint, default model id, and either a fixed
-list of model ids or free-form ids of 1 to 200 characters from ASCII letters,
-digits, and `._:-`. Authentication on every row is `api_credentials`. The
-saved endpoint is the row's endpoint. A caller cannot supply a different URL.
-OpenAI OAuth is a separate auth method and is not a row in this table.
+provider name, wire protocol (`openai-responses`, `anthropic`,
+`deepseek-responses`, or `openai-chat`), official HTTPS endpoint (or loopback
+endpoint for `auth_method="none"` local servers such as `Ollama` and
+`LMStudio`), optional `default_model`, and reasoning-effort allowlist. Custom
+HTTPS and loopback-local compatible endpoints use `--provider Custom`. See
+[model connections and authentication](model-authentication.md) for the full
+preset table and unified `login` / `logout` commands.
 
-DeepSeek is the built-in row. Its endpoint stays
-`https://api.deepseek.com/responses` and its default model stays
-`deepseek-flash`. `register-deepseek` is that row's convenience command. Omit
-`--model` to keep `deepseek-flash`. Omit `--reasoning-effort` to keep `max`.
-`register-api-key --provider DeepSeek` stores the same connection.
-Reef stores the chosen model id and sends it unchanged. It does not replace
-another id with `deepseek-flash`. Registration does not call a provider and
-does not require a key. A malformed id, or an id outside a row's list, is
+Registration does not contact a provider and does not require a key. Presets
+without a `default_model` (such as `OpenAI`, `Ollama`, and `LMStudio`) require
+an explicit `--model`. A malformed id, or an id outside a row's list, is
 rejected with `invalid_api_model` before the profile changes. An unknown
 provider name is rejected with `unknown_api_provider`. A saved connection that
-does not match its row stays unavailable; loading it does not rewrite the profile.
+does not match its preset or custom validation stays unavailable; loading it
+does not rewrite the profile.
 
-An existing root that already records `deepseek-flash` on that official route
-loads as before, including when no API key is installed. You do not need to
-register it again or edit the root. A second DeepSeek model needs its own
-`--connection` name. Repeating a name with the same model and effort leaves
-that connection in place; a different model or effort is rejected.
-`set-api-key` and `key-status` still default `--connection` to `deepseek-flash`,
-so pass the other connection name when its key is separate. The API key remains
-in the core profile, outside every guest image and workspace. See the
-[DeepSeek Responses reference](https://api-docs.deepseek.com/api/create-response/).
-
-To add another API-key vendor later, add one `ApiKeyProvider` row. Do not add
-a new `register_*` function. Then use the shared command, for example
-`register-api-key --provider Example --connection example-small`. DeepSeek's
-row names the existing Responses request adapter. A new row can be registered
-and loaded before its own adapter exists. Model access then refuses that
-provider, rather than sending the call through DeepSeek. When that vendor's
-protocol is implemented, map the provider name to its adapter in the same
-module.
+`register-deepseek` remains a convenience alias for the DeepSeek Responses row
+(`https://api.deepseek.com/responses`, `deepseek-flash`). Existing roots that
+already record `deepseek-flash` load unchanged. Use `login <service>` or
+`register-api-key` + `set-api-key` (or `register-local` for `auth_method="none"`
+loopback servers) to add connections for OpenAI API, Anthropic, DeepSeek,
+OpenRouter, Gemini, Kimi, Qwen, GLM, MiniMax, xAI, Groq, Mistral, Ollama,
+LM Studio, or Custom endpoints. API keys remain in Core's private
+`0o600` store (`credentials/<connection_id>/api-key.json`), outside every guest
+image and workspace. Host environment variables are read on the Core host only
+when a connection explicitly opts in with `--allow-env`.
 
 Run from the project root on the core host, using a fresh original operation ID
 for each mutation. `MEMBER_LIMIT` is the desired total capacity, including existing
@@ -375,18 +365,17 @@ DPAPI. Empty input is rejected and cannot erase a working key. `key-status` prov
 only that a protected, syntactically usable key exists; it does not establish
 account access or sufficient balance.
 
-Registering DeepSeek does not make it the default. To use it when `create` omits
+Registering DeepSeek does not make it the fallback. To use it when `create` omits
 `--connection`, run `set-default-connection --connection deepseek-flash` and confirm
 the choice with `connections`. Passing `--connection deepseek-flash` on one create
-leaves the saved default unchanged. `--clear` removes only that explicit choice.
-When `init` stored a built-in model, clearing restores `reef-core` for later
-creates. Existing member bindings stay as they were.
+leaves the saved fallback unchanged. `--clear` removes that explicit choice and
+returns `default_connection` to `null`. Existing member bindings stay as they were.
 
 The new member can be created and its QEMU started before filling the key. Missing
 credentials stop model inference with `auth_required`; they do not block reads or
 guest tool access. Service run/resume, allocation, and autonomous activity admit
 that member when the key is ready and the host has a free worker. They do not
-read the ChatGPT subscription ledger. A registered connection with no key still
+read the OpenAI OAuth subscription ledger. A registered connection with no key still
 loads; those paths refuse it with `auth_required` until `set-api-key`.
 `bind-model` can assign a registered connection to an unbound
 member, but it cannot replace an existing brain binding or initial assignment.

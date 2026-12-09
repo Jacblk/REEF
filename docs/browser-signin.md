@@ -1,9 +1,13 @@
-# System-browser account sign-in
+# System-browser account sign-in (optional OpenAI OAuth)
 
-Stage 2 adds an Accounts page to the [local desktop](desktop-service.md).
-Continue with ChatGPT opens the normal system browser in the local graphical
-session. Core owns the callback and validates the result. Opening the browser
-does not establish a saved account or permission to make a model request.
+Stage 2 adds an Accounts page to the [local desktop](desktop-service.md) for
+managing optional OpenAI OAuth accounts alongside multi-provider API-key and
+local loopback connections (see
+[model connections and authentication](model-authentication.md)).
+**Sign in with OpenAI OAuth** opens the normal system browser in the local
+graphical session. Core owns the callback and validates the result. Opening the
+browser does not establish a saved account or permission to make a model
+request.
 
 This implements the second stage of the accepted
 [implementation plan](https://chatgpt.com/space/page_5e07833545bc81919026a0987551014f),
@@ -16,15 +20,18 @@ does not add paid API fallback, chat sending, or automatic member activity.
 ## Local use
 
 1. Connect the desktop to the existing Core service and open Accounts.
-2. Select the existing registration or register a separately labeled account.
-   Registration alone neither opens a browser nor changes member routing.
+2. Select the existing OAuth registration or register a separately labeled
+   account. Registration alone neither opens a browser nor changes member
+   routing.
 3. For an existing working credential, use **Check saved account** to record its
    verified identity without signing in again. For a new or expired session,
-   use **Continue with ChatGPT** and complete the normal browser flow.
+   use **Sign in with OpenAI OAuth** and complete the normal browser flow.
 4. Wait for Core to report success. Browser launch, callback arrival and a
    successful credential exchange are separate observations.
-5. Select a member and explicitly bind it to the verified registration. A stale
-   binding version, active turn or unresolved work refuses this change.
+5. Select an OpenAI OAuth member and explicitly bind it to the verified
+   registration. A stale binding version, active turn or unresolved work refuses
+   this change. API-key and local loopback (`auth_method="none"`) members use
+   their connection configuration directly and do not require browser sign-in.
 
 The desktop offers Open browser and Copy sign-in link if launch fails. Copy only
 to a browser running on the same Reef machine. The public entry link contains a
@@ -74,11 +81,14 @@ for additional registrations.
 
 ## Account identity and routing
 
-The all-zero 32-character account ID identifies the original Core OAuth profile.
-Existing member routes and its credential path remain unchanged. Registration
-metadata is separate from model connections, member identity and credentials.
-New registrations use independent credential directories and preserve the Core
-host's existing OAuth host identifier.
+OAuth account registrations start empty until an operator registers one
+explicitly (`account_register`). Members start with no OAuth account binding
+(`state: "unbound"`); API-key and local no-auth members do not need an OAuth
+account, while OpenAI OAuth members bind an explicit verified registration.
+Registration metadata is separate from model connections, member identity and
+credentials. Each registration uses its own owner-private credential directory
+under `accounts/<account_id>` and preserves the Core host's OAuth host
+identifier.
 
 After validating saved provider identity, Core derives a canonical `account_ref`
 from issuer and subject. Repeated registrations of that identity share this

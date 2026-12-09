@@ -64,7 +64,8 @@ class ActivityRecoveryTests(unittest.TestCase):
 
     def test_no_allowance_does_not_block_original_tool_lookup_or_enable_new_inference(self):
         member, original = self.lost_commit()
-        self.core.observe_resources("0" * 32, {
+        from tests.core._resource_fixture import default_account_id
+        self.core.observe_resources(default_account_id(self.core), {
             "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns(),
             "valid_for_seconds": 3600, "authorization": "authorized", "availability": "limited",
             "included_only": "verified", "experiment": {"configured_fraction": .15,

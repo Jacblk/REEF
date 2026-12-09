@@ -233,10 +233,10 @@ def parser():
     init.add_argument("--model-timeout-seconds", type=bounded_seconds, default=60)
     init.add_argument("--max-elapsed-seconds", type=bounded_seconds, default=300)
     init.add_argument("--max-total-tokens", type=int, default=32768)
-    login = commands.add_parser("login", help="Continue with ChatGPT")
+    login = commands.add_parser("login", help="Sign in with OpenAI OAuth")
     login.add_argument("--open-browser", action="store_true")
     login.add_argument("--wait-seconds", type=bounded_seconds, default=300)
-    for action in ("status", "refresh", "models", "probe", "read"):
+    for action in ("logout", "status", "refresh", "models", "probe", "read"):
         commands.add_parser(action)
     events = commands.add_parser("events")
     events.add_argument("--cursor", type=int, default=0)
@@ -261,12 +261,14 @@ def run(options):
     if options.action == "login":
         attempt = oauth.begin_login()
         try:
-            print("Continue with ChatGPT: " + attempt.public_url, flush=True)
+            print("OpenAI OAuth sign-in URL: " + attempt.public_url, flush=True)
             if options.open_browser:
                 webbrowser.open(attempt.authorization_url)
             return {"status": "known", "result": attempt.finish(timeout_seconds=options.wait_seconds)}
         finally:
             attempt.close()
+    if options.action == "logout":
+        return {"status": "known", "result": oauth.logout()}
     if options.action == "status":
         return {"status": "known", "result": oauth.status()}
     if options.action == "refresh":

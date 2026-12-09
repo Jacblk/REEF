@@ -8,18 +8,21 @@ following third-party open-source project.
 - Source: <https://github.com/microsoft/FreeHand>
 - License: MIT License
 - Copyright: Copyright (c) Microsoft Corporation.
-- Adapted modules under `reef/brains/_impl/`:
-  - `abortable_http.py` (adapted from `src/freehand/runtime/providers.py`)
-  - `anthropic_messages.py` (wire format and cache-point selection adapted from `src/freehand/runtime/providers.py`)
-  - `calltrace.py` (adapted from `src/freehand/runtime/calltrace.py`)
-  - `chat_tools_model.py` (SSE delta merging and wire translation adapted from `src/freehand/runtime/providers.py`)
-  - `harness_helpers.py` (adapted from `src/freehand/runtime/agent.py` and `src/freehand/runtime/providers.py`)
-  - `model_metadata.py` (adapted from `src/freehand/modelmetadata.py` and `src/freehand/runtime/agent.py`)
-  - `progress.py` (adapted from `src/freehand/runtime/progress.py`)
-  - `protocol_convert.py` (adapted from `src/freehand/runtime/providers.py`)
-  - `shellenv.py` (adapted from `src/freehand/runtime/shellenv.py`)
-  - `snapshots.py` (adapted from `src/freehand/snapshots.py`)
-  - `working_context.py` (adapted from `src/freehand/runtime/agent.py`)
+- Adapted modules under `reef/brains/_impl/` and `reef/core/_impl/`:
+  - `reef/brains/_impl/abortable_http.py` (adapted from `src/freehand/runtime/providers.py`)
+  - `reef/brains/_impl/anthropic_messages.py` (wire format and cache-point selection adapted from `src/freehand/runtime/providers.py`)
+  - `reef/brains/_impl/calltrace.py` (adapted from `src/freehand/runtime/calltrace.py`)
+  - `reef/brains/_impl/chat_tools_model.py` (SSE delta merging, loopback no-auth mode, and wire translation adapted from `src/freehand/runtime/providers.py`)
+  - `reef/brains/_impl/harness_helpers.py` (adapted from `src/freehand/runtime/agent.py` and `src/freehand/runtime/providers.py`)
+  - `reef/brains/_impl/model_metadata.py` (adapted from `src/freehand/modelmetadata.py` and `src/freehand/runtime/agent.py`)
+  - `reef/brains/_impl/openai_oauth.py` (`logout` token revocation adapted from `src/freehand/runtime/auth.py`)
+  - `reef/brains/_impl/progress.py` (adapted from `src/freehand/runtime/progress.py`)
+  - `reef/brains/_impl/protocol_convert.py` (adapted from `src/freehand/runtime/providers.py`)
+  - `reef/brains/_impl/responses_model.py` (API-key mode and `/v1/models` `data` listing adapted from `src/freehand/runtime/auth.py`)
+  - `reef/brains/_impl/shellenv.py` (adapted from `src/freehand/runtime/shellenv.py`)
+  - `reef/brains/_impl/snapshots.py` (adapted from `src/freehand/snapshots.py`)
+  - `reef/brains/_impl/working_context.py` (adapted from `src/freehand/runtime/agent.py`)
+  - `reef/core/_impl/api_providers.py`, `reef/core/_impl/api_keys.py`, `reef/core/_impl/runtime.py`, and `reef/core/__main__.py` (multi-provider preset catalog, credential readiness metadata, and unified `login`/`logout` flow adapted from `src/freehand/session.py`, `src/freehand/connections.py`, `src/freehand/runtime/auth.py`, and `src/freehand/cli.py`)
 
 ```text
 MIT License

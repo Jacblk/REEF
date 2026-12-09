@@ -81,7 +81,7 @@ class ApiKeyAccessTests(unittest.TestCase):
         self.assertEqual(fresh.status(), {"state": "ready"})
         result = self.step(fresh.for_member(self.member_id, lambda *args: True))
         self.assertEqual(self.keys, ["synthetic-api-key-one"])
-        self.assertEqual(self.requests[0]["credential_ref"], "reef-core-deepseek-api-key")
+        self.assertEqual(self.requests[0]["credential_ref"], "reef-core-api-key")
         self.assertNotIn("synthetic-api", repr(result) + repr(fresh) + repr(self.proxy()))
         self.assertNotIn(str(self.credentials), repr(fresh))
 

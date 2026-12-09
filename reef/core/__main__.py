@@ -1,4 +1,4 @@
-"""Linux operator for core-owned OAuth and member-assigned QEMU habitats."""
+"""Linux operator for core-owned model credentials, connections, and member-assigned QEMU habitats."""
 
 import argparse
 import getpass
@@ -12,7 +12,7 @@ import threading
 import warnings
 
 from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
-from reef.core._impl.api_providers import ApiKeyRegistrationError
+from reef.core._impl.api_providers import ApiKeyRegistrationError, find_service
 from reef.core._impl.runtime import Core, ModelNotConfigured
 from reef.core._impl.service import CoreService, CoreServiceClient
 from reef.core import LocalDecisionAdapter, RecoveryView, ReminderMailbox
@@ -123,18 +123,40 @@ def parser():
     resources.add_argument("--member")
     init = commands.add_parser("init")
     init.add_argument("--kernel", type=Path, required=True)
-    init.add_argument("--model", help="Built-in ChatGPT model for the reef-core connection. Omit to leave no default model")
     init.add_argument("--oauth-profile", type=Path, help="Reuse a private Reef OAuth profile on the same core host")
     init.add_argument("--max-members", type=int, default=8)
     init.add_argument("--memory-mb", type=int, default=512)
     init.add_argument("--vcpus", type=int, default=1)
     init.add_argument("--disk-mb", type=int, default=128)
-    login = commands.add_parser("login")
-    login.add_argument("--port", type=int, default=0, help="Core loopback callback port; forward the same port over SSH")
+    login = commands.add_parser("login",
+        help="Configure a provider connection (API key, local loopback, or optional OpenAI OAuth)")
+    login.add_argument("service", nargs="?", default=None,
+        help="Service preset id (e.g. openai, anthropic, deepseek, gemini, openrouter, ollama, custom, or openai-oauth)")
+    login.add_argument("--connection", default=None,
+        help="Connection id to register or update (defaults to the service id)")
+    login.add_argument("--model", default=None, help="Explicit model id to store for this connection")
+    login.add_argument("--endpoint", default=None, help="Endpoint URL (for custom compatible services)")
+    login.add_argument("--protocol", choices=("openai-chat", "anthropic", "openai-responses"), default=None,
+        help="Wire protocol (for custom compatible services)")
+    login.add_argument("--auth-method", choices=("api_credentials", "none"), default=None,
+        help="Authentication method for custom endpoints (none requires loopback)")
+    login.add_argument("--allow-env", action="store_true",
+        help="Opt in to reading the preset's host environment variable for this connection")
+    login.add_argument("--reasoning-effort", default="max",
+        help="Reasoning effort level accepted by this provider")
+    login.add_argument("--stdin", action="store_true",
+        help="Read the API key from a trusted pipe, never a command argument")
+    login.add_argument("--port", type=int, default=0,
+        help="Core loopback callback port for OpenAI OAuth; forward the same port over SSH")
     login.add_argument("--wait-seconds", type=float, default=900)
-    for action in ("status", "models"):
-        commands.add_parser(action)
-    refresh = commands.add_parser("refresh", help="Explicitly renew the core's ChatGPT OAuth session near expiry")
+    logout = commands.add_parser("logout",
+        help="Remove a saved API key or revoke and clear optional OpenAI OAuth tokens")
+    logout.add_argument("--connection", default=None, help="API-key connection whose saved key should be removed")
+    logout.add_argument("--account", default=None, help="OAuth account registration id to sign out")
+    commands.add_parser("status")
+    models_cmd = commands.add_parser("models", help="List available models for a configured connection")
+    models_cmd.add_argument("--connection", default=None, help="Registered connection id (defaults to fallback connection if configured)")
+    refresh = commands.add_parser("refresh", help="Explicitly renew the core's optional OpenAI OAuth session near expiry")
     refresh.add_argument("--refresh-window-seconds", type=int, default=30, metavar="SECONDS",
                          help="Renew when at most this many seconds remain (0-300; default: 30)")
     commands.add_parser("compaction-status", help="Read the context policy without model or credential access")
@@ -151,24 +173,38 @@ def parser():
         help="Model id to store and send unchanged (default: deepseek-flash)")
     provider.add_argument("--reasoning-effort", choices=("none", "low", "high", "max"), default="max")
     shared = commands.add_parser("register-api-key",
-        help="Register a built-in API-key provider from the provider table, without a key")
+        help="Register a preset or custom compatible provider connection without a key")
     shared.add_argument("--provider", required=True)
     shared.add_argument("--connection", required=True)
     shared.add_argument("--model", default=None,
-        help="Model id to store and send unchanged (default: that provider row's default model)")
+        help="Model id to store and send unchanged (required when the preset defines no suggestion)")
     shared.add_argument("--reasoning-effort", default="max",
-        help="Reasoning effort the provider row allows (DeepSeek: none, low, high, or max)")
-    provider = commands.add_parser("register-openai", help="Register an immutable model profile using the core OAuth account")
+        help="Reasoning effort the provider allows")
+    shared.add_argument("--endpoint", default=None, help="Custom HTTPS or loopback endpoint URL")
+    shared.add_argument("--protocol", choices=("openai-chat", "anthropic", "openai-responses"), default=None,
+        help="Wire protocol for custom connections")
+    shared.add_argument("--auth-method", choices=("api_credentials", "none"), default=None,
+        help="Authentication method (none requires a loopback endpoint)")
+    shared.add_argument("--allow-env", action="store_true",
+        help="Opt in to reading the preset's host environment variable on the Core host")
+    local_cmd = commands.add_parser("register-local",
+        help="Register a loopback local model connection (auth_method=none, e.g. Ollama or LM Studio)")
+    local_cmd.add_argument("--connection", required=True)
+    local_cmd.add_argument("--model", required=True)
+    local_cmd.add_argument("--provider", default="Ollama", help="Local preset (Ollama, LMStudio, or Custom)")
+    local_cmd.add_argument("--endpoint", default=None, help="Loopback endpoint URL (for Custom local servers)")
+    local_cmd.add_argument("--reasoning-effort", default="max")
+    provider = commands.add_parser("register-openai", help="Register an immutable model profile using the optional core OpenAI OAuth account")
     provider.add_argument("--connection", required=True)
     provider.add_argument("--model", required=True)
     provider.add_argument("--reasoning-effort", required=True,
         choices=("none", "minimal", "low", "medium", "high", "xhigh", "max"))
     chosen = commands.add_parser("set-default-connection",
-        help="Choose the connection used when create omits --connection")
+        help="Choose the optional fallback connection used when create omits --connection")
     choice = chosen.add_mutually_exclusive_group(required=True)
     choice.add_argument("--connection")
     choice.add_argument("--clear", action="store_true",
-        help="Remove the explicit default. A built-in init model becomes the default again")
+        help="Clear the explicit fallback connection")
     for action, description in (
             ("rebind-model", "Bind a fresh model generation after ordinary work has settled"),
             ("rotate-model", "Fence an unresolved model turn and bind a fresh generation")):
@@ -187,7 +223,7 @@ def parser():
     expand = commands.add_parser("expand-capacity")
     expand.add_argument("--max-members", type=int, required=True)
     expand.add_argument("--operation-id", required=True)
-    for action in ("set-api-key", "key-status"):
+    for action in ("set-api-key", "remove-api-key", "key-status"):
         child = commands.add_parser(action)
         child.add_argument("--connection", default="deepseek-flash")
         if action == "set-api-key":
@@ -200,7 +236,7 @@ def parser():
     create.add_argument("--name", required=True)
     create.add_argument("--note", default="Work within the assigned QEMU and delegated tools.")
     create.add_argument("--operation-id", required=True)
-    create.add_argument("--connection", help="Registered connection. Omit to use the configured default, if one exists")
+    create.add_argument("--connection", help="Registered connection. Omit only when a fallback connection is configured")
     for action in ("allocate", "start", "stop", "run", "resume", "interrupt", "read", "events", "habitat", "lookup-brain"):
         child = commands.add_parser(action)
         child.add_argument("--member", required=True)
@@ -222,13 +258,29 @@ def parser():
     return result
 
 
-def _register_api_key(core, connection_id, provider, model, reasoning_effort):
+def _register_api_key(core, connection_id, provider, model, reasoning_effort, *,
+                      endpoint=None, protocol=None, auth_method=None, allow_env=False):
     try:
-        registered = core.register_api_key(connection_id, provider, model=model,
-            reasoning_effort=reasoning_effort)
+        registered = core.register_api_key(
+            connection_id, provider, model=model, reasoning_effort=reasoning_effort,
+            endpoint=endpoint, protocol=protocol, auth_method=auth_method, allow_env=allow_env,
+        )
     except ApiKeyRegistrationError as error:
         return {"status": "rejected", "reason": error.reason}
     return {"status": "known", "result": registered}
+
+
+def _read_api_key_input(prompt, *, stdin=False):
+    if stdin:
+        value = sys.stdin.read(16386)
+        if len(value) > 16385:
+            raise ValueError("Credential input exceeds its limit")
+        return value.rstrip("\r\n")
+    if not sys.stdin.isatty():
+        raise ValueError("An interactive terminal is required for hidden credential input")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return getpass.getpass(prompt)
 
 
 def _read_utf8_file(path, limit, label):
@@ -317,7 +369,7 @@ def run(options):
     if options.action == "refresh" and not 0 <= options.refresh_window_seconds <= 300:
         raise ValueError("Invalid OAuth refresh window")
     if options.action == "init":
-        Core.provision(options.root, kernel=options.kernel, model=options.model,
+        Core.provision(options.root, kernel=options.kernel,
             max_members=options.max_members, memory_mb=options.memory_mb, vcpus=options.vcpus,
             disk_mb=options.disk_mb, oauth_profile=options.oauth_profile)
         return {"status": "known", "result": {"initialized": True}}
@@ -354,8 +406,20 @@ def run(options):
     if options.action == "register-deepseek":
         return _register_api_key(core, options.connection, "DeepSeek", options.model, options.reasoning_effort)
     if options.action == "register-api-key":
-        return _register_api_key(core, options.connection, options.provider, options.model,
-            options.reasoning_effort)
+        return _register_api_key(
+            core, options.connection, options.provider, options.model, options.reasoning_effort,
+            endpoint=options.endpoint, protocol=options.protocol,
+            auth_method=options.auth_method, allow_env=options.allow_env,
+        )
+    if options.action == "register-local":
+        try:
+            registered = core.register_local(
+                options.connection, model=options.model, provider=options.provider,
+                endpoint=options.endpoint, reasoning_effort=options.reasoning_effort,
+            )
+        except ApiKeyRegistrationError as error:
+            return {"status": "rejected", "reason": error.reason}
+        return {"status": "known", "result": registered}
     if options.action == "register-openai":
         return {"status": "known", "result": core.register_openai(options.connection,
             model=options.model, reasoning_effort=options.reasoning_effort)}
@@ -370,50 +434,86 @@ def run(options):
         return core.rename_member(options.member, options.name, options.operation_id)
     if options.action == "remove":
         return core.remove_member(options.member, options.operation_id)
-    if options.action in {"set-api-key", "key-status"}:
+    if options.action in {"set-api-key", "remove-api-key", "key-status"}:
         configured = core.connection(options.connection)
         if configured["auth_method"] != "api_credentials":
             raise ValueError("An API-key connection is required")
         access = core.model_access(options.connection)
         if options.action == "set-api-key":
-            if options.stdin:
-                value = sys.stdin.read(16386)
-                if len(value) > 16385:
-                    raise ValueError("Credential input exceeds its limit")
-                value = value.rstrip("\r\n")
-            else:
-                if not sys.stdin.isatty():
-                    raise ValueError("An interactive terminal is required for hidden credential input")
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", getpass.GetPassWarning)
-                    value = getpass.getpass("DeepSeek API key (hidden): ")
+            value = _read_api_key_input(f"{configured['provider']} API key (hidden): ", stdin=options.stdin)
             access.set_key(value)
-        return {"status": "known", "result": {**configured, **access.status()}}
+        elif options.action == "remove-api-key":
+            return {"status": "known", "result": {**configured, **access.remove_key()}}
+        status = access.credential_status() if hasattr(access, "credential_status") else access.status()
+        return {"status": "known", "result": {**configured, **status}}
     if options.action == "bind-model":
         return {"status": "known", "result": core.bind_model(options.member, options.connection)}
     if options.action == "connections":
+        overview = core.connections_snapshot()
         return {"status": "known", "result": {
-            "connections": [core.connection(name) for name in core.registered_connection_ids()],
-            "default_connection": core.default_connection(),
+            "connections": overview["connections"],
+            "default_connection": overview["default_connection"],
+            "presets": overview["presets"],
             "initial_member_connections": core.profile.get("member_connections", {}),
             "current_binding_command": "read --member MEMBER_ID"}}
     if options.action == "login":
-        if not .1 <= options.wait_seconds <= 900:
-            raise ValueError("Invalid login wait budget")
-        attempt = core.models.begin_login(port=options.port)
-        try:
-            print("Continue with ChatGPT: " + attempt.public_url, flush=True)
-            return {"status": "known", "result": attempt.finish(timeout_seconds=options.wait_seconds)}
-        finally:
-            attempt.close()
+        service = options.service.strip().lower() if isinstance(options.service, str) else None
+        if service is None or service == "openai-oauth":
+            if not .1 <= options.wait_seconds <= 900:
+                raise ValueError("Invalid login wait budget")
+            attempt = core.models.begin_login(port=options.port)
+            try:
+                print("OpenAI OAuth sign-in URL: " + attempt.public_url, flush=True)
+                return {"status": "known", "result": attempt.finish(timeout_seconds=options.wait_seconds)}
+            finally:
+                attempt.close()
+        connection_id = options.connection or service
+        if service == "custom":
+            registered = _register_api_key(
+                core, connection_id, "Custom", options.model, options.reasoning_effort,
+                endpoint=options.endpoint, protocol=options.protocol,
+                auth_method=options.auth_method, allow_env=options.allow_env,
+            )
+            if registered["status"] != "known":
+                return registered
+            configured = registered["result"]
+        else:
+            row = find_service(service)
+            if row is None:
+                return {"status": "rejected", "reason": "unknown_api_provider"}
+            try:
+                configured = core.connection(connection_id)
+            except (PermissionError, ModelNotConfigured):
+                registered = _register_api_key(
+                    core, connection_id, row.provider, options.model, options.reasoning_effort,
+                    endpoint=options.endpoint, protocol=options.protocol,
+                    auth_method=options.auth_method, allow_env=options.allow_env,
+                )
+                if registered["status"] != "known":
+                    return registered
+                configured = registered["result"]
+        if configured["auth_method"] == "none":
+            return {"status": "known", "result": {**configured, "state": "ready", "source": "none"}}
+        value = _read_api_key_input(f"{configured['provider']} API key (hidden): ", stdin=options.stdin)
+        access = core.model_access(connection_id)
+        access.set_key(value)
+        status = access.credential_status() if hasattr(access, "credential_status") else access.status()
+        return {"status": "known", "result": {**configured, **status}}
+    if options.action == "logout":
+        if options.connection:
+            return {"status": "known", "result": core.remove_api_key(options.connection)}
+        return {"status": "known", "result": core.logout_oauth(options.account)}
     if options.action == "refresh":
         return {"status": "known", "result": core.models.refresh(
             refresh_window_seconds=options.refresh_window_seconds)}
-    if options.action == "models" and core.builtin_model() is None:
-        return {"status": "rejected", "reason": "model_not_configured"}
-    if options.action in {"status", "models"}:
-        method = "catalog" if options.action == "models" else options.action
-        return {"status": "known", "result": getattr(core.models, method)()}
+    if options.action == "status":
+        return {"status": "known", "result": core.models.status()}
+    if options.action == "models":
+        connection_id = options.connection or core.default_connection()
+        if connection_id is None:
+            return {"status": "rejected", "reason": "model_not_configured"}
+        access = core.model_access(connection_id)
+        return {"status": "known", "result": access.catalog()}
     if options.action == "create":
         return core.create_member(options.name, options.note, options.operation_id, connection_id=options.connection)
     if options.action in {"allocate", "start", "stop", "habitat"}:
@@ -447,6 +547,8 @@ def main():
         result = {"status": "rejected", "reason": "core_configuration_or_access_unavailable"}
     print(json.dumps(result, ensure_ascii=True, sort_keys=True), flush=True)
     if options.action == "service" and options.command == "birth_reviewer_note_read":
+        return 0 if result["status"] == "known" else 2
+    if options.action in {"logout", "remove-api-key"}:
         return 0 if result["status"] == "known" else 2
     details = result.get("result")
     state = details.get("operation_state", details.get("state")) if isinstance(details, dict) else None

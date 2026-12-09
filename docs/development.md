@@ -57,22 +57,21 @@ The local member CLI is `python -B -m reef.members`. Working `init`, `create`,
 the repository README. The old `prototypes` module paths are removed. Historical
 documents still print those commands; do not run them.
 
-Core habitats, documented in [core and habitats](core-habitats.md), are the
-core-managed path. Two earlier operator CLIs remain supported. Neither is the
-default brain.
+Core habitats, documented in [core and habitats](core-habitats.md) and
+[model connections and authentication](model-authentication.md), are the
+core-managed path with multi-provider API-key presets, local loopback servers
+(`auth_method="none"`), and optional OpenAI OAuth.
 
-`python -B -m reef.brains --help` initializes an isolated runtime profile and
-can guide ChatGPT OAuth through a local Codex app-server. Follow the
-[Codex app-server guide](codex-app-server.md) for that path's setup and evidence
-limits. `python -B -m reef.brains.agent --help` runs the Reef-owned loop with
-Reef's direct ChatGPT OAuth registration, member capability sessions and a
-durable local harness. See the [agent guide](reef-agent.md) for configuration,
-delegated tools and recovery.
+`python -B -m reef.brains.agent --help` remains a separate filesystem-only
+operator CLI for the Reef-owned loop, member capability sessions and durable
+local harness. See the [agent guide](reef-agent.md) for configuration,
+delegated tools and recovery. External runtimes connect via `ACPBackend`; the
+earlier Codex app-server adapter has been retired.
 
-The [core/habitat architecture](core-habitats.md) assigns authentication ownership
+The [core/habitat architecture](core-habitats.md) assigns credential ownership
 and model execution to core and tool execution to independent member QEMU guests.
-The earlier local operators remain supported profiles; they do not silently gain
-VM isolation when the core modules are installed.
+The filesystem-only agent operator remains a separate local profile; it does not
+silently gain VM isolation when the core modules are installed.
 
 ## Installing the reef package
 

@@ -210,7 +210,7 @@ class CoreDecisionTests(unittest.TestCase):
         kernel.write_bytes(b"trusted-test-kernel")
         kernel.chmod(0o600)
         self.principal, self.host_boot = "decision-operator", str(uuid4())
-        Core.provision(self.root, kernel=kernel, model="member-model", principal=self.principal)
+        Core.provision(self.root, kernel=kernel, principal=self.principal)
         self.calls = []
         self.on_evaluate = lambda: None
         owner = self
