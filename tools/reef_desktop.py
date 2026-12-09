@@ -2836,7 +2836,8 @@ class ReefDesktop:
         self.chat_composer.bind("<Control-Return>", lambda event: self.send_chat() or "break")
         self.chat_composer.bind("<KeyRelease>", self.update_mentions)
         self.chat_composer.bind("<Tab>", self.choose_mention)
-        self.chat_composer.bind("<Down>", self.focus_mentions)
+        self.chat_composer.bind("<Down>", self.move_mention_highlight)
+        self.chat_composer.bind("<Up>", self.move_mention_highlight)
         self.chat_composer.bind("<Escape>", lambda event: self.hide_mentions())
         self.chat_composer.bind("<FocusIn>", lambda event: self._composer_frame.configure(
             highlightbackground=t["violet_bright"], highlightthickness=2))
@@ -3746,6 +3747,11 @@ class ReefDesktop:
 
     def hide_mentions(self):
         if self.mention_popup is not None:
+            # Move typing focus back before the popup is destroyed. Destroying the
+            # focused list first leaves keyboard focus nowhere, so later keystrokes
+            # never reach this chat or another one.
+            if self.window.focus_get() == getattr(self, "mention_list", None):
+                self.chat_composer.focus_set()
             self.mention_popup.destroy()
             self.mention_popup = None
         self.mention_candidates = []
@@ -3761,6 +3767,8 @@ class ReefDesktop:
     def update_mentions(self, event=None):
         self.selected_mentions()
         if event is not None and event.keysym == "Escape":
+            return
+        if event is not None and event.keysym in {"Up", "Down"} and self.mention_popup is not None:
             return
         if (self.chat.selected_kind != "group" or not self.chat.group
                 or self.chat.group["state"] != "open" or self.chat.pending):
@@ -3786,17 +3794,19 @@ class ReefDesktop:
             self.mention_popup.transient(self.window)
             self.mention_popup.configure(background=t["ink"], padx=1, pady=1)
             self.mention_list = tk.Listbox(
-                self.mention_popup, exportselection=False, height=6, width=52,
+                self.mention_popup, exportselection=False, height=6, width=52, takefocus=0,
                 background=t["surface"], foreground=t["ink"],
                 selectbackground=t["ink"], selectforeground=t["surface"],
                 font=(self._font, 10), relief="flat", borderwidth=0, highlightthickness=0,
                 activestyle="none",
             )
             self.mention_list.pack(fill="both", expand=True)
+            self.mention_list.bind("<Button-1>", self.point_mention)
             self.mention_list.bind("<ButtonRelease-1>", self.choose_mention)
             self.mention_list.bind("<Return>", self.choose_mention)
             self.mention_list.bind("<Tab>", self.choose_mention)
             self.mention_list.bind("<Escape>", lambda event: self.hide_mentions())
+            self.mention_list.bind("<FocusIn>", self.keep_composer_focus)
             self.mention_list.bind("<FocusOut>", lambda event: self.window.after_idle(self.hide_unfocused_mentions))
         self.mention_start = start
         self.mention_candidates = candidates
@@ -3810,11 +3820,42 @@ class ReefDesktop:
             self.mention_list.insert("end", "No matching current members")
         self.mention_popup.geometry(f"+{self.chat_composer.winfo_rootx()}+{self.chat_composer.winfo_rooty() - 135}")
 
-    def focus_mentions(self, event=None):
-        if self.mention_popup is not None:
-            self.mention_list.focus_set()
+    def keep_composer_focus(self, event=None):
+        """The mention list is a display. Typing and the IME stay in the composer."""
+        if not self.closed:
+            self.chat_composer.focus_set()
+
+    def point_mention(self, event):
+        """Highlight the clicked row without the list taking keyboard focus."""
+        if self.mention_popup is None:
             return "break"
-        return None
+        index = self.mention_list.index(f"@{event.x},{event.y}")
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            return "break"
+        self.mention_list.selection_clear(0, "end")
+        self.mention_list.selection_set(index)
+        self.mention_list.activate(index)
+        return "break"
+
+    def move_mention_highlight(self, event):
+        """Arrow keys move the mention highlight and leave the composer focused."""
+        if self.mention_popup is None:
+            return None
+        if not self.mention_candidates:
+            return "break"
+        current = self.mention_list.curselection()
+        index = current[0] if current else 0
+        if index >= len(self.mention_candidates):
+            index = 0
+        step = -1 if event.keysym == "Up" else 1
+        index = min(max(index + step, 0), len(self.mention_candidates) - 1)
+        self.mention_list.selection_clear(0, "end")
+        self.mention_list.selection_set(index)
+        self.mention_list.activate(index)
+        self.mention_list.see(index)
+        return "break"
 
     def choose_mention(self, event=None):
         if self.mention_popup is None:
@@ -3835,8 +3876,8 @@ class ReefDesktop:
         self.chat_composer.tag_configure(tag, background=_THEME["mention_bg"], foreground=_THEME["mention_fg"])
         self.mention_tags[tag] = member_id, text
         self.chat_composer.mark_set("insert", f"{start} + {len(text) + 1} chars")
-        self.hide_mentions()
         self.chat_composer.focus_set()
+        self.hide_mentions()
         return "break"
 
     def create_group(self):
