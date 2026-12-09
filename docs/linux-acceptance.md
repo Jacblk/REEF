@@ -399,8 +399,10 @@ observed before Ctrl+Enter.
    the pointer, or with Up or Down and then Tab. Arrow keys only move the
    highlight; the composer keeps the keyboard focus and its accent. The chosen
    text is a selected tag. Return does not choose a member and does not send.
-   Escape or clicking away closes the picker and does not send. Typing still
-   works in that draft and after opening another chat.
+   Escape closes the picker and does not send. Keys after Escape, including
+   Shift, leave the picker closed until `@` is typed again. Clicking away
+   closes the picker and does not send. Typing still works in that draft and
+   after opening another chat.
 4. Also type a literal `@` plus a display name without choosing a row. That
    text is not a selected tag. If two members share a display name, the row
    shows the name and the member id.

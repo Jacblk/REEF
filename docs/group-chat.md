@@ -112,7 +112,8 @@ wake authority. The picker supports filtering and keyboard selection, distinguis
 duplicate names by member identity, and does not treat composition input as a
 send. Up and Down move the highlighted member and leave the composer focused.
 Tab or a pointer click records that member. Return does not choose a member and
-does not send, so an input-method commit stays in the draft. Closing or
+does not send, so an input-method commit stays in the draft. Escape closes the
+picker. Later keys leave it closed until `@` is typed again. Closing or
 refreshing a picker never sends a message.
 
 Core checks each target's membership and retained copy before admitting its wake,
