@@ -300,7 +300,12 @@ the example paths fit. The unit intentionally has no graphical-session or Laya
 startup dependency: observation and recovery must work when Laya is unavailable.
 
 The unit uses `Restart=on-failure` with rate limiting. Restarting a process does
-not replay work. An explicit unit stop is different from closing the desktop:
+not replay work. If `conversations/messages.sqlite3` is unreadable and has no
+journal or WAL sidecar, the process still stays up. Standard error receives one
+rejected `conversations_database_malformed` record naming that store, and the
+file is left in place. Moving it aside and starting the unit again is an
+explicit operator recovery. The service does not do that itself. An explicit
+unit stop is different from closing the desktop:
 the daemon stops admission and waits for workers. If the stop timeout expires,
 systemd can terminate remaining processes in the unit, including managed guests;
 their persisted state must subsequently be reconciled. See

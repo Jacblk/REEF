@@ -523,10 +523,15 @@ class Core:
                                     "global_ceiling_bytes": None, "state": "not_implemented"}
         if self.profile.get("ordinary_memory") is not None:
             from .chat import store
-            conversations = store(self)
-            usage = conversations.snapshot_usage(member_id or conversations.human_id)
-            if usage["status"] == "known":
-                result["history"].update(usage["result"], state="available")
+            from .conversations import ConversationStoreMalformed
+            try:
+                conversations = store(self)
+            except ConversationStoreMalformed:
+                result["history"]["state"] = "unavailable"
+            else:
+                usage = conversations.snapshot_usage(member_id or conversations.human_id)
+                if usage["status"] == "known":
+                    result["history"].update(usage["result"], state="available")
             if self.memories is None:
                 result["lasting_memory"].update(state="private_state_lost")
             elif member_id is not None:

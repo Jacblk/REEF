@@ -72,6 +72,15 @@ allowance, reconnecting or repeating the send cannot revive that wake. An
 uncertain handoff stays unknown and is reconciled through original evidence;
 startup does not manufacture a replacement activity.
 
+A malformed `conversations/messages.sqlite3` stays where it is. Core still
+starts, and lifecycle plus the other stores stay available. Conversation
+commands refuse with `conversations_database_malformed`. The startup record
+names that store and says the file was preserved. Startup does not delete it,
+open it for write, or create another image in the same process: the original
+wake evidence cannot be read, so it cannot be marked unknown and must not be
+replaced. An operator who accepts that loss moves the preserved file aside and
+starts Core again. Only that new process creates an empty store.
+
 Only authenticated human authorship triggers this direct wake. Agent messages,
 quoted human prose and an agent's final activity summary do not. An agent chooses
 whether to publish a reply using `conversations.send`; completing an activity is
