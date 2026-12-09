@@ -24,6 +24,7 @@ from uuid import uuid4
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains import AuthRequired
 from .activity import api_key_ready
+from .conversations import ConversationStoreMalformed
 from .routes import api_key_route, subscription_route
 from .runtime import ModelNotConfigured
 
@@ -130,6 +131,14 @@ class CoreService:
         self._next_reminder_at = 0.0
         self._reminder_stop = threading.Event()
         self._reminder_worker = None
+        self._conversations_fault_reported = False
+
+    def _report_conversations_fault(self, error):
+        """Name the preserved store once. Later refusals stay on the snapshot."""
+        if self._conversations_fault_reported:
+            return
+        self._conversations_fault_reported = True
+        print(json.dumps(error.report(), ensure_ascii=True, sort_keys=True), file=sys.stderr, flush=True)
 
     @contextmanager
     def _database(self):
@@ -196,8 +205,18 @@ class CoreService:
                                        on_success=self.core.verify_account)
             if (self.root / "conversations").exists():
                 from .chat import store
-                store(self.core).recover_wakes()
-            self._retention = self.core.maintain_conversations()
+                try:
+                    store(self.core).recover_wakes()
+                except ConversationStoreMalformed as error:
+                    # The image cannot support wake reconciliation. Leaving it
+                    # unread keeps the original bytes and does not invent a
+                    # replacement handoff. The rest of Core still has to start.
+                    self._report_conversations_fault(error)
+            try:
+                self._retention = self.core.maintain_conversations()
+            except ConversationStoreMalformed as error:
+                self._report_conversations_fault(error)
+                self._retention = {"state": "unavailable", "reason": error.reason}
             self._recover_autonomous_workers()
             self.core.recover_autonomy()
             self._opened = True
@@ -525,6 +544,12 @@ class CoreService:
             return _reply("rejected", reason="invalid_service_request")
         except PermissionError:
             return _reply("rejected", reason="service_access_unavailable")
+        except ConversationStoreMalformed as error:
+            report = error.report()
+            result = {"preserved": True, "store": report["store"]}
+            if "detail" in report:
+                result["detail"] = report["detail"]
+            return _reply("rejected", result, error.reason)
         except (OSError, sqlite3.Error):
             return _reply("unknown", reason="service_storage_unavailable")
 
@@ -967,12 +992,13 @@ class CoreService:
                 "affected_member_ids": state_loss_members,
             },
         }
-        return _reply("known", self._snapshot_projection({"service": {"state": "stopping" if self._closing else "ready",
+        fault = getattr(self.core, "_conversations_fault", None)
+        snapshot = {"service": {"state": "stopping" if self._closing else "ready",
                       "started_at_ns": self._started_ns, "epoch": self._epoch,
                       "instance_id": self._epoch, "pid": os.getpid(), "retention": self._retention,
                       "autonomy": dict(self._autonomy_status),
                       "reminders": dict(self._reminder_status)},
-                      "members": members, "conversations": [], "conversations_available": True,
+                      "members": members, "conversations": [], "conversations_available": fault is None,
                       "accounts": accounts["accounts"], "account_bindings": accounts["bindings"],
                       "resources": {"revision": resources["revision"], "occupancy": resources["occupancy"],
                                     "limits": resources["limits"],
@@ -984,7 +1010,10 @@ class CoreService:
                       "recovery": self.core.recovery_status(),
                       "login_attempts": self._sign_in.snapshot(),
                       "operations": [self._view(row) for row in rows],
-                      "cursor": {"epoch": self._epoch, "after": sequence}}))
+                      "cursor": {"epoch": self._epoch, "after": sequence}}
+        if fault is not None:
+            snapshot["conversations_store"] = fault
+        return _reply("known", self._snapshot_projection(snapshot))
 
     @staticmethod
     def _snapshot_projection(snapshot):
@@ -1505,6 +1534,9 @@ class CoreService:
                 if time.monotonic() >= next_maintenance:
                     try:
                         self._retention = self.core.maintain_conversations()
+                    except ConversationStoreMalformed as error:
+                        self._report_conversations_fault(error)
+                        self._retention = {"state": "unavailable", "reason": error.reason}
                     except (OSError, ValueError, sqlite3.Error):
                         self._retention = {"state": "unavailable", "reason": "retention_storage_unavailable"}
                     next_maintenance = time.monotonic() + 60

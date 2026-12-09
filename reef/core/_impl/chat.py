@@ -5,14 +5,24 @@ from reef.capabilities.contracts import CommandSpec, Field, Outcome
 
 
 def store(core):
-    from .conversations import ConversationStore
+    from .conversations import ConversationStore, ConversationStoreMalformed
 
     with core._conversation_lock:
+        fault = getattr(core, "_conversations_fault", None)
+        if fault is not None:
+            raise ConversationStoreMalformed(fault.get("detail"))
         current = getattr(core, "_conversations", None)
         if current is None:
             human_id = digest([core.profile["profile_id"], core.context.principal, "human"])[:32]
-            current = ConversationStore(core.root, human_id=human_id,
-                                        member_available=core._member_available)
+            try:
+                current = ConversationStore(core.root, human_id=human_id,
+                                            member_available=core._member_available)
+            except ConversationStoreMalformed as error:
+                # Remember the refusal for this process. A later call must not
+                # create a replacement image while the bad file is still here,
+                # or after an operator moves it aside without restarting.
+                core._conversations_fault = error.report()
+                raise
             core._conversations = current
     return current
 

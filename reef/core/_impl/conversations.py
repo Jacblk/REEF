@@ -28,7 +28,78 @@ GROUP_MEMBERS = 32
 PENDING_INVITATIONS = 256
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _REASON = re.compile(r"[a-z0-9_]{1,100}\Z")
+_DETAIL = re.compile(r"[A-Za-z0-9 .,:'\"_()/-]{1,120}\Z")
+_MALFORMED = (
+    "database disk image is malformed",
+    "file is not a database",
+    "malformed database schema",
+)
 _UNRESOLVED = frozenset({"pending", "dispatching", "admitted", "running", "held", "unknown"})
+
+
+class ConversationStoreMalformed(sqlite3.DatabaseError):
+    """The conversations image cannot be read. Its bytes stay in place."""
+
+    reason = "conversations_database_malformed"
+    store = "conversations/messages.sqlite3"
+
+    def __init__(self, detail=None):
+        self.detail = detail if type(detail) is str and _DETAIL.fullmatch(detail) else None
+        super().__init__(self.reason)
+
+    def report(self):
+        value = {"preserved": True, "reason": self.reason, "status": "rejected", "store": self.store}
+        if self.detail is not None:
+            value["detail"] = self.detail
+        return value
+
+
+def _sqlite_text(value):
+    return " ".join(str(value).split())
+
+
+def _malformed_phrase(value):
+    text = _sqlite_text(value)
+    for phrase in _MALFORMED:
+        if phrase in text:
+            return phrase
+    return None
+
+
+def _readonly_quick_check(path):
+    database = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        return database.execute("PRAGMA quick_check").fetchall()
+    finally:
+        database.close()
+
+
+def _assert_conversations_readable(path):
+    """Refuse a torn image before any read-write open can journal over it.
+
+    An empty file has never held a page, and a journal or WAL sidecar is
+    SQLite's own crash recovery. Those stay on the normal open path. A
+    non-empty image with no sidecar that fails ``quick_check`` is left
+    byte-for-byte where the operator can still copy it.
+    """
+    if path.stat().st_size == 0 or any(Path(str(path) + suffix).exists()
+                                        for suffix in ("-journal", "-wal", "-shm")):
+        return
+    try:
+        rows = _readonly_quick_check(path)
+    except sqlite3.DatabaseError as error:
+        phrase = _malformed_phrase(error)
+        if phrase is None:
+            raise
+        raise ConversationStoreMalformed(phrase) from error
+    if rows == [("ok",)]:
+        return
+    cell = rows[0][0] if rows and rows[0] else ""
+    detail = _malformed_phrase(cell)
+    if detail is None:
+        text = _sqlite_text(cell)
+        detail = text if _DETAIL.fullmatch(text) else None
+    raise ConversationStoreMalformed(detail)
 
 
 def _identifier(value):
@@ -87,9 +158,13 @@ class ConversationStore:
         try:
             descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
-            pass
+            created = False
         else:
             os.close(descriptor)
+            created = True
+        if not created:
+            _private(self.path)
+            _assert_conversations_readable(self.path)
         with self._database() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS settings (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), value TEXT NOT NULL)""")
