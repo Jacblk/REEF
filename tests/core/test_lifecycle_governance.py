@@ -1,6 +1,7 @@
 """First-version lifecycle concurrency, retention, timeout, and governance rules."""
 
 from contextlib import closing
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -9,6 +10,7 @@ import time
 import unittest
 from uuid import uuid4
 
+from reef.brains import opt_in_member_stores
 from reef.core import Core
 from reef.core._impl.birth_requests import BIRTH_REMINDER_WAIT_NS, BIRTH_TIMEOUT_WAIT_NS
 from reef.core._impl.resources import CoreResources
@@ -83,6 +85,14 @@ class LifecycleGovernanceTests(unittest.TestCase):
 
     def private_bytes(self, member_id):
         return (self.root / "members" / "private" / member_id / "private.sqlite").read_bytes()
+
+    def _private_dir(self, path):
+        path.mkdir(mode=0o700)
+
+    def _private_file(self, path, data):
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
 
     def test_stage_a_reminder_clock_stop_timeout_and_indefinite_suspension(self):
         core = self.core()
@@ -568,6 +578,106 @@ class LifecycleGovernanceTests(unittest.TestCase):
         self.assertEqual(observed["status"], "known", observed)
         self.assertLess(core.resource_snapshot()["retained_storage"]["occupied_bytes"], occupied_before_release)
         self.assertEqual(self.private_bytes(member_id), preserved)
+
+    def test_stage_b_seals_existing_call_trace_and_workspace_snapshots_without_deleting_them(self):
+        core = self.core()
+        present = self.birth(core)
+        absent = self.birth(core)
+        stores = opt_in_member_stores(self.root, present)
+        trace = stores["call_trace"]
+        git_dir, index = stores["workspace_snapshots"]
+        self._private_dir(trace.parent)
+        self._private_dir(trace)
+        trace_request = b'{"kind":"request","n":1}\n'
+        trace_blob = b'{"h":"abc","v":1}\n'
+        self._private_file(trace / "requests.jsonl", trace_request)
+        self._private_file(trace / "blobs.jsonl", trace_blob)
+        session = git_dir.parent
+        self._private_dir(session.parent)
+        self._private_dir(session)
+        self._private_dir(git_dir)
+        head = b"ref: refs/heads/main\n"
+        index_body = b"[]\n"
+        self._private_file(git_dir / "HEAD", head)
+        self._private_file(index, index_body)
+        absent_stores = opt_in_member_stores(self.root, absent)
+        self.assertFalse(absent_stores["call_trace"].exists())
+        self.assertFalse(any(path.exists() for path in absent_stores["workspace_snapshots"]))
+
+        for member_id in (present, absent):
+            stage_a = core.execute_decision(
+                "termination_stage_a", self.op(), actor=dict(HUMAN),
+                member_id=member_id, intent="terminate",
+            )
+            self.assertEqual(stage_a["status"], "known", stage_a)
+            sealed = core.execute_decision(
+                "termination_stage_b", self.op(), actor=dict(HUMAN),
+                member_id=member_id, intent="terminate",
+            )
+            self.assertEqual(sealed["status"], "known", sealed)
+            self.assertEqual(sealed["result"]["record"]["data_decision"], "sealed_indefinitely")
+
+        present_private = sum(
+            path.stat().st_size for path in (self.root / "members" / "private" / present).rglob("*")
+            if path.is_file())
+        extra = len(trace_request) + len(trace_blob) + len(head) + len(index_body)
+        present_obligation = next(
+            item for item in core.resource_snapshot()["retained_storage"]["obligations"]
+            if item["kind"] == "sealed_member" and item["reference"] == present)
+        self.assertEqual(present_obligation["occupied_bytes"], present_private + extra)
+        absent_private = sum(
+            path.stat().st_size for path in (self.root / "members" / "private" / absent).rglob("*")
+            if path.is_file())
+        absent_obligation = next(
+            item for item in core.resource_snapshot()["retained_storage"]["obligations"]
+            if item["kind"] == "sealed_member" and item["reference"] == absent)
+        self.assertEqual(absent_obligation["occupied_bytes"], absent_private)
+        self.assertEqual((trace / "requests.jsonl").read_bytes(), trace_request)
+        self.assertEqual((trace / "blobs.jsonl").read_bytes(), trace_blob)
+        self.assertEqual((git_dir / "HEAD").read_bytes(), head)
+        self.assertEqual(index.read_bytes(), index_body)
+        self.assertFalse(absent_stores["call_trace"].exists())
+        self.assertFalse(any(path.exists() for path in absent_stores["workspace_snapshots"]))
+
+        authorized = core.execute_decision(
+            "authorize_deletion", self.op(), actor=dict(HUMAN),
+            member_id=present, scope="sealed_member",
+        )
+        self.assertEqual(authorized["status"], "known", authorized)
+        self.assertFalse(authorized["result"]["deleted"])
+        self.assertEqual((trace / "requests.jsonl").read_bytes(), trace_request)
+        self.assertEqual((git_dir / "HEAD").read_bytes(), head)
+        self.assertEqual(index.read_bytes(), index_body)
+
+    def test_stage_b_ignores_a_missing_opt_in_store_and_a_symlinked_trace(self):
+        core = self.core()
+        member_id = self.birth(core)
+        stores = opt_in_member_stores(self.root, member_id)
+        outside = self.folder / "outside-trace"
+        self._private_dir(outside)
+        secret = b"do-not-follow\n"
+        self._private_file(outside / "requests.jsonl", secret)
+        self._private_dir(stores["call_trace"].parent)
+        stores["call_trace"].symlink_to(outside, target_is_directory=True)
+        private = sum(
+            path.stat().st_size for path in (self.root / "members" / "private" / member_id).rglob("*")
+            if path.is_file())
+        core.execute_decision(
+            "termination_stage_a", self.op(), actor=dict(HUMAN),
+            member_id=member_id, intent="terminate",
+        )
+        sealed = core.execute_decision(
+            "termination_stage_b", self.op(), actor=dict(HUMAN),
+            member_id=member_id, intent="terminate",
+        )
+        self.assertEqual(sealed["status"], "known", sealed)
+        obligation = next(
+            item for item in core.resource_snapshot()["retained_storage"]["obligations"]
+            if item["kind"] == "sealed_member" and item["reference"] == member_id)
+        self.assertEqual(obligation["occupied_bytes"], private)
+        self.assertTrue(stores["call_trace"].is_symlink())
+        self.assertEqual((outside / "requests.jsonl").read_bytes(), secret)
+        self.assertFalse(any(path.exists() for path in stores["workspace_snapshots"]))
 
     def test_joint_dispatch_unknown_does_not_roll_back_success_or_release_charge(self):
         root = self.folder / "joint-dispatch"

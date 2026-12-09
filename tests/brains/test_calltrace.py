@@ -4,6 +4,7 @@ import stat
 import tempfile
 import unittest
 
+from reef.brains import opt_in_member_stores
 from reef.brains._impl.calltrace import Reader, Trace, mark_cache_points, trace_dir
 
 
@@ -20,6 +21,29 @@ class TestCallTrace(unittest.TestCase):
         self.assertEqual(trace_dir(sessions_path), self.base / "trace" / "s01")
         other = self.base / "run1"
         self.assertEqual(trace_dir(other), self.base / ".run1.trace")
+
+    def test_opt_in_member_stores_follow_defaults_and_create_nothing(self) -> None:
+        member_id = "ab" * 16
+        session = self.base / "sessions" / member_id
+        stores = opt_in_member_stores(self.base, member_id)
+        self.assertEqual(stores["call_trace"], trace_dir(session))
+        self.assertEqual(stores["workspace_snapshots"], (
+            session / "snapshots.git", session / "snapshots.json"))
+        self.assertFalse(session.exists())
+        self.assertFalse(stores["call_trace"].exists())
+        self.assertFalse((session / "snapshots.git").exists())
+        self.assertFalse((session / "snapshots.json").exists())
+
+    def test_trace_writer_lands_in_the_opt_in_member_directory(self) -> None:
+        member_id = "cd" * 16
+        directory = opt_in_member_stores(self.base, member_id)["call_trace"]
+        directory.parent.mkdir(mode=0o700)
+        trace = Trace(directory)
+        trace.request({"model": "m1", "input": [{"role": "user", "content": "a"}]}, "input", turn=1)
+        self.assertTrue((directory / "requests.jsonl").is_file())
+        self.assertTrue((directory / "blobs.jsonl").is_file())
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(directory.lstat().st_mode) & 0o077, 0)
 
     def test_incremental_requests_cache_points_responses_edits_and_resume(self) -> None:
         tdir = self.base / "trace_s1"

@@ -175,7 +175,12 @@ first-version stable-operation rules below.
 - **Retained storage (`B62`):** Creator rights end at birth commit; the creator
   and host-provider roles remain separate, and members use the shared host
   pool. Sealed-member bytes and non-private birth workflow records remain in
-  `retained_storage.obligations`. `Core.configure_retained_storage` accepts an
+  `retained_storage.obligations`. When a member already has an opt-in call
+  trace (`trace/<member_id>`, the sibling trace for `sessions/<member_id>`)
+  or the default workspace-snapshot store (`sessions/<member_id>/snapshots.git`
+  and `snapshots.json`), Stage-B adds those bytes to the same `sealed_member`
+  obligation and leaves the files in place. A missing store is not created and
+  does not fail the seal. `Core.configure_retained_storage` accepts an
   operator-supplied authorized envelope and alert margin; the implementation
   selects no numeric default. Pressure emits a non-private resource
   event and rejects new birth/storage admission. Deleting a workflow record

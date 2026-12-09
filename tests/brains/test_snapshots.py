@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
+from reef.brains import opt_in_member_stores
 from reef.brains._impl.snapshots import SnapshotConflict, SnapshotError, WorkspaceSnapshots
 
 
@@ -56,6 +57,19 @@ class TestWorkspaceSnapshots(unittest.TestCase):
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(self.session_dir.lstat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE(snaps.index.lstat().st_mode), 0o600)
+
+    def test_default_snapshot_store_is_the_member_opt_in_path(self) -> None:
+        member_id = "ab" * 16
+        git_dir, index = opt_in_member_stores(self.base, member_id)["workspace_snapshots"]
+        session = git_dir.parent
+        session.parent.mkdir(mode=0o700)
+        snaps = WorkspaceSnapshots(session, self.workdir)
+        self.assertEqual(snaps.git_dir, git_dir)
+        self.assertEqual(snaps.index, index)
+        (self.workdir / "note.txt").write_text("hello\n", encoding="utf-8")
+        self.assertIsNotNone(snaps.checkpoint("turn"))
+        self.assertTrue(git_dir.is_dir())
+        self.assertTrue(index.is_file())
 
     def test_overlapping_external_edit_raises_conflict_and_force_overwrites(self) -> None:
         (self.workdir / "note.txt").write_text("original\n", encoding="utf-8")
