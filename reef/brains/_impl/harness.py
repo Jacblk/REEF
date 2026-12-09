@@ -16,8 +16,12 @@ import time
 
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
+from reef.brains._impl.calltrace import Trace
 from reef.brains._impl.compaction import (accept_summary, build_plan, context_tokens, estimate_tokens,
                                          replacement, request_bytes, summary_request)
+from reef.brains._impl.harness_helpers import TurnMeter, format_status_line, truncate_middle
+from reef.brains._impl.model_metadata import estimate_cost_usd
+from reef.brains._impl.progress import ProgressReminder
 from reef.brains._impl import memory_context as lineage
 from reef.brains._impl import input_budget as capacity
 from reef.brains._impl import transcripts
@@ -136,7 +140,8 @@ class ReefAgentBackend:
 
     def __init__(self, root, *, model, sessions, checkpoint=None, clock=time.time,
                  compaction_policy=None, execution_limits=None, memory_context=None, input_budget=None,
-                 dispatch_admission=None, dispatch_result=None):
+                 dispatch_admission=None, dispatch_result=None, trace_dir=None,
+                 tool_output_max_chars=None, turn_meter=False, progress_reminder=None):
         if not callable(getattr(model, "step", None)) or not callable(sessions):
             raise ValueError("An injected model and member Session factory are required")
         self.root = safe_directory(root)
@@ -146,6 +151,22 @@ class ReefAgentBackend:
             if callback is not None and not callable(callback):
                 raise ValueError("Dispatch callbacks must be callable")
         self.dispatch_admission, self.dispatch_result = dispatch_admission, dispatch_result
+        if trace_dir is not None:
+            trace_path = Path(trace_dir).absolute()
+            if trace_path == self.root or trace_path.is_relative_to(self.root):
+                raise ValueError("Call trace directory must reside outside the harness store")
+            self.trace = Trace(trace_path)
+        else:
+            self.trace = None
+        if tool_output_max_chars is not None and (type(tool_output_max_chars) is not int or tool_output_max_chars <= 0):
+            raise ValueError("tool_output_max_chars must be a positive integer or None")
+        self.tool_output_max_chars = tool_output_max_chars
+        if type(turn_meter) is not bool:
+            raise ValueError("turn_meter must be a boolean")
+        self.turn_meter = turn_meter
+        if progress_reminder is not None and not isinstance(progress_reminder, ProgressReminder):
+            raise ValueError("progress_reminder must be a ProgressReminder instance or None")
+        self.progress_reminder = progress_reminder
         if memory_context is not None and (not callable(getattr(memory_context, "prepare", None))
                 or not callable(getattr(memory_context, "check", None))
                 or not callable(getattr(memory_context, "dependencies", None))):
@@ -924,11 +945,18 @@ class ReefAgentBackend:
                 continue
             document["steps"][-1]["dispatch_admitted"] = True
             self._save(key, document)
+            trace_n = None
             try:
                 model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings,
                                                 "model", dispatch_id)
                 output_options = ({"max_output_tokens": self._input_budget(document).response_allowance_tokens}
                                   if self._input_budget(document) is not None else {})
+                if self.trace is not None:
+                    trace_n = self.trace.request(
+                        {"model": call.connection.model, "input": payload["input_items"], "tools": payload["tools"]},
+                        "input",
+                        turn=document["model_steps"],
+                    )
                 result = self.model.step(model=call.connection.model,
                     input_items=payload["input_items"], tools=payload["tools"],
                     credential_ref=call.connection.credential_ref,
@@ -937,6 +965,8 @@ class ReefAgentBackend:
                     max_response_bytes=settings["max_response_bytes"],
                     interrupted=lambda: self._interrupted(key), **output_options)
             except AuthRequired:
+                if self.trace is not None and trace_n is not None:
+                    self.trace.response(trace_n, ok=False, error="AuthRequired")
                 document["phase"] = "ready"
                 document["steps"][-1]["phase"] = "not_sent"
                 document["model_steps"] -= 1
@@ -945,6 +975,8 @@ class ReefAgentBackend:
                 self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
                 return self._result(call, document, confirms=confirms)
             except RefreshUnknown:
+                if self.trace is not None and trace_n is not None:
+                    self.trace.response(trace_n, ok=False, error="RefreshUnknown")
                 document["phase"] = "ready"
                 document["steps"][-1]["phase"] = "not_sent"
                 document["model_steps"] -= 1
@@ -952,6 +984,8 @@ class ReefAgentBackend:
                 self._dispatch_finished(call, key, document, "model", dispatch_id, "unknown")
                 return self._result(call, document, confirms=confirms)
             except ModelStepError as error:
+                if self.trace is not None and trace_n is not None:
+                    self.trace.response(trace_n, ok=False, error=error.reason, uncertain=error.uncertain)
                 if not error.uncertain and self._interrupted(key):
                     document["phase"] = "ready"
                     document["steps"][-1]["phase"] = "not_sent"
@@ -975,14 +1009,21 @@ class ReefAgentBackend:
                 self._dispatch_finished(call, key, document, "model", dispatch_id,
                                         "unknown" if error.uncertain else "settled")
                 return self._result(call, document, confirms=confirms)
-            except Exception:
+            except Exception as error:
+                if self.trace is not None and trace_n is not None:
+                    self.trace.response(trace_n, ok=False, error=type(error).__name__, uncertain=True)
                 document["phase"] = "model_unknown"
                 self._stop(key, document, "unknown", "model_outcome_unknown")
                 self._dispatch_finished(call, key, document, "model", dispatch_id, "unknown")
                 return self._result(call, document, confirms=confirms)
             try:
                 self._accept_model(key, document, result, bindings, session, settings)
+                if self.trace is not None and trace_n is not None:
+                    self.trace.response(trace_n, ok=True, output=result.get("output"),
+                                        usage=result.get("usage"), response_id=result.get("response_id"))
             except (ValueError, KeyError, TypeError, RecursionError):
+                if self.trace is not None and trace_n is not None:
+                    self.trace.response(trace_n, ok=False, error="invalid_model_output")
                 self._stop(key, document, "failed", "invalid_model_output")
             self._save(key, document)
             self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
@@ -1285,6 +1326,12 @@ class ReefAgentBackend:
         document["calls"].extend(calls)
         document["steps"][-1].update(phase="completed", output=output,
                                      response_id=result.get("response_id"))
+        if self.progress_reminder is not None:
+            self.progress_reminder.observe("".join(texts))
+            if calls:
+                reminder_note = self.progress_reminder.note()
+                if reminder_note:
+                    document["pending_progress_note"] = reminder_note
         if calls:
             document.update(state="running", phase="tools")
         elif texts:
@@ -1294,7 +1341,39 @@ class ReefAgentBackend:
 
     def _record_tool(self, key, document, item, outcome, call, session):
         item.update(phase="complete", result=outcome)
-        result = {"type": "function_call_output", "call_id": item["call_id"], "output": canonical(outcome)}
+        encoded = canonical(outcome)
+        if self.tool_output_max_chars is not None:
+            encoded = truncate_middle(encoded, self.tool_output_max_chars)
+        result = {"type": "function_call_output", "call_id": item["call_id"], "output": encoded}
+        notes = []
+        all_done = all(entry.get("phase") == "complete" for entry in document.get("calls", ()))
+        if all_done and self.turn_meter:
+            tools_list = document["steps"][-1]["tools"] if document.get("steps") else ()
+            usage = document.get("usage") or {}
+            in_tok = int(usage.get("input_tokens", 0))
+            out_tok = int(usage.get("output_tokens", 0))
+            started = document.get("started")
+            elapsed = max(0.0, float(self.clock()) - float(started)) if started is not None else 0.0
+            budget = self._input_budget(document) if hasattr(self, "_input_budget") else None
+            window = budget.context_window_tokens if budget is not None else None
+            meter = TurnMeter(
+                turn=int(document.get("model_steps", 0)),
+                context_tokens=int(context_tokens(document, tools_list)),
+                context_window=window,
+                input_tokens=in_tok,
+                cached_tokens=0,
+                output_tokens=out_tok,
+                cost_usd=estimate_cost_usd(call.connection.model or "", input_tokens=in_tok, output_tokens=out_tok),
+                elapsed_seconds=elapsed,
+            )
+            notes.append(format_status_line(meter))
+        if all_done and document.get("pending_progress_note"):
+            notes.append(document.pop("pending_progress_note"))
+        note_item = (
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "\n".join(notes)}]}
+            if notes
+            else None
+        )
         if "context_segments" in document:
             try:
                 extra = lineage.tokens(self.memory_context.dependencies(call, session, item["binding"],
@@ -1307,11 +1386,15 @@ class ReefAgentBackend:
                             if part.get("step") == item["context_step"]), None)
             if segment is not None:
                 segment["items"].append(result)
+                if note_item is not None:
+                    segment["items"].append(note_item)
                 segment["dependencies"] = sorted(set(segment["dependencies"] + extra))
             item["observation_dependencies"] = extra
             document["context"] = lineage.flatten(document["context_segments"])
         else:
             document["context"].append(result)
+            if note_item is not None:
+                document["context"].append(note_item)
         document.update(state="running", phase="ready", reason=None)
         if "transcript_expires" in document and not document.get("transcript_expired"):
             self._tighten_transcript(call, document, session)
