@@ -396,8 +396,11 @@ observed before Ctrl+Enter.
    and look up that same id after closing and reopening the window.
 3. Group. When authorized, create one group, invite one member, and accept as
    that member. In the composer, type `@`, filter, and choose the member with
-   the pointer, Down and Tab, or Return. The chosen text is a selected tag.
-   Escape or clicking away closes the picker and does not send.
+   the pointer, or with Up or Down and then Tab. Arrow keys only move the
+   highlight; the composer keeps the keyboard focus and its accent. The chosen
+   text is a selected tag. Return does not choose a member and does not send.
+   Escape or clicking away closes the picker and does not send. Typing still
+   works in that draft and after opening another chat.
 4. Also type a literal `@` plus a display name without choosing a row. That
    text is not a selected tag. If two members share a display name, the row
    shows the name and the member id.
