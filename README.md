@@ -54,11 +54,11 @@ Setup for that loop is in [the agent guide](docs/reef-agent.md).
 - [Validation scope and historical evidence](docs/validation.md)
 - [Development and branch workflow](docs/development.md)
 
-These are separate provider and sign-in paths. None of them is the default brain:
+These are the provider, connection, and runtime guides. None of them imposes a global default brain:
 
-- [Core-owned authentication and member QEMU habitats](docs/core-habitats.md), including ChatGPT OAuth and API-key connections
-- [Reef-owned agent loop and direct ChatGPT OAuth inference](docs/reef-agent.md)
-- [ChatGPT OAuth through a local Codex app-server](docs/codex-app-server.md)
+- [Model connections and authentication](docs/model-authentication.md), covering multi-provider API-key presets, local loopback (`auth_method="none"`) servers, Custom endpoints, and optional OpenAI OAuth
+- [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
+- [Reef-owned agent loop and model adapters](docs/reef-agent.md)
 
 - [Core background service and local desktop](docs/desktop-service.md)
 - [Linux VM acceptance checklist](docs/linux-acceptance.md)
@@ -79,7 +79,7 @@ These are separate provider and sign-in paths. None of them is the default brain
 | `reef/memories/` | Ordinary and synthetic immutable revisions, explicit adoption/selection, finite custody, source eligibility and original receipts |
 | `reef/brains/` | Member-bound connections, durable turns, input budgets and recoverable preparation holds |
 | `reef/habitats/` | Independent member QEMU allocations and original-runtime observation |
-| `reef/core/` | OAuth ownership, member orchestration, guest-tool mediation, model switching and authorized memory repair |
+| `reef/core/` | Core-owned credentials, multi-provider connections, member orchestration, guest-tool mediation, model switching and authorized memory repair |
 | `experiments/task_lifecycle/` | Integrated task, Habitat, messaging and recovery experiments |
 | `experiments/legacy/` | Earlier experiments still needed for reproduction or explicit adapters |
 | `experiments/support/` | Active copies of required image and Habitat helpers |

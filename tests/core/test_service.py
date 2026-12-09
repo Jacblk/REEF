@@ -98,7 +98,8 @@ class CoreServiceTests(unittest.TestCase):
             "availability", "included_only", "experiment")}
         fields["observed_at_ns"] = time.time_ns()
         fields["included_only"] = "unverified"
-        self.core.observe_resources("0" * 32, fields, uuid4().hex)
+        from tests.core._resource_fixture import default_account_id
+        self.core.observe_resources(default_account_id(self.core), fields, uuid4().hex)
 
     def _offline_api_step(self, **kwargs):
         def step(_model, **request):

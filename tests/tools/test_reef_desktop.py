@@ -209,41 +209,60 @@ class RecoverySummaryTests(unittest.TestCase):
         self.assertEqual(absent["recovery_readiness"], "not_established")
 
 
-class DefaultModelViewTests(unittest.TestCase):
-    def test_missing_default_stays_unknown(self):
+class ConnectionAndFallbackViewTests(unittest.TestCase):
+    def test_empty_snapshot_has_no_default_model_field(self):
         view = desktop.snapshot_view(response())
-        self.assertEqual(view["default_model"]["state"], "unknown")
-        self.assertEqual(view["default_model"]["model"], "")
-        self.assertEqual(desktop.default_model_label(view["default_model"]), "Default model: unknown")
+        self.assertNotIn("default_model", view)
+        self.assertEqual(view["connections"], [])
+        self.assertIsNone(view["default_connection"])
+        self.assertEqual(desktop.connections_summary_label(view), "Model connections: none configured")
 
-    def test_absent_default_is_named_as_not_configured(self):
+    def test_legacy_default_model_payload_key_is_ignored(self):
         payload = response()
         payload["result"]["default_model"] = {"state": "not_configured", "reason": "model_not_configured"}
         view = desktop.snapshot_view(payload)
-        self.assertEqual(view["default_model"]["state"], "not_configured")
-        self.assertEqual(view["default_model"]["reason"], "model_not_configured")
-        self.assertEqual(view["default_model"]["model"], "")
-        label = desktop.default_model_label(view["default_model"])
-        self.assertIn("not configured", label)
-        self.assertNotIn("gpt-", label)
+        self.assertNotIn("default_model", view)
+        self.assertEqual(desktop.connections_summary_label(view), "Model connections: none configured")
 
-    def test_configured_default_shows_the_saved_model(self):
+    def test_configured_connections_summarize_without_default_model_framing(self):
         payload = response()
-        payload["result"]["default_model"] = {"state": "configured", "connection_id": "deepseek-flash",
-                                               "provider": "DeepSeek", "auth_method": "api_credentials",
-                                               "model": "deepseek-flash"}
+        payload["result"]["connections"] = [
+            {
+                "connection_id": "anthropic", "provider": "Anthropic", "protocol": "anthropic",
+                "auth_method": "api_credentials", "model": "claude-opus-5-5",
+                "credential": {"state": "ready", "source": "saved", "ready": True},
+                "api_key": "reef-test-secret-never-exposed",
+            },
+            {
+                "connection_id": "local-ollama", "provider": "Ollama", "protocol": "openai-chat",
+                "auth_method": "none", "model": "llama3.2",
+                "credential": {"state": "ready", "source": "none", "ready": True},
+            },
+        ]
+        payload["result"]["default_connection"] = "anthropic"
         view = desktop.snapshot_view(payload)
-        self.assertEqual(desktop.default_model_label(view["default_model"]),
-                         "Default model: deepseek-flash via deepseek-flash")
-        self.assertEqual(view["default_model"]["auth_method"], "api_credentials")
+        self.assertEqual(len(view["connections"]), 2)
+        self.assertNotIn("api_key", view["connections"][0])
+        summary = desktop.connections_summary_label(view)
+        self.assertIn("Model connections: 2 configured (2 ready)", summary)
+        self.assertIn("anthropic (Anthropic/claude-opus-5-5)", summary)
+        self.assertIn("local-ollama (Ollama/llama3.2)", summary)
+        self.assertIn("Optional fallback for new members: anthropic", summary)
+        self.assertNotIn("Default model", summary)
+        self.assertNotIn("reef-test-secret-never-exposed", summary)
 
-    def test_accounts_keep_chatgpt_copy_and_prompt_for_an_api_key(self):
-        self.assertEqual(desktop.CHATGPT_SIGN_IN_BUTTON, "Continue with ChatGPT")
-        self.assertEqual(desktop.CHATGPT_ACCOUNT_NOTICE, "Connect a ChatGPT account using your system browser.")
+    def test_accounts_use_provider_neutral_copy_and_redact_credentials(self):
+        self.assertEqual(desktop.OAUTH_SIGN_IN_BUTTON, "Sign in with OpenAI OAuth")
+        self.assertEqual(desktop.ACCOUNT_SECTION_NOTICE,
+                         "Manage model connections and optional OpenAI OAuth accounts.")
         payload = response()
-        payload["result"]["default_model"] = {"state": "configured", "connection_id": "deepseek-flash",
-                                               "provider": "DeepSeek", "auth_method": "api_credentials",
-                                               "model": "deepseek-flash"}
+        payload["result"]["connections"] = [
+            {
+                "connection_id": "deepseek-flash", "provider": "DeepSeek", "protocol": "deepseek-responses",
+                "auth_method": "api_credentials", "model": "deepseek-flash",
+                "credential": {"state": "auth_required", "source": "", "ready": False},
+            }
+        ]
         payload["result"]["members"][0]["connection"] = {
             "connection_id": "paid-route", "provider": "DeepSeek",
             "auth_method": "api_credentials", "model": "deepseek-flash",
@@ -253,17 +272,20 @@ class DefaultModelViewTests(unittest.TestCase):
             "connection_id": "paid-route", "provider": "DeepSeek",
             "auth_method": "api_credentials", "model": "deepseek-flash"})
         text = desktop.account_connection_copy(view)
-        self.assertIn(desktop.CHATGPT_ACCOUNT_NOTICE, text)
-        self.assertIn("Current default connection: deepseek-flash (DeepSeek, deepseek-flash, api_credentials).", text)
+        self.assertIn(desktop.ACCOUNT_SECTION_NOTICE, text)
+        self.assertIn("deepseek-flash (DeepSeek, deepseek-flash, api_credentials, auth required)", text)
         self.assertIn("`python -B -m reef.core set-api-key --connection <id>` for deepseek-flash, paid-route", text)
+        self.assertNotIn("ChatGPT", text)
         self.assertNotIn("reef-test-api-key-value", text)
         self.assertNotIn("api.deepseek.com", text)
-        oauth = desktop.account_connection_copy({"default_model": {
-            "state": "configured", "connection_id": "reef-core", "provider": "OpenAI",
-            "auth_method": "oauth", "model": "gpt-6.1-sol"}, "members": []})
-        self.assertIn("Current default connection: reef-core (OpenAI, gpt-6.1-sol, oauth).", oauth)
+        oauth = desktop.account_connection_copy({"connections": [{
+            "connection_id": "openai-sub", "provider": "OpenAI",
+            "auth_method": "oauth", "model": "gpt-6.1-sol",
+            "credential": {"state": "ready", "source": "oauth", "ready": True}}], "members": []})
+        self.assertIn("openai-sub (OpenAI, gpt-6.1-sol, oauth, ready)", oauth)
+        self.assertIn("optional OpenAI OAuth", oauth)
         self.assertNotIn("set-api-key", oauth)
-        self.assertTrue(oauth.startswith(desktop.CHATGPT_ACCOUNT_NOTICE))
+        self.assertNotIn("ChatGPT", oauth)
 
 
 if __name__ == "__main__":

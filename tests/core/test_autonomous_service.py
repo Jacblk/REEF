@@ -320,7 +320,8 @@ class AutonomousServiceTests(unittest.TestCase):
             original = service.poll_autonomy()["result"]["operation_id"]
             self.wait_for(lambda: service.request("lookup", operation_id=original),
                           lambda value: value["result"]["state"] == "settled")
-            self.core.observe_resources("0" * 32, {
+            from tests.core._resource_fixture import default_account_id
+            self.core.observe_resources(default_account_id(self.core), {
                 "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns(),
                 "valid_for_seconds": 3600, "authorization": "authorized", "availability": "limited",
                 "included_only": "verified", "experiment": {"configured_fraction": .15,

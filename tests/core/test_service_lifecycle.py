@@ -65,7 +65,7 @@ class CoreServiceLifecycleTests(unittest.TestCase):
     def make_core(self, name="core", *, max_members=6, decision_model=None, reminder_sender=None):
         root = self.folder / name
         if not root.exists():
-            Core.provision(root, kernel=self.kernel, model=None, max_members=max_members,
+            Core.provision(root, kernel=self.kernel, max_members=max_members,
                            principal=self.principal)
         return root, Core(
             root,

@@ -64,7 +64,7 @@ class ProviderRoutingTests(unittest.TestCase):
         kernel.write_bytes(b"trusted-fixture-kernel")
         kernel.chmod(0o600)
         self.principal, self.boot = "core-operator", str(uuid4())
-        Core.provision(self.root, kernel=kernel, model="oauth-fixture-model", max_members=2,
+        Core.provision(self.root, kernel=kernel, max_members=2,
                        principal=self.principal)
         self.driver = QemuIO()
         self.steps = {"OpenAI": deque(), "DeepSeek": deque()}
@@ -175,7 +175,11 @@ class ProviderRoutingTests(unittest.TestCase):
 
     def reopen(self):
         from tests.core._resource_fixture import prepare
-        return prepare(Core(self.root, principal=self.principal, host_boot=self.boot, **self.factories))
+        core = Core(self.root, principal=self.principal, host_boot=self.boot, **self.factories)
+        if not core.profile.get("connections") and core.profile.get("default_connection") is None:
+            core.register_openai("reef-core", model="oauth-fixture-model", reasoning_effort="max")
+            core.set_default_connection("reef-core")
+        return prepare(core)
 
     def account(self, alias, identity):
         from tests.core._resource_fixture import observe
@@ -189,7 +193,8 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(observe(self.core, account["account_id"])["status"], "known")
         return verified
 
-    def create(self, name, *, connection="reef-core", operation_id=None, legacy=False):
+    def create(self, name, *, connection="reef-core", operation_id=None, legacy=False, bind_account=True):
+        from tests.core._resource_fixture import bind_default_account
         operation_id = operation_id or uuid4().hex
         if legacy:
             value = self.core.execute("members", "create", {"name": name, "initial_note": "Private note",
@@ -197,7 +202,10 @@ class ProviderRoutingTests(unittest.TestCase):
         else:
             value = self.core.create_member(name, "Private note", operation_id, connection_id=connection)
         self.assertEqual(value["status"], "known", value)
-        return value["result"]["member"]["member_id"]
+        member_id = value["result"]["member"]["member_id"]
+        if bind_account and (legacy or self.core.connection(connection)["auth_method"] == "oauth"):
+            bind_default_account(self.core, member_id)
+        return member_id
 
     def start(self, member):
         for action in ("allocate", "start"):
@@ -269,7 +277,7 @@ class ProviderRoutingTests(unittest.TestCase):
             self.assertTrue(all(tool["type"] == "function" for tool in request["payload"]["tools"]))
             self.assertNotIn("Original private", json.dumps(request["payload"]))
             self.assertNotIn("oauth-fixture-key", json.dumps(request["payload"]))
-        self.assertNotIn("reasoning", self.requests[0]["payload"])
+        self.assertEqual(self.requests[0]["payload"]["reasoning"], {"effort": "max"})
         self.core = self.reopen()
         self.assertEqual(self.read(original), baseline)
         self.assertEqual(self.read(added)["connection"], routed)
@@ -356,16 +364,16 @@ class ProviderRoutingTests(unittest.TestCase):
         member = self.create("Unassigned legacy member", legacy=True)
         self.core.register_deepseek()
         self.start(member)
-        original_access, entered = self.core.model_access, []
+        original_access, entered = self.core._member_model_access, []
 
-        def assign_during_model_selection(connection_id="reef-core"):
-            access = original_access(connection_id)
+        def assign_during_model_selection(target_member, connection_id):
+            access = original_access(target_member, connection_id)
             if not entered:
                 entered.append(connection_id)
                 self.core.bind_model(member, "deepseek-flash")
             return access
 
-        with patch.object(self.core, "model_access", side_effect=assign_during_model_selection):
+        with patch.object(self.core, "_member_model_access", side_effect=assign_during_model_selection):
             with self.assertRaises(PermissionError):
                 self.run_member(member, "A stale provider selection must not execute")
         self.assertEqual(entered, ["reef-core"])
@@ -427,7 +435,8 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(len(self.oauth_bindings), 1)
 
     def test_oauth_model_rotations_preserve_old_unknown_events_names_and_qemu_identity(self):
-        members = [self.create("First original", legacy=True), self.create("Second original", legacy=True)]
+        members = [self.create("First original", legacy=True),
+                   self.create("Second original", legacy=True, bind_account=False)]
         independent = self.account("Independent second account", "b" * 64)
         self.assertEqual(self.core.bind_account(members[1], independent["account_id"], 0, uuid4().hex)[
             "status"], "known")
@@ -484,7 +493,7 @@ class ProviderRoutingTests(unittest.TestCase):
             self.assertEqual(owner["state"], "unknown")
         self.assertEqual(len(self.driver.launches), 2)
         self.assertEqual(len(self.requests), 4)
-        self.assertTrue(all("reasoning" not in request["payload"] for request in self.requests[:4]))
+        self.assertTrue(all(request["payload"].get("reasoning") == {"effort": "max"} for request in self.requests[:4]))
 
     def test_completed_member_rebind_sends_selected_model_and_reasoning_in_a_fresh_generation(self):
         targets = (("astra-xhigh", "gpt-6-astra", "xhigh"), ("sol-max", "gpt-6.1-sol", "max"))

@@ -55,7 +55,7 @@ class LifecycleGovernanceTests(unittest.TestCase):
         kernel.chmod(0o600)
         self.principal = "named-human-operator"
         self.host_boot = str(uuid4())
-        Core.provision(self.root, kernel=kernel, model=None, max_members=4, principal=self.principal)
+        Core.provision(self.root, kernel=kernel, max_members=4, principal=self.principal)
         self.now = 1_700_000_000_000_000_000
         self.reminders = []
 

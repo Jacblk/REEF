@@ -24,19 +24,23 @@ from reef.habitats import HabitatsAdapter, QemuManager
 from reef.members import MemberRegistry, MembersAdapter
 from reef.memories import MemoryStore, MemoriesAdapter, SyntheticMemoryProfile, OrdinaryMemoryProfile
 from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, api_key_adapter,
-                           effort_accepted, find_provider, model_accepted, validate_catalog)
+                           build_adapter_factory, custom_endpoint_valid, effort_accepted,
+                           find_provider, find_service, model_accepted, preset_catalog,
+                           protocol_for, validate_catalog, _well_formed_model)
 from .guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
 from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
 from .ownership import ExecutionOwnership, OwnedSession, owned_command, owned_mutation
-from .accounts import AccountStore, LEGACY_ACCOUNT, account_directory, identifier, reply as account_reply
-from .routes import api_key_route, subscription_route
+from .accounts import AccountStore, account_directory, identifier, reply as account_reply
+from .routes import api_key_route, direct_route, subscription_route
 
 
 FORMAT = "reef-core-v1"
 _AUTO_COMPACTION = object()
 _MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 _CONNECTION_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
+_CUSTOM_PROTOCOLS = frozenset({"openai-chat", "anthropic", "openai-responses"})
+_VALID_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 
 
 class ModelNotConfigured(Exception):
@@ -50,20 +54,6 @@ class ModelNotConfigured(Exception):
 
     def __init__(self):
         super().__init__(self.reason)
-
-
-def _builtin_model(profile):
-    """Return the init-time ChatGPT slug, or None when that field was omitted.
-
-    A present but unusable value is corrupt. It is not treated as "no model",
-    and it is not replaced with another name.
-    """
-    if "model" not in profile:
-        return None
-    model = profile["model"]
-    if type(model) is not str or _MODEL_NAME.fullmatch(model) is None:
-        raise ValueError("Invalid core model")
-    return model
 
 
 def linux_identity():
@@ -126,7 +116,7 @@ class Core:
     """
 
     @classmethod
-    def provision(cls, root, *, kernel, model=None, max_members=8, memory_mb=512,
+    def provision(cls, root, *, kernel, max_members=8, memory_mb=512,
                   vcpus=1, disk_mb=128, timeout_seconds=90, max_elapsed_seconds=None,
                   max_model_steps=None, max_tool_calls=32, max_total_tokens=32768,
                   principal=None, oauth_profile=None, memory_profile=None):
@@ -136,9 +126,7 @@ class Core:
             principal, _ = linux_identity()
         Context(principal, "core-provision", str(uuid4()))
         if type(max_members) is not int or not 1 <= max_members <= 128:
-            raise ValueError("Invalid core model or member limit")
-        if model is not None and (type(model) is not str or _MODEL_NAME.fullmatch(model) is None):
-            raise ValueError("Invalid core model or member limit")
+            raise ValueError("Invalid core member limit")
         for value, low, high in ((memory_mb, 128, 16384), (vcpus, 1, 16), (disk_mb, 32, 1048576),
                 (max_tool_calls, 1, 10000), (max_total_tokens, 1, 10000000)):
             if type(value) is not int or not low <= value <= high:
@@ -165,9 +153,6 @@ class Core:
             "budgets": {"timeout_seconds": timeout_seconds, "max_elapsed_seconds": max_elapsed_seconds,
                 "max_model_steps": max_model_steps, "max_tool_calls": max_tool_calls,
                 "max_total_tokens": max_total_tokens}}
-        # Absent model means init chose no built-in connection. Do not store a placeholder.
-        if model is not None:
-            profile["model"] = model
         MemberRegistry.provision(root / "members", max_members=max_members, max_active=max_members,
                                  capacity_bytes=max_members * 1048576, max_retention_seconds=2678400)
         if memory_profile is not None:
@@ -216,7 +201,8 @@ class Core:
         if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
                 or self.profile.get("principal") != principal):
             raise PermissionError("Core operator or profile unavailable")
-        builtin = _builtin_model(self.profile)
+        if "model" in self.profile:
+            raise ValueError("Legacy top-level model field is unsupported; register connections instead")
         self._default_connection_id(self.profile)
         self._compaction_policies()
         self._compaction_overrides()
@@ -254,8 +240,7 @@ class Core:
         elif (self.root / "memories").exists():
             raise ValueError("A memory store cannot lose its custody profile")
         self.models = model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
-            members=self.members, context=self.context,
-            models=(builtin,) if builtin is not None else (),
+            members=self.members, context=self.context, models=(),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"])
         self.habitats = habitat_factory(self.root / "h", members=self.members, authorize=self._operator_authority,
             kernel=self.profile["kernel"], initrd=self._image, memory_mb=self.profile["memory_mb"],
@@ -646,7 +631,7 @@ class Core:
             if habitat.state != "running":
                 return account_reply("rejected", reason="running_habitat_required"), None
             from .activity import api_key_ready
-            if api_key_route(connection):
+            if direct_route(connection):
                 if not api_key_ready(self, connection):
                     return account_reply("rejected", reason="auth_required"), None
                 candidates.append({"member_id": member, "operation_id": original,
@@ -664,7 +649,7 @@ class Core:
                 return account_reply("rejected", reason="subscription_route_required"), None
             authorities[original] = {"generation": observed["result"]["brain"]["generation"],
                                      "connection": bound, "habitat_start": habitat.start_id,
-                                     "admission": "api_key" if api_key_route(connection) else "subscription"}
+                                     "admission": "api_key" if direct_route(connection) else "subscription"}
 
         @contextmanager
         def authority_guard(chosen):
@@ -798,7 +783,7 @@ class Core:
             observed_connection = None
             if observed_brain["status"] == "known":
                 observed_connection = self._route(member, observed_brain["result"]["brain"])
-            if not api_key_route(observed_connection):
+            if not direct_route(observed_connection):
                 resource = self._resources.opportunity(account.get("account_ref"), account["account_id"])
                 if resource is not None:
                     events.append(resource)
@@ -826,7 +811,7 @@ class Core:
                 connection = self._route(member, brain["result"]["brain"])
                 if connection is None:
                     reason = "model_not_configured"
-                elif api_key_route(connection):
+                elif direct_route(connection):
                     from .activity import api_key_ready
                     api_key = True
                     if not api_key_ready(self, connection):
@@ -1738,28 +1723,80 @@ class Core:
         """Register the built-in DeepSeek row. The default model remains deepseek-flash."""
         return self.register_api_key(connection_id, "DeepSeek", model=model, reasoning_effort=reasoning_effort)
 
-    @owned_mutation
-    def register_api_key(self, connection_id, provider, *, model=None, reasoning_effort="max"):
-        """Register one table row without reading a key or calling the provider.
+    def register_local(self, connection_id, *, model, provider="Ollama", endpoint=None,
+                       reasoning_effort="max"):
+        """Register a loopback unauthenticated local model connection (``auth_method='none'``)."""
+        if endpoint is not None and provider in {"Custom", "custom"}:
+            return self.register_api_key(
+                connection_id, "Custom", model=model, reasoning_effort=reasoning_effort,
+                endpoint=endpoint, protocol="openai-chat", auth_method="none",
+            )
+        return self.register_api_key(
+            connection_id, provider, model=model, reasoning_effort=reasoning_effort,
+            endpoint=endpoint, auth_method="none",
+        )
 
-        ``model=None`` stores that row's default model. Any other id is stored
-        only when the row accepts it, and is never replaced with the default.
-        The endpoint always comes from the row.
+    @owned_mutation
+    def register_api_key(self, connection_id, provider, *, model=None, reasoning_effort="max",
+                         endpoint=None, protocol=None, auth_method=None, allow_env=False):
+        """Register one preset or Custom connection without reading a key or calling the provider.
+
+        Built-in presets accept either their provider name or lowercase ``service_id``.
+        Presets without a ``default_model`` require an explicit ``model``.
+        ``Custom`` connections require a validated HTTPS or loopback endpoint (loopback
+        only when ``auth_method="none"``) and an explicit protocol.
         """
-        if (type(connection_id) is not str or _CONNECTION_ID.fullmatch(connection_id) is None
-                or connection_id == "reef-core"):
+        if type(connection_id) is not str or _CONNECTION_ID.fullmatch(connection_id) is None:
             raise ValueError("Invalid core provider configuration")
-        row = find_provider(provider, self._api_key_providers)
-        if row is None:
-            raise ApiKeyRegistrationError("unknown_api_provider", "Unknown API provider")
-        if model is None:
-            model = row.default_model
-        if not model_accepted(row, model):
-            raise ApiKeyRegistrationError("invalid_api_model", "Invalid API model name")
-        if not effort_accepted(row, reasoning_effort):
-            raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning effort")
-        configured = {"provider": row.provider, "auth_method": "api_credentials", "model": model,
-            "endpoint": row.endpoint, "reasoning_effort": reasoning_effort}
+        if type(allow_env) is not bool:
+            raise ApiKeyRegistrationError("invalid_api_auth", "Invalid environment credential flag")
+        if type(provider) is str and provider.strip().lower() == "custom":
+            resolved_auth = "api_credentials" if auth_method is None else auth_method
+            if resolved_auth not in {"api_credentials", "none"}:
+                raise ApiKeyRegistrationError("invalid_api_auth", "Invalid API authentication method")
+            if resolved_auth == "none" and allow_env:
+                raise ApiKeyRegistrationError("invalid_api_auth", "Unauthenticated connections cannot enable env keys")
+            resolved_protocol = "openai-chat" if protocol is None else protocol
+            if type(resolved_protocol) is not str or resolved_protocol not in _CUSTOM_PROTOCOLS:
+                raise ApiKeyRegistrationError("invalid_api_protocol", "Invalid custom connection protocol")
+            if resolved_auth == "none" and resolved_protocol != "openai-chat":
+                raise ApiKeyRegistrationError("invalid_api_auth", "Unauthenticated local routes require openai-chat")
+            if not custom_endpoint_valid(endpoint, resolved_auth):
+                raise ApiKeyRegistrationError("invalid_api_endpoint", "Invalid custom endpoint URL")
+            if not _well_formed_model(model, allow_slash=True):
+                raise ApiKeyRegistrationError("invalid_api_model", "Invalid API model name")
+            if type(reasoning_effort) is not str or reasoning_effort not in _VALID_EFFORTS:
+                raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning effort")
+            configured = {
+                "provider": "Custom", "protocol": resolved_protocol, "auth_method": resolved_auth,
+                "model": model, "endpoint": endpoint, "reasoning_effort": reasoning_effort,
+            }
+            if allow_env:
+                configured["allow_env"] = True
+        else:
+            row = find_provider(provider, self._api_key_providers)
+            if row is None:
+                row = find_service(provider, self._api_key_providers)
+            if row is None:
+                raise ApiKeyRegistrationError("unknown_api_provider", "Unknown API provider")
+            if auth_method is not None and auth_method != row.auth_method:
+                raise ApiKeyRegistrationError("invalid_api_auth", "Authentication method does not match preset")
+            if row.auth_method == "none" and allow_env:
+                raise ApiKeyRegistrationError("invalid_api_auth", "Unauthenticated connections cannot enable env keys")
+            if endpoint is not None and endpoint != row.endpoint:
+                raise ApiKeyRegistrationError("invalid_api_endpoint", "Preset endpoint cannot be overridden")
+            if protocol is not None and row.protocol and protocol != row.protocol:
+                raise ApiKeyRegistrationError("invalid_api_protocol", "Preset protocol cannot be overridden")
+            if model is None:
+                model = row.default_model
+            if not model_accepted(row, model):
+                raise ApiKeyRegistrationError("invalid_api_model", "Invalid API model name")
+            if not effort_accepted(row, reasoning_effort):
+                raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning effort")
+            configured = {"provider": row.provider, "auth_method": row.auth_method, "model": model,
+                "endpoint": row.endpoint, "reasoning_effort": reasoning_effort}
+            if allow_env:
+                configured["allow_env"] = True
         with _configuration_lock(self.root):
             self._current()
             connections = dict(self.profile.get("connections", {}))
@@ -1771,84 +1808,51 @@ class Core:
 
     def _connection_ids(self, profile=None):
         profile = self.profile if profile is None else profile
-        names = []
-        if _builtin_model(profile) is not None:
-            names.append("reef-core")
         configured = profile.get("connections", {})
         if type(configured) is not dict:
             raise ValueError("Invalid core provider configuration")
-        for name in configured:
-            if name not in names:
-                names.append(name)
-        return names
+        return list(configured.keys())
 
     def _default_connection_id(self, profile=None):
-        """Connection used when a new member does not name one.
-
-        Existing profiles omit ``default_connection`` and keep the built-in
-        ``reef-core`` route when ``model`` is present. No name is invented when
-        both are absent.
-        """
+        """Optional fallback connection used when a new member omits ``connection_id``."""
         profile = self.profile if profile is None else profile
-        if "default_connection" in profile:
-            explicit = profile["default_connection"]
-            if type(explicit) is not str or _CONNECTION_ID.fullmatch(explicit) is None:
-                raise ValueError("Invalid default model connection")
-            if explicit == "reef-core":
-                if _builtin_model(profile) is None:
-                    raise ValueError("Invalid default model connection")
-            elif explicit not in profile.get("connections", {}):
-                raise ValueError("Invalid default model connection")
-            return explicit
-        if _builtin_model(profile) is not None:
-            return "reef-core"
-        return None
-
-    def builtin_model(self):
-        """ChatGPT slug stored at init, or None when init omitted ``--model``."""
-        self._current()
-        return _builtin_model(self.profile)
+        if "default_connection" not in profile:
+            return None
+        explicit = profile["default_connection"]
+        if (type(explicit) is not str or _CONNECTION_ID.fullmatch(explicit) is None
+                or explicit not in profile.get("connections", {})):
+            raise ValueError("Invalid default model connection")
+        return explicit
 
     def default_connection(self):
-        """Id of the connection new members use, or None when none is configured."""
+        """Id of the optional fallback connection, or None when none is configured."""
         self._current()
         return self._default_connection_id()
 
-    def default_model_status(self):
-        """Read the saved default without credentials, a guest, or a provider."""
-        self._current()
-        connection_id = self._default_connection_id()
-        if connection_id is None:
-            return {"state": "not_configured", "reason": "model_not_configured"}
-        configured = self.connection(connection_id)
-        return {"state": "configured", "connection_id": connection_id,
-                "provider": configured["provider"], "auth_method": configured["auth_method"],
-                "model": configured["model"]}
-
     def registered_connection_ids(self):
-        """Built-in route first, when init stored one, then later registrations."""
+        """Registered connection ids in insertion order."""
         self._current()
         return self._connection_ids()
 
     @owned_mutation
     def set_default_connection(self, connection_id=None, *, clear=False):
-        """Point new members at a registered connection, or clear that choice.
-
-        Existing member bindings and the init-time ``model`` field stay as they
-        are. Clearing an explicit choice restores the built-in route only when
-        init stored one.
-        """
+        """Point new members at a registered fallback connection, or clear that choice."""
         if clear is not (connection_id is None):
             raise ValueError("Choose one default connection or clear it")
         with _configuration_lock(self.root):
             self._current(exact=True)
             if clear:
                 updated = {key: value for key, value in self.profile.items() if key != "default_connection"}
-            else:
-                self.connection(connection_id)
-                updated = {**self.profile, "default_connection": connection_id}
+                self._save_profile(updated)
+                return {"state": "not_configured", "connection_id": None}
+            configured = self.connection(connection_id)
+            updated = {**self.profile, "default_connection": connection_id}
             self._save_profile(updated)
-        return self.default_model_status()
+        return {
+            "state": "configured", "connection_id": connection_id,
+            "provider": configured["provider"], "auth_method": configured["auth_method"],
+            "model": configured["model"],
+        }
 
     def _route(self, member_id, brain):
         """Resolve a member route. None means no model is configured."""
@@ -1861,36 +1865,125 @@ class Core:
         except ModelNotConfigured:
             return None
 
-    def connection(self, connection_id="reef-core"):
+    def connection(self, connection_id):
         self._current()
-        if connection_id == "reef-core":
-            model = _builtin_model(self.profile)
-            if model is None:
-                raise ModelNotConfigured()
-            return {"connection_id": connection_id, "provider": "OpenAI", "auth_method": "oauth",
-                    "model": model, "endpoint": ""}
+        if type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None:
+            raise PermissionError("Registered model connection unavailable")
         configured = self.profile.get("connections", {}).get(connection_id)
-        if (not isinstance(configured, dict)
-                or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None):
+        if not isinstance(configured, dict):
+            raise PermissionError("Registered model connection unavailable")
+        allow_env = configured.get("allow_env", False)
+        if type(allow_env) is not bool:
             raise PermissionError("Registered model connection unavailable")
         row = find_provider(configured.get("provider"), self._api_key_providers)
-        api_key = (row is not None and configured.get("auth_method") == "api_credentials"
+        preset_ok = (row is not None
+            and configured.get("auth_method") == row.auth_method
             and configured.get("endpoint") == row.endpoint
             and model_accepted(row, configured.get("model"))
-            and effort_accepted(row, configured.get("reasoning_effort")))
+            and effort_accepted(row, configured.get("reasoning_effort"))
+            and (row.auth_method != "none" or not allow_env))
+        custom_ok = (configured.get("provider") == "Custom"
+            and configured.get("protocol") in _CUSTOM_PROTOCOLS
+            and configured.get("auth_method") in {"api_credentials", "none"}
+            and (configured.get("auth_method") != "none"
+                 or (configured.get("protocol") == "openai-chat" and not allow_env))
+            and custom_endpoint_valid(configured.get("endpoint"), configured.get("auth_method"))
+            and _well_formed_model(configured.get("model"), allow_slash=True)
+            and configured.get("reasoning_effort") in _VALID_EFFORTS)
         openai = (subscription_route(configured)
             and configured.get("endpoint") == "" and type(configured.get("model")) is str
             and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", configured["model"]) is not None
-            and configured.get("reasoning_effort") in {"none", "minimal", "low", "medium", "high", "xhigh", "max"})
-        if not (api_key or openai):
+            and configured.get("reasoning_effort") in _VALID_EFFORTS
+            and not allow_env)
+        if not (preset_ok or custom_ok or openai):
             raise PermissionError("Registered model connection unavailable")
         return {"connection_id": connection_id, **configured}
 
+    def connections_snapshot(self):
+        """Non-secret overview of registered connections, readiness, and available presets."""
+        self._current()
+        default_id = self._default_connection_id()
+        oauth_accounts = self.accounts_snapshot().get("accounts", [])
+        oauth_verified = any(item.get("state") == "verified" for item in oauth_accounts)
+        items = []
+        for connection_id in self._connection_ids():
+            try:
+                configured = self.connection(connection_id)
+            except (PermissionError, ModelNotConfigured):
+                continue
+            auth_method = configured["auth_method"]
+            proto = "openai-responses" if auth_method == "oauth" else (
+                protocol_for(configured, self._api_key_providers) or "")
+            if auth_method == "oauth":
+                credential = {
+                    "state": "ready" if oauth_verified else "auth_required",
+                    "source": "oauth" if oauth_verified else "",
+                    "ready": oauth_verified,
+                    "saved": oauth_verified,
+                    "variable": "",
+                }
+            elif auth_method == "none":
+                credential = {"state": "ready", "source": "none", "ready": True, "saved": False, "variable": ""}
+            else:
+                try:
+                    access = self.model_access(connection_id)
+                    if hasattr(access, "credential_status"):
+                        credential = access.credential_status()
+                    else:
+                        ready = access.status().get("state") == "ready"
+                        credential = {"state": "ready" if ready else "auth_required",
+                                      "source": "saved" if ready else "", "ready": ready,
+                                      "saved": ready, "variable": ""}
+                except Exception:
+                    credential = {"state": "auth_required", "source": "", "ready": False,
+                                  "saved": False, "variable": ""}
+            items.append({
+                "connection_id": connection_id,
+                "provider": configured["provider"],
+                "protocol": proto,
+                "auth_method": auth_method,
+                "model": configured["model"],
+                "reasoning_effort": configured.get("reasoning_effort"),
+                "allow_env": bool(configured.get("allow_env", False)),
+                "is_default_fallback": connection_id == default_id,
+                "credential": credential,
+            })
+        return {
+            "connections": items,
+            "default_connection": default_id,
+            "presets": preset_catalog(self._api_key_providers),
+        }
+
+    def set_api_key(self, connection_id, value):
+        """Install an operator-supplied API key for a registered API-key connection."""
+        configured = self.connection(connection_id)
+        if configured["auth_method"] != "api_credentials":
+            raise ValueError("An API-key connection is required")
+        access = self.model_access(connection_id)
+        status = access.set_key(value)
+        return {**configured, **status}
+
+    def remove_api_key(self, connection_id):
+        """Remove the saved API key for a registered API-key connection."""
+        configured = self.connection(connection_id)
+        if configured["auth_method"] != "api_credentials":
+            raise ValueError("An API-key connection is required")
+        access = self.model_access(connection_id)
+        status = access.remove_key()
+        return {**configured, **status}
+
+    def logout_oauth(self, account_id=None):
+        """Revoke and clear OAuth tokens for a registered OAuth account or host profile."""
+        self._current()
+        if account_id is None:
+            return self.models.logout()
+        return self.account_access(account_id).logout()
+
     @owned_mutation
-    def register_openai(self, connection_id, *, model, reasoning_effort):
-        """Register an immutable OAuth profile; account availability is separate."""
+    def register_openai(self, connection_id, *, model, reasoning_effort="max"):
+        """Register an immutable OpenAI OAuth profile; account availability is separate."""
         if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
-                or connection_id == "reef-core" or type(model) is not str
+                or type(model) is not str
                 or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
                 or type(reasoning_effort) is not str
                 or reasoning_effort not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}):
@@ -1935,12 +2028,8 @@ class Core:
         """Trusted operator access to this registration's original OAuth profile."""
         self._current()
         self._accounts.account(self._accounts.read(), account_id)
-        if account_id == LEGACY_ACCOUNT:
-            return self.models
-        builtin = _builtin_model(self.profile)
         return self._model_access_factory(account_directory(self.root, account_id),
-            members=self.members, context=self.context,
-            models=(builtin,) if builtin is not None else (),
+            members=self.members, context=self.context, models=(),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"],
             oauth_host_id=self.models.host_identity())
 
@@ -1967,7 +2056,7 @@ class Core:
             return account
 
     def member_account(self, member_id):
-        """Return a non-secret account binding; legacy routes retain version zero."""
+        """Return a non-secret OAuth account binding; unbound members report state='unbound'."""
         if not self._member_available(member_id):
             raise PermissionError("Registered member unavailable")
         return self._accounts.binding(self._accounts.read(), member_id)
@@ -1995,7 +2084,7 @@ class Core:
 
     @owned_mutation
     def bind_account(self, member_id, account_id, expected_version, operation_id):
-        """Rebind a settled member and fence its old model generation.
+        """Bind or rebind an OAuth member and fence its old model generation.
 
         A pending intent blocks model dispatch until this same operation finishes.
         No uncertain task is resumed or replaced by this configuration action.
@@ -2028,7 +2117,7 @@ class Core:
                 if prior is None:
                     if self._resources.owner(member_id) is not None:
                         return account_reply("rejected", reason="active_brain_unresolved")
-                    if binding["state"] != "bound":
+                    if binding["state"] not in {"bound", "unbound"}:
                         return account_reply("rejected", reason="account_binding_unresolved")
                     if binding["version"] != expected_version:
                         return account_reply("rejected", reason="stale_account_binding")
@@ -2046,8 +2135,11 @@ class Core:
                         return account_reply("rejected", reason="account_requires_oauth_model")
                     intent = {"previous": binding, "generation": brain["generation"],
                               "connection_id": connection_id, "brain_operation_id": uuid4().hex}
-                    value["bindings"][member_id] = {**binding, "state": "pending",
-                                                   "pending_operation_id": operation_id}
+                    value["bindings"][member_id] = {
+                        "member_id": member_id, "account_id": binding["account_id"],
+                        "version": binding["version"], "state": "pending",
+                        "pending_operation_id": operation_id,
+                    }
                     self._accounts.record(value, operation_id, arguments,
                         account_reply("unknown", {"intent": intent}, "account_binding_unresolved"))
                     self._accounts.write(value)
@@ -2071,7 +2163,13 @@ class Core:
             with _configuration_lock(self.root):
                 value = self._accounts.read()
                 if outcome is not None and outcome["status"] == "rejected":
-                    value["bindings"][member_id] = intent["previous"]
+                    if intent["previous"]["state"] == "unbound":
+                        value["bindings"].pop(member_id, None)
+                    else:
+                        value["bindings"][member_id] = {
+                            key: intent["previous"][key]
+                            for key in ("member_id", "account_id", "version", "state")
+                        }
                     response = account_reply("rejected", reason=outcome.get("reason"))
                 else:
                     binding = {"member_id": member_id, "account_id": account_id,
@@ -2094,25 +2192,24 @@ class Core:
             return self.model_access(connection_id), None
         binding = self.member_account(member_id)
         account_id = binding["account_id"]
-        if account_id == LEGACY_ACCOUNT:
-            access = self.model_access(connection_id)
-        else:
-            options = {"reasoning_effort": configured["reasoning_effort"]} if "reasoning_effort" in configured else {}
-            access = self._model_access_factory(account_directory(self.root, account_id),
-                members=self.members, context=self.context, models=(configured["model"],),
-                timeout_seconds=self.profile["budgets"]["timeout_seconds"], **options)
+        if not account_id:
+            raise PermissionError("Member OAuth account binding required")
+        options = {"reasoning_effort": configured["reasoning_effort"]} if "reasoning_effort" in configured else {}
+        access = self._model_access_factory(account_directory(self.root, account_id),
+            members=self.members, context=self.context, models=(configured["model"],),
+            timeout_seconds=self.profile["budgets"]["timeout_seconds"], **options)
         return access, {key: binding[key] for key in ("account_id", "version")}
 
-    def model_access(self, connection_id="reef-core"):
+    def model_access(self, connection_id):
         configured = self.connection(connection_id)
-        if connection_id == "reef-core":
-            return self.models
         if configured["auth_method"] == "oauth":
             return self._model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
                 members=self.members, context=self.context, models=(configured["model"],),
                 timeout_seconds=self.profile["budgets"]["timeout_seconds"],
                 reasoning_effort=configured["reasoning_effort"])
-        adapter = api_key_adapter(configured["provider"])
+        protocol = protocol_for(configured, self._api_key_providers)
+        adapter = build_adapter_factory(protocol, configured["endpoint"],
+                                        auth_method=configured["auth_method"]) if protocol else None
         if adapter is None:
             raise PermissionError("API provider request adapter is not registered")
         arguments = {"members": self.members, "context": self.context,
@@ -2120,12 +2217,17 @@ class Core:
             "timeout_seconds": self.profile["budgets"]["timeout_seconds"],
             "reasoning_effort": configured["reasoning_effort"]}
         # Injected test factories choose their own client. The built-in factory
-        # uses the table adapter, so a later vendor does not inherit DeepSeek.
+        # uses the protocol adapter and explicit auth/env settings.
         if self._builtin_api_access:
+            row = find_provider(configured["provider"], self._api_key_providers)
             arguments["model_factory"] = adapter
+            arguments["auth_method"] = configured["auth_method"]
+            arguments["api_key_env"] = row.api_key_env if row is not None else ""
+            arguments["allow_env"] = bool(configured.get("allow_env", False))
+            arguments["allowed_efforts"] = row.reasoning_efforts if row is not None else tuple(_VALID_EFFORTS)
         access = self._api_model_access_factory(self.root / "credentials" / connection_id, **arguments)
         if self._builtin_api_access:
-            access.endpoint = adapter.endpoint
+            access.endpoint = configured["endpoint"]
         return access
 
     @owned_mutation
@@ -2396,7 +2498,7 @@ class Core:
         return OwnedSession(context, [MemoriesAdapter(context, store)], authorize=authority,
                             ownership=self._execution)
 
-    def memory_recipient(self, connection_id="reef-core"):
+    def memory_recipient(self, connection_id):
         """Describe the concrete destination required by a source grant."""
         self._current()
         connection = self._brain_connection(connection_id)
@@ -2448,9 +2550,15 @@ class Core:
         # Existing OAuth and DeepSeek bindings retain their exact old fingerprint.
         if configured["provider"] == "OpenAI" and "reasoning_effort" in configured:
             options["reasoning_effort"] = configured["reasoning_effort"]
-        return BrainConnection(connection_id, 1, configured["provider"], configured["auth_method"], "core-owned",
-            "reef_agent", "1", "reef_loop", "remote", model=configured["model"], endpoint=configured["endpoint"],
-            options=options, capabilities=("interrupt", "resume", "usage"))
+        is_local_none = configured["auth_method"] == "none"
+        return BrainConnection(
+            connection_id, 1, configured["provider"], configured["auth_method"],
+            None if is_local_none else "core-owned",
+            "reef_agent", "1", "reef_loop",
+            "local" if is_local_none else "remote",
+            model=configured["model"], endpoint=configured["endpoint"],
+            options=options, capabilities=("interrupt", "resume", "usage"),
+        )
 
     @contextmanager
     def _brain_session(self, member_id, observed, pending=None, *, reuse_live=False):
@@ -2587,13 +2695,14 @@ class Core:
     def _change_brain_binding(self, action, member_id, connection_id, expected_generation, operation_id):
         if not self._member_available(member_id):
             raise PermissionError("Member unavailable")
-        if self.member_account(member_id)["state"] != "bound":
-            return account_reply("rejected", reason="account_binding_unresolved")
         arguments = {"member_id": member_id, "connection_id": connection_id,
                      "revision": 1, "expected_generation": expected_generation}
         BrainsAdapter.commands[action].validate(arguments)
         with _configuration_lock(self.root):
-            self.connection(connection_id)
+            target = self.connection(connection_id)
+            binding = self.member_account(member_id)
+            if binding["state"] == "pending" or (subscription_route(target) and binding["state"] != "bound"):
+                return account_reply("rejected", reason="account_binding_unresolved")
             observed = self._read_brain(member_id)
             if observed["status"] != "known":
                 return observed
@@ -2610,7 +2719,7 @@ class Core:
     @owned_command
     def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
               generation=None, wait_seconds=None, target_operation_id=None):
-        """Use the shared admission ledger for each ChatGPT member activity."""
+        """Use the shared admission ledger for member brain activity."""
         if action == "events" and self.profile.get("ordinary_memory") is not None:
             self.maintain_conversations()
         from .activity import operate
@@ -2674,9 +2783,12 @@ class Core:
         observed = self._read_brain(member_id)
         if observed["status"] != "known" or action == "read":
             return observed
-        if action in {"run", "resume"} and self.member_account(member_id)["state"] != "bound":
-            return account_reply("rejected", reason="account_binding_unresolved")
         if action in {"run", "resume"}:
+            binding = self.member_account(member_id)
+            route = self._route(member_id, observed["result"]["brain"])
+            if binding["state"] == "pending" or (route is not None and subscription_route(route)
+                                                and binding["state"] != "bound"):
+                return account_reply("rejected", reason="account_binding_unresolved")
             self._ensure_private_state_for_continuation(member_id)
         if action in {"lookup", "events"}:
             with self._brain_reader(member_id) as session:

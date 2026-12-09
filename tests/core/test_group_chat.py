@@ -188,7 +188,8 @@ class GroupChatTests(unittest.TestCase):
         with CoreService(self.core) as service:
             group = self.create(service)
             self.join(service, group, member)
-            self.core.observe_resources("0" * 32, {"source": "authorized_offline_fixture",
+            from tests.core._resource_fixture import default_account_id
+            self.core.observe_resources(default_account_id(self.core), {"source": "authorized_offline_fixture",
                 "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
                 "authorization": "authorized", "availability": "limited", "included_only": "verified",
                 "experiment": {"configured_fraction": .15, "enforcement": "verified", "measured_fraction": .01}}, uuid4().hex)

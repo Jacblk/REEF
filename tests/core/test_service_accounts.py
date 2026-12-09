@@ -22,8 +22,9 @@ class ServiceAccountTests(unittest.TestCase):
         begin = access.begin_login
         access.begin_login = lambda **options: begin()
         access.identity = lambda: {"provider": "openai", "account_identity": "a" * 64}
+        access.host_identity = lambda: "urn:uuid:00000000-0000-4000-8000-000000000001"
         self.factories["model_access_factory"] = lambda root, **options: CoreModelAccess(
-            root, **options, oauth_factory=lambda _: access)
+            root, **options, oauth_factory=lambda _, **__: access)
         self.core = self.reopen()
         return access
 
@@ -37,20 +38,22 @@ class ServiceAccountTests(unittest.TestCase):
         self.fail("Operation did not reach " + state + ": " + str(result))
 
     def test_login_reconnect_and_events_keep_public_url_out_of_receipts(self):
+        from tests.core._resource_fixture import default_account_id
         access = self.login_fixture()
+        account_id = default_account_id(self.core)
         operation = uuid4().hex
         with CoreService(self.core) as service:
             cursor = service.request("snapshot")["result"]["cursor"]
-            self.assertEqual(service.request("login_start", account_id="0" * 32,
+            self.assertEqual(service.request("login_start", account_id=account_id,
                                              operation_id=operation)["status"], "known")
             attempt = self.wait(service, "login_status", operation, "waiting")
             self.assertIn("public_url", attempt)
             self.assertNotIn("public_url", str(service.request("snapshot")))
             self.assertNotIn("public_url", str(service.request("lookup", operation_id=operation)))
             conflict_id = uuid4().hex
-            refused = service.request("login_start", account_id="0" * 32, operation_id=conflict_id)
+            refused = service.request("login_start", account_id=account_id, operation_id=conflict_id)
             self.assertEqual(refused["reason"], "login_already_pending")
-            self.assertEqual(service.request("login_start", account_id="0" * 32,
+            self.assertEqual(service.request("login_start", account_id=account_id,
                                              operation_id=conflict_id), refused)
             access.attempts[0].ready.set()
             self.wait(service, "login_status", operation, "succeeded")
@@ -62,12 +65,14 @@ class ServiceAccountTests(unittest.TestCase):
             self.assertEqual(service.request("accounts")["result"]["accounts"][0]["state"], "verified")
 
     def test_saved_account_check_and_refresh_are_detached_original_operations(self):
+        from tests.core._resource_fixture import default_account_id
         access = self.login_fixture()
+        account_id = default_account_id(self.core)
         access.refresh = lambda **options: {"state": "auth_required", "reason": "credential_expired"}
         with CoreService(self.core) as service:
             for action in ("account_verify", "account_refresh"):
                 operation = uuid4().hex
-                result = service.request(action, account_id="0" * 32, operation_id=operation)
+                result = service.request(action, account_id=account_id, operation_id=operation)
                 self.assertEqual(result["status"], "known", result)
                 receipt = self.wait(service, "lookup", operation, "settled")
                 self.assertEqual(receipt["outcome"]["status"], "known", receipt)
@@ -77,6 +82,8 @@ class ServiceAccountTests(unittest.TestCase):
             self.assertEqual(self.model_requests, [])
 
     def test_recovery_preserves_original_activity_account_attribution(self):
+        from tests.core._resource_fixture import default_account_id
+        account_id = default_account_id(self.core)
         member, operation = self.member(), uuid4().hex
         self.steps.append(self.final("Original task"))
         service = CoreService(self.core)
@@ -93,14 +100,16 @@ class ServiceAccountTests(unittest.TestCase):
         with CoreService(self.reopen()) as service:
             receipt = service.request("lookup", operation_id=operation)["result"]
             self.assertEqual(receipt["state"], "unknown")
-            self.assertEqual(receipt["outcome"]["account_binding"]["account_id"], "0" * 32)
-            self.assertEqual(receipt["outcome"]["account_binding"]["version"], 0)
+            self.assertEqual(receipt["outcome"]["account_binding"]["account_id"], account_id)
+            self.assertEqual(receipt["outcome"]["account_binding"]["version"], 1)
             self.assertEqual(len(self.model_requests), 1)
 
     def test_original_binding_can_reconcile_local_receipt_loss_without_model_dispatch(self):
+        from tests.core._resource_fixture import default_account_id
         self.login_fixture()
-        member, operation = self.member(start=False), uuid4().hex
-        self.core.verify_account("0" * 32)
+        account_id = default_account_id(self.core)
+        member, operation = self.member(start=False, bind_account=False), uuid4().hex
+        self.core.verify_account(account_id)
         original_write = self.core._accounts.write
         writes = []
 
@@ -110,7 +119,7 @@ class ServiceAccountTests(unittest.TestCase):
                 raise OSError("Fixture receipt loss")
             return original_write(value)
 
-        arguments = {"member_id": member, "account_id": "0" * 32,
+        arguments = {"member_id": member, "account_id": account_id,
                      "expected_version": 0, "operation_id": operation}
         with CoreService(self.core) as service:
             with patch.object(self.core._accounts, "write", side_effect=fail_final):

@@ -162,7 +162,7 @@ class ConversationStartupTests(unittest.TestCase):
         kernel.write_bytes(b"trusted-test-kernel")
         kernel.chmod(0o600)
         root = folder / "core"
-        Core.provision(root, kernel=kernel, model="fixture-model")
+        Core.provision(root, kernel=kernel)
         path, original = corrupt_conversations(root)
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(CoreService, "serve_forever", lambda self, stop_event=None: None), \

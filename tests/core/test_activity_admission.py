@@ -124,8 +124,12 @@ class ActivityAdmissionTests(unittest.TestCase):
 
         class Decision:
             def evaluate(self, projection, candidates, **bindings):
+                from tests.core._resource_fixture import default_account_id
+                account_id = default_account_id(core)
                 for member in members:
-                    changes.append(core.bind_account(member, "0" * 32, 0, uuid4().hex))
+                    changes.append(core.bind_account(
+                        member, account_id, core.member_account(member)["version"], uuid4().hex
+                    ))
                 return {"status": "selected", "candidate_id": "admit_0"}
 
         self.factories["decision_model"] = Decision()
@@ -211,7 +215,8 @@ class ActivityAdmissionTests(unittest.TestCase):
             "availability", "included_only", "experiment")}
         fields["observed_at_ns"] = time.time_ns()
         fields["included_only"] = "unverified"
-        self.assertEqual(self.core.observe_resources("0" * 32, fields, uuid4().hex)["status"], "known")
+        from tests.core._resource_fixture import default_account_id
+        self.assertEqual(self.core.observe_resources(default_account_id(self.core), fields, uuid4().hex)["status"], "known")
 
         def step(_model, **request):
             if request["guard"]("model_request", {"model": request["model"]}) is not True:

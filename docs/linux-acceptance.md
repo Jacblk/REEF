@@ -115,10 +115,10 @@ Evidence directory:
 - `$REEF_CORE_ROOT` is the private Core root. Record `stat` of that directory:
   mode `700`, owner `reef-admin`. Record whether `/dev/kvm` is readable by that
   user. Do not copy credentials to make the paths match.
-- A new root may omit the model. Do not run `init` again on a root that already
-  stores one, including a root initialized with `gpt-6.1-sol`. Opening that root
-  leaves its saved model and implicit `reef-core` default in place. See
-  [Operator workflow](core-habitats.md#operator-workflow).
+- Initialize a new root without any preset model, then register explicit
+  provider connections (API key, local loopback, or optional OpenAI OAuth). See
+  [Operator workflow](core-habitats.md#operator-workflow) and
+  [Model authentication](model-authentication.md).
 
 ```sh
 python -B -m reef.core --root "$REEF_CORE_ROOT" init --kernel "$GUEST_KERNEL"
@@ -287,7 +287,7 @@ Graphical logout: Not run
 
 A normal graphical browser and HTTP URL handler are installed for the focus
 half. The missing-browser half uses `BROWSER=/bin/false` and does not uninstall
-that browser. Either half that calls **Continue with ChatGPT** needs separate
+that browser. Either half that calls **Sign in with OpenAI OAuth** needs separate
 authorization for one local login attempt. Do not complete the provider page
 unless a further authorization says so. Core startup itself does not launch a
 browser. See [local use](browser-signin.md#local-use).
@@ -295,7 +295,7 @@ browser. See [local use](browser-signin.md#local-use).
 ### Steps
 
 1. Focus, when authorized. In the local graphical session, open Accounts and
-   choose **Continue with ChatGPT**. The system browser opens in that same X
+   choose **Sign in with OpenAI OAuth**. The system browser opens in that same X
    session. Switch focus to the browser and back to Reef with the window
    manager. Leave the attempt in `waiting`. Browser launch is not a saved
    account and is not permission to call a model.

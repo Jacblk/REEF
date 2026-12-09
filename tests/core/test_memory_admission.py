@@ -34,8 +34,11 @@ class MemoryAdmissionTests(unittest.TestCase):
         owner = self
 
         class OAuthIO:
-            def __init__(self, root):
+            def __init__(self, root, *, host_id=None):
                 pass
+
+            def host_identity(self):
+                return "urn:uuid:00000000-0000-4000-8000-000000000001"
 
             def bind(self, broker, reference):
                 record = {"subject": "core-account", "access_token": "synthetic-access-token",
@@ -86,7 +89,7 @@ class MemoryAdmissionTests(unittest.TestCase):
 
         def models(root, **configuration):
             return SyntheticMemoryAccess(root, **configuration, oauth_factory=OAuthIO,
-                model_factory=lambda broker: SyntheticBudgetedMemoryModel(broker, exchange))
+                model_factory=lambda broker, **options: SyntheticBudgetedMemoryModel(broker, exchange))
 
         def api_models(root, **configuration):
             return CoreApiKeyAccess(root, **configuration,

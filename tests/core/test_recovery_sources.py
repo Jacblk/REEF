@@ -92,11 +92,13 @@ class RecoverySourceTests(unittest.TestCase):
             self.assertNotIn("PRIVATE CONTROL OBJECTIVE", json.dumps(captured))
 
     def test_pending_account_rebind_keeps_its_brain_operation_but_not_private_claims(self):
+        from tests.core._resource_fixture import default_account_id
+        account_id = default_account_id(self.core)
         member = self.member(start=False)
         command, brain_operation = uuid4().hex, uuid4().hex
-        previous = {"member_id": member, "account_id": "0" * 32, "version": 0, "state": "bound"}
+        previous = {"member_id": member, "account_id": account_id, "version": 1, "state": "bound"}
         registry = self.core._accounts.read()
-        registry["accounts"]["0" * 32].update(alias="PRIVATE ACCOUNT ALIAS", claims={"email": "PRIVATE EMAIL"})
+        registry["accounts"][account_id].update(alias="PRIVATE ACCOUNT ALIAS", claims={"email": "PRIVATE EMAIL"})
         registry["bindings"][member] = {**previous, "state": "pending", "pending_operation_id": command}
         # This is the durable shape left by a crash after the binding intent.
         registry["receipts"][command] = {"hash": "b" * 64, "response": {"status": "unknown",
@@ -109,7 +111,7 @@ class RecoverySourceTests(unittest.TestCase):
             self.assertEqual(receipt["member_id"], member)
             self.assertEqual(receipt["response"]["result"]["intent"]["brain_operation_id"], brain_operation)
             self.assertEqual(receipt["response"]["result"]["intent"]["previous"], previous)
-            self.assertEqual(captured["accounts"]["default_account_id"], "0" * 32)
+            self.assertNotIn("default_account_id", captured["accounts"])
             encoded = json.dumps(captured)
             for secret in ("PRIVATE ACCOUNT ALIAS", "PRIVATE EMAIL", "PRIVATE INTENT"):
                 self.assertNotIn(secret, encoded)
@@ -126,16 +128,19 @@ class RecoverySourceTests(unittest.TestCase):
             saved.rename(folder)
 
     def test_completed_rebind_keeps_previous_account_and_generation_attribution(self):
+        from tests.core._resource_fixture import default_account_id
         member = self.member(start=False)
-        account = "0" * 32
+        account = default_account_id(self.core)
         operation = uuid4().hex
-        rebound = self.core.bind_account(member, account, 0, operation)
+        rebound = self.core.bind_account(
+            member, account, self.core.member_account(member)["version"], operation
+        )
         self.assertEqual(rebound["status"], "known", rebound)
         with capture_sources(self.core) as captured:
             receipt = next(row for row in captured["accounts"]["operations"] if row["operation_id"] == operation)
             self.assertEqual(receipt["member_id"], member)
             result = receipt["response"]["result"]
-            self.assertEqual(result["previous_binding"]["account_id"], "0" * 32)
+            self.assertEqual(result["previous_binding"]["account_id"], account)
             self.assertEqual(result["binding"]["account_id"], account)
             self.assertEqual(result["previous_generation"], rebound["result"]["previous_generation"])
             self.assertEqual(result["generation"], rebound["result"]["generation"])

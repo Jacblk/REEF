@@ -725,34 +725,14 @@ def autonomy_view(value):
                for key in ("next_at_ns", "updated_at_ns")}}
 
 
-CHATGPT_SIGN_IN_BUTTON = "Continue with ChatGPT"
-CHATGPT_ACCOUNT_NOTICE = "Connect a ChatGPT account using your system browser."
-_AUTH_METHODS = {"oauth", "api_credentials"}
+OAUTH_SIGN_IN_BUTTON = "Sign in with OpenAI OAuth"
+ACCOUNT_SECTION_NOTICE = "Manage model connections and optional OpenAI OAuth accounts."
+_AUTH_METHODS = {"oauth", "api_credentials", "none"}
 
 
 def _auth_method(value):
     auth = value.get("auth_method") if type(value) is dict else None
     return auth if auth in _AUTH_METHODS else ""
-
-
-def default_model_view(value):
-    """Keep the saved default visible. Never fill in a model name."""
-    value = value if type(value) is dict else {}
-    state = value.get("state")
-    if state == "not_configured":
-        reason = value.get("reason")
-        usable = type(reason) is str and re.fullmatch(r"[a-z0-9_]{1,100}", reason)
-        return {"state": "not_configured",
-                "reason": reason if usable else "model_not_configured",
-                "connection_id": "", "provider": "", "auth_method": "", "model": ""}
-    if state == "configured":
-        return {"state": "configured", "reason": "",
-                "connection_id": label(value.get("connection_id"), fallback=""),
-                "provider": label(value.get("provider"), fallback=""),
-                "auth_method": _auth_method(value),
-                "model": label(value.get("model"), fallback="")}
-    return {"state": "unknown", "reason": "", "connection_id": "", "provider": "",
-            "auth_method": "", "model": ""}
 
 
 def member_connection_view(value):
@@ -765,36 +745,54 @@ def member_connection_view(value):
             "model": label(value.get("model"), fallback="")}
 
 
-def account_connection_copy(snapshot):
-    """ChatGPT sign-in copy, the saved default, and the API-key command.
+def connection_entry_view(value):
+    """Public connection summary for Accounts and Core status without secrets or endpoints."""
+    base = member_connection_view(value)
+    if base is None:
+        return None
+    cred = value.get("credential") if type(value.get("credential")) is dict else {}
+    source = cred.get("source") if cred.get("source") in {"saved", "environment", "oauth", "none"} else ""
+    ready = bool(cred.get("ready")) if type(cred.get("ready")) is bool else False
+    return {
+        **base,
+        "protocol": label(value.get("protocol"), fallback=""),
+        "is_default_fallback": bool(value.get("is_default_fallback")),
+        "credential": {
+            "state": "ready" if ready else "auth_required",
+            "source": source,
+            "ready": ready,
+        },
+    }
 
-    The ChatGPT button remains the OpenAI OAuth action. An API-key member does
-    not sign in through it; the operator installs that key with set-api-key.
-    """
+
+def account_connection_copy(snapshot):
+    """Provider-neutral connection summary covering API-key, local, and optional OAuth routes."""
     snapshot = snapshot if type(snapshot) is dict else {}
-    lines = [CHATGPT_ACCOUNT_NOTICE]
-    model = snapshot.get("default_model") if type(snapshot.get("default_model")) is dict else {}
-    if model.get("state") == "configured" and model.get("connection_id"):
-        lines.append("Current default connection: {connection_id} ({provider}, {name}, {auth}).".format(
-            connection_id=model.get("connection_id"),
-            provider=model.get("provider") or "unknown",
-            name=model.get("model") or "unknown",
-            auth=model.get("auth_method") or "unknown"))
-    elif model.get("state") == "not_configured":
-        lines.append("Current default connection: not configured.")
+    lines = [ACCOUNT_SECTION_NOTICE]
+    connections = [item for item in (snapshot.get("connections") or []) if type(item) is dict]
+    if connections:
+        summary_parts = []
+        for item in connections:
+            cid = item.get("connection_id") or "unknown"
+            provider = item.get("provider") or "unknown"
+            model_name = item.get("model") or "unknown"
+            auth = item.get("auth_method") or "unknown"
+            cred = item.get("credential") if type(item.get("credential")) is dict else {}
+            readiness = "ready" if cred.get("ready") else "auth required"
+            summary_parts.append(f"{cid} ({provider}, {model_name}, {auth}, {readiness})")
+        lines.append("Configured connections: " + "; ".join(summary_parts) + ".")
     api_key_ids = []
+    for item in connections:
+        if item.get("auth_method") == "api_credentials" and item.get("connection_id"):
+            api_key_ids.append(item["connection_id"])
     for member in snapshot.get("members") or []:
         if type(member) is not dict:
             continue
         connection = member.get("connection") if type(member.get("connection")) is dict else None
         if connection and connection.get("auth_method") == "api_credentials":
             api_key_ids.append(connection.get("connection_id") or "the member connection")
-    if model.get("auth_method") == "api_credentials" and model.get("connection_id") not in api_key_ids:
-        api_key_ids.insert(0, model["connection_id"])
-    safe_ids = []
-    for connection_id in dict.fromkeys(api_key_ids):
-        if type(connection_id) is str and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id):
-            safe_ids.append(connection_id)
+    safe_ids = [cid for cid in dict.fromkeys(api_key_ids)
+                if type(cid) is str and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", cid)]
     if api_key_ids:
         if len(safe_ids) == 1:
             command = "`python -B -m reef.core set-api-key --connection " + safe_ids[0] + "`"
@@ -802,20 +800,27 @@ def account_connection_copy(snapshot):
             command = "`python -B -m reef.core set-api-key --connection <id>` for " + ", ".join(safe_ids)
         else:
             command = "`python -B -m reef.core set-api-key --connection <id>`"
-        lines.append("API-key members do not sign in with ChatGPT. Install a key with " + command + ".")
+        lines.append("API-key connections use core-saved keys via " + command + " or `reef.core login <service>`.")
+    has_oauth = any(item.get("auth_method") == "oauth" for item in connections)
+    if has_oauth or not connections:
+        lines.append("Browser sign-in below applies only to optional OpenAI OAuth connections.")
     return "\n".join(lines)
 
 
-def default_model_label(model):
-    """One status line. An unknown or missing default is not replaced."""
-    if type(model) is not dict or model.get("state") not in {"configured", "not_configured"}:
-        return "Default model: unknown"
-    if model.get("state") == "not_configured":
-        reason = model.get("reason") if type(model.get("reason")) is str and model.get("reason") else "model_not_configured"
-        return "Default model: not configured (" + reason + ")"
-    if model.get("model") and model.get("connection_id"):
-        return "Default model: " + model["model"] + " via " + model["connection_id"]
-    return "Default model: unknown"
+def connections_summary_label(snapshot):
+    """Summarize registered connections without framing a global default model."""
+    snapshot = snapshot if type(snapshot) is dict else {}
+    connections = [item for item in (snapshot.get("connections") or []) if type(item) is dict]
+    if not connections:
+        return "Model connections: none configured"
+    ready = sum(1 for item in connections if type(item.get("credential")) is dict and item["credential"].get("ready"))
+    names = ", ".join(f"{item.get('connection_id')} ({item.get('provider')}/{item.get('model')})"
+                      for item in connections[:6])
+    line = f"Model connections: {len(connections)} configured ({ready} ready) — {names}"
+    fallback = snapshot.get("default_connection")
+    if type(fallback) is str and fallback:
+        line += f"\nOptional fallback for new members: {fallback}"
+    return line
 
 
 def _timestamp(value):
@@ -1138,21 +1143,30 @@ def snapshot_view(response):
         fallback_mailbox_configured=births["mailbox_configured"],
         fallback_retained=raw_resources.get("retained_storage"),
     )
+    connections = []
+    for item in result.get("connections") or []:
+        projected = connection_entry_view(item)
+        if projected is not None:
+            connections.append(projected)
+    default_conn = result.get("default_connection")
+    if type(default_conn) is not str or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", default_conn):
+        default_conn = None
     return {
         "service": {"state": label(service.get("state")),
                     "instance_id": label(service.get("instance_id")),
                     "pid": str(service["pid"]) if type(service.get("pid")) is int else "Unknown"},
         "members": members,
         "accounts": accounts, "account_bindings": bindings, "login_attempts": attempts,
+        "connections": connections,
+        "default_connection": default_conn,
         "resources": resource_view(result.get("resources")),
         "births": births,
         "lifecycle": lifecycle,
-        "default_model": default_model_view(result.get("default_model")),
         "recovery": recovery_view(result.get("recovery")),
         "operation_count": len(result.get("operations", [])),
         "snapshot_truncated": {name: value for name, value in result.get("snapshot_truncated", {}).items()
                                if name in {"members", "accounts", "account_bindings", "operations",
-                                           "login_attempts", "births", "active_controls"}},
+                                           "login_attempts", "births", "active_controls", "connections"}},
     }
 
 
@@ -2918,7 +2932,7 @@ class ReefDesktop:
             account_window, width=event.width))
         _bind_mousewheel(account_canvas, provider_tab)
 
-        self.account_notice = tk.StringVar(value=CHATGPT_ACCOUNT_NOTICE)
+        self.account_notice = tk.StringVar(value=ACCOUNT_SECTION_NOTICE)
         self.connection_notice = tk.StringVar(value=account_connection_copy({}))
         banner = tk.Frame(account_page, background=t["surface"],
                           highlightbackground=t["ink"], highlightthickness=1)
@@ -2931,7 +2945,7 @@ class ReefDesktop:
         _bind_wraplength(account_notice_lbl, pad=20, minimum=260)
 
         # Section 01: Registered accounts
-        tk.Label(account_page, text="01 / REGISTERED ACCOUNTS", foreground=t["violet"],
+        tk.Label(account_page, text="01 / OPTIONAL OPENAI OAUTH ACCOUNTS", foreground=t["violet"],
                  background=t["canvas_bg"], font=(self._mono, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
         registration = tk.Frame(account_page, background=t["canvas_bg"])
         registration.pack(fill="x", pady=(0, 8))
@@ -2986,7 +3000,7 @@ class ReefDesktop:
 
         login_actions = tk.Frame(signin_sheet, background=t["surface"])
         login_actions.pack(fill="x", pady=(0, 10))
-        self.sign_in_button = ttk.Button(login_actions, text=CHATGPT_SIGN_IN_BUTTON,
+        self.sign_in_button = ttk.Button(login_actions, text=OAUTH_SIGN_IN_BUTTON,
                                          style="Primary.TButton", command=self.start_login)
         self.sign_in_button.pack(side="left", padx=(0, 8))
         self.browser_button = ttk.Button(login_actions, text="Open browser",
@@ -4307,8 +4321,8 @@ class ReefDesktop:
             f"(obligations: {retained['obligation_count']}, alert: {retained['alert']}, pressure: {retained['pressure']})\n"
             f"  Reminder mailbox (B54): {rem['state']} (timeout clock started: {rem['timeout_clock_started']})\n\n"
             f"Recovery: {snapshot['recovery']['state']}\n{snapshot['recovery']['summary']}\n\n"
-            f"{default_model_label(snapshot.get('default_model'))}\n\n"
-            "Account sign-in and binding are available under Accounts.\n"
+            f"{connections_summary_label(snapshot)}\n\n"
+            "Connection management and optional OpenAI OAuth sign-in are available under Accounts.\n"
             "No model request or member activity is started by viewing this desktop.")
         selected = self.selected_account()
         for row in self.account_table.get_children():
@@ -5164,7 +5178,7 @@ class ReefDesktop:
                 text += "\nReason: " + attempt["reason"]
             self.login_message.set(text + "\nAttempt: " + attempt["operation_id"])
         else:
-            self.login_message.set("Select " + CHATGPT_SIGN_IN_BUTTON + " to open your system browser.")
+            self.login_message.set("Select " + OAUTH_SIGN_IN_BUTTON + " to open your system browser.")
         self.update_account_controls()
 
     def update_account_controls(self):
@@ -5270,13 +5284,13 @@ class ReefDesktop:
             return
         binding = next((item for item in self.last_snapshot["account_bindings"]
                         if item["member_id"] == member), None)
-        if binding:
+        if binding and binding.get("state") != "unbound":
             alias = next((item["alias"] for item in self.last_snapshot["accounts"]
                           if item["account_id"] == binding["account_id"]), binding["account_id"][:8])
             self.binding_summary.set(f"Current account: {alias}\nBinding state: {binding['state']} "
                                      f"(version {binding['version']})")
         else:
-            self.binding_summary.set("No explicit account binding for this member.")
+            self.binding_summary.set("No OAuth account binding for this member.")
 
     def apply_account_result(self, event):
         action, arguments, reply = event["action"], event["arguments"], event["reply"]

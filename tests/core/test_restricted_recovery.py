@@ -219,8 +219,11 @@ class RestrictedRecoveryTests(unittest.TestCase):
 
     def test_account_binding_original_receipt_is_scoped_to_its_member(self):
         member, other = self.member(start=False), self.member("Moss", start=False)
+        from tests.core._resource_fixture import default_account_id
         operation = uuid4().hex
-        result = self.core.bind_account(member, "0" * 32, 0, operation)
+        result = self.core.bind_account(
+            member, default_account_id(self.core), self.core.member_account(member)["version"], operation
+        )
         self.assertEqual(result["status"], "known", result)
         view = self.restored(policy=lambda *args: True)
         self.assertEqual(view.lookup(member, operation)["status"], "known")

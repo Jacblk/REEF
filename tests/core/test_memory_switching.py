@@ -34,7 +34,7 @@ class MemorySwitchingTests(unittest.TestCase):
     def register_target(self):
         self.core.register_deepseek()
         self.core.model_access("deepseek-flash").set_key("synthetic-switching-credential")
-        return [self.core.memory_recipient(), self.core.memory_recipient("deepseek-flash")]
+        return [self.core.memory_recipient("reef-core"), self.core.memory_recipient("deepseek-flash")]
 
     def run_turn(self, member, objective, *, operation_id=None):
         return self.core.brain(member, "run", operation_id=operation_id or uuid4().hex,

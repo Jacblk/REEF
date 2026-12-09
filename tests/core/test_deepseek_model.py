@@ -29,7 +29,10 @@ class DeepSeekModelChoiceTests(unittest.TestCase):
         kernel = self.folder / "vmlinuz"
         kernel.write_bytes(b"trusted-test-kernel")
         kernel.chmod(0o600)
-        Core.provision(self.root, kernel=kernel, model="oauth-fixture-model", max_members=2)
+        Core.provision(self.root, kernel=kernel, max_members=2)
+        seeded = Core(self.root)
+        seeded.register_openai("reef-core", model="oauth-fixture-model", reasoning_effort="max")
+        seeded.set_default_connection("reef-core")
 
     def open(self, providers=None):
         if providers is None:

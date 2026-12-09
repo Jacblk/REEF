@@ -30,7 +30,7 @@ class TotalPrivateStateLossTests(unittest.TestCase):
         self.principal = "named-human-operator"
         self.host_boot = str(uuid4())
         self.now = 1_700_000_000_000_000_000
-        Core.provision(self.root, kernel=self.kernel, model=None, max_members=6, principal=self.principal)
+        Core.provision(self.root, kernel=self.kernel, max_members=6, principal=self.principal)
 
     def op(self):
         return uuid4().hex

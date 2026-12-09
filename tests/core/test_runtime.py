@@ -57,7 +57,7 @@ class CoreRuntimeTests(unittest.TestCase):
         kernel.write_bytes(b"trusted-test-kernel")
         kernel.chmod(0o600)
         self.principal, self.host_boot = "core-operator", str(uuid4())
-        Core.provision(self.root, kernel=kernel, model="fixture-model", max_members=2, principal=self.principal)
+        Core.provision(self.root, kernel=kernel, max_members=2, principal=self.principal)
         self.driver = QemuIO()
         self.services, self.images, self.channels, self.executions = {}, [], [], []
         self.model_requests, self.model_constructions, self.credential_binds = [], [], []
@@ -69,11 +69,14 @@ class CoreRuntimeTests(unittest.TestCase):
         owner = self
 
         class OAuthIO:
-            def __init__(self, root):
+            def __init__(self, root, *, host_id=None):
                 owner.oauth_constructions.append(root)
                 if owner.oauth_busy:
                     raise RefreshUnknown("oauth_profile_busy")
                 self.root = root
+
+            def host_identity(self):
+                return "urn:uuid:00000000-0000-4000-8000-000000000001"
 
             def bind(self, broker, reference):
                 owner.credential_binds.append(reference)
@@ -103,6 +106,7 @@ class CoreRuntimeTests(unittest.TestCase):
         def models(root, **configuration):
             result = CoreModelAccess(root, **configuration, oauth_factory=OAuthIO, model_factory=ModelIO)
             result.identity = lambda: {"provider": "openai", "account_identity": "a" * 64}
+            result.host_identity = lambda: "urn:uuid:00000000-0000-4000-8000-000000000001"
             return result
 
         def habitats(root, **configuration):
@@ -165,13 +169,20 @@ class CoreRuntimeTests(unittest.TestCase):
 
     def reopen(self):
         from tests.core._resource_fixture import prepare
-        return prepare(Core(self.root, principal=self.principal, host_boot=self.host_boot, **self.factories))
+        core = Core(self.root, principal=self.principal, host_boot=self.host_boot, **self.factories)
+        if not core.profile.get("connections") and core.profile.get("default_connection") is None:
+            core.register_openai("reef-core", model="fixture-model", reasoning_effort="max")
+            core.set_default_connection("reef-core")
+        return prepare(core)
 
-    def member(self, name="Fern", *, start=True):
+    def member(self, name="Fern", *, start=True, bind_account=True):
+        from tests.core._resource_fixture import bind_default_account
         created = self.core.execute("members", "create", {"name": name, "initial_note": "Private member note",
             "storage_bytes": 1048576, "retention_seconds": 3600}, uuid4().hex)
         self.assertEqual(created["status"], "known", created)
         member_id = created["result"]["member"]["member_id"]
+        if bind_account and self.core.accounts_snapshot()["accounts"]:
+            bind_default_account(self.core, member_id)
         if start:
             for action in ("allocate", "start"):
                 result = self.core.execute("habitats", action, {"member_id": member_id}, uuid4().hex)
@@ -304,7 +315,7 @@ class CoreRuntimeTests(unittest.TestCase):
         oauth_root.mkdir(mode=0o700)
         (oauth_root / "private-fixture").write_text("credential-fixture", encoding="ascii")
         self.root = self.folder / "reused-core"
-        Core.provision(self.root, kernel=self.folder / "vmlinuz", model="fixture-model",
+        Core.provision(self.root, kernel=self.folder / "vmlinuz",
                        max_members=2, principal=self.principal, oauth_profile=oauth_root)
         factory, received = self.factories["model_access_factory"], []
 
@@ -314,7 +325,7 @@ class CoreRuntimeTests(unittest.TestCase):
 
         self.factories["model_access_factory"] = record_profile
         self.core = self.reopen()
-        self.assertEqual(received, [oauth_root])
+        self.assertEqual(received[0], oauth_root)
         self.assertFalse((self.root / "oauth").exists())
         member_id = self.member()
         self.discover(self.core.workspace(member_id))
@@ -372,7 +383,7 @@ class CoreRuntimeTests(unittest.TestCase):
     def enable_memories(self):
         from reef.memories import SyntheticMemoryProfile
         self.root = self.folder / "memory-core"
-        Core.provision(self.root, kernel=self.folder / "vmlinuz", model="fixture-model",
+        Core.provision(self.root, kernel=self.folder / "vmlinuz",
             max_members=2, principal=self.principal,
             memory_profile=SyntheticMemoryProfile(expires_ns=time.time_ns() + 3_600_000_000_000,
                                                    cleanup_owner="test-runtime-fixture"))
@@ -393,7 +404,7 @@ class CoreRuntimeTests(unittest.TestCase):
         self.assertEqual(snapshot.status, "known", snapshot)
         observation = {"revision": source["revision"], "content_sha256": source["content_sha256"],
                        "readable": True, "use_allowed": True, "current": True,
-                       "recipients": [self.core.memory_recipient()], **overrides}
+                       "recipients": [self.core.memory_recipient("reef-core")], **overrides}
         result = self.core.update_memory_source(member_id, source["source_id"], observation,
                                               expected_epoch=snapshot.result["epoch"])
         self.assertEqual(result.status, "known", result)

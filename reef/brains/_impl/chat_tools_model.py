@@ -183,7 +183,10 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
 
 
 class ChatToolsModel:
-    """One bounded API-key step over an OpenAI-compatible Chat Completions SSE route."""
+    """One bounded step over an OpenAI-compatible Chat Completions SSE route."""
+
+    default_credential_ref = "reef-core-chat-api-key"
+    _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
     def __init__(
         self,
@@ -191,12 +194,18 @@ class ChatToolsModel:
         *,
         endpoint: str,
         credential_ref: str = "reef-core-chat-api-key",
+        auth_method: str = "api_credentials",
         max_output_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         transport: Any = _exchange,
     ) -> None:
         parsed = urlsplit(endpoint)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname:
             raise ValueError("A valid HTTP/HTTPS Chat Completions endpoint is required")
+        if auth_method not in {"api_credentials", "none"}:
+            raise ValueError("Invalid Chat Completions authentication method")
+        if auth_method == "none" and parsed.hostname.lower() not in self._LOOPBACK_HOSTS:
+            raise ValueError("Unauthenticated Chat Completions endpoints must be loopback")
         if (
             type(credential_ref) is not str
             or not credential_ref
@@ -210,7 +219,9 @@ class ChatToolsModel:
         self.broker = broker
         self.endpoint = endpoint
         self.credential_ref = credential_ref
+        self.auth_method = auth_method
         self.max_output_tokens = max_output_tokens
+        self.reasoning_effort = reasoning_effort
         self.transport = transport
 
     def step(
@@ -311,12 +322,15 @@ class ChatToolsModel:
         except Exception:
             raise ModelStepError("model_permission_revoked") from None
 
-        lease = self.broker.acquire(self.credential_ref, "api_credentials")
+        secret = ""
         headers = {
-            "Authorization": "Bearer " + lease.access_token,
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
+        if self.auth_method != "none":
+            lease = self.broker.acquire(self.credential_ref, "api_credentials")
+            secret = lease.access_token
+            headers["Authorization"] = "Bearer " + secret
         try:
             status, data = self.transport(
                 urlsplit(self.endpoint),
@@ -346,7 +360,7 @@ class ChatToolsModel:
                 raise ModelStepError("model_stream_unconfirmed", uncertain=True)
             except (ValueError, UnicodeError, TypeError, RecursionError):
                 raise ModelStepError("model_stream_invalid", uncertain=True) from None
-            if lease.access_token.encode("ascii", errors="ignore") in data or _contains_secret(result, lease.access_token):
+            if secret and (secret.encode("ascii", errors="ignore") in data or _contains_secret(result, secret)):
                 raise ModelStepError("model_response_credential_rejected", uncertain=True)
             return result
         except (AuthRequired, ModelStepError):

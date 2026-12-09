@@ -13,47 +13,55 @@ into the loop.
 | --- | --- | --- |
 | `ReefAgentBackend` | `reef_agent/1/reef_loop` | Reef owns context, tool selection interface, dispatch, authorization, budgets, journal and recovery |
 | `ChatCompletionsBackend` | `chat_completions/1/reef_loop` | One bounded text exchange; it remains a text adapter, not a complete harness |
-| `CodexAppServerBackend` | `codex_app_server/2/external_runtime` | Codex owns the internal loop; Reef coordinates durable outer operations |
 | `ACPBackend` | Explicit ACP connection | An operator-configured external runtime owns its internal execution |
 
-The [existing Codex setup](codex-app-server.md) remains supported. The new mode
-does not instantiate Codex or read its native authentication files.
-
-The [core-managed QEMU mode](core-habitats.md) uses the same harness and provider
-adapters. Core owns OAuth credentials, the agent loop and model requests; each
-member's tools execute in its independently allocated guest. The local operator
-described below remains a separate filesystem-only profile.
+The legacy Codex app-server adapter has been retired. For core-managed
+multi-provider API-key presets, local loopback (`auth_method="none"`) servers,
+and optional OpenAI OAuth connections, see
+[model connections and authentication](model-authentication.md) and
+[core-managed QEMU mode](core-habitats.md). Core owns credentials, the agent
+loop and model requests; each member's tools execute in its independently
+allocated guest. The local operator described below remains a separate
+filesystem-only profile.
 
 ## Authentication and model access
 
-`OpenAIPlanOAuth` implements the documented direct Sign in with ChatGPT flow for
-the application **Reef**. First registration uses the dynamic client entrypoint,
-a stable host identifier, PKCE, random state and OIDC nonce. It starts the
-loopback listener before presenting the login link. A browser preconnection
-cannot block another callback connection. Returning sign-in reuses the issued
-client and validates the original account identity.
+`ReefAgentBackend` works with any injected one-step adapter (`OpenAIResponsesModel`
+with API key or optional OpenAI OAuth, `AnthropicMessagesModel`,
+`DeepSeekResponsesModel`, or `ChatToolsModel` for OpenAI-compatible remote HTTPS
+or local loopback endpoints).
+
+When using the optional OpenAI OAuth flow, `OpenAIPlanOAuth` implements the
+documented direct OpenAI OAuth registration for the application **Reef**. First
+registration uses the dynamic client entrypoint, a stable host identifier, PKCE,
+random state and OIDC nonce. It starts the loopback listener before presenting
+the login link. A browser preconnection cannot block another callback connection.
+Returning sign-in reuses the issued client and validates the original account
+identity.
 
 The ID token's RS256 signature, issuer, audience, expiry and nonce are verified
 against OpenAI's published signing keys. Unsupported algorithms fail closed.
-Granted scopes must include direct ChatGPT-plan use. Credentials are written
-atomically, encrypted with user-bound DPAPI on Windows and protected by owner-only
-permissions on POSIX. No tokens are emitted in status, exceptions or logs. The
-displayed local login link contains no ID-token hint.
+Credentials are written atomically, encrypted with user-bound DPAPI on Windows
+and protected by owner-only permissions on POSIX. No tokens are emitted in
+status, exceptions or logs. The displayed local login link contains no ID-token
+hint.
 
 Use a separate OAuth profile for each account/workspace registration. A runtime
 profile can explicitly reference an existing Reef OAuth profile with
 `--oauth-profile`; this shares a registration without copying credentials.
 The selected profile's status identifies the active account. There is no implicit
-account switching or import from Codex.
+account switching.
 
-Refresh is an explicit operator action. `CredentialBroker` keeps its existing
-no-refresh-on-read behavior. A cross-process lock covers the pending marker,
-rotating exchange and atomic replacement. A failed exchange with an uncertain
-outcome stays pending; do not retry it blindly. A confirmed invalid grant requires
-sign-in again. Disconnecting Reef in ChatGPT Settings ends remote access; this
-CLI does not currently expose a remote sign-out/revocation command.
+Refresh and sign-out are explicit operator actions. `CredentialBroker` keeps its
+existing no-refresh-on-read behavior. A cross-process lock covers the pending
+marker, rotating exchange and atomic replacement. A failed exchange with an
+uncertain outcome stays pending; do not retry it blindly. A confirmed invalid
+grant requires sign-in again. Running `logout` attempts OAuth refresh-token
+revocation via OpenAI's discovery document and clears locally stored tokens
+while preserving `client_id` and `ext_agent_host_id`.
 
-`OpenAIResponsesModel` sends the OAuth token only to the public Responses API.
+`OpenAIResponsesModel` supports both `auth_method="oauth"` and
+`auth_method="api_credentials"` against the public Responses API.
 It sends `store: false`, `stream: true`, the current input context and function tools
 inside the `reef` namespace. It preserves reasoning items, including encrypted
 continuation content. It releases output only after a valid terminal completion

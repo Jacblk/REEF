@@ -91,7 +91,7 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
 
     def provision(self, name="core", *, max_members=8, model=None):
         root = self.folder / name
-        Core.provision(root, kernel=self.kernel, model=model, max_members=max_members, principal=self.principal)
+        Core.provision(root, kernel=self.kernel, max_members=max_members, principal=self.principal)
         return root
 
     def open_core(self, root, *, decision_model=None, reminder_sender=None):
@@ -639,7 +639,8 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         # - Mailbox reminder sender paused
         # - Off-host proof deferred (only on-host minimal record)
         # - No D05 self-modification or D07 social/payment capabilities activated
-        self.assertEqual(core.default_model_status()["state"], "not_configured")
+        self.assertIsNone(core.default_connection())
+        self.assertEqual(core.registered_connection_ids(), [])
         self.assertFalse(core.evaluate_birth_reminders()["result"]["mailbox_configured"])
         self.assertFalse(core.evaluate_termination_reminders()["result"]["mailbox_configured"])
 

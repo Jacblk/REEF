@@ -24,8 +24,9 @@ from uuid import uuid4
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains import AuthRequired
 from .activity import api_key_ready
+from .api_providers import ApiKeyRegistrationError
 from .conversations import ConversationStoreMalformed
-from .routes import api_key_route, subscription_route
+from .routes import api_key_route, direct_route, subscription_route
 from .runtime import ModelNotConfigured
 
 
@@ -337,6 +338,12 @@ class CoreService:
             "account_bind": {"member_id", "account_id", "expected_version", "operation_id"},
             "account_verify": {"account_id", "operation_id"},
             "account_refresh": {"account_id", "operation_id"},
+            "account_logout": set(),
+            "connections": set(),
+            "connection_register": {"connection_id", "provider"},
+            "connection_set_key": {"connection_id", "api_key"},
+            "connection_remove_key": {"connection_id"},
+            "connection_bind_member": {"member_id", "connection_id"},
             "login_start": {"account_id", "operation_id"}, "login_status": {"operation_id"},
             "login_cancel": {"operation_id", "target_operation_id"},
             "birth_precheck": {"request_id", "operation_id"},
@@ -365,6 +372,8 @@ class CoreService:
             "state_loss_disclosures": {"member_id"},
             "state_loss_continue": {"member_id", "operation_id"}}
         optional_fields = {
+            "account_logout": {"account_id"},
+            "connection_register": {"model", "reasoning_effort", "endpoint", "protocol", "auth_method", "allow_env"},
             "birth_approve": {"intent"},
             "birth_reject": {"reason"},
             "birth_reorder": {"request_id"},
@@ -404,6 +413,12 @@ class CoreService:
             raise ValueError("Invalid command fields")
         if len(canonical(arguments).encode("ascii")) > FRAME_BYTES // 2:
             raise ValueError("Command is too large")
+        if "connection_id" in arguments and (type(arguments["connection_id"]) is not str
+                or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", arguments["connection_id"])):
+            raise ValueError("Invalid connection identifier")
+        if "api_key" in arguments and (type(arguments["api_key"]) is not str
+                or re.fullmatch(r"[\x21-\x7e]{1,16384}", arguments["api_key"]) is None):
+            raise ValueError("Invalid API key")
         if "destination" in arguments and (type(arguments["destination"]) is not str
                 or not arguments["destination"] or len(arguments["destination"]) > 4096):
             raise ValueError("Invalid recovery destination")
@@ -516,6 +531,51 @@ class CoreService:
                     return self._account_command(action, arguments)
                 if action == "accounts":
                     return self._accounts_page(arguments.get("cursor", ""))
+                if action == "account_logout":
+                    return _reply("known", self.core.logout_oauth(arguments.get("account_id")))
+                if action == "connections":
+                    return _reply("known", self.core.connections_snapshot())
+                if action == "connection_register":
+                    try:
+                        if arguments["provider"] == "OpenAI" and arguments.get("auth_method") == "oauth":
+                            registered = self.core.register_openai(
+                                arguments["connection_id"],
+                                model=arguments.get("model"),
+                                reasoning_effort=arguments.get("reasoning_effort", "max"),
+                            )
+                        else:
+                            registered = self.core.register_api_key(
+                                arguments["connection_id"],
+                                arguments["provider"],
+                                model=arguments.get("model"),
+                                reasoning_effort=arguments.get("reasoning_effort", "max"),
+                                endpoint=arguments.get("endpoint"),
+                                protocol=arguments.get("protocol"),
+                                auth_method=arguments.get("auth_method"),
+                                allow_env=arguments.get("allow_env", False),
+                            )
+                    except ApiKeyRegistrationError as error:
+                        return _reply("rejected", reason=error.reason)
+                    return _reply("known", registered)
+                if action == "connection_set_key":
+                    # Never persist or echo the raw key in receipts, events, or replies.
+                    outcome = self.core.set_api_key(arguments["connection_id"], arguments["api_key"])
+                    return _reply("known", {
+                        "connection_id": outcome["connection_id"],
+                        "provider": outcome["provider"],
+                        "state": outcome["state"],
+                    })
+                if action == "connection_remove_key":
+                    outcome = self.core.remove_api_key(arguments["connection_id"])
+                    return _reply("known", {
+                        "connection_id": outcome["connection_id"],
+                        "provider": outcome["provider"],
+                        "state": outcome["state"],
+                        "removed": outcome["removed"],
+                    })
+                if action == "connection_bind_member":
+                    return _reply("known", self.core.bind_model(
+                        arguments["member_id"], arguments["connection_id"]))
                 if action == "resources":
                     return _reply("known", self._resource_projection(
                         self.core.resource_snapshot(arguments.get("member_id"))))
@@ -993,6 +1053,7 @@ class CoreService:
             },
         }
         fault = getattr(self.core, "_conversations_fault", None)
+        connections_overview = self.core.connections_snapshot()
         snapshot = {"service": {"state": "stopping" if self._closing else "ready",
                       "started_at_ns": self._started_ns, "epoch": self._epoch,
                       "instance_id": self._epoch, "pid": os.getpid(), "retention": self._retention,
@@ -1000,13 +1061,14 @@ class CoreService:
                       "reminders": dict(self._reminder_status)},
                       "members": members, "conversations": [], "conversations_available": fault is None,
                       "accounts": accounts["accounts"], "account_bindings": accounts["bindings"],
+                      "connections": connections_overview["connections"],
+                      "default_connection": connections_overview["default_connection"],
                       "resources": {"revision": resources["revision"], "occupancy": resources["occupancy"],
                                     "limits": resources["limits"],
                                     "admission_frozen": bool(resources.get("admission_frozen", False)),
                                     "retained_storage": dict(lifecycle_summary["retained_storage"])},
                       "births": births_summary,
                       "lifecycle": lifecycle_summary,
-                      "default_model": self.core.default_model_status(),
                       "recovery": self.core.recovery_status(),
                       "login_attempts": self._sign_in.snapshot(),
                       "operations": [self._view(row) for row in rows],
@@ -1024,6 +1086,8 @@ class CoreService:
         counts describe this snapshot's candidate window, not all retained history.
         """
         collections = ("members", "accounts", "account_bindings", "login_attempts", "operations")
+        if "connections" in snapshot:
+            collections = (*collections, "connections")
         result = {**snapshot, **{name: list(snapshot[name]) for name in collections}}
         counts = {name: len(result[name]) for name in collections}
         birth_requests_count = None
@@ -1070,8 +1134,9 @@ class CoreService:
             elif active_controls_count is not None and result["lifecycle"]["active_controls"]:
                 result["lifecycle"]["active_controls"].pop()
             else:
-                for name in ("accounts", "members", "account_bindings", "login_attempts"):
-                    if result[name]:
+                trim_order = ("connections", "accounts", "members", "account_bindings", "login_attempts")
+                for name in trim_order:
+                    if name in result and result[name]:
                         result[name].pop()
                         break
                 else:
@@ -1142,7 +1207,7 @@ class CoreService:
                         return refuse("model_not_configured")
                     if subscription_route(connection):
                         account = self.core.member_account(member)
-                    elif api_key_route(connection):
+                    elif direct_route(connection):
                         if not api_key_ready(self.core, connection):
                             return refuse("auth_required")
                     else:

@@ -45,8 +45,8 @@ class OptionalModelTests(unittest.TestCase):
     def root(self, name):
         return self.folder / name
 
-    def provision(self, name, model=None, **extra):
-        return Core.provision(self.root(name), kernel=self.kernel, model=model,
+    def provision(self, name, **extra):
+        return Core.provision(self.root(name), kernel=self.kernel,
                               principal=self.principal, max_members=2, **extra)
 
     def open(self, name, **extra):
@@ -56,76 +56,68 @@ class OptionalModelTests(unittest.TestCase):
     def profile(self, name):
         return json.loads((self.root(name) / "core.json").read_text(encoding="ascii"))
 
-    def test_init_without_model_stores_no_model_and_no_default(self):
+    def test_init_stores_no_model_and_no_default(self):
         self.provision("bare")
         saved = self.profile("bare")
         self.assertEqual(saved["format"], "reef-core-v1")
         self.assertNotIn("model", saved)
         self.assertNotIn("default_connection", saved)
         core = self.open("bare", model_access_factory=guarded_access)
-        self.assertIsNone(core.builtin_model())
         self.assertIsNone(core.default_connection())
-        self.assertEqual(core.default_model_status(),
-                         {"state": "not_configured", "reason": "model_not_configured"})
         self.assertEqual(core.registered_connection_ids(), [])
-        with self.assertRaises(ModelNotConfigured) as missing:
+        self.assertEqual(core.accounts_snapshot()["accounts"], [])
+        with self.assertRaises(PermissionError):
             core.connection("reef-core")
-        self.assertEqual(missing.exception.reason, "model_not_configured")
 
-    def test_empty_model_is_rejected_before_the_root_exists(self):
-        with self.assertRaises(ValueError) as invalid:
-            self.provision("empty", model="")
-        self.assertEqual(str(invalid.exception), "Invalid core model or member limit")
-        self.assertFalse(self.root("empty").exists())
+    def test_legacy_top_level_model_in_core_json_is_rejected(self):
+        for bad_value in ("gpt-6.1-sol", None, ""):
+            name = f"legacy-{bad_value!r}".replace("'", "")
+            self.provision(name)
+            path = self.root(name) / "core.json"
+            saved = json.loads(path.read_text(encoding="ascii"))
+            saved["model"] = bad_value
+            path.write_text(json.dumps(saved), encoding="ascii")
+            os.chmod(path, 0o600)
+            with self.assertRaisesRegex(ValueError, "Legacy top-level model"):
+                self.open(name)
 
-    def test_unusable_saved_model_stays_corrupt(self):
-        self.provision("corrupt", model="gpt-6.1-sol")
-        path = self.root("corrupt") / "core.json"
-        saved = json.loads(path.read_text(encoding="ascii"))
-        saved["model"] = None
-        path.write_text(json.dumps(saved), encoding="ascii")
-        os.chmod(path, 0o600)
-        with self.assertRaises(ValueError) as invalid:
-            self.open("corrupt")
-        self.assertEqual(str(invalid.exception), "Invalid core model")
-
-    def test_existing_modeled_root_keeps_its_bytes_until_an_explicit_choice(self):
-        self.provision("kept", model="gpt-6.1-sol")
-        path = self.root("kept") / "core.json"
-        original = path.read_bytes()
-        core = self.open("kept")
-        self.assertEqual(core.builtin_model(), "gpt-6.1-sol")
-        self.assertEqual(core.default_connection(), "reef-core")
-        self.assertEqual(core.connection()["model"], "gpt-6.1-sol")
+    def test_explicit_connections_and_optional_fallback_lifecycle(self):
+        self.provision("explicit")
+        core = self.open("explicit")
+        primary = core.register_openai("primary-oauth", model="gpt-6.1-sol", reasoning_effort="max")
+        self.assertEqual(primary["connection_id"], "primary-oauth")
+        self.assertEqual(primary["model"], "gpt-6.1-sol")
+        self.assertIsNone(core.default_connection())
+        chosen_first = core.set_default_connection("primary-oauth")
+        self.assertEqual(chosen_first["connection_id"], "primary-oauth")
+        self.assertEqual(chosen_first["state"], "configured")
+        self.assertEqual(core.default_connection(), "primary-oauth")
+        self.assertEqual(core.connection("primary-oauth")["model"], "gpt-6.1-sol")
         self.assertEqual(core.resource_snapshot()["revision"], core.resource_snapshot()["revision"])
         self.assertFalse(core.compaction_status()["enabled"])
         self.assertIn("state", core.recovery_status())
-        self.assertEqual(path.read_bytes(), original)
         created = core.create_member("First", "Private note", uuid4().hex)
         self.assertEqual(created["status"], "known", created)
-        self.assertEqual(created["result"]["model_connection"]["connection_id"], "reef-core")
+        self.assertEqual(created["result"]["model_connection"]["connection_id"], "primary-oauth")
         self.assertEqual(created["result"]["model_connection"]["model"], "gpt-6.1-sol")
         member = created["result"]["member"]["member_id"]
-        self.assertEqual(core.profile["model"], "gpt-6.1-sol")
-        self.assertNotIn("default_connection", core.profile)
-        self.assertEqual(core.profile["member_connections"][member], "reef-core")
+        self.assertNotIn("model", core.profile)
+        self.assertEqual(core.profile["member_connections"][member], "primary-oauth")
         registered = core.register_deepseek()
         self.assertEqual(registered["model"], "deepseek-flash")
         chosen = core.set_default_connection("deepseek-flash")
         self.assertEqual(chosen["state"], "configured")
         self.assertEqual(chosen["connection_id"], "deepseek-flash")
         self.assertEqual(chosen["model"], "deepseek-flash")
-        self.assertEqual(core.profile["model"], "gpt-6.1-sol")
-        self.assertEqual(core.profile["member_connections"][member], "reef-core")
+        self.assertEqual(core.profile["member_connections"][member], "primary-oauth")
         later = core.create_member("Second", "Private note", uuid4().hex)
         self.assertEqual(later["result"]["model_connection"]["connection_id"], "deepseek-flash")
         self.assertEqual(later["result"]["model_connection"]["model"], "deepseek-flash")
         cleared = core.set_default_connection(clear=True)
-        self.assertEqual(cleared["connection_id"], "reef-core")
-        self.assertEqual(cleared["model"], "gpt-6.1-sol")
+        self.assertEqual(cleared, {"state": "not_configured", "connection_id": None})
         self.assertNotIn("default_connection", core.profile)
-        self.assertEqual(core.profile["model"], "gpt-6.1-sol")
-        self.assertEqual(core.profile["member_connections"][member], "reef-core")
+        self.assertIsNone(core.default_connection())
+        self.assertEqual(core.profile["member_connections"][member], "primary-oauth")
 
     def test_no_model_paths_refuse_without_opening_a_provider(self):
         self.provision("quiet")
@@ -173,8 +165,9 @@ class OptionalModelTests(unittest.TestCase):
         with CoreService(core) as service:
             snapshot = service.request("snapshot")
             self.assertEqual(snapshot["status"], "known", snapshot)
-            self.assertEqual(snapshot["result"]["default_model"],
-                             {"state": "not_configured", "reason": "model_not_configured"})
+            self.assertNotIn("default_model", snapshot["result"])
+            self.assertIsNone(snapshot["result"]["default_connection"])
+            self.assertEqual(snapshot["result"]["connections"], [])
             self.assertNotIn("gpt-6.1-sol", json.dumps(snapshot))
             self.assertNotIn("deepseek-flash", json.dumps(snapshot))
             unknown = service.request("lookup", operation_id="ab" * 16)
@@ -218,10 +211,9 @@ class OptionalModelTests(unittest.TestCase):
         self.assertNotIn("model", self.profile("later"))
         self.assertEqual(self.profile("later")["default_connection"], "deepseek-flash")
         reopened = self.open("later")
-        self.assertIsNone(reopened.builtin_model())
         self.assertEqual(reopened.default_connection(), "deepseek-flash")
         unchanged = path.read_bytes()
-        with self.assertRaises(ModelNotConfigured):
+        with self.assertRaises(PermissionError):
             reopened.set_default_connection("reef-core")
         self.assertEqual(path.read_bytes(), unchanged)
 
@@ -281,17 +273,17 @@ class OptionalModelCommandTests(unittest.TestCase):
         self.assertEqual(created["result"]["model_connection"]["connection_id"], "deepseek-flash")
         self.assertEqual(created["result"]["model_connection"]["model"], "deepseek-flash")
 
-    def test_init_with_model_still_writes_that_slug(self):
+    def test_init_rejects_removed_model_flag(self):
         root = self.folder / "modeled"
-        initialized = self.invoke(root, "init", "--kernel", str(self.kernel), "--model", "gpt-6.1-sol")
-        self.assertEqual(initialized["status"], "known")
-        path = root / "core.json"
-        saved = json.loads(path.read_text(encoding="ascii"))
-        self.assertEqual(saved["model"], "gpt-6.1-sol")
-        before = path.read_bytes()
-        listed = self.invoke(root, "connections")
-        self.assertEqual(path.read_bytes(), before)
-        self.assertEqual(listed["result"]["default_connection"], "reef-core")
-        self.assertEqual(listed["result"]["connections"][0]["model"], "gpt-6.1-sol")
-        mode = stat.S_IMODE(path.stat().st_mode)
+        process = subprocess.run(
+            [sys.executable, "-B", "-m", "reef.core", "--root", str(root),
+             "init", "--kernel", str(self.kernel), "--model", "gpt-6.1-sol"],
+            cwd=ROOT, text=True, capture_output=True, timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self.assertEqual(process.returncode, 2)
+        self.assertIn("unrecognized arguments: --model", process.stderr)
+        self.assertFalse(root.exists())
+        self.assertEqual(self.invoke(root, "init", "--kernel", str(self.kernel))["status"], "known")
+        mode = stat.S_IMODE((root / "core.json").stat().st_mode)
         self.assertEqual(mode & 0o077, 0)

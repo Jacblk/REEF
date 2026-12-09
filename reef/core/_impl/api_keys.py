@@ -20,7 +20,11 @@ from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 from .model_access import _MemberModelPolicy
 
 
-_CREDENTIAL = "reef-core-deepseek-api-key"
+_CREDENTIAL = "reef-core-api-key"
+_LEGACY_DEEPSEEK_CREDENTIAL = "reef-core-deepseek-api-key"
+_VALID_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_AUTH_METHODS = frozenset({"api_credentials", "none"})
+_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 _MAX_RECORD = 65536
 
 
@@ -184,45 +188,131 @@ class _ApiKeyStore:
             if temporary.exists():
                 temporary.unlink()
 
+    def remove(self):
+        """Remove a saved key record if present, preserving private directory checks."""
+        if not os.path.lexists(self.root):
+            return False
+        _directory(self.root)
+        if not os.path.lexists(self.path):
+            return False
+        _file(self.path.lstat())
+        self.path.unlink()
+        _sync_directory(self.root)
+        return True
+
     def __repr__(self):
         return "ApiKeyStore(credentials=<core-owned>)"
 
 
 class CoreApiKeyAccess(_MemberModelPolicy):
-    """Operator key installation and a member-bound model proxy, without OAuth."""
+    """Core-owned API-key or loopback no-auth model access, without OAuth."""
 
     _credential_ref = _CREDENTIAL
     endpoint = DeepSeekResponsesModel.endpoint
 
     def __init__(self, root, *, members, context, models, timeout_seconds=60,
                  max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
-                 model_factory=DeepSeekResponsesModel, reasoning_effort="max", clock=time.time_ns):
-        if type(reasoning_effort) is not str or reasoning_effort not in {"none", "low", "high", "max"}:
+                 model_factory=DeepSeekResponsesModel, reasoning_effort="max", clock=time.time_ns,
+                 auth_method="api_credentials", api_key_env=None, allow_env=False,
+                 allowed_efforts=("none", "low", "high", "max")):
+        valid_efforts = set(allowed_efforts) & _VALID_EFFORTS
+        if not valid_efforts or type(reasoning_effort) is not str or reasoning_effort not in valid_efforts:
             raise ValueError("Invalid core model reasoning effort")
+        if auth_method not in _AUTH_METHODS:
+            raise ValueError("Invalid core model authentication method")
+        if api_key_env is not None and (type(api_key_env) is not str
+                or (api_key_env and _ENV_NAME.fullmatch(api_key_env) is None)):
+            raise ValueError("Invalid API key variable name")
+        if type(allow_env) is not bool:
+            raise ValueError("Invalid environment credential flag")
+        if auth_method == "none" and allow_env:
+            raise ValueError("Unauthenticated local connections cannot read environment keys")
         super().__init__(members=members, context=context, models=models,
             max_context_bytes=max_context_bytes, max_response_bytes=max_response_bytes,
             timeout_seconds=timeout_seconds, model_factory=model_factory, clock=clock)
         self._store = _ApiKeyStore(root)
         self._reasoning_effort = reasoning_effort
+        self._auth_method = auth_method
+        self._api_key_env = api_key_env or ""
+        self._allow_env = allow_env
+        adapter_ref = getattr(model_factory, "default_credential_ref", None)
+        if isinstance(adapter_ref, str) and adapter_ref:
+            self._credential_ref = adapter_ref
+        else:
+            self._credential_ref = _CREDENTIAL
+
+    def _env_key(self):
+        if not (self._allow_env and self._api_key_env):
+            return None
+        value = os.environ.get(self._api_key_env)
+        if not value:
+            return None
+        try:
+            return _token(value)
+        except ValueError:
+            return None
+
+    def _load_key(self):
+        # Core-owned saved key is the default. An opted-in host environment variable
+        # takes precedence only when the operator explicitly enabled allow_env.
+        env_key = self._env_key()
+        if env_key is not None:
+            return env_key
+        return self._store.load()
+
+    def credential_status(self):
+        """Return FreeHand-style non-secret readiness metadata without contacting any provider."""
+        if self._auth_method == "none":
+            return {"state": "ready", "source": "none", "ready": True, "saved": False, "variable": ""}
+        saved = False
+        try:
+            saved = self._store.load() is not None
+        except Exception:
+            saved = False
+        env_ready = self._env_key() is not None
+        if env_ready:
+            source = "environment"
+        elif saved:
+            source = "saved"
+        else:
+            source = ""
+        ready = bool(source)
+        return {
+            "state": "ready" if ready else "auth_required",
+            "source": source,
+            "ready": ready,
+            "saved": saved,
+            "variable": self._api_key_env,
+        }
 
     def status(self):
         """Inspect local credential availability; never contact the provider."""
-        try:
-            return {"state": "ready" if self._store.load() is not None else "auth_required"}
-        except Exception:
-            return {"state": "auth_required"}
+        return {"state": self.credential_status()["state"]}
 
     def set_key(self, value):
         """Install an operator-supplied key; blank input never clears a valid key."""
+        if self._auth_method == "none":
+            raise ValueError("An API-key connection is required")
         self._store.save(value)
         return {"state": "ready"}
 
+    def remove_key(self):
+        """Remove a saved key from the core-private store; never modifies host env."""
+        if self._auth_method == "none":
+            raise ValueError("An API-key connection is required")
+        removed = self._store.remove()
+        return {"state": self.status()["state"], "removed": removed}
+
     def _model(self):
         broker = CredentialBroker(clock=self._clock)
-        broker.register_api(_CREDENTIAL, self._store.load)
-        adapter_ref = getattr(self._model_factory, "default_credential_ref", None)
-        if isinstance(adapter_ref, str) and adapter_ref and adapter_ref != _CREDENTIAL:
-            broker.register_api(adapter_ref, self._store.load)
+        if self._auth_method != "none":
+            broker.register_api(_CREDENTIAL, self._load_key)
+            if _LEGACY_DEEPSEEK_CREDENTIAL != _CREDENTIAL:
+                broker.register_api(_LEGACY_DEEPSEEK_CREDENTIAL, self._load_key)
+            adapter_ref = getattr(self._model_factory, "default_credential_ref", None)
+            if isinstance(adapter_ref, str) and adapter_ref and adapter_ref not in {
+                    _CREDENTIAL, _LEGACY_DEEPSEEK_CREDENTIAL}:
+                broker.register_api(adapter_ref, self._load_key)
         return self._model_factory(broker, reasoning_effort=self._reasoning_effort)
 
     def __repr__(self):

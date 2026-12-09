@@ -22,13 +22,9 @@ The [pinned decision register](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee
 is the historical evidence index, including connector-loss and coordinator-handoff
 scope. A report's PASS never silently broadens its original fault model.
 
-The newer [Codex app-server verification](codex-app-server.md#observed-verification)
-records the current adapter and operator CLI checks separately. Its real
-handshake and completed OAuth round-trip establish local connectivity and saved
-ChatGPT sign-in. A subsequently authorized member run completed one real text
-inference, with an exact response check and independent-process lookup of the
-same durable operation. Continuing member activity and broader recovery remain
-outside that evidence.
+The earlier Codex app-server adapter and its operator guide have been retired in
+favor of the Reef-owned multi-provider harness (`ReefAgentBackend`) and
+`ACPBackend`; see [model connections and authentication](model-authentication.md).
 
 The [Reef-owned harness record](reef-agent.md#verification) separately covers
 direct Reef OAuth inference, dynamic capability discovery and a completed

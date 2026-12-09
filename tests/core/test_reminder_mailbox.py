@@ -507,7 +507,7 @@ class ReminderMailboxCoreServiceTests(unittest.TestCase):
         self.kernel = self.folder / "kernel"
         self.kernel.write_bytes(b"offline-mailbox-test-kernel")
         self.kernel.chmod(0o600)
-        Core.provision(self.root, kernel=self.kernel, model=None, principal="fixture-operator")
+        Core.provision(self.root, kernel=self.kernel, principal="fixture-operator")
         self.now = 1_700_000_000_000_000_000
         self.smtp_password = self.folder / "smtp-password"
         self.imap_password = self.folder / "imap-password"
@@ -587,7 +587,7 @@ class ReminderMailboxCoreServiceTests(unittest.TestCase):
                 imap.assert_not_called()
 
         other_root = self.folder / "other-core"
-        Core.provision(other_root, kernel=self.kernel, model=None, principal="fixture-operator")
+        Core.provision(other_root, kernel=self.kernel, principal="fixture-operator")
         self.root = other_root
         mailbox = self.mailbox()
         core = self.core(mailbox)
