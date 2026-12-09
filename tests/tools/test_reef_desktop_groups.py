@@ -342,6 +342,66 @@ class GroupWidgetTests(unittest.TestCase):
         app.window.focus_get().event_generate("<Key>", keysym="q")
         self.assertEqual(composer.get("1.0", "end-1c"), "q")
 
+    def test_escape_keeps_member_list_closed_until_at_is_typed_again(self):
+        app, actions = self.make_app()
+        composer = app.chat_composer
+        self._show_composer(app)
+        composer.event_generate("<Key-at>")
+        composer.event_generate("<KeyRelease-at>")
+        app.window.update()
+        self.assertEqual(composer.get("1.0", "end-1c"), "@")
+        self.assertIsNotNone(app.mention_popup)
+        self.assertIs(app.window.focus_get(), composer)
+
+        composer.event_generate("<Escape>")
+        composer.event_generate("<KeyRelease-Escape>")
+        app.window.update()
+        self.assertIsNone(app.mention_popup)
+        self.assertIs(app.window.focus_get(), composer)
+        accent = int(app._composer_frame.cget("highlightthickness"))
+
+        # Keys that leave the cursor in the @ query. Escape is the one that must not reopen it.
+        for sequence in ("<KeyPress-Shift_L>", "<KeyRelease-Shift_L>",
+                         "<Down>", "<KeyRelease-Down>",
+                         "<Key-m>", "<KeyRelease-m>",
+                         "<Left>", "<KeyRelease-Left>",
+                         "<Right>", "<KeyRelease-Right>",
+                         "<KeyPress-Control_L>", "<KeyRelease-Control_L>",
+                         "<KeyPress-Alt_L>", "<KeyRelease-Alt_L>",
+                         "<Escape>", "<KeyRelease-Escape>"):
+            composer.event_generate(sequence)
+            app.window.update()
+            self.assertIsNone(app.mention_popup, sequence)
+            self.assertIs(app.window.focus_get(), composer, sequence)
+            self.assertEqual(int(app._composer_frame.cget("highlightthickness")), accent, sequence)
+
+        self.assertEqual(composer.get("1.0", "end-1c"), "@m")
+        self.assertNotIn("conversation_send", [name for name, _ in actions.calls])
+        self.assertEqual(app.selected_mentions(), [])
+        composer.event_generate("<Key-at>")
+        composer.event_generate("<KeyRelease-at>")
+        app.window.update()
+        self.assertEqual(composer.get("1.0", "end-1c"), "@m@")
+        self.assertIsNotNone(app.mention_popup)
+        self.assertIs(app.window.focus_get(), composer)
+        self.assertEqual(app.selected_mentions(), [])
+        self.assertNotIn("conversation_send", [name for name, _ in actions.calls])
+
+    def test_composer_selection_and_mention_colors_are_distinct(self):
+        app, _ = self.make_app()
+        self.choose(app)
+        app.selected_mentions()
+        tag = next(iter(app.mention_tags))
+        selection_bg = app.chat_composer.cget("selectbackground")
+        selection_fg = app.chat_composer.cget("selectforeground")
+        mention_bg = app.chat_composer.tag_cget(tag, "background")
+        mention_fg = app.chat_composer.tag_cget(tag, "foreground")
+        self.assertEqual(selection_bg, "#fde68a")
+        self.assertEqual(selection_fg, "#141311")
+        self.assertEqual(mention_bg, "#ddd6fe")
+        self.assertEqual(mention_fg, "#3b0764")
+        self.assertNotEqual(selection_bg, mention_bg)
+
     def test_escape_stays_closed_empty_picker_is_visible_and_unicode_prefix_works(self):
         app, actions = self.make_app()
         app.chat_composer.insert("1.0", "\u8bf7@Aster")

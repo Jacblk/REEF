@@ -2414,6 +2414,10 @@ _THEME = {
     "violet_bright": "#7c3aed",
     "violet_soft": "#efe8fc",
     "violet_ink": "#3b0764",
+    # Mouse selection in the composer is amber. A mention chip stays violet.
+    # The two used to share violet_soft, so a dragged selection looked like a mention.
+    "composer_select_bg": "#fde68a",
+    "composer_select_fg": "#141311",
     "gradient_stops": ("#6d28d9", "#4f46e5", "#1d4ed8"),
     "danger": "#991b1b",
     "danger_bg": "#fef2f2",
@@ -2429,7 +2433,7 @@ _THEME = {
     "status_warn": "#d97706",
     "status_warn_bg": "#fef3c7",
     "status_warn_fg": "#78350f",
-    "mention_bg": "#efe8fc",
+    "mention_bg": "#ddd6fe",
     "mention_fg": "#3b0764",
     "mention_stale_bg": "#fee2e2",
     "mention_stale_fg": "#991b1b",
@@ -2550,6 +2554,8 @@ class ReefDesktop:
         self.reviewer_note_window = self.reviewer_note_text_widget = None
         self.reviewer_note_status_var = None
         self.mention_candidates = []
+        self.mention_dismissed = False
+        self.mention_typed_at = False
         self.group_rendered = self.invitations_rendered = None
         self.birth_items_by_id = {}
         self.connected = False
@@ -2830,15 +2836,16 @@ class ReefDesktop:
             font=(self._font, 10), relief="flat", borderwidth=0, highlightthickness=0,
             padx=10, pady=8, background=t["surface"], foreground=t["ink"],
             insertbackground=t["violet"], spacing2=3,
-            selectbackground=t["violet_soft"], selectforeground=t["ink"],
+            selectbackground=t["composer_select_bg"], selectforeground=t["composer_select_fg"],
         )
         self.chat_composer.pack(fill="x")
         self.chat_composer.bind("<Control-Return>", lambda event: self.send_chat() or "break")
+        self.chat_composer.bind("<KeyPress>", self.note_typed_mention)
         self.chat_composer.bind("<KeyRelease>", self.update_mentions)
         self.chat_composer.bind("<Tab>", self.choose_mention)
         self.chat_composer.bind("<Down>", self.move_mention_highlight)
         self.chat_composer.bind("<Up>", self.move_mention_highlight)
-        self.chat_composer.bind("<Escape>", lambda event: self.hide_mentions())
+        self.chat_composer.bind("<Escape>", self.dismiss_mentions)
         self.chat_composer.bind("<FocusIn>", lambda event: self._composer_frame.configure(
             highlightbackground=t["violet_bright"], highlightthickness=2))
         self.chat_composer.bind("<FocusOut>", lambda event: (
@@ -3724,6 +3731,8 @@ class ReefDesktop:
         for tag in self.mention_tags:
             self.chat_composer.tag_delete(tag)
         self.mention_tags.clear()
+        self.mention_dismissed = False
+        self.mention_typed_at = False
         self.hide_mentions()
 
     def selected_mentions(self):
@@ -3757,6 +3766,18 @@ class ReefDesktop:
         self.mention_candidates = []
         return "break"
 
+    def dismiss_mentions(self, event=None):
+        """Escape closes the picker until the composer receives another @."""
+        self.mention_dismissed = True
+        self.mention_typed_at = False
+        return self.hide_mentions()
+
+    def note_typed_mention(self, event):
+        """KeyRelease on this Tk carries an empty character, so remember @ at press time."""
+        if getattr(event, "char", "") == "@" or getattr(event, "keysym", "") == "at":
+            self.mention_typed_at = True
+        return None
+
     def hide_unfocused_mentions(self):
         if self.closed:
             return
@@ -3766,9 +3787,19 @@ class ReefDesktop:
 
     def update_mentions(self, event=None):
         self.selected_mentions()
-        if event is not None and event.keysym == "Escape":
+        # KeyRelease reopens the picker whenever the cursor is still in an @ query.
+        # Escape used to be the only key that returned early, so Shift or any other
+        # key showed the list again. Stay shut until a new @ is typed.
+        if event is not None and getattr(event, "keysym", "") == "Escape":
             return
+        typed_at = self.mention_typed_at or (
+            event is not None and (getattr(event, "char", "") == "@" or getattr(event, "keysym", "") == "at"))
+        self.mention_typed_at = False
+        if typed_at:
+            self.mention_dismissed = False
         if event is not None and event.keysym in {"Up", "Down"} and self.mention_popup is not None:
+            return
+        if event is not None and self.mention_dismissed:
             return
         if (self.chat.selected_kind != "group" or not self.chat.group
                 or self.chat.group["state"] != "open" or self.chat.pending):
@@ -3805,7 +3836,7 @@ class ReefDesktop:
             self.mention_list.bind("<ButtonRelease-1>", self.choose_mention)
             self.mention_list.bind("<Return>", self.choose_mention)
             self.mention_list.bind("<Tab>", self.choose_mention)
-            self.mention_list.bind("<Escape>", lambda event: self.hide_mentions())
+            self.mention_list.bind("<Escape>", self.dismiss_mentions)
             self.mention_list.bind("<FocusIn>", self.keep_composer_focus)
             self.mention_list.bind("<FocusOut>", lambda event: self.window.after_idle(self.hide_unfocused_mentions))
         self.mention_start = start
