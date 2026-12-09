@@ -220,6 +220,9 @@ class CoreApiKeyAccess(_MemberModelPolicy):
     def _model(self):
         broker = CredentialBroker(clock=self._clock)
         broker.register_api(_CREDENTIAL, self._store.load)
+        adapter_ref = getattr(self._model_factory, "default_credential_ref", None)
+        if isinstance(adapter_ref, str) and adapter_ref and adapter_ref != _CREDENTIAL:
+            broker.register_api(adapter_ref, self._store.load)
         return self._model_factory(broker, reasoning_effort=self._reasoning_effort)
 
     def __repr__(self):

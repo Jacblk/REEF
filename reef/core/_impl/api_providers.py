@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from reef.brains import DeepSeekResponsesModel
+from reef.brains import AnthropicMessagesModel, DeepSeekResponsesModel
 
 
 _MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
@@ -87,7 +87,10 @@ def effort_accepted(row, effort):
 
 # Provider name to the client that speaks that vendor's protocol.
 # Absence refuses the call. It does not select DeepSeek.
-_ADAPTERS = {"DeepSeek": DeepSeekResponsesModel}
+_ADAPTERS = {
+    "DeepSeek": DeepSeekResponsesModel,
+    "Anthropic": AnthropicMessagesModel,
+}
 
 
 def api_key_adapter(provider):
@@ -122,4 +125,5 @@ def validate_catalog(providers):
 
 API_KEY_PROVIDERS = validate_catalog((
     ApiKeyProvider("DeepSeek", "https://api.deepseek.com/responses", "deepseek-flash"),
+    ApiKeyProvider("Anthropic", "https://api.anthropic.com/v1/messages", "claude-opus-5-5"),
 ))

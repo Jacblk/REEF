@@ -18,6 +18,7 @@ import subprocess
 import threading
 from uuid import uuid4
 
+from reef.brains._impl.shellenv import filter_env
 from reef.brains.contracts import BackendResult
 
 
@@ -26,6 +27,8 @@ _OPTION_KINDS = {"allow_once", "allow_always", "reject_once", "reject_always"}
 _PROCESS_ENV = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
     "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
     "LANG", "LC_ALL", "LC_CTYPE"})
+_BLOCKED_ENV = frozenset({"PYTHONPATH", "PYTHONSTARTUP", "NODE_OPTIONS",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV"})
 
 
 class _Unavailable(Exception):
@@ -338,7 +341,7 @@ class ACPBackend:
                 or connection.endpoint or connection.model):
             raise ValueError("ACP requires a configured local runtime and its own model selection")
         options = connection.options
-        if set(options) - {"command", "cwd", "timeout_seconds", "credential_env"}:
+        if set(options) - {"command", "cwd", "timeout_seconds", "credential_env", "env_policy"}:
             raise ValueError("Unknown ACP process option")
         command, cwd = options.get("command"), options.get("cwd")
         if (type(command) is not list or not 1 <= len(command) <= 128
@@ -349,14 +352,20 @@ class ACPBackend:
         timeout = options.get("timeout_seconds", 60)
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not .1 <= timeout <= 300:
             raise ValueError("Invalid ACP timeout")
+        env_policy = options.get("env_policy")
+        if env_policy is not None:
+            if type(env_policy) is not dict:
+                raise ValueError("Invalid ACP env_policy")
+            filtered_check = filter_env({}, env_policy)
+            if any(name.upper() in _BLOCKED_ENV for name in filtered_check):
+                raise ValueError("ACP env_policy may not set blocked loader variables")
         variable = options.get("credential_env")
         if connection.auth_method == "none":
             if variable is not None:
                 raise ValueError("A credential environment variable requires managed authentication")
         elif (self.broker is None or type(variable) is not str
                 or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,100}", variable) is None
-                or variable.upper() in _PROCESS_ENV | {"PYTHONPATH", "PYTHONSTARTUP", "NODE_OPTIONS",
-                    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV"}):
+                or variable.upper() in _PROCESS_ENV | _BLOCKED_ENV):
             raise ValueError("An explicit credential broker and token environment variable are required")
 
     def _key(self, call):
@@ -377,7 +386,15 @@ class ACPBackend:
             if key in self._peers:
                 return self._peers[key]
             secret = None
-            environment = {name: value for name, value in os.environ.items() if name.upper() in _PROCESS_ENV}
+            env_policy = call.connection.options.get("env_policy")
+            if env_policy is not None:
+                environment = {
+                    name: value
+                    for name, value in filter_env(os.environ, env_policy).items()
+                    if name.upper() not in _BLOCKED_ENV
+                }
+            else:
+                environment = {name: value for name, value in os.environ.items() if name.upper() in _PROCESS_ENV}
             if call.connection.auth_method != "none":
                 lease = self.broker.acquire(call.connection.credential_ref, call.connection.auth_method)
                 secret = lease.access_token
