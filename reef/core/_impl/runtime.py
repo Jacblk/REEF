@@ -15,7 +15,8 @@ from uuid import uuid4
 
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains import (BrainConnection, BrainManager, BrainsAdapter,
-                        ContextCompactionPolicy, InputBudgetPolicy, ProtocolRegistry, ReefAgentBackend)
+                        ContextCompactionPolicy, InputBudgetPolicy, ProtocolRegistry, ReefAgentBackend,
+                        opt_in_member_stores)
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 from reef.capabilities import Context, Session
 from reef.capabilities.contracts import json_copy
@@ -102,6 +103,18 @@ def _configuration_lock(root):
         yield
     finally:
         os.close(descriptor)
+
+
+def _opt_in_store_bytes(path):
+    """Size of one existing opt-in store. Absence and a redirected root count as zero."""
+    if path.is_symlink() or not path.exists():
+        return 0
+    if path.is_file():
+        return path.stat().st_size
+    if not path.is_dir():
+        return 0
+    return sum(child.stat().st_size for child in path.rglob("*")
+               if not child.is_symlink() and child.is_file())
 
 
 class Core:
@@ -1435,6 +1448,11 @@ class Core:
     def _retain_sealed_member(self, member_id):
         private = self.root / "members" / "private" / member_id
         occupied = sum(path.stat().st_size for path in private.rglob("*") if path.is_file()) if private.exists() else 0
+        # B42/B50: seal an existing call trace and workspace-snapshot store with
+        # the member. Do not create either store, and do not delete its files.
+        stores = opt_in_member_stores(self.root, member_id)
+        occupied += _opt_in_store_bytes(stores["call_trace"])
+        occupied += sum(_opt_in_store_bytes(path) for path in stores["workspace_snapshots"])
         self._resources.track_retained("sealed_member", member_id, occupied)
 
     def _release_sealed_member(self, member_id):
