@@ -2,11 +2,11 @@
 
 - Topic: D04 | Habitats, execution locations, and operating system boundaries.
 - Handoff version: H4, dated 2026-12-10.
-- Status: the owner added the environment rules for credentials, a guest the member breaks, one Core-stored QEMU snapshot, a separate 10 GB important-data allocation, and loss caused by a crash of that QEMU. B68 and B69 stay in force.
-- Confirmation: D04-002 adds B70. D04-003 adds B71. D04-004 adds B72. D04-005 adds B73. D04-006 adds B74. [D04/H3](D04_Habitat_and_the_Execution_Environment_H3.md) remains the source for D04-001 / B68. [D08/H8](D08_Security_Permissions_Privacy_and_Governance_H8.md) remains the source for D08-005 / B69.
-- Basis: Michael's decisions on 2026-12-10 (Asia/Shanghai). At 12:06 he said, in his words: 「共享基线写着「B16 并不意味着所有私人记忆都放在 Core」。这个继续生效，但因崩溃丢失不负责（成员自己想办法）」. At 12:07 he clarified: 「我指的是qemu崩溃」. Earlier the same day he said: 「密钥放在core里，成员给自己弄坏了自己想办法（应该在环境说明里加上这一点），允许在每个人在core里保存一个qemu快照（出生时分配安装的镜像，成员可以自己改），并另外分配10gb存储重要数据（不是指个人记忆那些）」, and then 「记忆等个人数据难道不是另外存储的吗」.
+- Status: the owner added the environment rules for credentials, a guest the member breaks, one Core-stored QEMU snapshot and its restore, and loss caused by a crash of that QEMU. The 10 GB allocation stated earlier the same day is cancelled and is not in force. B68 and B69 stay in force.
+- Confirmation: D04-002 adds B70. D04-003 adds B71. D04-004 adds B72. D04-006 adds B74. D04-005 does not add a baseline principle. [D04/H3](D04_Habitat_and_the_Execution_Environment_H3.md) remains the source for D04-001 / B68. [D08/H8](D08_Security_Permissions_Privacy_and_Governance_H8.md) remains the source for D08-005 / B69.
+- Basis: Michael's decisions on 2026-12-10 (Asia/Shanghai). At 12:15 he said, in his words: 「算了取消10gb这个规则。那个快照可由成员申请，core（core自己决策）恢复」. At 12:06 he said: 「共享基线写着「B16 并不意味着所有私人记忆都放在 Core」。这个继续生效，但因崩溃丢失不负责（成员自己想办法）」. At 12:07 he clarified: 「我指的是qemu崩溃」. Earlier the same day he said: 「密钥放在core里，成员给自己弄坏了自己想办法（应该在环境说明里加上这一点），允许在每个人在core里保存一个qemu快照（出生时分配安装的镜像，成员可以自己改），并另外分配10gb存储重要数据（不是指个人记忆那些）」, and then 「记忆等个人数据难道不是另外存储的吗」.
 - Design source: `06b04e0a2ee12759da715ddab5843593ccfeee92`, shared baseline H28, decision register H98, integrated design H82, D04/H3, and the current `main` profile at `27d64ac38805d2624e386a82788c848d46eb8385`.
-- Revision scope: record these environment rules. Do not change runtime code, tests, or a live VM. Do not decide where the 10 GB is stored, who may restore the snapshot, or how many times it may be restored.
+- Revision scope: record these environment rules and the cancellation. Do not change runtime code, tests, or a live VM. Do not add a limit on snapshot requests or extra conditions for Core's decision.
 
 ## 1. Confirmed decisions and their limits
 
@@ -18,17 +18,11 @@ Model credentials and keys stay in Core. This answers question 2 in [D04/H3](D04
 
 If a member breaks its own QEMU, the member deals with it itself. Core is not responsible for recovering a guest the member broke. This answers question 4 in D04/H3 section 4. Michael asked that this point be added to the environment description. Section 2 of this package is that description.
 
-### D04-004 / B72: One QEMU snapshot, stored in Core
+### D04-004 / B72: One QEMU snapshot, stored in Core, restored by Core on the member's request
 
-Each member may keep one QEMU snapshot stored in Core. That snapshot starts as the image assigned and installed for the member at birth. The member may change that snapshot. This package records only that allowance. It does not say who may restore the snapshot, how many restores are allowed, or whether rollback is automatic.
+Each member may keep one QEMU snapshot stored in Core. That snapshot starts as the image assigned and installed for the member at birth. The member may change that snapshot.
 
-### D04-005 / B73: 10 GB for important data, separate from personal memory
-
-Each member is allocated 10 GB of storage for important data. This allocation is not personal memory. Michael then pointed out that memory and other personal data are stored separately.
-
-On `main` at `27d64ac38805d2624e386a82788c848d46eb8385`, Core keeps those stores outside the member's QEMU: member memory in `memories/memories.sqlite` (`reef/core/_impl/runtime.py` provisions `memories/`, and `reef/memories/_impl/store.py` stores `memories.sqlite`), conversations in `conversations/messages.sqlite3` (`reef/core/_impl/conversations.py`), and member private data in `members/private/<member_id>/private.sqlite` (`reef/members/_impl/registry.py` with `reef/members/_impl/runtime.py`, as named in [docs/local-decisions.md](https://github.com/Jacblk/REEF/blob/27d64ac38805d2624e386a82788c848d46eb8385/docs/local-decisions.md)). That is a fact about the current profile. It is not a design rule that all personal memory must live in Core.
-
-The shared-baseline sentence "B16 does not imply that all private memory resides in Core" remains in force. This package does not reword it, remove it, or supersede it. Michael did not say where the 10 GB physically lives. That location stays open.
+The member may request that this snapshot be restored. Core decides that request itself and restores the snapshot. Michael's words at 12:15 were 「那个快照可由成员申请，core（core自己决策）恢复」. No separate human approval is stated. This package does not add a limit on the number of requests, or other conditions on Core's decision.
 
 ### D04-006 / B74: Loss from a crash of the member's own QEMU
 
@@ -48,11 +42,17 @@ If that QEMU crashes and data is lost, Core is not responsible. The member deals
 
 Model credentials stay in Core. Root in the guest does not hand the member those keys (B70).
 
-Each member may keep one QEMU snapshot in Core. It begins as the image assigned and installed at birth, and the member may change it (B72). This description does not add a restore procedure.
+Each member may keep one QEMU snapshot in Core. It begins as the image assigned and installed at birth, and the member may change it (B72). The member may request that this snapshot be restored. Core decides that request itself and restores the snapshot. No separate human approval is stated.
 
-Each member also has 10 GB for important data. That 10 GB is not personal memory (B73). Memory and other personal data are a separate store. On the current `main` profile they sit outside the QEMU, in the paths named in section 1. The sentence "B16 does not imply that all private memory resides in Core" remains in force. Where the 10 GB itself is placed is not decided here.
+There is no 10 GB allocation. Michael cancelled that rule at 12:15. See section 3. The sentence "B16 does not imply that all private memory resides in Core" remains in force.
 
-## 3. Questions from D04/H3 section 4
+## 3. Withdrawn the same day: the 10 GB allocation
+
+Earlier on 2026-12-10 Michael said each member would also have 10 GB for important data, and that this was not personal memory. At 12:15 he cancelled that rule: 「算了取消10gb这个规则」. The 10 GB allocation is not in force. It is not a baseline principle and it has no B number. The decision register records the cancellation as R06. This package does not decide a replacement quota.
+
+His question the same morning, 「记忆等个人数据难道不是另外存储的吗」, is unchanged by the cancellation. On `main` at `27d64ac38805d2624e386a82788c848d46eb8385`, Core keeps member memory in `memories/memories.sqlite`, conversations in `conversations/messages.sqlite3`, and member private data in `members/private/<member_id>/private.sqlite`, outside the member's QEMU. That is a fact about the current profile. It is not a rule that all personal memory must live in Core. The sentence "B16 does not imply that all private memory resides in Core" remains in force and is not reworded.
+
+## 4. Questions from D04/H3 section 4
 
 | Question in D04/H3 section 4 | Status after this package |
 | --- | --- |
@@ -62,12 +62,9 @@ Each member also has 10 GB for important data. That 10 GB is not personal memory
 | 4. If the member breaks the guest, who recovers it? | Answered by B71. The member deals with it. Core does not recover that guest. |
 | 5. Privacy of in-habitat evidence (B69) against checks that want a complete guest record. | Still open. [D08/H8](D08_Security_Permissions_Privacy_and_Governance_H8.md) remains the source. |
 
-Two further points are not decided, and this package does not decide them:
+Who restores the one QEMU snapshot is answered by B72: the member requests, and Core decides and restores.
 
-- Where the 10 GB of important data physically lives.
-- Who may restore the one QEMU snapshot, how many restores are allowed, and whether any rollback is automatic.
-
-## 4. What this package does not change
+## 5. What this package does not change
 
 | Item | Status |
 | --- | --- |
@@ -75,25 +72,26 @@ Two further points are not decided, and this package does not decide them:
 | Member is root inside its own QEMU | B68. Source remains D04/H3. |
 | Gaps in in-habitat evidence need not be investigated | B69. Source remains D08/H8. |
 | One outer virtual machine | B16. Unchanged, including the sentence named above. |
+| The cancelled 10 GB allocation | Not in force. R06. Not a baseline principle. |
 | Runtime code, tests, and VM state | Unchanged by this package. |
 | Historical experiment verdicts and source digests | Unchanged. |
 
-## 5. Relationship to earlier D04 packages
+## 6. Relationship to earlier D04 packages
 
-H2 remains the source for the single outer virtual machine. H2's own label D04-001 refers to B16. H3's label D04-001 refers to B68. Those two packages keep the labels they were published with. H4 uses D04-002 through D04-006 for the decisions in section 1 so this round does not add another D04-001. H3 remains the current source for the member's root privilege. H4 is the current D04 entry for the environment description and for B70–B74.
+H2 remains the source for the single outer virtual machine. H2's own label D04-001 refers to B16. H3's label D04-001 refers to B68. Those two packages keep the labels they were published with. H4 uses D04-002, D04-003, D04-004, and D04-006 for the decisions in section 1. D04-005 is the withdrawn 10 GB note in section 3 and is not a second D04-001. H3 remains the current source for the member's root privilege. H4 is the current D04 entry for the environment description and for B70, B71, B72, and B74.
 
-## 6. Archive
+## 7. Archive
 
 | File | Relationship |
 | --- | --- |
-| `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H4.md` | This confirmation. Current D04 entry for the environment description and for B70–B74. |
+| `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H4.md` | This confirmation. Current D04 entry for the environment description and for B70, B71, B72, and B74. Section 3 records the cancelled 10 GB allocation. |
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H3.md` | Source for B68. Its section 4 questions 2 and 4 are answered here. Questions 1, 3, and 5 stay open. |
 | `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H8.md` | Source for B69. Unchanged. |
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H2.md` | Source for the single outer VM (B16). |
-| `01_Shared_Baseline.md` | H28 → H29. Adds B70–B74. The B16 memory sentence stays. |
-| `02_Decision_Register.md` | H98 → H99. Records B70–B74. Counts become B74/P58/Q34/R5. |
+| `01_Shared_Baseline.md` | H28 → H29. Adds B70, B71, B72, and B74. Does not add a 10 GB principle. The B16 memory sentence stays. |
+| `02_Decision_Register.md` | H98 → H99. Records B70, B71, B72, and B74, and R06 for the cancelled 10 GB allocation. Counts are B74/P58/Q34/R6. There is no confirmed B73. |
 | `03_Integrated_Design.md` | H82 → H83. Section 79 states these rulings. |
 | `00_Design_Guide.md` | H98 → H99. Points the current D04 environment entry to H4. |
-| `Historical_Archive/D04_H4_Previous_Shared_Documents.zip` | Guide H98, baseline H28, register H98, and integrated design H82, byte for byte, with a digest manifest. |
+| `Historical_Archive/D04_H4_Previous_Shared_Documents.zip` | Guide H98, baseline H28, register H98, and integrated design H82, byte for byte, with a digest manifest. Not rewritten by the cancellation. |
 
 H1, H2, and H3 remain in place. This package does not change `main` and does not change a running VM.
