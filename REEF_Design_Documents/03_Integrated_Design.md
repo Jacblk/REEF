@@ -1382,7 +1382,8 @@ In all situations, every rule under which a Core decision requires complete evid
 
 Where an earlier sentence makes a Core decision wait for terminal or complete evidence from inside the guest, read this section instead of deleting that sentence. The pages and the code stay.
 
-- The guest-channel paragraph in `docs/core-habitats.md` on `main` at `27d64ac38805d2624e386a82788c848d46eb8385` requires terminal evidence before continuing the harness. That requirement is superseded as a design requirement. The sentence that a lost response does not authorize a replacement tool operation stays.
+- `docs/contracts.md` on `main` at `27d64ac38805d2624e386a82788c848d46eb8385` says the Reef-owned harness requires affirmative evidence before continuing past a mutating tool. `docs/reef-agent.md` says a mutating tool cannot finish until terminal evidence is established. Those waits are superseded as design requirements. The sentence that `unknown` never authorizes an automatic replacement stays.
+- The guest-channel paragraph in `docs/core-habitats.md` at the same commit requires terminal evidence before continuing the harness. That requirement is superseded as a design requirement. The sentence that a lost response does not authorize a replacement tool operation stays. `reef/brains/README.md` says only confirmed terminal evidence ends the original turn. That wait is superseded in the same way. The pages stay.
 - `docs/contracts.md`, section "Core and habitats", at the same commit, is superseded in the same place where it treats complete or terminal guest evidence as something Core must have before it decides or continues. The sentence that an uncertain start or a lost tool reply does not authorize another launch or a repeated side effect stays.
 - D08/H8 section 4 items 1, 2, and 3 are superseded where they say a Core acceptance, termination, or guest-journal decision waits for a complete record from inside the guest. The H8 text stays.
 
@@ -1397,6 +1398,9 @@ These are not cancelled, because they are not a Core decision that requires comp
 - Removal on `main` waiting until the habitat is confirmed stopped, as host observation of the QEMU process.
 - Absence of local model-completion evidence is not permission to replay inference.
 - B21.
+- `docs/member-memory.md`: Core requires complete catalog pages at one head and epoch before preparing context. Left. That is pagination of Core's own catalog, not a complete record from inside the guest.
+- The same page, where a lookup may establish completion without granting record-body access.
+- The guest confirming that member processes have exited before acknowledging a process result, and unconfirmed containment stopping the dispatcher. Guest-side checks. Left.
 
 Still open: a specific port-forwarding mechanism, and what, if anything, the member may not reach on the shared network.
 
