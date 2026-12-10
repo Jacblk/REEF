@@ -4,7 +4,7 @@
 - Handoff version: H4, dated 2026-12-10.
 - Status: the owner added the environment rules for credentials, a guest the member breaks, one Core-stored QEMU snapshot and its restore, and loss caused by a crash of that QEMU. The 10 GB allocation stated earlier the same day is cancelled and is not in force. B68 and B69 stay in force.
 - Confirmation: D04-002 adds B70. D04-003 adds B71. D04-004 adds B72. D04-006 adds B74. D04-005 does not add a baseline principle. [D04/H3](D04_Habitat_and_the_Execution_Environment_H3.md) remains the source for D04-001 / B68. [D08/H8](D08_Security_Permissions_Privacy_and_Governance_H8.md) remains the source for D08-005 / B69.
-- Basis: Michael's decisions on 2026-12-10 (Asia/Shanghai). At 12:15 he said, in his words: 「算了取消10gb这个规则。那个快照可由成员申请，core（core自己决策）恢复」. At 12:06 he said: 「共享基线写着「B16 并不意味着所有私人记忆都放在 Core」。这个继续生效，但因崩溃丢失不负责（成员自己想办法）」. At 12:07 he clarified: 「我指的是qemu崩溃」. Earlier the same day he said: 「密钥放在core里，成员给自己弄坏了自己想办法（应该在环境说明里加上这一点），允许在每个人在core里保存一个qemu快照（出生时分配安装的镜像，成员可以自己改），并另外分配10gb存储重要数据（不是指个人记忆那些）」, and then 「记忆等个人数据难道不是另外存储的吗」.
+- Basis: Michael's decisions on 2026-12-10 (Asia/Shanghai). At 12:21 he said, in his words: 「成员改快照是用成员自己现在想保存的快照去替换先前存储的快照」. At 12:15 he said: 「算了取消10gb这个规则。那个快照可由成员申请，core（core自己决策）恢复」. At 12:06 he said: 「共享基线写着「B16 并不意味着所有私人记忆都放在 Core」。这个继续生效，但因崩溃丢失不负责（成员自己想办法）」. At 12:07 he clarified: 「我指的是qemu崩溃」. Earlier the same day he said: 「密钥放在core里，成员给自己弄坏了自己想办法（应该在环境说明里加上这一点），允许在每个人在core里保存一个qemu快照（出生时分配安装的镜像，成员可以自己改），并另外分配10gb存储重要数据（不是指个人记忆那些）」, and then 「记忆等个人数据难道不是另外存储的吗」.
 - Design source: `06b04e0a2ee12759da715ddab5843593ccfeee92`, shared baseline H28, decision register H98, integrated design H82, D04/H3, and the current `main` profile at `27d64ac38805d2624e386a82788c848d46eb8385`.
 - Revision scope: record these environment rules and the cancellation. Do not change runtime code, tests, or a live VM. Do not add a limit on snapshot requests or extra conditions for Core's decision.
 
@@ -20,7 +20,7 @@ If a member breaks its own QEMU, the member deals with it itself. Core is not re
 
 ### D04-004 / B72: One QEMU snapshot, stored in Core, restored by Core on the member's request
 
-Each member may keep one QEMU snapshot stored in Core. That snapshot starts as the image assigned and installed for the member at birth. The member may change that snapshot.
+Each member may keep one QEMU snapshot stored in Core. That snapshot starts as the image assigned and installed for the member at birth. When the member changes that snapshot, the member replaces the previously stored snapshot with the snapshot the member now wants to save. At 12:21 Michael said 「成员改快照是用成员自己现在想保存的快照去替换先前存储的快照」. There is still one stored snapshot per member. The new one replaces the old one.
 
 The member may request that this snapshot be restored. Core decides that request itself and restores the snapshot. Michael's words at 12:15 were 「那个快照可由成员申请，core（core自己决策）恢复」. No separate human approval is stated. This package does not add a limit on the number of requests, or other conditions on Core's decision.
 
@@ -42,7 +42,7 @@ If that QEMU crashes and data is lost, Core is not responsible. The member deals
 
 Model credentials stay in Core. Root in the guest does not hand the member those keys (B70).
 
-Each member may keep one QEMU snapshot in Core. It begins as the image assigned and installed at birth, and the member may change it (B72). The member may request that this snapshot be restored. Core decides that request itself and restores the snapshot. No separate human approval is stated.
+Each member may keep one QEMU snapshot in Core. It begins as the image assigned and installed at birth (B72). When the member changes it, the member replaces the previously stored snapshot with the snapshot the member now wants to save. Michael's words at 12:21 were 「成员改快照是用成员自己现在想保存的快照去替换先前存储的快照」. There is still one stored snapshot. The new one replaces the old one. The member may request that this snapshot be restored. Core decides that request itself and restores the snapshot. No separate human approval is stated.
 
 There is no 10 GB allocation. Michael cancelled that rule at 12:15. See section 3. The sentence "B16 does not imply that all private memory resides in Core" remains in force.
 
