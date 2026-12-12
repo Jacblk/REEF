@@ -1,8 +1,8 @@
 # REEF | Shared Baseline
 
-> Current version H47 (2026-12-12). [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) adds B97–B100 on member age, model access, local inference and credential renewal. [D04/H20](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md) and [D04/H21](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H21.md) retain the agreed QEMU profile and its implementation evidence.
+> Current version H48 (2026-12-12). [D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md) adds B101–B103 on resource ledger capacity, final outcomes and scoped deletion.
 >
-> Supersedes H46. The [previous shared documents](Historical_Archive/D01_H9_Previous_Shared_Documents.zip) preserve guide H116, baseline H46, register H116 and integrated design H100 with their source commit and checksums.
+> Supersedes H47. The [previous shared documents](Historical_Archive/D06_H14_Previous_Shared_Documents.zip) preserve guide H117, baseline H47, register H117 and integrated design H101 with their source commit and checksums.
 
 <details>
 <summary>Earlier handoffs through H44 (2026-12-10)</summary>
@@ -121,6 +121,9 @@
 | B96 | For the first experiment, each member QEMU has 1 GB of memory, and this may change later. | Michael, 2026-12-10 (Asia/Shanghai), 13:36, [D04/H19](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H19.md). He wrote 「在说内存条」. That answers the 13:33 sentence 「第一次实验是每个qemu1gb（后面可能会改）」: the 1 GB is memory. This agrees with B89 and does not supersede it. B88 stays: the 20 GB is disk space visible inside the member QEMU. On `main` at `27d64ac38805d2624e386a82788c848d46eb8385`, `QemuManager` still defaults to `memory_mb=512` ([manager.py](https://github.com/Jacblk/REEF/blob/27d64ac38805d2624e386a82788c848d46eb8385/reef/habitats/_impl/manager.py)). The code is unchanged. |
 | B99 | Local models have no provider usage quota. | [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md), D01-032. Local inference remains subject to host capacity, service availability and applicable access permissions. A remote subscription balance has no bearing on it. |
 | B100 | When authorization fails, Core may try automatic renewal if supported. If that cannot restore access, a human must intervene. | [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md), D01-033. Keep credentials in Core under B70. Renewal grants no new disclosure rights, subscription or allowance. The retry count remains an implementation choice. |
+| B101 | Remove the 12 MiB and 16 MiB ledger limits. Use available storage and protect room to stop and settle work. Pause new commitments and dispatches when space is insufficient or unknown. Allow fresh eligible requests when space returns. | [D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md), D06-007. Laya may rank feasible choices. Core checks admission. Refused requests stay refused. Independent restrictions still apply. |
+| B102 | Routine cleanup may reclaim detail from fully settled activities. Retain the final outcome and minimal evidence to prevent replay. | [D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md), D06-008. Preserve active, held, unknown and unsettled work, including unresolved joint handoffs. |
+| B103 | An authorized human may explicitly approve full deletion of selected settled resource ledger history, including minimal proofs. Invalidate the corresponding old requests first. | [D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md), D06-009. The scope is the resource ledger alone. Preserve pending recovery. Neither Laya nor storage pressure authorizes full deletion. |
 
 ## 3. Design and archiving practices
 
@@ -135,7 +138,11 @@
 
 [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) records the model-access rules. The credential exchange sequence,
 resumption controls and compatibility treatment in [PR #64](https://github.com/Jacblk/REEF/pull/64) are implementation
-choices. The 12 MiB resource ledger limit remains under discussion.
+choices.
+
+[D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md) resolves the fixed ledger limits. The reserve estimate, page accounting,
+cleanup schedule, request ID format and confirmation mechanism in [PR #66](https://github.com/Jacblk/REEF/pull/66)
+remain engineering choices. No long-term host capacity is guaranteed.
 
 [D04/H21](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H21.md) records how PR #58 handles disk sizing, network conflicts and restoration
 for the experiment. Those choices leave B92 and the longer-term questions below open.

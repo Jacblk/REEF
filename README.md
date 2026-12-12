@@ -6,6 +6,11 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Resource ledger capacity and settled history](REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md)
+explains when Core can accept new work, what routine cleanup keeps and
+when a human can authorize full deletion. D06/H14 records B101–B103 and
+the offline evidence for [PR #66](https://github.com/Jacblk/REEF/pull/66).
+
 [Member continuity when model access lapses](REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md)
 records the removal of the 31-day cutoff and how to handle a lost credential,
 an expired subscription or an exhausted allowance. D01/H9 separates the four
