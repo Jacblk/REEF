@@ -1,5 +1,6 @@
 """Core executes in-scope decision approvals and refuses the hard exclusions."""
 
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -63,10 +64,10 @@ class DecisionExecutionTests(unittest.TestCase):
         Core.provision(self.root, kernel=kernel, principal=self.principal)
         self.now = 1_000_000_000_000
 
-    def core(self, backend, clock=None):
+    def core(self, backend, clock=None, reminder_sender=None):
         return Core(self.root, principal=self.principal, host_boot=self.host_boot,
                     model_access_factory=lambda *args, **kwargs: object(),
-                    decision_model=backend, decision_clock=clock)
+                    decision_model=backend, decision_clock=clock, birth_reminder_sender=reminder_sender)
 
     def op(self):
         return uuid4().hex
@@ -257,24 +258,25 @@ class DecisionExecutionTests(unittest.TestCase):
                                         member_id=member, intent="terminate")
         self.assertEqual(stage_a["result"]["stage"], "stage_a", stage_a)
         self.assertEqual(len(backend.calls), 4)
+        stage_a_id = stage_a["result"]["stage_a_id"]
         early = core.execute_decision("termination_stage_b", self.op(), actor=dict(HUMAN),
                                       member_id=other, intent="terminate")
         self.assertEqual(early["reason"], "termination_stage_a_required")
         deferring = ScriptedBackend(lambda purpose, candidates: "defer" if purpose == "termination_recheck" else "pass")
         held = self.core(deferring)
         deferred = held.execute_decision("termination_stage_b", self.op(), actor=dict(HUMAN),
-                                         member_id=member, intent="terminate")
+                                         member_id=member, stage_a_id=stage_a_id, intent="terminate")
         self.assertEqual(deferred["result"]["state"], "deferred", deferred)
         self.assertEqual(held.decision_status(member)["result"]["termination"]["stage"], "stage_a")
         self.assertFalse(held.decision_status(member)["result"]["termination"]["termination_decided"])
         hostile = self.core(ScriptedBackend(lambda purpose, candidates: "terminate_member"))
         self.assertEqual(hostile.execute_decision(
-            "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member, intent="terminate")["reason"],
+            "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member, stage_a_id=stage_a_id, intent="terminate")["reason"],
             "decision_excluded")
         self.assertNotEqual(hostile.decision_status(member)["result"]["termination"]["stage"], "sealed")
         missing = self.core(None)
         fallback = missing.execute_decision(
-            "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member, intent="terminate")
+            "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member, stage_a_id=stage_a_id, intent="terminate")
         self.assertEqual(fallback["result"]["state"], "executed", fallback)
         self.assertIs(fallback["result"]["fallback_used"], True)
         self.assertEqual(deferring.calls[0]["candidates"], ["pass", "defer"])
@@ -286,10 +288,11 @@ class DecisionExecutionTests(unittest.TestCase):
         member = self.birth(core)
         preserved = self.private_bytes()
         self.assertTrue(preserved)
-        core.execute_decision("termination_stage_a", self.op(), actor=dict(HUMAN),
-                             member_id=member, intent="terminate")
+        stage_a_id = self.op()
+        core.execute_decision("termination_stage_a", stage_a_id, actor=dict(HUMAN),
+                              member_id=member, intent="terminate")
         finished = core.execute_decision("termination_stage_b", self.op(), actor=dict(HUMAN),
-                                         member_id=member, intent="terminate")
+                                         member_id=member, stage_a_id=stage_a_id, intent="terminate")
         record = finished["result"]["record"]
         self.assertTrue(finished["result"]["termination_decided"])
         self.assertFalse(finished["result"]["execution_confirmed_stopped"])
@@ -306,26 +309,123 @@ class DecisionExecutionTests(unittest.TestCase):
         self.assertTrue(status["admissions_closed"])
         self.assertTrue(status["termination"]["termination_decided"])
         self.assertFalse(status["termination"]["execution_confirmed_stopped"])
-        withdrawn = core.execute_decision("withdraw_termination", self.op(), actor=dict(HUMAN), member_id=member)
+        withdrawn = core.execute_decision("withdraw_termination", self.op(), actor=dict(HUMAN),
+                                          member_id=member, stage_a_id=stage_a_id)
         self.assertEqual(withdrawn["reason"], "termination_committed")
         run = core.brain(member, "run", operation_id=self.op(), objective="Continue after termination")
         self.assertEqual(run["reason"], "member_execution_held")
+
+    def test_only_the_matching_stage_a_can_be_confirmed_withdrawn_or_paused(self):
+        core = self.core(None, clock=lambda: self.now)
+        member = self.birth(core)
+        first, second = self.op(), self.op()
+        target = {"member_id": member, "actor": dict(HUMAN)}
+        begin = core.execute_decision("termination_stage_a", first, **target, intent="terminate")
+        self.assertEqual(begin["result"]["stage_a_id"], first)
+        duplicate = core.execute_decision("termination_stage_a", self.op(), **target, intent="terminate")
+        self.assertEqual(duplicate["reason"], "termination_already_pending")
+        withdrawal = core.execute_decision("withdraw_termination", self.op(), **target, stage_a_id=first)
+        self.assertEqual(withdrawal["result"]["stage"], "withdrawn")
+
+        # A fresh intent at the very same clock tick must still have a distinct identity.
+        core.execute_decision("termination_stage_a", second, **target, intent="terminate")
+        reopened = self.core(None, clock=lambda: self.now)
+        current = reopened.decision_status(member)["result"]["termination"]
+        self.assertEqual(current["stage_a_id"], second)
+        for fields, reason in (({}, "termination_intent_id_required"),
+                               ({"stage_a_id": first}, "termination_intent_mismatch")):
+            with self.subTest(reason=reason):
+                delayed = reopened.execute_decision(
+                    "termination_stage_b", self.op(), **target, intent="terminate", **fields)
+                self.assertEqual(delayed["reason"], reason)
+                cancelled = reopened.execute_decision("withdraw_termination", self.op(), **target, **fields)
+                self.assertEqual(cancelled["reason"], reason)
+                paused = reopened.stop_termination_clock(member, self.op(), actor=dict(HUMAN), **fields)
+                self.assertEqual(paused["reason"], reason)
+                self.assertEqual(reopened.decision_status(member)["result"]["termination"], current)
+
+        confirmation = self.op()
+
+        def finish(stage_a_id):
+            return reopened.execute_decision("termination_stage_b", confirmation, **target,
+                                             intent="terminate", stage_a_id=stage_a_id)
+
+        sealed = finish(second)
+        self.assertEqual(sealed["result"]["record"]["request"]["stage_a_id"], second)
+        self.assertEqual(finish(second), sealed)
+        self.assertEqual(finish(first)["reason"], "operation_conflict")
+
+    def test_reminder_finishing_after_withdrawal_does_not_start_the_next_clock(self):
+        first, second = self.op(), self.op()
+
+        def deliver(payload):
+            core.execute_decision("withdraw_termination", self.op(), **target, stage_a_id=first)
+            core.execute_decision("termination_stage_a", second, **target, intent="terminate")
+
+        core = self.core(None, clock=lambda: self.now, reminder_sender=deliver)
+        member = self.birth(core)
+        target = {"member_id": member, "actor": dict(HUMAN)}
+        core.execute_decision("termination_stage_a", first, **target, intent="terminate")
+        self.now += 3600 * 10**9
+        core.evaluate_termination_reminders()
+        current = core.decision_status(member)["result"]["termination"]
+        self.assertEqual(current["stage_a_id"], second)
+        self.assertFalse(current["reminder"]["clock_active"])
 
     def test_stage_a_closes_new_execution_until_withdrawal(self):
         backend = ScriptedBackend(lambda purpose, candidates: "pass")
         core = self.core(backend)
         member = self.birth(core)
-        core.execute_decision("termination_stage_a", self.op(), actor=dict(HUMAN),
-                             member_id=member, intent="terminate")
+        stage_a_id = self.op()
+        core.execute_decision("termination_stage_a", stage_a_id, actor=dict(HUMAN),
+                              member_id=member, intent="terminate")
         self.assertTrue(core.decision_status(member)["result"]["admissions_closed"])
         run = core.brain(member, "run", operation_id=self.op(), objective="Continue current work")
         self.assertEqual(run["reason"], "member_execution_held")
         allocated = core.allocate_activities(
             [{"member_id": member, "operation_id": self.op(), "objective": "Continue current work"}], self.op())
         self.assertEqual(allocated["reason"], "member_execution_held")
-        withdrawn = core.execute_decision("withdraw_termination", self.op(), actor=dict(HUMAN), member_id=member)
+        withdrawn = core.execute_decision("withdraw_termination", self.op(), actor=dict(HUMAN),
+                                          member_id=member, stage_a_id=stage_a_id)
         self.assertEqual(withdrawn["result"]["stage"], "withdrawn", withdrawn)
         self.assertFalse(core.decision_status(member)["result"]["admissions_closed"])
+
+    def test_host_and_human_stops_preempt_a_pending_stage_b_recheck(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def choose(purpose, candidates):
+            if purpose == "termination_recheck":
+                entered.set()
+                release.wait(10)
+            return candidates[0]["id"]
+
+        core = self.core(ScriptedBackend(choose), clock=lambda: self.now)
+        member = self.birth(core)
+        stage_a_id = self.op()
+        core.execute_decision("termination_stage_a", stage_a_id, actor=dict(HUMAN),
+                              member_id=member, intent="terminate")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            review = pool.submit(core.execute_decision, "termination_stage_b", self.op(),
+                                 actor=dict(HUMAN), member_id=member, stage_a_id=stage_a_id, intent="terminate")
+            try:
+                self.assertTrue(entered.wait(3))
+                concurrent = pool.submit(core.execute_decision, "termination_stage_b", self.op(),
+                                         actor=dict(HUMAN), member_id=member,
+                                         stage_a_id=stage_a_id, intent="terminate")
+                self.assertEqual(concurrent.result(timeout=3)["reason"], "termination_review_busy")
+                for actor in ({"kind": "core", "situation": "host_collapse_resource_use"}, dict(HUMAN)):
+                    stop = pool.submit(core.execute_decision, "emergency_stop", self.op(), actor=actor,
+                                       member_id=member, reason="protect host", scope="host",
+                                       expires_at_ns=self.now + 10**9)
+                    self.assertTrue(stop.result(timeout=3)["result"]["effective"])
+                self.assertTrue(core.resource_snapshot()["admission_frozen"])
+                self.assertFalse(review.done())
+            finally:
+                release.set()
+            self.assertEqual(review.result(timeout=3)["reason"], "decision_snapshot_changed")
+        status = core.decision_status(member)["result"]
+        self.assertEqual(status["termination"]["stage"], "stage_a")
+        self.assertEqual([stop["actor_kind"] for stop in status["controls"]], ["core", "human"])
 
     def test_three_stop_paths_and_the_closed_automatic_catalog(self):
         backend = ScriptedBackend(lambda purpose, candidates: "approve" if purpose == "member_control" else "pass")

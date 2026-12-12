@@ -81,6 +81,7 @@ def parser():
     service.add_argument("--before", type=int)
     service.add_argument("--limit", type=int)
     service.add_argument("--request-id", dest="request_id", help="32-char lowercase hex birth request ID")
+    service.add_argument("--stage-a-id", help="Original Stage A operation ID required to confirm, withdraw, or stop its clock")
     service.add_argument("--intent", help="Explicit intent (create_member, approve_birth, or terminate)")
     service.add_argument("--display-name", dest="display_name", help="Optional display name for birth_submit")
     service.add_argument("--initial-note", dest="initial_note", help="Optional non-binding initial note for birth_submit")
@@ -302,7 +303,7 @@ def run(options):
             "destination",
             "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
-            "request_id", "intent", "display_name", "reason", "scope", "expires_at_ns",
+            "request_id", "stage_a_id", "intent", "display_name", "reason", "scope", "expires_at_ns",
             "capacity_bytes", "alert_remaining_bytes", "kind", "reference", "released_bytes")
             if getattr(options, name, None) is not None}
         if options.cursor is not None:

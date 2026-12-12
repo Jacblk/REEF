@@ -277,7 +277,7 @@ class DecisionExecutor:
 
     def execute(self, action, operation_id, *, actor, member_id=None, name=None, note=None,
                 reason=None, scope=None, expires_at_ns=None, intent=None,
-                request_id=None, reviewer_note=None, request=None, channel=None):
+                request_id=None, reviewer_note=None, request=None, channel=None, stage_a_id=None):
         if action in EXCLUDED_DECISIONS:
             normalized = self._actor(actor)
         elif action in _PERFORMED:
@@ -287,6 +287,10 @@ class DecisionExecutor:
         operation_id = self._identifier(operation_id, "operation")
         if member_id is not None:
             member_id = self._identifier(member_id, "member")
+        if stage_a_id is not None:
+            if action not in {"termination_stage_b", "withdraw_termination"}:
+                raise ValueError("Unexpected Stage A reference")
+            stage_a_id = self._identifier(stage_a_id, "Stage A")
         if action in _BIRTH_ACTIONS and action != "edit_birth":
             with self._member_lock("birth:global"):
                 self._ensure()
@@ -300,14 +304,26 @@ class DecisionExecutor:
             "note": note, "reason": reason, "scope": scope, "expires_at_ns": expires_at_ns,
             "intent": intent, "request_id": request_id, "reviewer_note": reviewer_note,
             "request": request, "channel": channel,
+            # Preserve the fingerprints of existing receipts.
+            **({"stage_a_id": stage_a_id} if stage_a_id is not None else {}),
         })
         key = self._lock_key(action, member_id, operation_id)
-        if action in {"termination_stage_a", "termination_stage_b"} or (
-                action in _CONTROLS and normalized["kind"] in {"human", "core"}):
-            key = "priority:" + key
+        # Direct containment must never queue behind a model recheck. The stop
+        # commits a new member revision, invalidating any pending Stage B review.
+        if action in _CONTROLS and normalized["kind"] in {"human", "core"}:
+            key = "containment:" + key
+        elif action == "termination_stage_b":
+            key = "review:" + key
+        elif action in {"termination_stage_a", "withdraw_termination"}:
+            key = "termination:" + key
         else:
             key = "queue:" + key
-        with self._member_lock(key):
+        lock = self._member_lock(key)
+        # Never queue a second confirmation that could outlive an intervening
+        # stop and then start its review against the new member revision.
+        if not lock.acquire(blocking=action != "termination_stage_b"):
+            return _reply("unknown", reason="termination_review_busy")
+        try:
             self._ensure()
             with self._database() as db:
                 prior = self._prior(db, operation_id, fingerprint)
@@ -317,7 +333,7 @@ class DecisionExecutor:
                 result = _reply("rejected", reason="decision_excluded")
             else:
                 result = self._perform(action, operation_id, normalized, member_id, name, note,
-                                       reason, scope, expires_at_ns, intent)
+                                       reason, scope, expires_at_ns, intent, stage_a_id)
             encoded = canonical(result)
             if len(encoded) > 32768:
                 raise ValueError("Decision receipt exceeds its budget")
@@ -327,6 +343,8 @@ class DecisionExecutor:
                     return current
                 db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, encoded))
             return result
+        finally:
+            lock.release()
 
     def _execute_birth(self, action, operation_id, *, actor, name, note, reason,
                        intent, request_id, reviewer_note, request, channel):
@@ -380,7 +398,7 @@ class DecisionExecutor:
         raise ValueError("Unknown birth decision action")
 
     def _perform(self, action, operation_id, actor, member_id, name, note, reason, scope,
-                 expires_at_ns, intent):
+                 expires_at_ns, intent, stage_a_id):
         if action == "edit_birth":
             refusal = self._human_creation(actor)
             if refusal is not None:
@@ -389,9 +407,9 @@ class DecisionExecutor:
         if action == "termination_stage_a":
             return self._stage_a(operation_id, actor, member_id, intent)
         if action == "termination_stage_b":
-            return self._stage_b(operation_id, actor, member_id, intent)
+            return self._stage_b(operation_id, actor, member_id, intent, stage_a_id)
         if action == "withdraw_termination":
-            return self._withdraw(actor, member_id)
+            return self._withdraw(actor, member_id, stage_a_id)
         if action in _CONTROLS:
             return self._control(action, operation_id, actor, member_id, reason, scope, expires_at_ns)
         if action == "authorize_deletion":
@@ -401,6 +419,22 @@ class DecisionExecutor:
         if action == "order_work":
             return self._order_work(operation_id, actor, member_id, reason)
         raise ValueError("Unknown decision action")
+
+    @staticmethod
+    def _stage_a_id(db, member_id):
+        # Stage A and its event commit together. Sequence also orders requests
+        # with identical timestamps, including those from existing profiles.
+        event = db.execute("""SELECT operation_id FROM lifecycle_events
+            WHERE member_id=? AND kind='termination_stage_a'
+            ORDER BY sequence DESC LIMIT 1""", (member_id,)).fetchone()
+        return event["operation_id"] if event is not None else None
+
+    def _check_stage_a(self, db, member_id, stage_a_id):
+        if stage_a_id is None:
+            return _reply("rejected", reason="termination_intent_id_required")
+        if self._stage_a_id(db, member_id) != stage_a_id:
+            return _reply("rejected", reason="termination_intent_mismatch")
+        return None
 
     def _stage_a(self, operation_id, actor, member_id, intent):
         refusal = self._human_termination(actor, member_id)
@@ -415,6 +449,8 @@ class DecisionExecutor:
             row = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
             if row is not None and row["stage"] == "sealed":
                 return _reply("rejected", reason="termination_committed")
+            if row is not None and row["stage"] == "stage_a" and self._stage_a_id(db, member_id):
+                return _reply("rejected", reason="termination_already_pending")
             db.execute("""INSERT INTO terminations (
                     member_id, stage, record, stage_a_at_ns, ready_since_ns
                 ) VALUES (?, 'stage_a', NULL, ?, ?)
@@ -428,9 +464,10 @@ class DecisionExecutor:
             self._lifecycle_event(db, member_id, operation_id, "termination_stage_a", "executed")
         return _reply("known", {"state": "executed", "action": "termination_stage_a",
                                 "member_id": member_id, "stage": "stage_a",
-                                "operation_id": operation_id, "admissions_closed": True})
+                                "operation_id": operation_id, "stage_a_id": operation_id,
+                                "admissions_closed": True})
 
-    def _stage_b(self, operation_id, actor, member_id, intent):
+    def _stage_b(self, operation_id, actor, member_id, intent, stage_a_id):
         refusal = self._human_termination(actor, member_id)
         if refusal is not None:
             return refusal
@@ -438,13 +475,19 @@ class DecisionExecutor:
             return _reply("rejected", reason="termination_intent_required")
         if self._read_member(member_id) is None:
             return _reply("rejected", reason="member_unavailable")
-        with self._database() as db:
+        with self._database(write=True) as db:
             row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
-        if row is None or row["stage"] == "withdrawn":
-            return _reply("rejected", reason="termination_stage_a_required")
-        if row["stage"] == "sealed":
-            return _reply("rejected", reason="termination_committed")
-        snapshot = self._decision_snapshot(member_id)
+            if row is None or row["stage"] == "withdrawn":
+                return _reply("rejected", reason="termination_stage_a_required")
+            if row["stage"] == "sealed":
+                return _reply("rejected", reason="termination_committed")
+            refusal = self._check_stage_a(db, member_id, stage_a_id)
+            if refusal is not None:
+                return refusal
+            if self._expire_termination_if_due(db, row, self._clock()):
+                return _reply("rejected", reason="termination_timed_out")
+            revision = self._member_revision(db, member_id)
+        snapshot = member_id, revision, self._resource_revision()
         judgment = self._ask("termination_recheck",
                              {"action": "termination_recheck", "member_id": member_id, "stage": "stage_a"},
                              (("pass", "Conditions still hold for the named human's termination commit."),
@@ -461,21 +504,22 @@ class DecisionExecutor:
             return _reply("rejected", {"state": "stale"}, "decision_snapshot_changed")
         with self._database(write=True) as db:
             current = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
+            matches = self._stage_a_id(db, member_id) == stage_a_id
+            expired = matches and current is not None and self._expire_termination_if_due(db, current, self._clock())
             checks = {
                 "named_human": actor["kind"] == "human",
                 "stage_a_complete": current is not None and current["stage"] == "stage_a",
+                "stage_a_match": matches,
                 "target_match": current is not None and current["member_id"] == member_id,
                 "not_withdrawn": current is not None and current["withdrawal_reason"] is None,
-                "not_timed_out": current is not None and not (
-                    current["reminder_sent_at_ns"] is not None
-                    and self._clock() - current["reminder_sent_at_ns"] >= TERMINATION_TIMEOUT_WAIT_NS),
+                "not_timed_out": current is not None and not expired,
                 "state_consistent": self._member_revision(db, member_id) == snapshot[1],
             }
             if not all(checks.values()):
                 return _reply("rejected", {"state": "blocked", "recheck": checks},
                               "termination_stage_a_required")
             record = {"identity": member_id,
-                      "request": {"operation_id": operation_id, "intent": "terminate"},
+                      "request": {"operation_id": operation_id, "intent": "terminate", "stage_a_id": stage_a_id},
                       "requested_by": self._principal, "decided_by": self._principal,
                       "reviewed_by": self._principal, "final_status": "termination_decided",
                       "authorizations_closed": True, "revocation_status": "closed",
@@ -487,13 +531,13 @@ class DecisionExecutor:
                        (canonical(record), member_id))
             self._bump_revision(db, member_id)
             self._lifecycle_event(db, member_id, operation_id, "termination_stage_b", "executed",
-                                  fallback_used=fallback_used, recheck=checks)
+                                  fallback_used=fallback_used, recheck=checks, stage_a_id=stage_a_id)
         return _reply("known", {"state": "executed", "action": "termination_stage_b",
                                 "member_id": member_id, "termination_decided": True,
                                 "execution_confirmed_stopped": False, "record": record,
                                 "fallback_used": fallback_used, "recheck": checks})
 
-    def _withdraw(self, actor, member_id):
+    def _withdraw(self, actor, member_id, stage_a_id):
         refusal = self._human_termination(actor, member_id)
         if refusal is not None:
             return refusal
@@ -508,6 +552,9 @@ class DecisionExecutor:
                 return _reply("rejected", reason="termination_committed")
             if row["stage"] == "withdrawn" and row["withdrawal_reason"] != "timeout":
                 return _reply("rejected", reason="termination_stage_a_required")
+            refusal = self._check_stage_a(db, member_id, stage_a_id)
+            if refusal is not None:
+                return refusal
             db.execute("""UPDATE terminations SET stage='withdrawn', record=NULL,
                 ready_since_ns=NULL, reminder_sent_at_ns=NULL, reminder_template_id=NULL,
                 clock_stopped_at_ns=NULL, clock_stop_channel=NULL, withdrawn_at_ns=?,
@@ -517,42 +564,54 @@ class DecisionExecutor:
                                 "member_id": member_id, "stage": "withdrawn",
                                 "suspension_resolved": row["withdrawal_reason"] == "timeout"})
 
+    def _expire_termination_if_due(self, db, row, now, *, email_reply=False):
+        """Withdraw only the Stage A checked in this write transaction."""
+        sent_at = row["reminder_sent_at_ns"]
+        if row["stage"] != "stage_a" or sent_at is None:
+            return False
+        elapsed = now - sent_at
+        if elapsed < TERMINATION_TIMEOUT_WAIT_NS or (email_reply and elapsed == TERMINATION_TIMEOUT_WAIT_NS):
+            return False
+        member_id = row["member_id"]
+        db.execute("""UPDATE terminations SET stage='withdrawn',
+            ready_since_ns=NULL, withdrawn_at_ns=?, withdrawal_reason='timeout'
+            WHERE member_id=?""", (now, member_id))
+        self._bump_revision(db, member_id)
+        self._lifecycle_event(db, member_id, None, "termination_timeout",
+            "withdrawn", reason="timeout", reminder_sent_at_ns=sent_at,
+            withdrawn_at_ns=now, stage_a_id=self._stage_a_id(db, member_id))
+        return True
+
     def evaluate_termination_reminders(self):
         """Send due Stage-A reminders and withdraw only an active timeout clock."""
         with self._member_lock("termination:reminders"):
             self._ensure()
             now = self._clock()
-            ready, sent, timed_out = [], [], []
+            ready, sent, timed_out = {}, [], []
             with self._database(write=True) as db:
                 rows = db.execute("SELECT * FROM terminations WHERE stage='stage_a'").fetchall()
                 for row in rows:
-                    sent_at = row["reminder_sent_at_ns"]
-                    if sent_at is not None:
-                        if now - sent_at >= TERMINATION_TIMEOUT_WAIT_NS:
-                            db.execute("""UPDATE terminations SET stage='withdrawn',
-                                ready_since_ns=NULL, withdrawn_at_ns=?, withdrawal_reason='timeout'
-                                WHERE member_id=? AND stage='stage_a' AND reminder_sent_at_ns=?""",
-                                (now, row["member_id"], sent_at))
-                            self._bump_revision(db, row["member_id"])
-                            self._lifecycle_event(db, row["member_id"], None, "termination_timeout",
-                                "withdrawn", reason="timeout", reminder_sent_at_ns=sent_at,
-                                withdrawn_at_ns=now)
+                    if row["reminder_sent_at_ns"] is not None:
+                        if self._expire_termination_if_due(db, row, now):
                             timed_out.append(row["member_id"])
                         continue
                     ready_since = row["ready_since_ns"]
                     if ready_since is not None and now - ready_since >= TERMINATION_REMINDER_WAIT_NS:
-                        ready.append(row["member_id"])
+                        ready[row["member_id"]] = (self._stage_a_id(db, row["member_id"]), ready_since)
             if self._reminder_sender is not None:
-                for member_id in ready:
+                for member_id, (stage_a_id, ready_since) in ready.items():
                     with self._database() as db:
                         row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
-                    if row is None or row["stage"] != "stage_a" or row["reminder_sent_at_ns"] is not None:
-                        continue
+                        if (row is None or row["stage"] != "stage_a" or row["reminder_sent_at_ns"] is not None
+                                or row["ready_since_ns"] != ready_since or stage_a_id is None
+                                or self._stage_a_id(db, member_id) != stage_a_id):
+                            continue
                     payload = {
                         "template_id": TERMINATION_REMINDER_TEMPLATE_ID,
                         "member_id": member_id,
+                        "stage_a_id": stage_a_id,
                         "state": "stage_a",
-                        "ready_since_ns": row["ready_since_ns"],
+                        "ready_since_ns": ready_since,
                         "sent_at_ns": now,
                     }
                     try:
@@ -560,33 +619,37 @@ class DecisionExecutor:
                     except Exception:
                         with self._database(write=True) as db:
                             self._lifecycle_event(db, member_id, None, "termination_reminder_failed",
-                                "waiting", reason="reminder_delivery_failed")
+                                "waiting", reason="reminder_delivery_failed", stage_a_id=stage_a_id)
                         continue
                     sent_at = self._clock()
                     payload["sent_at_ns"] = sent_at
                     with self._database(write=True) as db:
+                        if self._stage_a_id(db, member_id) != stage_a_id:
+                            continue
                         updated = db.execute("""UPDATE terminations SET reminder_sent_at_ns=?,
                             reminder_template_id=? WHERE member_id=? AND stage='stage_a'
-                            AND reminder_sent_at_ns IS NULL""",
-                            (sent_at, TERMINATION_REMINDER_TEMPLATE_ID, member_id)).rowcount
+                            AND reminder_sent_at_ns IS NULL AND ready_since_ns=?""",
+                            (sent_at, TERMINATION_REMINDER_TEMPLATE_ID, member_id, ready_since)).rowcount
                         if updated:
                             self._lifecycle_event(db, member_id, None, "termination_reminder_sent",
-                                "waiting", reminder_sent_at_ns=sent_at,
+                                "waiting", reminder_sent_at_ns=sent_at, stage_a_id=stage_a_id,
                                 timeout_deadline_ns=sent_at + TERMINATION_TIMEOUT_WAIT_NS)
                             sent.append(member_id)
             return _reply("known", {
                 "mailbox_configured": self._reminder_sender is not None,
-                "ready_member_ids": ready,
+                "ready_member_ids": list(ready),
                 "sent_member_ids": sent,
                 "timed_out_member_ids": timed_out,
             })
 
-    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel="in_reef"):
+    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel="in_reef", stage_a_id=None):
         """Stop only the seven-day clock; Stage B still needs formal confirmation."""
         normalized = self._actor(actor)
         member_id = self._identifier(member_id, "member")
         if channel not in {"in_reef", "email_reply"}:
             raise ValueError("Unsupported clock-stop channel")
+        if stage_a_id is not None:
+            stage_a_id = self._identifier(stage_a_id, "Stage A")
         if operation_id is not None:
             operation_id = self._identifier(operation_id, "operation")
         with self._member_lock("termination:reminders"):
@@ -598,15 +661,20 @@ class DecisionExecutor:
                     row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
                     if row is None or row["stage"] != "stage_a":
                         return _reply("rejected", reason="termination_stage_a_required")
+                    refusal = self._check_stage_a(db, member_id, stage_a_id)
+                    if refusal is not None:
+                        return refusal
                     if channel == "email_reply" and row["reminder_sent_at_ns"] is None:
                         return _reply("rejected", reason="reminder_not_sent")
                     now = self._clock()
+                    if self._expire_termination_if_due(db, row, now, email_reply=channel == "email_reply"):
+                        return _reply("rejected", reason="termination_timed_out")
                     db.execute("""UPDATE terminations SET reminder_sent_at_ns=NULL,
                         reminder_template_id=NULL, clock_stopped_at_ns=?, clock_stop_channel=?,
                         ready_since_ns=? WHERE member_id=?""", (now, channel, now, member_id))
                     self._bump_revision(db, member_id)
                     self._lifecycle_event(db, member_id, operation_id, "termination_clock_stopped",
-                        "waiting", channel=channel, committed=False)
+                        "waiting", channel=channel, committed=False, stage_a_id=stage_a_id)
                     return _reply("known", {
                         "state": "executed", "action": "stop_termination_clock",
                         "member_id": member_id, "stage": "stage_a", "committed": False,
@@ -927,6 +995,8 @@ class DecisionExecutor:
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT, member_id TEXT NOT NULL,
                 operation_id TEXT, kind TEXT NOT NULL, outcome TEXT NOT NULL,
                 at_ns INTEGER NOT NULL, payload TEXT NOT NULL)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS lifecycle_stage_a
+                ON lifecycle_events(member_id, sequence DESC) WHERE kind='termination_stage_a'""")
             db.execute("""CREATE TABLE IF NOT EXISTS deletions (
                 member_id TEXT NOT NULL, scope TEXT NOT NULL, state TEXT NOT NULL,
                 PRIMARY KEY (member_id, scope))""")
@@ -1068,6 +1138,7 @@ class DecisionExecutor:
         else:
             record = json.loads(row["record"]) if row["record"] is not None else None
             result["termination"] = {"stage": row["stage"], "record": record,
+                                     "stage_a_id": self._stage_a_id(db, member_id),
                                      "termination_decided": row["stage"] == "sealed",
                                      "execution_confirmed_stopped": False if row["stage"] == "sealed" else None,
                                      "withdrawal_reason": row["withdrawal_reason"],

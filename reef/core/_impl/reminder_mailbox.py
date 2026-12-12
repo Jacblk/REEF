@@ -32,7 +32,7 @@ _HEADER_FIELDS = (
     "AUTO-SUBMITTED PRECEDENCE AUTHENTICATION-RESULTS"
 )
 _BIRTH_KEYS = {"template_id", "request_id", "state", "ready_since_ns", "sent_at_ns"}
-_TERMINATION_KEYS = {"template_id", "member_id", "state", "ready_since_ns", "sent_at_ns"}
+_TERMINATION_KEYS = {"template_id", "member_id", "stage_a_id", "state", "ready_since_ns", "sent_at_ns"}
 
 
 class ReminderMailboxError(Exception):
@@ -169,9 +169,11 @@ def _validate_state(value):
         _error("Reminder mailbox state is invalid")
     correlations = []
     for item in value["correlations"]:
-        if (type(item) is not dict or set(item) != {
+        if (type(item) is not dict or set(item) - {"stage_a_id"} != {
                 "kind", "target_id", "message_id", "token", "issued_at_ns", "active", "consumed"}
                 or item["kind"] not in {"birth", "termination"}
+                or ("stage_a_id" in item and (item["kind"] != "termination"
+                    or type(item["stage_a_id"]) is not str or _ID.fullmatch(item["stage_a_id"]) is None))
                 or type(item["target_id"]) is not str or _ID.fullmatch(item["target_id"]) is None
                 or type(item["message_id"]) is not str or not 1 <= len(item["message_id"]) <= 256
                 or "\r" in item["message_id"] or "\n" in item["message_id"]
@@ -274,6 +276,8 @@ class ReminderMailbox:
         target = payload.get(target_key)
         if (set(payload) != keys or payload.get("state") != expected_state
                 or type(target) is not str or _ID.fullmatch(target) is None
+                or (kind == "termination" and (type(payload["stage_a_id"]) is not str
+                    or _ID.fullmatch(payload["stage_a_id"]) is None))
                 or type(payload.get("ready_since_ns")) is not int or payload["ready_since_ns"] < 0
                 or type(payload.get("sent_at_ns")) is not int or payload["sent_at_ns"] < 0):
             _error("Reminder payload fields are invalid")
@@ -316,9 +320,13 @@ class ReminderMailbox:
                     current = (reply.get("status") == "known" and request.get("state") == "queued"
                                and bool((request.get("reminder") or {}).get("clock_active")))
                 else:
+                    # Pre-upgrade correlations have no intent binding and cannot stop a clock.
+                    if "stage_a_id" not in item:
+                        continue
                     reply = core.decision_status(item["target_id"])
                     termination = (reply.get("result") or {}).get("termination") or {}
                     current = (reply.get("status") == "known" and termination.get("stage") == "stage_a"
+                               and termination.get("stage_a_id") == item["stage_a_id"]
                                and bool((termination.get("reminder") or {}).get("clock_active")))
             except Exception:
                 current = False
@@ -463,6 +471,7 @@ class ReminderMailbox:
                                 else:
                                     outcome = core.stop_termination_clock(
                                         target, operation_id=operation_id,
+                                        stage_a_id=correlation["stage_a_id"],
                                         actor={"kind": "human"}, channel="email_reply")
                             except Exception:
                                 _error("Reminder reply clock stop failed")
@@ -510,10 +519,13 @@ class ReminderMailbox:
             self._state = self._read_state()
             self._state["correlations"] = [item for item in self._state["correlations"]
                 if (item["kind"], item["target_id"]) != (kind, target)]
-            self._state["correlations"].append({
+            correlation = {
                 "kind": kind, "target_id": target, "message_id": message_id,
                 "token": token, "issued_at_ns": payload["sent_at_ns"],
                 "active": True, "consumed": False,
-            })
+            }
+            if kind == "termination":
+                correlation["stage_a_id"] = payload["stage_a_id"]
+            self._state["correlations"].append(correlation)
             self._write_state()
         return {"state": "sent", "kind": kind, "target_id": target}

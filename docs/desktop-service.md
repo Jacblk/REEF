@@ -154,6 +154,20 @@ always use `channel="in_reef"` (stopping the clock without committing).
 | Containment, termination & deletion (`B39`–`B44`, `B49`–`B55`, `B62`–`B66`) | `lifecycle_status`, `lifecycle_control` (`--control-action emergency_stop\|suspend\|isolate`), `termination_stage_a`, `termination_stage_b`, `termination_withdraw`, `termination_clock_stop`, `deletion_authorize`, `deletion_schedule` |
 | Retained storage, governance & `B46` state loss (`B17`, `B46`, `B62`, `B64`, `B67`) | `retained_storage_configure`, `retained_storage_release`, `resource_admissions_restore`, `governance_change` (`--governance-action`), `private_state_inspect`, `state_loss_disclosures`, `state_loss_continue` |
 
+Stage A returns its operation ID as `stage_a_id`. Supply it as `--stage-a-id`
+along with a separate `--operation-id` for `termination_stage_b`,
+`termination_withdraw` and `termination_clock_stop`. Older clients must
+send the new field. On `termination_intent_mismatch`, refresh
+`lifecycle_status --member "$MEMBER_ID"` and review the current request before
+taking any action. The desktop binds each dialog to the request it displayed.
+
+While waiting for a Stage B reply, the desktop keeps a separate channel
+available for a direct stop, suspension or isolation. The socket service
+runs up to four Stage B reviews concurrently so the listener can still
+accept these controls. If the member is under review or
+all slots are in use, `unknown` with `termination_review_busy` leaves the
+original outcome unresolved. Retry with the same operation ID and arguments.
+
 Example pure-CLI lifecycle commands:
 
 ```sh
@@ -172,7 +186,8 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" service lifecycle_control \
 python -B -m reef.core --root "$REEF_CORE_ROOT" service termination_stage_a \
   --member "$MEMBER_ID" --operation-id "$STAGE_A_OP_ID" --intent terminate
 python -B -m reef.core --root "$REEF_CORE_ROOT" service termination_stage_b \
-  --member "$MEMBER_ID" --operation-id "$STAGE_B_OP_ID" --intent terminate
+  --member "$MEMBER_ID" --stage-a-id "$STAGE_A_OP_ID" \
+  --operation-id "$STAGE_B_OP_ID" --intent terminate
 python -B -m reef.core --root "$REEF_CORE_ROOT" service private_state_inspect \
   --member "$MEMBER_ID"
 python -B -m reef.core --root "$REEF_CORE_ROOT" service state_loss_continue \
@@ -199,7 +214,7 @@ lifecycle summaries:
   the mailbox remains unconfigured under `B54`), and `state_loss` (`B46`
   affected member counts and total disclosure counts).
 - Per-member `members[].lifecycle`: `admissions_closed`, active control count,
-  termination stage, `B55` suspension flag, deletion states, and per-member
+  termination stage, `stage_a_id`, `B55` suspension flag, deletion states, and per-member
   `B46` `state_loss` summary (`disclosure_count`,
   `continued_after_total_state_loss`, `continuation_state`,
   `latest_detected_at_ns`).
@@ -209,6 +224,9 @@ lifecycle summaries:
 service ledger (`service/receipts.sqlite3` `receipts` and `events`), or the
 non-private decision tables (`decisions/lifecycle.sqlite3`). The named human
 reads `reviewer_note` only on demand through `birth_reviewer_note_read`.
+While a committed note remains, `birth_record_delete` returns
+`delete_reviewer_note_first`. Deleting the note requires a separate explicit
+`birth_reviewer_note_delete` request.
 
 ### Background reminder evaluation
 
@@ -220,9 +238,9 @@ and can stop a seven-day clock before
 `Core.evaluate_birth_reminders()` and
 `Core.evaluate_termination_reminders()` evaluate timeout withdrawal. Reply
 failures degrade to a non-secret `unavailable` status without preventing
-outbound evaluation. When the mailbox is unconfigured (`B54`), evaluation is a
-safe no-op: no email is sent, no seven-day timeout clock starts, and no waiting
-birth request or Stage-A termination is silently withdrawn. Exceptions during
+outbound evaluation. While the mailbox is unconfigured (`B54`), Core sends no
+email and starts no new seven-day clock. A clock already started by an earlier
+delivery keeps its original deadline across a restart. Exceptions during
 reminder evaluation are isolated so they never terminate the service loop or
 release the Core execution lock.
 

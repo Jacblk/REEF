@@ -940,7 +940,7 @@ class Core:
     @owned_mutation
     def execute_decision(self, action, operation_id, *, actor, member_id=None, name=None, note=None,
                          reason=None, scope=None, expires_at_ns=None, intent=None,
-                         request_id=None, reviewer_note=None, request=None, channel=None):
+                         request_id=None, reviewer_note=None, request=None, channel=None, stage_a_id=None):
         """Execute one in-scope approval, or refuse an excluded act.
 
         The decision backend is consulted only through its judgment port.
@@ -948,6 +948,7 @@ class Core:
         commit re-check (with deterministic fallback when the backend is
         unavailable). Termination Stage B uses a model pass or a fully checked
         deterministic fallback, with stale snapshots rejected before commit.
+        Confirmation and withdrawal must identify the original Stage A by its operation ID.
         No further human approval is added after an in-scope approval.
         """
         self._current(exact=True)
@@ -955,7 +956,7 @@ class Core:
             action, operation_id, actor=actor, member_id=member_id,
             name=name, note=note, reason=reason, scope=scope, expires_at_ns=expires_at_ns,
             intent=intent, request_id=request_id, reviewer_note=reviewer_note,
-            request=request, channel=channel,
+            request=request, channel=channel, stage_a_id=stage_a_id,
         )
         if action in {"submit_birth", "queue_birth", "precheck_birth", "commit_birth",
                       "withdraw_birth", "reject_birth", "stop_birth_clock"}:
@@ -965,8 +966,6 @@ class Core:
             if retained_id is None and action in {"submit_birth", "queue_birth"}:
                 retained_id = operation_id
             self._sync_birth_retained(retained_id)
-        if action in {"withdraw_birth", "reject_birth"} and request_id is not None:
-            self._resources.cancel_birth_intent(request_id)
         if action == "reorder_birth_queue":
             for queued_id in self._decisions.births.queued_ids():
                 self._sync_birth_retained(queued_id)
@@ -1291,9 +1290,11 @@ class Core:
 
     def _sync_birth_retained(self, request_id):
         if type(request_id) is str and re.fullmatch(r"[0-9a-f]{32}", request_id):
-            size = self._decisions.births.retained_size(request_id)
+            size, state = self._decisions.births.retained_record(request_id)
             if size:
                 self._resources.track_retained("birth_record", request_id, size)
+            if state in {"withdrawn", "rejected"}:
+                self._resources.cancel_birth_intent(request_id)
 
     @owned_mutation
     def submit_birth_request(self, request, *, actor):
@@ -1332,7 +1333,6 @@ class Core:
         self._current(exact=True)
         result = self._decisions.births.withdraw(request_id, actor=actor, operation_id=operation_id)
         self._sync_birth_retained(request_id)
-        self._resources.cancel_birth_intent(request_id)
         self._current(exact=True)
         return result
 
@@ -1344,7 +1344,6 @@ class Core:
             request_id, actor=actor, operation_id=operation_id, reason=reason, extra_fields=extra,
         )
         self._sync_birth_retained(request_id)
-        self._resources.cancel_birth_intent(request_id)
         self._current(exact=True)
         return result
 
@@ -1367,8 +1366,6 @@ class Core:
         result = self._decisions.births.evaluate_reminders()
         for request_id in pending:
             self._sync_birth_retained(request_id)
-        for request_id in result["result"]["timed_out_request_ids"]:
-            self._resources.cancel_birth_intent(request_id)
         self._current(exact=True)
         return result
 
@@ -1381,11 +1378,11 @@ class Core:
         return result
 
     @owned_mutation
-    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel="in_reef"):
+    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel="in_reef", stage_a_id=None):
         """Stop only the Stage-A timeout clock without committing Stage B."""
         self._current(exact=True)
         result = self._decisions.stop_termination_clock(
-            member_id, operation_id, actor=actor, channel=channel,
+            member_id, operation_id, actor=actor, channel=channel, stage_a_id=stage_a_id,
         )
         self._current(exact=True)
         return result
@@ -1463,7 +1460,11 @@ class Core:
         member = result.get("member") or {}
         if status == "known" and member.get("identity_state") in {"preparing", "registered"}:
             return {"admissible": True, "reason": None}
-        return self._check_birth_capacity()
+        capacity = self._check_birth_capacity()
+        refusal = self._decisions.births.admission_refusal(request_id)
+        if refusal is not None:
+            return {"admissible": False, "reason": refusal}
+        return capacity
 
     def _lookup_birth_member(self, request_id):
         return self.members.lookup(self.context, request_id)

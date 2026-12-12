@@ -100,12 +100,18 @@ acceptance, Core's adapter atomically replaces that target's prior correlation
 in `decisions/reminder_mailbox_state.json`. The owner-private state contains no
 passwords, addresses, subjects, or message bodies and is not a recovery export
 source. Replacement makes a reply to an earlier reminder cycle stale.
+For termination reminders the local correlation also records `stage_a_id`.
+That ID stays out of the message. A reply to a withdrawn Stage A cannot stop
+a new request's clock. For reminders sent before this field was stored, use
+the in-REEF clock stop after checking the active Stage A.
 
 ## Reply polling is clock-stop only
 
 When configured, `CoreService.poll_reminders()` polls replies **before**
 evaluating outbound reminders and timeout withdrawal. Thus a reply already at
-the server can stop a clock at its timeout boundary. Poll failures produce only
+the server can stop a clock at its timeout boundary. Once the seven-day
+deadline has passed, a late reply cannot reopen a birth request or a Stage A
+termination even if the timeout sweep has yet to run. Poll failures produce only
 `reply_poll_state: unavailable` and do not prevent outbound evaluation or stop
 the service. Snapshot status contains counts and state codes, never addresses,
 credentials, subjects, authentication responses, or bodies.

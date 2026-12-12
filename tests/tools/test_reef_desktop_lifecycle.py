@@ -1,6 +1,7 @@
 """Desktop v1 lifecycle projections, controller flows, privacy guards, and Tk widgets."""
 
 from pathlib import Path
+import threading
 import time
 import unittest
 from unittest import mock
@@ -281,6 +282,16 @@ class PureLifecycleProjectionTests(unittest.TestCase):
         for secret in (INITIAL_SECRET, REVIEWER_SECRET):
             self.assertNotIn(secret, repr(snap))
             self.assertNotIn(secret, repr(view))
+
+    def test_stage_a_id_is_from_the_displayed_status_or_snapshot(self):
+        reply = _lifecycle_snapshot(stage_a_ids=[MEMBER_A])
+        reply["result"]["members"][0]["lifecycle"].update(termination_stage="stage_a", stage_a_id=OP_1)
+        member = desktop.snapshot_view(reply)["members"][0]
+        self.assertEqual(desktop.member_lifecycle_view(member)["termination"]["stage_a_id"], OP_1)
+        for value, expected in ((REQ_A, REQ_A), (None, None), ("invalid", None)):
+            detail = {"termination": {"stage": "stage_a", "stage_a_id": value}}
+            view = desktop.member_lifecycle_view(member, detail)
+            self.assertEqual(view["termination"]["stage_a_id"], expected)
 
     def test_member_lifecycle_view_covers_normal_containment_stage_a_b55_sealed_and_b46(self):
         now = 1_700_000_000_000_000_000
@@ -623,13 +634,21 @@ class LifecycleControllerAndPrivacyTests(unittest.TestCase):
         self.assertTrue(ctrl.termination_stage_a(MEMBER_A))
         self.assertEqual(actions.calls[-1][0], "termination_stage_a")
         self.assertEqual(actions.calls[-1][1]["intent"], "terminate")
-        self.assertTrue(ctrl.termination_clock_stop(MEMBER_A))
+        first = actions.calls[-1][1]["operation_id"]
+        self.assertTrue(ctrl.termination_clock_stop(MEMBER_A, stage_a_id=first))
         self.assertEqual(actions.calls[-1][0], "termination_clock_stop")
+        self.assertEqual(actions.calls[-1][1]["stage_a_id"], first)
         self.assertNotIn("channel", actions.calls[-1][1])
-        self.assertTrue(ctrl.termination_withdraw(MEMBER_A))
+        self.assertTrue(ctrl.termination_withdraw(MEMBER_A, stage_a_id=first))
         self.assertEqual(actions.calls[-1][0], "termination_withdraw")
-        self.assertTrue(ctrl.termination_stage_b(MEMBER_A))
+        self.assertEqual(actions.calls[-1][1]["stage_a_id"], first)
+        self.assertTrue(ctrl.termination_stage_a(MEMBER_A))
+        second = actions.calls[-1][1]["operation_id"]
+        self.assertNotEqual(first, second)
+        self.assertTrue(ctrl.termination_stage_b(MEMBER_A, stage_a_id=second))
         self.assertEqual(actions.calls[-1][0], "termination_stage_b")
+        self.assertEqual(actions.calls[-1][1]["stage_a_id"], second)
+        self.assertNotEqual(actions.calls[-1][1]["operation_id"], second)
         self.assertEqual(actions.calls[-1][1]["intent"], "terminate")
 
         # Deletion authorization & scheduling
@@ -651,6 +670,32 @@ class LifecycleControllerAndPrivacyTests(unittest.TestCase):
                            "reply": {"status": "known", "result": {"disclosures": [_disclosure()]}}})
         self.assertEqual(len(ctrl.member_disclosures_by_id[MEMBER_A]), 1)
         self.assertIn("B46", ctrl.lifecycle_notice)
+
+    def test_termination_missing_or_stale_stage_a_requires_operator_refresh(self):
+        actions = RecordingActions()
+        ctrl = desktop.LifecycleController(actions)
+        ctrl.set_connected(True)
+        ctrl.member_lifecycle_by_id[MEMBER_A] = {"termination": {"stage": "stage_a", "stage_a_id": OP_1}}
+        for submit in (ctrl.termination_stage_b, ctrl.termination_withdraw, ctrl.termination_clock_stop):
+            self.assertFalse(submit(MEMBER_A))
+            for invalid in (None, "not-an-id"):
+                self.assertFalse(submit(MEMBER_A, stage_a_id=invalid))
+                self.assertIn("Refresh lifecycle", ctrl.lifecycle_notice)
+        self.assertEqual(actions.calls, [])
+        self.assertTrue(ctrl.termination_stage_b(MEMBER_A, stage_a_id=REQ_A))
+        action, args = actions.calls[-1]
+        self.assertEqual(args["stage_a_id"], REQ_A)
+        ctrl.apply_result({"action": action, "arguments": args,
+                           "reply": {"status": "rejected", "reason": "termination_intent_mismatch"}})
+        self.assertIn("Refresh lifecycle", ctrl.lifecycle_notice)
+        self.assertEqual(len(actions.calls), 1)
+
+    def test_deferred_stage_b_does_not_report_an_irreversible_commit(self):
+        ctrl = desktop.LifecycleController(RecordingActions())
+        ctrl.apply_result({"action": "termination_stage_b", "arguments": {"member_id": MEMBER_A},
+                           "reply": {"status": "known", "result": {"state": "deferred"}}})
+        self.assertIn("deferred", ctrl.lifecycle_notice)
+        self.assertNotIn("committed", ctrl.lifecycle_notice)
 
     def test_account_actions_forwards_lifecycle_control_action_argument_to_client(self):
         received = []
@@ -675,11 +720,65 @@ class LifecycleControllerAndPrivacyTests(unittest.TestCase):
         self.assertEqual(event["action"], "lifecycle_control")
         self.assertEqual(event["reply"]["status"], "known")
 
+    def test_pending_control_owns_its_slot_after_stage_b_returns_and_closes_with_desktop(self):
+        regular, priority = RecordingActions(), RecordingActions()
+        ctrl = desktop.LifecycleController(regular, control_actions=priority)
+        ctrl.set_connected(True)
+        self.assertTrue(ctrl.termination_stage_b(MEMBER_A, stage_a_id=OP_1))
+        self.assertTrue(ctrl.issue_control(MEMBER_A, control_action="suspend", reason="stop",
+                                           scope="host", expires_at_ns=time.time_ns() + 60_000_000_000))
+        self.assertEqual([name for name, _ in priority.calls], ["lifecycle_control"])
+        ctrl.apply_result({"action": "termination_stage_b", "arguments": regular.calls[0][1],
+                           "reply": {"status": "rejected", "reason": "decision_snapshot_changed"}})
+        self.assertTrue(ctrl.inflight)
+        self.assertFalse(ctrl.can_issue_control)
+        self.assertFalse(ctrl.fetch_member_lifecycle(MEMBER_A))
+        ctrl.close()
+        self.assertTrue(regular.closed and priority.closed)
+        self.assertFalse(ctrl.tick())
+        self.assertFalse(ctrl.inflight)
+
+    def test_human_stop_can_finish_while_stage_b_is_pending_on_the_same_desktop(self):
+        started, release = threading.Event(), threading.Event()
+        received = []
+
+        class Client:
+            def request(self, action_name, /, **arguments):
+                received.append(action_name)
+                if action_name == "termination_stage_b":
+                    started.set()
+                    release.wait(5)
+                    return {"status": "rejected", "reason": "decision_snapshot_changed"}
+                return {"status": "known", "result": {"state": "executed"}}
+
+        ctrl = desktop.LifecycleController(desktop.AccountActions("unused", client_factory=lambda root: Client()))
+        self.addCleanup(ctrl.close)
+        self.addCleanup(release.set)
+        ctrl.set_connected(True)
+        self.assertTrue(ctrl.termination_stage_b(MEMBER_A, stage_a_id=OP_1))
+        self.assertTrue(started.wait(2))
+        stop = dict(control_action="emergency_stop", reason="stop", scope="host",
+                    expires_at_ns=time.time_ns() + 60_000_000_000)
+        self.assertTrue(ctrl.issue_control(MEMBER_A, **stop))
+        self.assertFalse(ctrl.issue_control(MEMBER_A, **stop))
+        for expected in ("containment recorded", "decision snapshot changed"):
+            deadline = time.monotonic() + 2
+            while not ctrl.tick() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertIn(expected, ctrl.lifecycle_notice)
+            if not release.is_set():
+                self.assertTrue(ctrl.inflight)
+                ctrl.set_connected(False)
+                self.assertFalse(ctrl.issue_control(MEMBER_A, **stop))
+                release.set()
+        self.assertFalse(ctrl.inflight)
+        self.assertEqual(received, ["termination_stage_b", "lifecycle_control"])
+
 
 class LifecycleWidgetTests(unittest.TestCase):
     setUp = desktop_tests.DesktopWidgetTests.setUp
 
-    def make_app(self):
+    def make_app(self, actions=None):
         class Poller:
             refreshed = 0
 
@@ -695,7 +794,7 @@ class LifecycleWidgetTests(unittest.TestCase):
             def close(self):
                 pass
 
-        actions = RecordingActions()
+        actions = actions or RecordingActions()
         poller = Poller()
         app = desktop.ReefDesktop(self.window, poller, lifecycle_actions=actions)
         self.addCleanup(app.close)
@@ -752,6 +851,69 @@ class LifecycleWidgetTests(unittest.TestCase):
         self.assertIsNone(app.reviewer_note_window)
         self.assertIsNone(app.lifecycle.reviewer_note_text)
         self.assertNotIn(REVIEWER_SECRET, repr(app.lifecycle.__dict__))
+
+    def test_stage_b_wait_keeps_only_human_containment_available(self):
+        release = threading.Event()
+
+        class Client:
+            def request(self, action_name, /, **arguments):
+                release.wait(4)
+                return {"status": "known", "result": {"state": "executed"}}
+
+        app, _, _ = self.make_app(desktop.AccountActions("unused", client_factory=lambda root: Client()))
+        self.addCleanup(release.set)
+        reply = _lifecycle_snapshot(stage_a_ids=[MEMBER_A])
+        reply["result"]["members"][0]["lifecycle"].update(termination_stage="stage_a", stage_a_id=OP_1)
+        app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
+        app.member_table.selection_set(MEMBER_A)
+        app.show_member_activity()
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True):
+            app.confirm_termination_stage_b()
+        self.assertEqual(str(app.stage_b_button["state"]), "disabled")
+        self.assertEqual(str(app.term_withdraw_button["state"]), "disabled")
+        self.assertEqual(str(app.apply_control_button["state"]), "normal")
+        app.control_reason_var.set("operator stop")
+        app.apply_member_control()
+        self.assertEqual(str(app.apply_control_button["state"]), "disabled")
+
+    def test_termination_buttons_bind_to_the_stage_a_displayed_before_confirmation(self):
+        app, actions, _ = self.make_app()
+        reply = _lifecycle_snapshot(stage_a_ids=[MEMBER_A])
+        lifecycle = reply["result"]["members"][0]["lifecycle"]
+
+        def show_stage_a(stage_a_id):
+            lifecycle.update(termination_stage="stage_a", stage_a_id=stage_a_id)
+            app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
+            app.member_table.selection_set(MEMBER_A)
+            app.show_member_activity()
+
+        show_stage_a(None)
+        for button in (app.stage_b_button, app.term_withdraw_button, app.term_clock_stop_button):
+            self.assertEqual(str(button["state"]), "disabled")
+        self.assertIn("Refresh lifecycle", app.termination_detail_var.get())
+
+        def confirm_with_new_snapshot(title, message, **kwargs):
+            self.assertIn(OP_1, message)
+            show_stage_a(REQ_A)
+            return True
+
+        for submit, action in ((app.confirm_termination_stage_b, "termination_stage_b"),
+                               (app.withdraw_termination, "termination_withdraw")):
+            show_stage_a(OP_1)
+            app.lifecycle.apply_result({
+                "action": "lifecycle_status", "arguments": {"member_id": MEMBER_A},
+                "reply": {"status": "known", "result": {"termination": {"stage": "stage_a", "stage_a_id": OP_1}}},
+            })
+            app.render_member_lifecycle()
+            with mock.patch("tkinter.messagebox.askyesno", side_effect=confirm_with_new_snapshot):
+                submit()
+            self.assertEqual(actions.calls[-1][0], action)
+            self.assertEqual(actions.calls[-1][1]["stage_a_id"], OP_1)
+            self.assertIn(REQ_A, app.termination_detail_var.get())
+            app.lifecycle.inflight = False
+        app.stop_termination_clock()
+        self.assertEqual(actions.calls[-1][0], "termination_clock_stop")
+        self.assertEqual(actions.calls[-1][1]["stage_a_id"], REQ_A)
 
     def test_member_lifecycle_panel_termination_sealed_record_and_b46_b17_guard(self):
         app, actions, _ = self.make_app()

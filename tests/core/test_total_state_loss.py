@@ -240,10 +240,11 @@ class TotalPrivateStateLossTests(unittest.TestCase):
         sealed_path = self.private_path(sealed_id)
         preserved = sealed_path.read_bytes()
 
-        core.execute_decision("termination_stage_a", self.op(), actor=dict(HUMAN),
+        stage_a_id = self.op()
+        core.execute_decision("termination_stage_a", stage_a_id, actor=dict(HUMAN),
                               member_id=sealed_id, intent="terminate")
         stage_b = core.execute_decision("termination_stage_b", self.op(), actor=dict(HUMAN),
-                                        member_id=sealed_id, intent="terminate")
+                                        member_id=sealed_id, intent="terminate", stage_a_id=stage_a_id)
         self.assertEqual(stage_b["status"], "known", stage_b)
         self.assertEqual(core.decision_status(sealed_id)["result"]["termination"]["stage"], "sealed")
 
@@ -342,11 +343,13 @@ class MemoryAndTurnTotalStateLossTests(unittest.TestCase):
         sealed = self.member("Sealed", start=False)
 
         # Seal one member via Stage A + Stage B to verify shared memory loss never revives it.
+        stage_a_id = uuid4().hex
         self.core.execute_decision(
-            "termination_stage_a", uuid4().hex, actor=dict(HUMAN), member_id=sealed, intent="terminate",
+            "termination_stage_a", stage_a_id, actor=dict(HUMAN), member_id=sealed, intent="terminate",
         )
         self.core.execute_decision(
             "termination_stage_b", uuid4().hex, actor=dict(HUMAN), member_id=sealed, intent="terminate",
+            stage_a_id=stage_a_id,
         )
         sealed_private_bytes = (self.root / "members" / "private" / sealed / "private.sqlite").read_bytes()
 
