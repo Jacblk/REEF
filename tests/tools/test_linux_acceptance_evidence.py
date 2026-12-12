@@ -379,6 +379,8 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(report["reef_database_opened"])
         self.assertEqual(report["acceptance"], "not_assessed")
         self.assertEqual(set(report["checklist"]), set(evidence.CHECKLIST_ITEMS))
+        self.assertEqual(report["checklist"]["ssh_x11_manual_entry"], "not_assessed")
+        self.assertEqual(report["checklist"]["remote_desktop_reconnect"], "not_assessed")
         self.assertTrue(all(value == "not_assessed" for value in report["checklist"].values()))
         self.assertEqual(report["boot"], {"boot_id": BOOT_ID, "btime_unix": 1764936001})
         self.assertEqual(report["ordering"]["exec_main_pid"], 432)

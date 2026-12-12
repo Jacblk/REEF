@@ -69,8 +69,10 @@ sign-in links, tokens, or provider bodies into them.
 | --- | --- |
 | Core starts at boot before login | Not run |
 | Core's monotonic start is before the later `reef-admin` session | Not run |
-| Local console login opens one graphical entry | Not run |
-| SSH does not open the graphical entry | Not run |
+| Local login leaves Reef closed until manual launch | Not run |
+| SSH login leaves Reef closed and X11 forwarding supports manual launch | Not run |
+| Remote desktop supports manual launch and reconnect | Not run |
+| Windows Remote Desktop Connection into Xfce, GNOME and LXQt | Not run |
 | Window close and reopen leave Core running | Not run |
 | Graphical logout leaves Core running | Not run |
 | System browser can take focus | Not run |
@@ -107,12 +109,11 @@ Evidence directory:
   for the existing profile owner, with its real checkout, Python, and private
   Core root. It is wanted by `multi-user.target` and has no graphical-session
   or Laya start dependency.
-- The desktop account is `reef-admin`. Its interactive login profile calls
-  [reef_console_session.py](../tools/reef_console_session.py) only for an
-  interactive shell, as written in
-  [local console entry](desktop-service.md#local-console-entry).
-- Python Tk, Xorg, `startx`, `xauth`, `loginctl`, and Openbox are installed.
-  The collector does not install them.
+- The desktop account is `reef-admin`. Remove the old console login hook and
+  any Reef autostart entries. Set up Python Tk, the desktop, the menu entry
+  and SSH forwarding as described in [manual launch](desktop-service.md#open-reef-manually).
+  The optional tty1 fallback also needs Xorg, `startx`, `xauth`, `loginctl`
+  and Openbox. The collector does not install them.
 - `$REEF_CORE_ROOT` is the private Core root. Record `stat` of that directory:
   mode `700`, owner `reef-admin`. Record whether `/dev/kvm` is readable by that
   user. Do not copy credentials to make the paths match.
@@ -139,11 +140,11 @@ or hypervisor console is available that is not the `reef-admin` desktop login.
 ### Steps
 
 1. Reboot the VM.
-2. Leave tty1 at the login prompt. Do not enter `reef-admin` credentials.
+2. Leave the text or graphical login prompt untouched. Do not enter `reef-admin` credentials.
 3. From the root console, run the collector with `--confirm-live --no-laya`.
    Laya is a user service; a root user bus is not `reef-admin`'s service.
-4. Photograph tty1. It still shows the login prompt.
-5. Only after that capture, log in as `reef-admin` on tty1 and take a second
+4. Photograph the login prompt. No Reef window is open.
+5. Only after that capture, log in as `reef-admin` and take a second
    report without `--no-laya`. Keep the first report as `--prior` is not
    required for this pair; keep both files.
 
@@ -163,7 +164,7 @@ no user session.
 
 ### Evidence
 
-Both JSON reports, the tty1 photograph, and the `stat` / KVM notes from the
+Both JSON reports, the login photograph, and the `stat` / KVM notes from the
 shared preconditions.
 
 ### Result
@@ -172,110 +173,89 @@ Pre-login Core: Not run
 
 Monotonic order after `reef-admin` login: Not run
 
-## Local console login opens one graphical entry
-
-### Preconditions
-
-The boot item's second half has reached the tty1 login prompt, or an equivalent
-fresh tty1 login. No Reef X session is already running.
+## Manual launch on the host
 
 ### Steps
 
-1. Log in as `reef-admin` on tty1.
-2. Let the interactive login profile run the console launcher.
-3. From another root shell, or after returning to the text shell later, record
-   `loginctl show-session` for that login: `Remote=no`, `Active=yes`,
-   `State=active`, `Type=tty`, `Class=user`, `TTY=tty1`, `VTNr=1`, a seat, and
-   `Service=login`.
-4. While the window is up, run the launcher command a second time from a
-   different shell that is not this tty1 session. It must not open a second
-   desktop.
-
-### Expected result
-
-One Xorg server and one maximized Reef window open. Openbox is the window
-manager. A second launcher does not create a second Reef desktop. The system
-Core unit's main PID is unchanged from the pre-login or post-boot report.
-Closing has not happened yet.
+1. Log in as `reef-admin` to Xfce, GNOME or LXQt. Confirm that no Reef window opens.
+2. Select **Reef** from the applications menu. From a terminal on the same
+   display, run `python3 -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"`.
+3. Confirm that one Reef window is open, the original window manager is
+   still running and the Core PID matches the boot report.
+4. If testing the [standalone console](desktop-service.md#local-console-entry)
+   on a separate tty1 login, verify that the old command without `--start`
+   returns to the prompt without launching Xorg. Only the explicit
+   `--start` command should launch Xorg, Openbox and a maximized Reef window.
+   Closing that window must return to tty1.
 
 ### Evidence
 
-Photograph of the single window, the logind properties, and a collector report
-with `processes.core_serve_count` 1 and one `exec_main_pid`.
+Record the desktop type, window count before and after each launch, and
+`ordering.exec_main_pid`. Record the tty1 result separately if tested.
 
 ### Result
 
 Not run
 
-## SSH does not open the graphical entry
+## Manual launch over SSH and remote desktop
 
-### Preconditions
-
-The system unit is active. SSH reaches `reef-admin`. The console graphical
-session is not required to be open.
+The existing `ssh_exclusion` check covers the tty1 launcher only.
+`ssh_x11_manual_entry` covers X11 forwarding. Record the VNC reconnect
+and Windows RDP results separately under `remote_desktop_reconnect`.
 
 ### Steps
 
-1. From another machine, `ssh` to `reef-admin`.
-2. In that shell, record that `DISPLAY` and `WAYLAND_DISPLAY` are unset and
-   that the tty is a pts device.
-3. Record `loginctl show-session self`: `Remote=yes`, `Service=sshd`, and the
-   tty is not `tty1`.
-4. Confirm no new Xorg process belongs to that session.
-5. Log out of SSH.
-
-### Expected result
-
-The SSH shell stays a terminal. The launcher's own checks refuse SSH, a pts,
-and an existing display, so the profile does not open Reef graphics. Core's
-main PID is unchanged. See
-[local console entry](desktop-service.md#local-console-entry).
+1. Connect with `ssh -x reef-admin@HOST` to disable forwarding. Login must
+   leave Reef closed. The manual desktop command must explain how to use
+   `ssh -X` without starting Xorg or opening a window on the host console.
+2. From a client with an X server, reconnect with `ssh -X reef-admin@HOST`.
+   Verify a forwarded `DISPLAY` and no Reef window at login. Run the same
+   desktop command. Confirm one window on the client and no new host Xorg.
+   Close it and confirm the SSH shell and Core remain available.
+3. On a headless host, connect to a fresh
+   [virtual desktop](desktop-service.md#reconnectable-virtual-desktop).
+   Check that the session starts without Reef. Open **Reef** manually,
+   disconnect the viewer and reconnect to the same desktop. Verify that
+   the original window remains usable. Close it and verify the desktop remains.
+4. Use [Windows Remote Desktop Connection](desktop-service.md#windows-remote-desktop)
+   with the SSH tunnel and `reef.rdp`. Test a fresh session for each desktop.
+   Verify the selected desktop, no Reef window at login, one window after a
+   manual launch, and an intact desktop after closing it. Log out before
+   changing desktop selection. Record the RDP backend and results separately.
+5. Confirm the original Core PID throughout. If a host window is also open
+   on another display, confirm that it is unaffected.
 
 ### Evidence
 
-The SSH session transcript with the variables and logind properties, plus a
-process listing showing the original Core PID and no SSH-owned Xorg.
+Record the display types, window locations and counts, and the Core PID.
+Keep X authority cookies and remote desktop credentials out of the report.
 
 ### Result
 
-Not run
+SSH with and without forwarding: Not run
+
+Remote desktop and reconnect: Not run
+
+Windows RDP to Xfce: Not run
+
+Windows RDP to GNOME: Not run
+
+Windows RDP to LXQt: Not run
 
 ## Window close, reopen, and graphical logout
 
-### Preconditions
-
-The one graphical entry is open. Note `ordering.exec_main_pid` first.
-
 ### Steps
 
-1. Close the Reef window.
-2. Confirm the shell returned on tty1 and the system unit is still active with
-   the same main PID.
-3. From that same tty1 shell, run the launcher again. The login profile does
-   not loop:
-
-   ```sh
-   "$REEF_PYTHON" -B "$REEF_CHECKOUT/tools/reef_console_session.py" \
-     --root "$REEF_CORE_ROOT" --user reef-admin
-   ```
-
-4. Confirm one window opened and the Core PID is still the same.
-5. Close the window, then exit the tty1 shell so the logind session ends.
-6. From the root console, confirm `systemctl is-active reef-core.service` is
-   `active`. Record whether the Laya user service is still active. Lingering
-   decides that user service. It does not decide the system Core unit.
-
-### Expected result
-
-Window close returns to the original console shell and does not stop Core.
-Reopen creates one graphical session, not a second Core. Graphical logout ends
-the user session and leaves the system unit running. A stopped Laya user
-service without lingering is recorded as Laya's own state, not as a Core
-failure. See [boot startup](desktop-service.md#boot-startup).
+1. In a regular desktop session, note `ordering.exec_main_pid` and close Reef.
+2. Reopen Reef from the menu. Confirm a single window and the same Core PID.
+3. Close Reef and log out of the desktop. From a separate console confirm
+   `systemctl is-active reef-core.service` returns `active` and the PID
+   is unchanged. Record the Laya user service separately. Its lifetime
+   depends on lingering. See [boot startup](desktop-service.md#boot-startup).
 
 ### Evidence
 
-PIDs before close, after reopen, and after logout, and one collector report
+PIDs before close, after reopen and after logout, and a collector report
 after logout.
 
 ### Result
@@ -307,7 +287,7 @@ browser. See [local use](browser-signin.md#local-use).
    not cancel it. Then `service lookup` that original id.
 3. Missing browser, when authorized. With the console session closed, from a
    local X display that is not SSH, start
-   `BROWSER=/bin/false python -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"`.
+   `BROWSER=/bin/false python3 -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"`.
    Start one login and use **Open browser**.
 4. Cancel that original attempt and look it up. Do not copy the public link
    into the evidence directory.
@@ -1035,8 +1015,8 @@ The collector and these pages can be reviewed and tested on any machine. The
 following still require the dedicated host, and this repository change does
 not perform them:
 
-- Boot before login, tty1 graphical entry, SSH refusal, window close, reopen,
-  and graphical logout.
+- Boot before login, manual host and SSH launches, remote desktop reconnect,
+  window close, reopen and graphical logout.
 - Real Xorg focus, a system browser, a missing-browser notice, and a Chinese IME.
 - Private-chat identity, group membership, and structured mention selection.
 - Service restart, duplicate-owner refusal, and reboot, checked with lookup of

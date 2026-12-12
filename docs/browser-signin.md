@@ -41,18 +41,17 @@ events, or persisted service receipts. Do not include a copied link in support
 reports. Browser profiles and saved website passwords remain browser-managed;
 Reef does not copy them into its credential stores.
 
-The console entry now uses Openbox and a managed, maximized Reef window so the
-browser can receive focus and be switched alongside Reef. Its operating-system
-prerequisites are Python Tk, Xorg, startx, xauth, Openbox, and a graphical system
-browser with an HTTP URL handler. Install the distribution's supported packages
-and configure the user's normal browser before native acceptance. The launchers
-do not install software. An existing graphical desktop can run Reef directly
-without launching a second window manager.
+[Open Reef manually](desktop-service.md#open-reef-manually) on the host
+or inside a remote desktop. Use a graphical browser and HTTP URL handler
+in that session. Closing Reef leaves a normal desktop and Core running.
+Only the optional standalone tty1 session closes its own Openbox window
+manager when Reef exits.
 
-The console-launched graphical session ends when its Reef desktop closes; Core
-is a separate system service and keeps running. SSH admission and ordinary
-terminal entry remain excluded. Core startup, snapshots and reconnect do not
-launch browsers, renew credentials, or submit model requests.
+With `ssh -X`, the forwarded window does not launch a host browser. The
+sign-in link points to the Reef host's loopback address. Use a browser in
+the host desktop or its remote desktop session for sign-in. Core startup,
+snapshots and reconnect do not launch browsers, renew credentials or submit
+model requests.
 
 ## Login ownership and recovery
 

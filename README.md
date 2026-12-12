@@ -2,6 +2,20 @@
 
 The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a Linux desktop with system-browser account sign-in, resource observations, original-activity stopping, continuing private conversations and mixed groups. See [the desktop service guide](docs/desktop-service.md), [account sign-in](docs/browser-signin.md), [activity admission](docs/activity-admission.md), [private chat with selected memory](docs/private-chat.md) and [group membership and mentions](docs/group-chat.md) for setup and current limits. Real subscription activity remains blocked when its required spending evidence is unavailable.
 
+## Open the Reef UI on Linux
+
+Reef opens on request. As the Core profile owner, run the following in a
+host desktop, remote desktop or `ssh -X` session. Use X11 or XWayland.
+
+```sh
+python3 -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"
+```
+
+See [manual desktop setup](docs/desktop-service.md#open-reef-manually) for
+the application menu, headless access and removal of the old login hook.
+[Windows Remote Desktop](docs/desktop-service.md#windows-remote-desktop)
+can connect to a full Xfce, GNOME or LXQt session without a host monitor.
+
 ## Run the member registry
 
 From the repository root, with Python 3.11 or later. `--root` is `.reef-members-local/registry`. That directory must not exist yet. Its parent must exist. `.reef-members-local/` is gitignored.

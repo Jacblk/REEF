@@ -98,12 +98,12 @@ class ConsoleAdmissionTests(unittest.TestCase):
                 mock.patch.dict("sys.modules", {"pwd": fake_pwd}), \
                 mock.patch.object(console, "terminal_context") as terminal, \
                 mock.patch.object(console.subprocess, "run") as run:
-            self.assertEqual(console.main(["--root", "unused"]), 0)
+            self.assertEqual(console.main(["--start", "--root", "unused"]), 0)
         terminal.assert_not_called()
         fake_pwd.getpwuid.assert_not_called()
         run.assert_not_called()
 
-    def test_eligible_entry_waits_for_its_graphical_client_and_releases_session_lock(self):
+    def test_eligible_console_starts_only_on_explicit_request_and_releases_session_lock(self):
         fake_pwd = SimpleNamespace(getpwuid=lambda uid: SimpleNamespace(pw_name="reef-admin"))
         lock = mock.Mock()
         with mock.patch.object(console.sys, "platform", "linux"), \
@@ -116,7 +116,10 @@ class ConsoleAdmissionTests(unittest.TestCase):
                 mock.patch.object(console.shutil, "which", side_effect=lambda name: str(Path("bin", name).absolute())), \
                 mock.patch.object(desktop, "acquire_session_lock", return_value=lock), \
                 mock.patch.object(console.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
-            self.assertEqual(console.main(["--root", "state with spaces"]), 0)
+            legacy_args = ["--root", "state with spaces", "--user", "reef-admin"]
+            self.assertEqual(console.main(legacy_args), 0)
+            run.assert_not_called()
+            self.assertEqual(console.main(["--start", *legacy_args]), 0)
         self.assertEqual(run.call_count, 1)
         self.assertIn("--window-manager", run.call_args.args[0])
         self.assertIn("-nolisten", run.call_args.args[0])
@@ -133,7 +136,7 @@ class ConsoleAdmissionTests(unittest.TestCase):
                 mock.patch.object(console, "terminal_context", return_value=("/dev/pts/0", True)), \
                 mock.patch.object(console, "read_login_session") as session, \
                 mock.patch.object(console.subprocess, "run") as run:
-            self.assertEqual(console.main(["--root", "unused"]), 0)
+            self.assertEqual(console.main(["--start", "--root", "unused"]), 0)
         session.assert_not_called()
         run.assert_not_called()
 

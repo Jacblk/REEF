@@ -1,8 +1,9 @@
 # Core service and local desktop
 
-The desktop provides one background execution owner and a private local control
-interface. Conversations is the home screen with continuing private chats and
-authorized mixed groups.
+Core runs independently of graphical login. [Open Reef manually](#open-reef-manually)
+on the host, in a remote desktop or over SSH. Each window connects to the same
+private control interface. Conversations is the home screen with continuing
+private chats and authorized mixed groups.
 Members and Core status show scoped metadata. The second slice adds
 [system-browser account sign-in and binding](browser-signin.md). The third adds
 [resource observations, account ownership and activity stopping](activity-admission.md).
@@ -366,46 +367,154 @@ Keep [scheduled OAuth maintenance](core-habitats.md#scheduled-oauth-maintenance)
 under its existing separately authorized timer. Starting the Core service does
 not install that timer, start a browser or contact a provider.
 
-## Local console entry
+## Open Reef manually
 
-The target Linux installation needs Python with Tk, Xorg, `startx`, `xauth`,
-`loginctl` and Openbox. Browser sign-in also needs a normal graphical system
-browser and URL handler. These are operating-system packages, not Python package
-dependencies. The console session uses Openbox to manage the maximized Reef
-window and browser; a display manager is not required. Native package availability
-and rootless Xorg must be verified on the target system before enabling entry.
-
-For an existing local graphical session:
+Use the non-root Core profile owner on the Linux host. Set `REEF_CORE_ROOT`
+to the absolute path of the existing profile **on that host**. The Python
+interpreter on the host needs Tk. With an existing X11 display, run this
+from the checkout in any of the sessions below.
 
 ```sh
-python -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"
+python3 -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"
 ```
 
-To enter graphics after authenticating at the designated user's text console,
-put this invocation in that user's interactive **login** profile, with the
-three environment variables resolved to the intended deployment values:
+**Upgrading from console autostart.** Remove the old
+`reef_console_session.py` block from the user's login profile. The old
+invocation without `--start` now exits successfully without starting Xorg
+or Reef, even on tty1. Remove any custom Reef autostart entries and saved
+session entries as well. Keep the Core system service separate. The tools
+do not edit login files, install packages or start Core.
+
+### Host and remote desktop
+
+Use the distribution's desktop login, for example Xfce, LXQt or GNOME.
+An RDP or VNC session with its own X display works the same way.
+A Wayland session needs XWayland and a working `DISPLAY` for Tk. A regular
+desktop supplies its own window manager. Closing Reef leaves the desktop
+and Core running. A second launch on the same display does not create a
+duplicate window. Separate displays can each have a window.
+
+For an application-menu entry, copy [reef.desktop.example](../tools/reef.desktop.example)
+to `$HOME/.local/share/applications/reef.desktop` (or
+`$XDG_DATA_HOME/applications/reef.desktop` if set). Replace the three
+`/REPLACE/...` paths with absolute paths to Python, the checkout and the
+Core root. Keep the quotes around paths with spaces. Desktop entries do
+not expand shell variables. Select **Reef** in the applications menu.
+Keep the file out of the autostart directory.
+
+### SSH without a monitor
+
+For one window, the SSH client needs a running X server. The host needs
+Tk, `xauth` and SSH X11 forwarding with the usual loopback listener
+(`X11Forwarding yes` and `X11UseLocalhost yes` in OpenSSH). No monitor,
+display manager, local graphical login or host X server is required.
 
 ```sh
-case $- in
-  *i*)
-    "$REEF_PYTHON" -B "$REEF_CHECKOUT/tools/reef_console_session.py" \
-      --root "$REEF_CORE_ROOT" --user reef-admin
-    ;;
-esac
+ssh -X reef-admin@HOST
 ```
 
-The launcher verifies the real foreground tty1, a non-root matching UID, the
-designated user and an active local logind login session. SSH, ordinary terminal
-windows, an existing graphical display and missing session evidence do not
-start graphics. Only a verified console starts an explicit Xorg client/server
-pair. A per-session lock prevents duplicate desktop entry. Closing the managed
-desktop ends that graphical session and returns to the original console shell;
-logging out of that shell is separate. Neither action stops the system Core unit.
+In the SSH shell, change to the checkout and run the manual command above.
+SSH sets `DISPLAY` to a value such as `localhost:10.0`. If it is empty,
+check the client X server, SSH settings and `xauth`, then reconnect.
+Do not set `DISPLAY=:0` or disable X access controls. Reef accepts loopback
+X11 forwarding in an SSH session and refuses direct network displays.
+Only the window is forwarded. Core and the Unix socket stay on the host.
+Keep SSH connected while using the window. For [browser sign-in](browser-signin.md),
+use a browser running on the Reef host.
 
-The launcher does not install packages or edit login profiles. See
-[Python Tkinter](https://docs.python.org/3.11/library/tkinter.html),
-[systemd logind](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
-and [X.Org startx](https://xorg.freedesktop.org/archive/X11R7.5/doc/man/man1/startx.1.html).
+### Windows Remote Desktop
+
+Windows Remote Desktop Connection (`mstsc.exe`) can open a full desktop on
+a headless Linux host through RDP. The xrdp Xorg backend creates a virtual
+display on login. It does not mirror the physical monitor. No X server or
+VNC viewer is needed on Windows.
+
+On a Debian 13 host, install `xrdp`, `xorgxrdp`, `dbus-x11`, `xauth`,
+`python3-tk` and one of the desktops below. Keep inbound RDP blocked
+outside the host. Use the existing Core profile owner for the graphical
+login. Log out of other graphical sessions for that user first if the
+desktop cannot run concurrent sessions, especially GNOME.
+
+| Desktop | Debian packages | Setting in the user's startwm.sh |
+| --- | --- | --- |
+| Xfce | `xfce4` | `desktop=xfce` |
+| GNOME on Xorg | `gnome-core`, `gnome-session-xsession` | `desktop=gnome` |
+| LXQt on X11 | `lxqt-core`, `openbox` | `desktop=lxqt` |
+
+1. In the existing `[Globals]` section of `/etc/xrdp/xrdp.ini`, set
+   `port=tcp://127.0.0.1:3389` and `security_layer=tls`. Configure the
+   service's certificate and private key so xrdp can read them. Keep the
+   distribution's `[Xorg]` section and normal account authentication.
+2. Check `EnableUserWindowManager=true` and `UserWindowManager=startwm.sh`
+   in `/etc/xrdp/sesman.ini`. As the profile owner, copy
+   [the session template](../tools/reef-rdp-startwm.sh.example) to
+   `$HOME/startwm.sh`, set mode `700` and edit the `desktop=` line.
+   If a script exists, integrate the selection without overwriting it.
+   This selects the RDP desktop independently of local login. A different
+   selection takes effect after logging out and creating a fresh session.
+3. Enable and start the configured xrdp service, or restart it after changes.
+   Verify the listener with `ss -ltn '( sport = :3389 )'`. It should show
+   only `127.0.0.1:3389`. Allow SSH local forwarding to that address.
+4. In Windows PowerShell, replace `HOST` with the Linux host and keep this
+   tunnel open.
+
+   ```powershell
+   ssh.exe -N -o ExitOnForwardFailure=yes -L 127.0.0.1:13389:127.0.0.1:3389 reef-admin@HOST
+   ```
+
+5. Open [reef.rdp](../tools/reef.rdp) on Windows or run
+   `mstsc.exe /v:127.0.0.1:13389` in another window. Verify the server
+   certificate against the host's configured certificate. Select **Xorg**
+   at the xrdp login and sign in with the Linux account. SSH key login
+   alone does not authenticate the desktop. Open **Reef** from the menu
+   or run the manual command in a terminal. Closing Reef leaves RDP open.
+   The supplied connection file disables clipboard, drive and printer
+   redirection. It contains no credentials.
+
+On GNOME releases without an Xorg session, use GNOME's built-in **Remote
+Login** over RDP if available. Enable XWayland for Tk. Use the port and
+credentials shown in GNOME Settings and restrict access to the SSH tunnel
+or a trusted network. Do not run both RDP servers on the same port.
+
+### Reconnectable virtual desktop
+
+A headless host can also run a full virtual Xfce session. For example, on
+Debian with `xfce4`, `python3-tk`, `xauth`, `tigervnc-standalone-server`
+and `tigervnc-tools`, use a free display such as `:1`. In a plain SSH shell
+as the profile owner, set a VNC password once with `tigervncpasswd`.
+Start the virtual desktop without inheriting the login shell's SSH markers.
+
+```sh
+env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY \
+  tigervncserver :1 -localhost yes -geometry 1600x900 -- xfce
+```
+
+On the client, keep an SSH tunnel open and connect the VNC viewer to
+`127.0.0.1` on port `5901`. Keep VNC bound to loopback.
+
+```sh
+ssh -N -L 127.0.0.1:5901:127.0.0.1:5901 reef-admin@HOST
+```
+
+Open **Reef** inside Xfce when needed. Disconnect the viewer without
+logging out to keep the session. To resume, reconnect to the same running
+display through the tunnel. Logging out ends the virtual session.
+
+### Local console entry
+
+On a machine without a desktop login, the optional standalone session still
+works from the designated user's active foreground tty1. To request it
+explicitly, install Xorg, `startx`, `xauth`, `loginctl` and Openbox alongside
+Tk, verify rootless Xorg support and run the following command by hand.
+
+```sh
+python3 -B tools/reef_console_session.py --start --root "$REEF_CORE_ROOT" --user reef-admin
+```
+
+Only a verified local [logind](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
+login can start this Xorg and Openbox pair. SSH and ordinary terminal
+windows cannot start it. Closing Reef in this standalone session returns
+to the tty1 shell. Core keeps running.
 
 ## Verification scope
 
@@ -419,7 +528,7 @@ python -B tools/run_tests.py
 ```
 
 Before claiming target deployment acceptance, demonstrate boot availability with
-no interactive login, one local graphical entry, SSH exclusion, window reopen,
+no interactive login, manual local, remote and SSH window launches, window reopen,
 graphical logout, duplicate-owner rejection, service restart and host reboot
 without duplicate operations. Confirm actual target logind properties, Xorg
 startup, storage permissions and KVM access. Offline fixtures and a Tk widget
