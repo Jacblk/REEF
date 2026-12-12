@@ -130,6 +130,19 @@ Additional lifecycle regressions exercise the boundaries between these steps.
   reply correlations. Socket and widget cases require a usable local socket
   and display respectively.
 
+B44 regressions cover concurrent retries across Core instances, conflicts on
+an in-flight operation ID and rollback on a failed receipt write. Must 2
+replays a clock stop after reopening Core and during the next reminder
+cycle. Must 4 replays an expired stop and rejects an attempt to extend it
+under the original ID.
+
+Run the local acceptance and these regressions together from the repository root.
+
+```sh
+python -B -m unittest tests.core.test_v1_stable_operation_bar tests.core.test_total_state_loss \
+  tests.core.test_lifecycle_governance tests.core.test_service_lifecycle
+```
+
 These tests run as part of the default `product` suite
 (`python -B tools/run_tests.py`). Passing them verifies the local Core lifecycle,
 storage, and decision-execution contracts; it does not establish live provider

@@ -304,14 +304,17 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         sent1 = core.evaluate_termination_reminders()
         self.assertEqual(sent1["result"]["sent_member_ids"], [m_timeout])
         self.assertEqual(reminders[-1]["template_id"], TERMINATION_REMINDER_TEMPLATE_ID)
-        stopped = core.stop_termination_clock(m_timeout, self.op(), actor=dict(HUMAN),
-                                              channel="email_reply", stage_a_id=timeout_stage_a_id)
+        stop_id = self.op()
+        stop_args = dict(actor=dict(HUMAN), channel="email_reply", stage_a_id=timeout_stage_a_id)
+        stopped = core.stop_termination_clock(m_timeout, stop_id, **stop_args)
         self.assertFalse(stopped["result"]["committed"])
         self.assertEqual(core.decision_status(m_timeout)["result"]["termination"]["stage"], "stage_a")
+        reopened = self.open_core(root, reminder_sender=reminders.append)
         stopped_at = self.now
         hour = 3600 * 1_000_000_000
         for elapsed in (hour, 24 * hour - 1):
             self.now = stopped_at + elapsed
+            self.assertEqual(reopened.stop_termination_clock(m_timeout, stop_id, **stop_args), stopped)
             early = core.evaluate_termination_reminders()["result"]
             self.assertEqual(early["ready_member_ids"], [])
             self.assertEqual(early["sent_member_ids"], [])
@@ -321,6 +324,9 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         self.assertEqual(sent2["result"]["sent_member_ids"], [m_timeout])
         second_sent = reminders[-1]["sent_at_ns"]
         self.assertEqual(second_sent, self.now)
+        # B44: the old reply cannot stop the new reminder cycle.
+        self.assertEqual(reopened.stop_termination_clock(m_timeout, stop_id, **stop_args), stopped)
+        self.assertTrue(core.decision_status(m_timeout)["result"]["termination"]["reminder"]["clock_active"])
         self.now = second_sent + TERMINATION_TIMEOUT_WAIT_NS
         timed_out = core.evaluate_termination_reminders()
         self.assertEqual(timed_out["result"]["timed_out_member_ids"], [m_timeout])
@@ -487,15 +493,12 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         time.sleep(0.05)
         self.assertFalse(second_seen.is_set())
         # Priority named-human containment commits immediately without waiting on routine model call.
-        prio = core.execute_decision(
-            "emergency_stop", op_prio := self.op(), actor=dict(HUMAN), member_id=m1,
-            reason="priority containment", scope="member_execution", expires_at_ns=self.now + 1000,
-        )
+        op_prio = self.op()
+        stop_args = dict(actor=dict(HUMAN), member_id=m1, reason="priority containment",
+                         scope="member_execution", expires_at_ns=self.now + 1000)
+        prio = core.execute_decision("emergency_stop", op_prio, **stop_args)
         self.assertEqual(prio["result"]["state"], "executed")
-        self.assertEqual(core.execute_decision(
-            "emergency_stop", op_prio, actor=dict(HUMAN), member_id=m1,
-            reason="priority containment", scope="member_execution", expires_at_ns=self.now + 1000,
-        ), prio)
+        self.assertEqual(core.execute_decision("emergency_stop", op_prio, **stop_args), prio)
         release.set()
         w1.join(6)
         w2.join(6)
@@ -518,6 +521,14 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         drift_core = self.open_core(root, decision_model=ScriptedDecisionModel(drift_choose))
         drifting_core_holder["core"] = drift_core
         self.now += 2000  # expire m1's stop so m1 is an active requester
+        # B44: replay precedes expiry validation. A changed intent cannot revive the stop.
+        self.assertEqual(drift_core.execute_decision("emergency_stop", op_prio, **stop_args), prio)
+        extended = dict(stop_args, expires_at_ns=self.now + 5000)
+        conflict = drift_core.execute_decision("emergency_stop", op_prio, **extended)
+        self.assertEqual((conflict["status"], conflict["reason"]), ("rejected", "operation_conflict"))
+        after = drift_core.decision_status(m1)["result"]
+        self.assertFalse(after["admissions_closed"])
+        self.assertEqual([row["operation_id"] for row in after["controls"]], [op_prio])
         stale = drift_core.execute_decision(
             "suspend", self.op(), actor={"kind": "member", "member_id": m1},
             member_id=m2, reason="stale plan", scope="member_execution", expires_at_ns=self.now + 5000,

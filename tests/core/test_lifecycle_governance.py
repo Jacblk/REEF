@@ -1,5 +1,6 @@
 """First-version lifecycle concurrency, retention, timeout, and governance rules."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import os
 from pathlib import Path
@@ -180,6 +181,109 @@ class LifecycleGovernanceTests(unittest.TestCase):
                 self.assertIsNone(state["termination"]["record"])
                 self.assertEqual(state["suspension"]["kind"], "b55_indefinite")
                 self.assertEqual(core.evaluate_termination_reminders()["result"]["timed_out_member_ids"], [])
+
+    def test_clock_stop_binds_actor_target_channel_and_rejected_receipts(self):
+        core = self.core()
+        member_id, other = self.birth(core), self.birth(core)
+        rejected_id, stage_id, stop_id = self.op(), self.op(), self.op()
+        rejected = core.stop_termination_clock(member_id, rejected_id, actor=dict(HUMAN), stage_a_id=stage_id)
+        self.assertEqual(rejected["reason"], "termination_stage_a_required")
+        core.execute_decision("termination_stage_a", stage_id, actor=dict(HUMAN),
+                              member_id=member_id, intent="terminate")
+        self.assertEqual(core.stop_termination_clock(
+            member_id, stage_id, actor=dict(HUMAN), stage_a_id=stage_id,
+        )["reason"], "operation_conflict")
+        first = core.stop_termination_clock(member_id, stop_id, actor=dict(HUMAN), stage_a_id=stage_id)
+        self.assertEqual(first["status"], "known", first)
+        before = core.decision_status(member_id)
+        self.now += 1000
+        reopened = self.core()
+        self.assertEqual(reopened.stop_termination_clock(
+            member_id, rejected_id, actor=dict(HUMAN), stage_a_id=stage_id,
+        ), rejected)
+        for target, actor, channel, reference in (
+            (other, dict(HUMAN), "in_reef", stage_id),
+            (member_id, {"kind": "member", "member_id": member_id}, "in_reef", stage_id),
+            (member_id, dict(HUMAN), "email_reply", stage_id),
+            (member_id, dict(HUMAN), "in_reef", self.op()),
+        ):
+            with self.subTest(target=target, actor=actor, channel=channel, reference=reference):
+                conflict = reopened.stop_termination_clock(target, stop_id, actor=actor,
+                                                           channel=channel, stage_a_id=reference)
+                self.assertEqual(conflict["reason"], "operation_conflict", conflict)
+        self.assertEqual(reopened.stop_termination_clock(
+            member_id, stop_id, actor=dict(HUMAN), stage_a_id=stage_id,
+        ), first)
+        self.assertEqual(reopened.decision_status(member_id), before)
+
+    def test_failed_receipt_write_cannot_leave_stage_a_committed(self):
+        core = self.core()
+        member_id = self.birth(core)
+        operation_id = self.op()
+        with closing(sqlite3.connect(self.root / "decisions" / "lifecycle.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER fail_receipt BEFORE UPDATE OF response ON operations
+                          BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "receipt unavailable"):
+            core.execute_decision("termination_stage_a", operation_id, actor=dict(HUMAN),
+                                  member_id=member_id, intent="terminate")
+        reopened = self.core()
+        self.assertIsNone(reopened.decision_status(member_id)["result"]["termination"])
+        self.assertEqual(reopened.execute_decision(
+            "termination_stage_a", operation_id, actor=dict(HUMAN), member_id=member_id, intent="terminate",
+        )["status"], "unknown")
+
+    def test_concurrent_retry_across_core_instances_replays_one_order(self):
+        backend = ConcurrentBackend()
+        original = self.core(decision_model=backend)
+        other_backend = ConcurrentBackend()
+        other_backend.release_order.set()
+        retry = self.core(decision_model=other_backend)
+        member_id = self.birth(original)
+        operation_id = self.op()
+        started = threading.Event()
+
+        def order(core):
+            started.set()
+            return core.execute_decision("order_work", operation_id, actor=dict(HUMAN),
+                                         member_id=member_id, reason="original order")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(order, original)
+            try:
+                self.assertTrue(backend.order_entered.wait(3))
+                started.clear()
+                second = pool.submit(order, retry)
+                self.assertTrue(started.wait(3))
+                self.assertFalse(other_backend.order_entered.wait(0.1))
+            finally:
+                backend.release_order.set()
+            receipt = first.result(timeout=5)
+            self.assertEqual(receipt["result"]["state"], "executed", receipt)
+            self.assertEqual(second.result(timeout=5), receipt)
+        self.assertFalse(other_backend.order_entered.is_set())
+        self.assertEqual(self.core().decision_status(member_id)["result"]["work_orders"], [operation_id])
+
+    def test_in_flight_operation_id_cannot_be_reused_by_a_priority_stop(self):
+        backend = ConcurrentBackend()
+        core = self.core(decision_model=backend)
+        worker, other = self.birth(core), self.birth(core)
+        operation_id = self.op()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(core.execute_decision, "order_work", operation_id,
+                                  actor=dict(HUMAN), member_id=worker, reason="original order")
+            try:
+                self.assertTrue(backend.order_entered.wait(3))
+                conflict = core.execute_decision(
+                    "emergency_stop", operation_id, actor=dict(HUMAN), member_id=other,
+                    reason="different intent", scope="member_execution", expires_at_ns=self.now + 1000,
+                )
+                self.assertEqual(conflict["reason"], "operation_conflict", conflict)
+            finally:
+                backend.release_order.set()
+            ordered = pending.result(timeout=5)
+        self.assertEqual(ordered["result"]["state"], "executed", ordered)
+        self.assertEqual(core.decision_status(worker)["result"]["work_orders"], [operation_id])
+        self.assertEqual(core.decision_status(other)["result"]["controls"], [])
 
     def test_priority_preempts_model_wait_and_preserves_independent_stop_audits(self):
         backend = ConcurrentBackend()
@@ -394,6 +498,40 @@ class LifecycleGovernanceTests(unittest.TestCase):
         self.assertEqual(outcome[0]["status"], "rejected", outcome[0])
         self.assertEqual(outcome[0]["reason"], "termination_committed")
         self.assertEqual(core.decision_status(target)["result"]["work_orders"], [])
+
+    def test_priority_stop_preempts_stage_b_and_retry_keeps_the_stale_receipt(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class WaitingBackend:
+            def evaluate(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
+                if purpose == "termination_recheck":
+                    entered.set()
+                    release.wait(5)
+                return {"status": "selected", "candidate_id": candidates[0]["id"], "reason": "fixture"}
+
+        core = self.core(decision_model=WaitingBackend())
+        other = self.core()
+        member_id = self.birth(core)
+        args = dict(actor=dict(HUMAN), member_id=member_id, intent="terminate")
+        stage_a_id = self.op()
+        core.execute_decision("termination_stage_a", stage_a_id, **args)
+        args["stage_a_id"] = stage_a_id
+        stage_b_id = self.op()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = pool.submit(core.execute_decision, "termination_stage_b", stage_b_id, **args)
+            try:
+                self.assertTrue(entered.wait(3))
+                stop = pool.submit(other.execute_decision, "emergency_stop", self.op(),
+                                   actor=dict(HUMAN), member_id=member_id, reason="priority stop",
+                                   scope="member_execution", expires_at_ns=self.now + 100)
+                self.assertEqual(stop.result(timeout=2)["status"], "known")
+            finally:
+                release.set()
+            stale = pending.result(timeout=5)
+        self.assertEqual(stale["reason"], "decision_snapshot_changed", stale)
+        self.now += 101
+        self.assertEqual(other.execute_decision("termination_stage_b", stage_b_id, **args), stale)
+        self.assertEqual(core.decision_status(member_id)["result"]["termination"]["stage"], "stage_a")
 
     def test_stage_b_deterministic_fallback_rechecks_and_logs_fallback(self):
         core = self.core(decision_model=None)
