@@ -1,8 +1,8 @@
 # REEF | Shared Baseline
 
-> Current version H50 (2026-12-12). [D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md) adds B106 and B107 on admission and recovery of Brain operations.
+> Current version H51 (2026-12-12). [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md) adds B108 and B109 on journal capacity and member planning.
 >
-> Supersedes H49. The [previous shared documents](Historical_Archive/D02_H6_Previous_Shared_Documents.zip) preserve guide H119, baseline H49, register H119 and integrated design H103 with their source commit and checksums.
+> Supersedes H50. The [previous shared documents](Historical_Archive/D02_H7_Previous_Shared_Documents.zip) preserve guide H120, baseline H50, register H120 and integrated design H104 with their source commit and checksums.
 
 <details>
 <summary>Earlier handoffs through H44 (2026-12-10)</summary>
@@ -128,6 +128,8 @@
 | B105 | Core may release independent output text once the activity has completed and recovery no longer needs it. No recipient acknowledgement is required. | [D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md), D02-004. Preserve the outcome and evidence against replay. B36, chat deadlines, member-selected memory and guest files remain unaffected. |
 | B106 | Remove the cumulative 1,024-operation limit across each member's model generations. Under storage pressure, pause new tasks first and leave room for permission replies, interruptions and recovery. | [D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md), D02-005. Continuing inference still needs capacity. A full device can prevent even control writes. |
 | B107 | Compact completed Brain operations when safe. Keep minimal proof for original lookup, replay prevention and conflict detection. Retain all recovery evidence for unresolved work. | [D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md), D02-006. Existing audit duties remain. B103 applies only to the resource ledger. |
+| B108 | Remove fixed cumulative limits on the shared execution journal, Brain management store and individual turn journals. Check available space and commitments across model routes. Release unnecessary allowances on a safe pause and recheck on resume. | [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md), D02-007. Pause new work first. Preserve controls, settlement and recovery under B106 and B107. |
+| B109 | Each member decides how to fit its next steps in available space. Core can report observations and must protect existing commitments and its records. | [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md), D02-008. No automatic future allocation, required declaration or new deletion authority. |
 
 ## 3. Design and archiving practices
 
@@ -139,6 +141,9 @@
 | B28 | The current Windows host persistently prevents the hypervisor from starting with Windows. Continue testing the VMware → Ubuntu → KVM Habitat approach in that configuration. | The user said they had “permanently disabled the feature it relies on (preventing the hypervisor from starting with Windows).” Here “persistently” means the current boot configuration remains in effect. It is reversible. Consequently, VBS/Memory Integrity cannot serve as a current runtime security boundary. B28 supersedes B27's requirement to prioritize retaining VBS/HVCI. It does not change B07/B16/B19/B25/B26 or automatically authorize production KVM, software installation or adjustments to other host security features. |
 
 ## 4. Matters outside the confirmed baseline
+
+[D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md) leaves storage estimates, journal layout, the resource view and
+treatment of existing checkpoints to implementation.
 
 [D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md) leaves the reserve calculation, proof format and timing of
 compaction to implementation. Even compact records require space.
