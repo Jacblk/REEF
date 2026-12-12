@@ -6,6 +6,12 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+For the first experiment, read [the member QEMU design](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md).
+It describes the Debian guest, member root access, network and snapshot rules,
+then compares them with the implementation on `main` after PR #56.
+[D10/H41](REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H41.md)
+records the separate lifecycle checks and the outstanding reminder timing issue.
+
 Start with the [current evidence and remaining scope](REEF_Design_Documents/02_Decision_Register.md#current-evidence-and-remaining-scope) for the latest recorded validation status, then use the design documents below for principles and historical context.
 
 1. [Design guide](REEF_Design_Documents/00_Design_Guide.md)
