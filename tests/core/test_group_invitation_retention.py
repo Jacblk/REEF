@@ -105,6 +105,22 @@ class GroupInvitationRetentionTests(unittest.TestCase):
     def test_accepting_does_not_invalidate_the_turn_or_extend_its_invitation_deadline(self):
         self.assert_decision_keeps_original_expiry("accept")
 
+    def test_independent_successor_cannot_reclaim_an_invitation_before_its_deadline(self):
+        member = self.member()
+        invitation = self.invite(member)
+        _, outcome = self.run_invitations(member, self.final("Retain until invitation expiry."))
+        self.assertEqual(outcome["result"]["operation_state"], "completed")
+        self.steps.append(self.final("New independent activity."))
+        self.core.brain(member, "run", operation_id=uuid4().hex, objective="Consider something else.")
+        events = self.core.brain(member, "events")["result"]["events"]
+        self.assertEqual([event["text"] for event in events],
+                         ["Retain until invitation expiry.", "New independent activity."])
+        store(self.core).clock = lambda: invitation["expires_ns"]
+        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 1)
+        expired, latest = self.core.brain(member, "events")["result"]["events"]
+        self.assertTrue(expired["transcript_expired"])
+        self.assertEqual(latest["text"], "New independent activity.")
+
     def test_declining_does_not_invalidate_the_turn_or_extend_its_invitation_deadline(self):
         self.assert_decision_keeps_original_expiry("decline")
 

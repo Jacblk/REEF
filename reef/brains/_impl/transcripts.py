@@ -17,8 +17,7 @@ MANAGER_TURN_BYTES = 2 * 1024 * 1024 + 65536
 TERMINAL = {"completed", "failed", "cancelled"}
 
 
-@contextmanager
-def database(root, name):
+def private_uri(root, name):
     import os
     import stat
 
@@ -42,7 +41,12 @@ def database(root, name):
         sidecar = path.with_name(path.name + suffix)
         if sidecar.exists() or sidecar.is_symlink():
             private(sidecar)
-    db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=5, isolation_level=None)
+    return path.as_uri() + "?mode=rw"
+
+
+@contextmanager
+def database(root, name):
+    db = sqlite3.connect(private_uri(root, name), uri=True, timeout=5, isolation_level=None)
     db.row_factory = sqlite3.Row
     try:
         db.execute("PRAGMA trusted_schema=OFF")

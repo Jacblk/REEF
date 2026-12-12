@@ -615,6 +615,45 @@ class BrainManagerTests(unittest.TestCase):
             "member_id": self.member_id, "generation": 1, "cursor": page["next_cursor"], "limit": 32}))["result"]
         self.assertEqual(next_page, {"events": [], "next_cursor": page["next_cursor"], "has_more": False})
 
+    def test_output_can_cross_the_old_member_limit_and_continue_after_restart(self):
+        self.open_brain()
+        binding = {"member_id": self.member_id, "generation": 1}
+        chunks = ["字" * 999 + str(i % 10) for i in range(180)]
+        turns = []
+
+        def submit(call, prompt, emit, guard):
+            turns.append(call)
+            for index, chunk in enumerate(chunks):
+                emit({"kind": "output", "text": chunk, "item_id": str(index)})
+            return BackendResult("completed", session_id=call.session_id, turn_id=call.turn_id)
+
+        self.backend.submit = submit
+        for prompt in ("First", "Second"):
+            command = self.command("submit", {**binding, "prompt": prompt})
+            receipt = self.session.execute("brains", command)
+            self.assertEqual(receipt["status"], "known")
+            self.wait_state(self.session, {"completed", "unknown", "failed"})
+            self.assertEqual(self.session.lookup(receipt["operation"])["result"]["operation_state"], "completed")
+        self.managers[-1].close()
+        fresh = self.open_session()
+        self.assertEqual(fresh.execute("brains", command)["result"]["operation_state"], "completed")
+        observed, cursor = [], 0
+        while True:
+            page = fresh.execute("brains", self.command("events", {
+                **binding, "cursor": cursor, "limit": 32}))["result"]
+            observed.extend(event["text"] for event in page["events"])
+            if not page["has_more"]:
+                break
+            self.assertGreater(page["next_cursor"], cursor)
+            cursor = page["next_cursor"]
+        self.assertEqual(observed, chunks * 2)
+        self.assertGreater(len("".join(observed).encode("utf-8")), 1024 * 1024)
+        fresh.execute("brains", self.command("submit", {**binding, "prompt": "Continue"}))
+        self.wait_state(fresh, {"completed"})
+        self.assertEqual(len(turns), 3)
+        self.assertEqual([item["content"] for item in turns[-1].history],
+                         ["First", "".join(chunks), "Second", "".join(chunks)])
+
     def test_events_are_bounded_pages_and_reads_never_call_the_backend(self):
         self.open_brain()
         self.backend.event_count = 40

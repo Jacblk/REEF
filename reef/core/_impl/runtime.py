@@ -4,10 +4,12 @@ import hashlib
 from contextlib import contextmanager, ExitStack
 from dataclasses import asdict, replace
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -2764,9 +2766,21 @@ class Core:
         if action == "events" and self.profile.get("ordinary_memory") is not None:
             self.maintain_conversations()
         from .activity import operate
-        return operate(self, member_id, action, operation_id=operation_id, objective=objective,
-                       cursor=cursor, generation=generation, wait_seconds=wait_seconds,
-                       target_operation_id=target_operation_id)
+        outcome = operate(self, member_id, action, operation_id=operation_id, objective=objective,
+                          cursor=cursor, generation=generation, wait_seconds=wait_seconds,
+                          target_operation_id=target_operation_id)
+        result = outcome.get("result") or {}
+        if (action in {"run", "resume"} and outcome["status"] == "known"
+                and result.get("operation_state") == "completed" and self.profile.get("synthetic_memory") is None):
+            successor = (result.get("brain") or {}).get("turn_id")
+            if successor:
+                try:
+                    BrainManager.reclaim_outputs(self.root / "brains", self.root / "harness", self.context,
+                        member_id, successor, settled=lambda op: self._resources.output_settled(member_id, op))
+                except (OSError, sqlite3.Error, ValueError, LookupError, TypeError, AttributeError) as error:
+                    # Maintenance is retryable. Never change a completed result.
+                    logging.getLogger(__name__).warning("Output cleanup deferred (%s)", type(error).__name__)
+        return outcome
 
     def _activity_dispatch(self, call, kind, operation_id):
         from .activity import dispatch

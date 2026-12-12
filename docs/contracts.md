@@ -298,6 +298,45 @@ responses remain unknown.
 Stable output IDs make recovered emissions idempotent in BrainManager. Budgets
 and interruption stop new work without claiming in-flight effects were cancelled.
 
+### Member output events
+
+Core runs the agent loop outside the member's QEMU. Files written by guest
+tools remain in the guest. A tool observation can enter the model context
+without becoming an output event. The final activity text has its own event
+stream. Publishing a conversation message remains a separate operation.
+
+Output and permission events share no cumulative per-member byte ceiling.
+Before queuing and dispatching a submission or continuing an unfinished turn,
+the manager checks filesystem free space and available SQLite pages. It
+estimates space using the existing 2 MiB plus 64 KiB per outstanding turn and
+the 4 MiB control margin. These are estimates. A concurrent writer can consume
+space and a response can exceed the projection. Existing ordinary transcript
+budgets, operation count, transport limits and registration commitments still
+apply independently.
+
+Insufficient or unknown headroom returns `event_storage_unavailable` before
+dispatch. A queued operation that loses space before dispatch records a
+failure. Inspection and interruption remain available. A lost final write
+after dispatch can leave the original outcome unknown. Never send a new
+request to replace an uncertain effect.
+
+Once a later turn completes in the same Core member generation, Core can
+release earlier independent output without waiting for a reader. The current
+result stays available. The manager and harness must agree on completion and
+the full ordered text. Unresolved dispatches, controls, permissions, joint
+handoffs or guest effects prevent reclamation. Chat and invitation material
+keeps its source deadline. Selected memories, synthetic custody and standalone
+adapter history have independent rules.
+
+Cleanup uses one SQLite transaction across the manager and harness. It leaves
+the original result, request fingerprint, tool evidence and event identity.
+A reclaimed event has `output_reclaimed: true` in place of its text. A failed
+cleanup preserves the original result and can be retried at a later completion.
+The latest working context or a protected audit snapshot may still contain
+earlier text. This operation offers no guarantee of physical erasure.
+
+### Working context
+
 An optional trusted `ContextCompactionPolicy` reduces the context sent to the
 model while retaining original context snapshots, model steps, tool records and
 operation identities for audit. It requires the selected model's context window

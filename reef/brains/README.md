@@ -148,9 +148,19 @@ original identity and never retries it. See the [guest evidence policy](../../do
 Private prompts, output events and conversation history are stored in the brain
 SQLite directory. The operator must protect it like the member private stores.
 `read` and `lookup` return metadata; `events` requires its own current permission.
-The prototype bounds event storage and operation count; these are local admission
-limits, not filesystem quotas. A storage limit returns an explicit refusal or
-unknown effect outcome; it never deletes old evidence automatically.
+The member's registered storage allowance no longer limits cumulative output
+or permission events. New events use UTF-8 JSON. Existing escaped JSON and
+previously stored answers remain readable. New completed turns use the event
+stream as their only answer copy in the manager. A single event still has an
+8 KiB frame limit, and each response page carries up to 20,000 bytes of events.
+The separate 1,024-operation limit and ordinary transcript budgets still apply.
+
+An independent Core turn may leave an output marker with
+`output_reclaimed: true`, its original cursor and item ID, and no text. A
+marker is an observation of a past event. Continue from the returned cursor.
+Reading an event never acknowledges delivery or starts cleanup. See the
+[output lifecycle](../../docs/contracts.md#member-output-events) for the
+storage checks, scope and recovery rules.
 
 ## Embedding example
 

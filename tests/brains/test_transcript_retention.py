@@ -248,6 +248,22 @@ class ManagerTranscriptTests(unittest.TestCase):
     wait_state = manager_fixtures.BrainManagerTests.wait_state
     open_brain = manager_fixtures.BrainManagerTests.open_brain
 
+    def test_only_one_manager_copy_survives_completion_and_none_returns_after_expiry(self):
+        now = [time.time_ns()]
+        session = self.open_session(clock=lambda: now[0], transcript_retention_seconds=5)
+        self.open_brain(session)
+        args = {"member_id": self.member_id, "generation": 1}
+        receipt = session.execute("brains", self.command("submit", {**args, "prompt": "Temporary input"}))
+        self.wait_state(session, {"completed"})
+        self.assertEqual((self.brain_root / "brains.sqlite").read_bytes().count(b"Reply 0"), 1)
+        now[0] += 6_000_000_000
+        fresh = self.open_session(clock=lambda: now[0], transcript_retention_seconds=5)
+        self.assertEqual(fresh.lookup(receipt["operation"])["result"]["operation_state"], "completed")
+        self.assertNotIn(b"Reply 0", (self.brain_root / "brains.sqlite").read_bytes())
+        fresh.execute("brains", self.command("submit", {**args, "prompt": "New input"}))
+        self.wait_state(fresh, {"completed"})
+        self.assertEqual(self.backend.calls[-1][1].history, ())
+
     def test_manager_clears_prompt_answer_and_event_text_after_retention(self):
         now = [time.time_ns()]
         session = self.open_session(clock=lambda: now[0], transcript_retention_seconds=5)

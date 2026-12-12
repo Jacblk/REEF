@@ -808,6 +808,25 @@ class CoreResources:
                 return _reply("rejected", reason="operation_retired")
             return _reply("unknown", reason="operation_unknown") if row is None else json.loads(row[0])
 
+    def output_settled(self, member_id, operation_id):
+        """Exclude active, unreconciled and shared handoffs from output cleanup."""
+        with self._database() as db:
+            pending = resource_history.pending_dispatches(db)
+            if pending is None or operation_id in pending:
+                return False
+            grant = self._grant(db, operation_id)
+            if grant is not None:
+                return (grant["member_id"] == member_id
+                        and resource_history.settled(db, operation_id) is not None)
+            row = db.execute("SELECT response FROM receipts WHERE operation_id=?", (operation_id,)).fetchone()
+            if row is None:
+                # Direct Core runs need no worker grant. Retired IDs alone
+                # cannot establish the outcome of a missing grant.
+                return not self._retired(db, operation_id)
+            proof = json.loads(row[0]).get("result") or {}
+            return (proof.get("member_id") == member_id and proof.get("operation_id") == operation_id
+                    and proof.get("state") == "ended" and proof.get("worker") is False)
+
     def owner(self, member_id):
         _identifier(member_id)
         with self._database() as db:
