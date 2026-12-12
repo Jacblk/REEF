@@ -153,7 +153,12 @@ or permission events. New events use UTF-8 JSON. Existing escaped JSON and
 previously stored answers remain readable. New completed turns use the event
 stream as their only answer copy in the manager. A single event still has an
 8 KiB frame limit, and each response page carries up to 20,000 bytes of events.
-The separate 1,024-operation limit and ordinary transcript budgets still apply.
+Past operation count never prevents a new command. Completed receipts share
+public connection snapshots and preserve their original results across
+generations. New work leaves storage headroom for permission replies,
+interruption and recovery. Continuing inference still needs room for output.
+Ordinary transcript budgets still apply. See the
+[operation history contract](../../docs/contracts.md#operation-history).
 
 An independent Core turn may leave an output marker with
 `output_reclaimed: true`, its original cursor and item ID, and no text. A

@@ -298,6 +298,29 @@ responses remain unknown.
 Stable output IDs make recovered emissions idempotent in BrainManager. Budgets
 and interruption stop new work without claiming in-flight effects were cancelled.
 
+### Operation history
+
+A member has no cumulative Brain operation count limit across generations.
+Each operation retains its scoped identity, action, argument digest, member,
+generation, outcome and original control linkage. An authorized exact retry
+of a finished operation returns the original receipt. Reuse with a different
+action or arguments fails with `operation_conflict`.
+
+Completed receipts share immutable public connection profiles by content
+digest. Lookup restores the original turn, connection, usage, reason and
+any previous-route evidence, even after a rebind. A missing or mismatched
+profile makes the receipt unavailable. Never substitute the current route
+or repeat an effect to fill a gap. Unresolved operations retain their own
+evidence, including an unknown original behind a completed control request.
+
+Existing JSON snapshots remain readable. With sufficient disk headroom,
+each new submission attempt can compact up to 64 old finished receipts for
+that member before the transcript budget check. This batch size bounds
+maintenance work per attempt. Lookup and control requests do not require
+a migration pass. Receipt storage still grows with
+the number of distinct operations. History used by an adapter, retained
+transcripts, tool observations and recovery exports have separate rules.
+
 ### Member output events
 
 Core runs the agent loop outside the member's QEMU. Files written by guest
@@ -308,16 +331,22 @@ stream. Publishing a conversation message remains a separate operation.
 Output and permission events share no cumulative per-member byte ceiling.
 Before queuing and dispatching a submission or continuing an unfinished turn,
 the manager checks filesystem free space and available SQLite pages. It
-estimates space using the existing 2 MiB plus 64 KiB per outstanding turn and
-the 4 MiB control margin. These are estimates. A concurrent writer can consume
-space and a response can exceed the projection. Existing ordinary transcript
-budgets, operation count, transport limits and registration commitments still
-apply independently.
+estimates 2 MiB plus 64 KiB per outstanding turn. New submissions must also
+leave a 4 MiB control margin. A permission reply or recovery that may continue
+an original turn can draw up to one turn from this margin. The check still
+covers all live turns and preserves the remaining margin for control writes.
+These are estimates. A concurrent writer can consume space and a response
+can exceed the projection. Existing ordinary transcript budgets, transport
+limits and registration commitments apply independently.
 
 Insufficient or unknown headroom returns `event_storage_unavailable` before
 dispatch. A queued operation that loses space before dispatch records a
-failure. Inspection and interruption remain available. A lost final write
-after dispatch can leave the original outcome unknown. Never send a new
+failure. A refused continuation leaves its original turn and any pending
+permission available for a later explicit attempt. Adapters can continue
+work as soon as they receive a reply, so the manager checks output capacity
+before consuming the permission. Inspection and interruption
+do not require an output reservation. A full disk can still prevent writes.
+A lost final write after dispatch can leave the original outcome unknown. Never send a new
 request to replace an uncertain effect.
 
 Once a later turn completes in the same Core member generation, Core can
