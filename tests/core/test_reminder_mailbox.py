@@ -207,6 +207,7 @@ class ReminderMailboxDeliveryTests(unittest.TestCase):
         member_id = "e" * 32
         payload = {
             "template_id": "reef-termination-reminder-v1", "member_id": member_id,
+            "stage_a_id": "d" * 32,
             "state": "stage_a", "ready_since_ns": 100, "sent_at_ns": 200,
         }
         mailbox(payload)
@@ -217,6 +218,7 @@ class ReminderMailboxDeliveryTests(unittest.TestCase):
         for message in messages:
             self.assertEqual(message["To"], "named-human@example.invalid")
             self.assertIn("[REEF-REMINDER:termination:" + member_id + ":", message["Subject"])
+            self.assertNotIn(payload["stage_a_id"], message.as_string())
             self.assertIn("does not commit birth or Stage B termination", message.get_content())
         state = json.loads((self.root / "decisions" / "reminder_mailbox_state.json").read_text(encoding="ascii"))
         self.assertEqual(len(state["correlations"]), 1)
@@ -289,6 +291,7 @@ class _ClockCore:
     def __init__(self, kind, target_id):
         self.kind = kind
         self.target_id = target_id
+        self.stage_a_id = "a" * 32
         self.clock_active = True
         self.calls = []
         self.forbidden_calls = []
@@ -304,7 +307,8 @@ class _ClockCore:
         if self.kind != "termination" or member_id != self.target_id:
             return {"status": "known", "result": {"termination": None}}
         return {"status": "known", "result": {"termination": {
-            "stage": "stage_a", "reminder": {"clock_active": self.clock_active},
+            "stage": "stage_a", "stage_a_id": self.stage_a_id,
+            "reminder": {"clock_active": self.clock_active},
         }}}
 
     def stop_birth_clock(self, request_id, *, operation_id, actor, channel):
@@ -312,8 +316,8 @@ class _ClockCore:
         self.clock_active = False
         return {"status": "known", "result": {"committed": False, "channel": channel}}
 
-    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel):
-        self.calls.append(("termination", member_id, operation_id, actor, channel))
+    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel, stage_a_id):
+        self.calls.append(("termination", member_id, operation_id, actor, channel, stage_a_id))
         self.clock_active = False
         return {"status": "known", "result": {"committed": False, "channel": channel}}
 
@@ -431,6 +435,7 @@ class ReminderMailboxReplyTests(unittest.TestCase):
         target = "1" * 32
         mailbox({
             "template_id": "reef-termination-reminder-v1", "member_id": target,
+            "stage_a_id": "a" * 32,
             "state": "stage_a", "ready_since_ns": 100, "sent_at_ns": 200,
         })
         subject = _SMTP.instances[-1].messages[-1]["Subject"]
@@ -442,8 +447,42 @@ class ReminderMailboxReplyTests(unittest.TestCase):
         result = mailbox.poll_replies(core)
         self.assertEqual(result["termination_clock_stopped_count"], 1)
         self.assertEqual(core.calls[0][0:2], ("termination", target))
-        self.assertEqual(core.calls[0][3:], ({"kind": "human"}, "email_reply"))
+        self.assertEqual(core.calls[0][3:], ({"kind": "human"}, "email_reply", core.stage_a_id))
         self.assertEqual(core.forbidden_calls, [])
+
+    def test_reply_cannot_stop_a_later_termination_for_the_same_member(self):
+        core = _ClockCore("termination", "1" * 32)
+        mailbox = self.mailbox()
+        mailbox({
+            "template_id": "reef-termination-reminder-v1", "member_id": core.target_id,
+            "stage_a_id": core.stage_a_id,
+            "state": "stage_a", "ready_since_ns": 100, "sent_at_ns": 200,
+        })
+        reference = _SMTP.instances[-1].messages[-1]["Message-ID"].encode("ascii")
+        _IMAP.messages = {1: b"From: named-human@example.invalid\r\nIn-Reply-To: " + reference + b"\r\n\r\n"}
+        core.stage_a_id = "b" * 32
+        self.assertEqual(self.mailbox().poll_replies(core)["state"], "no_active_clocks")
+        self.assertEqual(core.calls, [])
+        self.assertTrue(core.clock_active)
+
+    def test_legacy_termination_correlation_loads_but_cannot_stop_a_clock(self):
+        core = _ClockCore("termination", "1" * 32)
+        state_dir = self.root / "decisions"
+        state_dir.mkdir(mode=0o700)
+        state_path = state_dir / "reminder_mailbox_state.json"
+        state_path.write_text(json.dumps({
+            "version": 1, "imap": None,
+            "correlations": [{
+                "kind": "termination", "target_id": core.target_id, "token": "a" * 24,
+                "message_id": "<old@reef.local>", "issued_at_ns": 200,
+                "active": True, "consumed": False,
+            }],
+        }), encoding="ascii")
+        state_path.chmod(0o600)
+        _IMAP.messages = {1: b"From: named-human@example.invalid\r\nIn-Reply-To: <old@reef.local>\r\n\r\n"}
+        self.assertEqual(self.mailbox().poll_replies(core)["state"], "no_active_clocks")
+        self.assertEqual(core.calls, [])
+        self.assertTrue(core.clock_active)
 
     def test_stale_cycle_is_ignored_and_uidvalidity_reset_is_safe(self):
         mailbox = self.mailbox()
@@ -546,6 +585,29 @@ class ReminderMailboxCoreServiceTests(unittest.TestCase):
             model_access_factory=lambda *args, **kwargs: object(),
             decision_clock=lambda: self.now, birth_reminder_sender=mailbox,
         )
+
+    def test_termination_reply_after_restart_stops_the_original_stage_a_clock(self):
+        mailbox = self.mailbox()
+        core = self.core(mailbox)
+        human = {"kind": "human"}
+        request = "1" * 32
+        core.submit_birth_request({"request_id": request, "intent": "create_member"}, actor=human)
+        member = core.approve_birth_request(request, "2" * 32, actor=human)["result"]["member_id"]
+        stage_a = "3" * 32
+        core.execute_decision("termination_stage_a", stage_a, actor=human,
+                              member_id=member, intent="terminate")
+        self.now += TERMINATION_REMINDER_WAIT_NS
+        self.assertEqual(core.evaluate_termination_reminders()["result"]["sent_member_ids"], [member])
+        reference = _SMTP.instances[-1].messages[-1]["Message-ID"].encode("ascii")
+        _IMAP.messages = {1: b"From: named-human@example.invalid\r\nIn-Reply-To: " + reference + b"\r\n\r\n"}
+        mailbox = self.mailbox()
+        core = self.core(mailbox)
+        self.assertEqual(mailbox.poll_replies(core)["termination_clock_stopped_count"], 1)
+        termination = core.decision_status(member)["result"]["termination"]
+        self.assertEqual(termination["stage_a_id"], stage_a)
+        self.assertEqual(termination["stage"], "stage_a")
+        self.assertFalse(termination["reminder"]["clock_active"])
+        self.assertEqual(termination["reminder"]["clock_stop_channel"], "email_reply")
 
     def test_reply_is_polled_before_timeout_evaluation(self):
         mailbox = self.mailbox()

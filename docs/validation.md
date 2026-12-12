@@ -101,6 +101,23 @@ controlled `DecisionModel` doubles (including loopback HTTP
 | 5. Total private-state loss continuation (`B46`) | Missing, empty, and corrupt private runtime and/or private memory stores continuing under the same `member_id` with persisted non-private disclosure (`what_lost`, `detected_at_ns`, `continued_from`), explicit non-birth baseline distinction, restart persistence, idempotent re-check, disclosure injection into continuing turns, corrupt-file preservation without auto-deletion, `B19` per-member privacy, and strict `B17` refusal for sealed/removed identities | Full host-loss recovery (`G3`) and independent external backup hardware tests |
 | 6. Laya in-force role, hard exclusions & v1 governance (`B47/B51/B67`) | Direct execution of in-scope Laya approvals over `DecisionModel` / `LocalDecisionAdapter`, strict refusal of all four hard exclusions, owner-only `change_governance` with no v1 successor, and verification that deferred/paused gaps do not block v1 Must capabilities | Live vendor model/OAuth credentials, live CPU/GPU Laya service inference, live KVM Habitat instances, live numeric resource-ledger measurements, `D05` self-modification, `D07` social/payment, and post-v1 multi-party `Q24` succession |
 
+Additional lifecycle regressions exercise the boundaries between these steps.
+
+- [Birth tests](../tests/core/test_birth_requests.py) cover the seven-day
+  deadline before a sweep, time spent awaiting model review or admission,
+  recovery after a lost registration reply, and separate authorization to
+  delete a committed reviewer note.
+- [Decision execution](../tests/core/test_decision_execution.py) and
+  [governance](../tests/core/test_lifecycle_governance.py) cover delayed
+  confirmations, withdrawals and clock stops, timeout suspension, and
+  direct containment while Stage B is waiting on a model.
+- [Service](../tests/core/test_service_lifecycle.py),
+  [desktop](../tests/tools/test_reef_desktop_lifecycle.py) and
+  [mailbox](../tests/core/test_reminder_mailbox.py) tests exercise the same
+  Stage A reference across the local socket, CLI, confirmation dialogs and
+  reply correlations. Socket and widget cases require a usable local socket
+  and display respectively.
+
 These tests run as part of the default `product` suite
 (`python -B tools/run_tests.py`). Passing them verifies the local Core lifecycle,
 storage, and decision-execution contracts; it does not establish live provider

@@ -121,6 +121,7 @@ class LifecycleGovernanceTests(unittest.TestCase):
         self.now += 3 * 86400 * 1_000_000_000
         stopped = core.stop_termination_clock(
             member_id, self.op(), actor=dict(HUMAN), channel="email_reply",
+            stage_a_id=stage_a["result"]["stage_a_id"],
         )
         self.assertEqual(stopped["result"]["committed"], False, stopped)
         self.assertEqual(core.decision_status(member_id)["result"]["termination"]["stage"], "stage_a")
@@ -151,6 +152,29 @@ class LifecycleGovernanceTests(unittest.TestCase):
         self.now += 365 * 86400 * 1_000_000_000
         self.assertTrue(core.decision_status(member_id)["result"]["admissions_closed"])
         self.assertIsNone(core.decision_status(member_id)["result"]["suspension"]["expires_at_ns"])
+
+    def test_expired_stage_a_cannot_be_restarted_or_sealed_before_the_next_sweep(self):
+        core = self.core()
+        for action in ("email_reply", "in_reef", "termination_stage_b"):
+            with self.subTest(action=action):
+                member, stage_a = self.birth(core), self.op()
+                core.execute_decision("termination_stage_a", stage_a, actor=HUMAN,
+                                      member_id=member, intent="terminate")
+                self.now += TERMINATION_REMINDER_WAIT_NS
+                core.evaluate_termination_reminders()
+                self.now += 7 * 86400 * 10**9 + 1
+                if action == "termination_stage_b":
+                    result = core.execute_decision(action, self.op(), actor=HUMAN, member_id=member,
+                                                   intent="terminate", stage_a_id=stage_a)
+                else:
+                    result = core.stop_termination_clock(member, self.op(), actor=HUMAN,
+                                                         channel=action, stage_a_id=stage_a)
+                self.assertEqual(result["status"], "rejected")
+                state = core.decision_status(member)["result"]
+                self.assertEqual(state["termination"]["withdrawal_reason"], "timeout")
+                self.assertIsNone(state["termination"]["record"])
+                self.assertEqual(state["suspension"]["kind"], "b55_indefinite")
+                self.assertEqual(core.evaluate_termination_reminders()["result"]["timed_out_member_ids"], [])
 
     def test_priority_preempts_model_wait_and_preserves_independent_stop_audits(self):
         backend = ConcurrentBackend()
@@ -329,8 +353,9 @@ class LifecycleGovernanceTests(unittest.TestCase):
         backend = ConcurrentBackend()
         core = self.core(decision_model=backend)
         requester, target = self.birth(core), self.birth(core)
+        first_stage_a_id = self.op()
         core.execute_decision(
-            "termination_stage_a", self.op(), actor=dict(HUMAN), member_id=target, intent="terminate",
+            "termination_stage_a", first_stage_a_id, actor=dict(HUMAN), member_id=target, intent="terminate",
         )
         backend.release_control.set()
         covered = core.execute_decision(
@@ -340,7 +365,8 @@ class LifecycleGovernanceTests(unittest.TestCase):
         )
         self.assertEqual(covered["result"]["state"], "superseded", covered)
         self.assertFalse(core.decision_status(target)["result"]["controls"][-1]["effective"])
-        core.execute_decision("withdraw_termination", self.op(), actor=dict(HUMAN), member_id=target)
+        core.execute_decision("withdraw_termination", self.op(), actor=dict(HUMAN),
+                              member_id=target, stage_a_id=first_stage_a_id)
 
         outcome = []
         worker = threading.Thread(target=lambda: outcome.append(core.execute_decision(
@@ -348,11 +374,13 @@ class LifecycleGovernanceTests(unittest.TestCase):
         )))
         worker.start()
         self.assertTrue(backend.order_entered.wait(2))
+        second_stage_a_id = self.op()
         core.execute_decision(
-            "termination_stage_a", self.op(), actor=dict(HUMAN), member_id=target, intent="terminate",
+            "termination_stage_a", second_stage_a_id, actor=dict(HUMAN), member_id=target, intent="terminate",
         )
         sealed = core.execute_decision(
             "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=target, intent="terminate",
+            stage_a_id=second_stage_a_id,
         )
         self.assertEqual(sealed["result"]["state"], "executed", sealed)
         backend.release_order.set()
@@ -365,17 +393,20 @@ class LifecycleGovernanceTests(unittest.TestCase):
     def test_stage_b_deterministic_fallback_rechecks_and_logs_fallback(self):
         core = self.core(decision_model=None)
         member_id = self.birth(core)
+        stage_a_id = self.op()
         core.execute_decision(
-            "termination_stage_a", self.op(), actor=dict(HUMAN), member_id=member_id, intent="terminate",
+            "termination_stage_a", stage_a_id, actor=dict(HUMAN), member_id=member_id, intent="terminate",
         )
         result = core.execute_decision(
             "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member_id, intent="terminate",
+            stage_a_id=stage_a_id,
         )
         self.assertEqual(result["status"], "known", result)
         self.assertEqual(result["result"]["state"], "executed")
         self.assertIs(result["result"]["fallback_used"], True)
+        self.assertEqual(result["result"]["record"]["request"]["stage_a_id"], stage_a_id)
         self.assertEqual(result["result"]["recheck"], {
-            "named_human": True, "stage_a_complete": True, "target_match": True,
+            "named_human": True, "stage_a_complete": True, "stage_a_match": True, "target_match": True,
             "not_withdrawn": True, "not_timed_out": True, "state_consistent": True,
         })
 
@@ -528,11 +559,13 @@ class LifecycleGovernanceTests(unittest.TestCase):
         retained = core.resource_snapshot()["retained_storage"]
         self.assertGreater(retained["occupied_bytes"], 0)
         self.assertIn("birth_record", {item["kind"] for item in retained["obligations"]})
+        stage_a_id = self.op()
         core.execute_decision(
-            "termination_stage_a", self.op(), actor=dict(HUMAN), member_id=member_id, intent="terminate",
+            "termination_stage_a", stage_a_id, actor=dict(HUMAN), member_id=member_id, intent="terminate",
         )
         sealed = core.execute_decision(
             "termination_stage_b", self.op(), actor=dict(HUMAN), member_id=member_id, intent="terminate",
+            stage_a_id=stage_a_id,
         )
         self.assertEqual(sealed["status"], "known", sealed)
         retained = core.resource_snapshot()["retained_storage"]
@@ -612,7 +645,7 @@ class LifecycleGovernanceTests(unittest.TestCase):
             self.assertEqual(stage_a["status"], "known", stage_a)
             sealed = core.execute_decision(
                 "termination_stage_b", self.op(), actor=dict(HUMAN),
-                member_id=member_id, intent="terminate",
+                member_id=member_id, intent="terminate", stage_a_id=stage_a["result"]["stage_a_id"],
             )
             self.assertEqual(sealed["status"], "known", sealed)
             self.assertEqual(sealed["result"]["record"]["data_decision"], "sealed_indefinitely")
@@ -662,13 +695,14 @@ class LifecycleGovernanceTests(unittest.TestCase):
         private = sum(
             path.stat().st_size for path in (self.root / "members" / "private" / member_id).rglob("*")
             if path.is_file())
+        stage_a_id = self.op()
         core.execute_decision(
-            "termination_stage_a", self.op(), actor=dict(HUMAN),
+            "termination_stage_a", stage_a_id, actor=dict(HUMAN),
             member_id=member_id, intent="terminate",
         )
         sealed = core.execute_decision(
             "termination_stage_b", self.op(), actor=dict(HUMAN),
-            member_id=member_id, intent="terminate",
+            member_id=member_id, intent="terminate", stage_a_id=stage_a_id,
         )
         self.assertEqual(sealed["status"], "known", sealed)
         obligation = next(

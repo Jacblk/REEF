@@ -262,10 +262,12 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         )["reason"], "termination_intent_required")
 
         # Withdrawal before Stage B reopens admission.
-        core.execute_decision("termination_stage_a", self.op(), actor=dict(HUMAN),
+        withdraw_stage_a_id = self.op()
+        core.execute_decision("termination_stage_a", withdraw_stage_a_id, actor=dict(HUMAN),
                               member_id=m_withdraw, intent="terminate")
         self.assertTrue(core.decision_status(m_withdraw)["result"]["admissions_closed"])
-        withdrawn = core.execute_decision("withdraw_termination", self.op(), actor=dict(HUMAN), member_id=m_withdraw)
+        withdrawn = core.execute_decision("withdraw_termination", self.op(), actor=dict(HUMAN),
+                                          member_id=m_withdraw, stage_a_id=withdraw_stage_a_id)
         self.assertEqual(withdrawn["result"]["stage"], "withdrawn")
         self.assertFalse(core.decision_status(m_withdraw)["result"]["admissions_closed"])
 
@@ -275,7 +277,7 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
                                    member_id=m_seal, intent="terminate")
         self.assertEqual(sa["result"]["stage"], "stage_a")
         sb = core.execute_decision("termination_stage_b", self.op(), actor=dict(HUMAN),
-                                   member_id=m_seal, intent="terminate")
+                                   member_id=m_seal, intent="terminate", stage_a_id=sa["result"]["stage_a_id"])
         self.assertEqual(sb["status"], "known", sb)
         self.assertTrue(sb["result"]["fallback_used"])
         self.assertTrue(sb["result"]["termination_decided"])
@@ -292,6 +294,7 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         # B17: cannot withdraw or revive after Stage B; sealed bytes stay charged in retained_storage.
         self.assertEqual(core.execute_decision(
             "withdraw_termination", self.op(), actor=dict(HUMAN), member_id=m_seal,
+            stage_a_id=sa["result"]["stage_a_id"],
         )["reason"], "termination_committed")
         self.assertEqual(core.continue_after_private_state_loss(m_seal, operation_id=self.op())["reason"],
                          "termination_committed")
@@ -299,13 +302,15 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         self.assertIn("sealed_member", {item["kind"] for item in retained["obligations"]})
 
         # Stage-A 1h reminder -> email_reply clock-stop (never commits Stage B) -> 24h re-trigger -> 7d timeout -> B55.
-        core.execute_decision("termination_stage_a", self.op(), actor=dict(HUMAN),
+        timeout_stage_a_id = self.op()
+        core.execute_decision("termination_stage_a", timeout_stage_a_id, actor=dict(HUMAN),
                               member_id=m_timeout, intent="terminate")
         self.now += TERMINATION_REMINDER_WAIT_NS
         sent1 = core.evaluate_termination_reminders()
         self.assertEqual(sent1["result"]["sent_member_ids"], [m_timeout])
         self.assertEqual(reminders[-1]["template_id"], TERMINATION_REMINDER_TEMPLATE_ID)
-        stopped = core.stop_termination_clock(m_timeout, self.op(), actor=dict(HUMAN), channel="email_reply")
+        stopped = core.stop_termination_clock(m_timeout, self.op(), actor=dict(HUMAN),
+                                              channel="email_reply", stage_a_id=timeout_stage_a_id)
         self.assertFalse(stopped["result"]["committed"])
         self.assertEqual(core.decision_status(m_timeout)["result"]["termination"]["stage"], "stage_a")
         self.now += BIRTH_REMINDER_WAIT_NS
@@ -557,8 +562,11 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         _, sealed_id = self.birth_member(core, display_name="SealedB17")
 
         # Seal sealed_id via Stage A + Stage B.
-        core.execute_decision("termination_stage_a", self.op(), actor=dict(HUMAN), member_id=sealed_id, intent="terminate")
-        core.execute_decision("termination_stage_b", self.op(), actor=dict(HUMAN), member_id=sealed_id, intent="terminate")
+        stage_a_id = self.op()
+        core.execute_decision("termination_stage_a", stage_a_id, actor=dict(HUMAN),
+                              member_id=sealed_id, intent="terminate")
+        core.execute_decision("termination_stage_b", self.op(), actor=dict(HUMAN),
+                              member_id=sealed_id, intent="terminate", stage_a_id=stage_a_id)
 
         # Destroy active_id's private store and sealed_id's private store.
         shutil.rmtree(self.private_sqlite(root, active_id).parent)

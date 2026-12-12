@@ -1006,6 +1006,10 @@ def _retained_storage_view(value):
     }
 
 
+def _stage_a_id(value):
+    return value if type(value) is str and _HEX32.fullmatch(value) else None
+
+
 def _member_lifecycle_summary(value):
     raw = value if type(value) is dict else {}
     stage = raw.get("termination_stage")
@@ -1026,6 +1030,7 @@ def _member_lifecycle_summary(value):
         "admissions_closed": bool(raw.get("admissions_closed")),
         "active_control_count": _nonneg_int(raw.get("active_control_count")) or 0,
         "termination_stage": stage,
+        "stage_a_id": _stage_a_id(raw.get("stage_a_id")),
         "termination_clock_active": bool(raw.get("termination_clock_active")),
         "b55_suspended": bool(raw.get("b55_suspended")),
         "deletions": deletions,
@@ -1433,8 +1438,14 @@ def member_lifecycle_view(member, lifecycle_status=None, disclosures=None, *, no
                             else snap_lc["active_control_count"])
 
     term_raw = status_data.get("termination") if type(status_data.get("termination")) is dict else None
-    term_stage = (term_raw.get("stage") if term_raw and term_raw.get("stage") in {"stage_a", "withdrawn", "sealed"}
-                  else snap_lc["termination_stage"] or "none")
+    if "termination" in status_data:
+        term_stage = (term_raw or {}).get("stage")
+        if term_stage not in {"stage_a", "withdrawn", "sealed"}:
+            term_stage = "none"
+        stage_a_id = _stage_a_id((term_raw or {}).get("stage_a_id"))
+    else:
+        term_stage = snap_lc["termination_stage"] or "none"
+        stage_a_id = snap_lc["stage_a_id"]
     raw_susp = status_data.get("suspension") if type(status_data.get("suspension")) is dict else None
     b55_active = raw_susp is not None or snap_lc["b55_suspended"]
     suspension = None
@@ -1515,6 +1526,7 @@ def member_lifecycle_view(member, lifecycle_status=None, disclosures=None, *, no
 
     termination = {
         "stage": term_stage,
+        "stage_a_id": stage_a_id,
         "stage_a_at_ns": _timestamp((term_raw or {}).get("stage_a_at_ns")),
         "withdrawal_reason": label((term_raw or {}).get("withdrawal_reason"), fallback="", limit=80),
         "reminder": {
@@ -1770,8 +1782,12 @@ class LifecycleController:
     wiped immediately on close or disconnect.
     """
 
-    def __init__(self, actions):
+    def __init__(self, actions, *, control_actions=None):
         self.actions = actions
+        if control_actions is None and isinstance(actions, AccountActions):
+            control_actions = AccountActions(actions.root, client_factory=actions.client_factory)
+        self._control_actions = control_actions
+        self._stage_b_pending = self._control_pending = False
         self.connected = False
         self.closed = False
         self.inflight = False
@@ -1810,15 +1826,27 @@ class LifecycleController:
         self.dirty = True
         return self.draft_request_id
 
+    @property
+    def can_issue_control(self):
+        return (self.connected and not self.closed and self.actions is not None and not self._control_pending
+                and (not self.inflight or (self._stage_b_pending and self._control_actions is not None)))
+
     def _submit(self, rpc_action, /, *, notice_attr="birth_notice", **arguments):
         if self.closed or not self.connected or self.actions is None:
             setattr(self, notice_attr, "Reconnect to Core before running lifecycle actions.")
             self.dirty = True
             return False
-        if not self.actions.submit(rpc_action, **arguments):
+        # A Stage B recheck can wait for the model. Keep one slot for human containment.
+        priority = rpc_action == "lifecycle_control" and self._stage_b_pending
+        worker = self._control_actions if priority else self.actions
+        if self._control_pending or worker is None or not worker.submit(rpc_action, **arguments):
             setattr(self, notice_attr, "A lifecycle request is already in progress. Please wait.")
             self.dirty = True
             return False
+        if priority:
+            self._control_pending = True
+        else:
+            self._stage_b_pending = rpc_action == "termination_stage_b"
         self.inflight = True
         self.dirty = True
         return True
@@ -2007,29 +2035,30 @@ class LifecycleController:
         self.lifecycle_notice = f"Starting Termination Stage A for {member_id[:8]}..."
         return True
 
-    def termination_stage_b(self, member_id):
+    def _submit_termination(self, action, member_id, stage_a_id, **arguments):
         if type(member_id) is not str or _HEX32.fullmatch(member_id) is None:
             return False
-        if not self._submit("termination_stage_b", notice_attr="lifecycle_notice",
-                            member_id=member_id, operation_id=uuid4().hex, intent="terminate"):
+        if _stage_a_id(stage_a_id) is None:
+            self.lifecycle_notice = "Stage A ID unavailable. Refresh lifecycle before continuing."
+            self.dirty = True
+            return False
+        return self._submit(action, notice_attr="lifecycle_notice", member_id=member_id,
+                            operation_id=uuid4().hex, stage_a_id=stage_a_id, **arguments)
+
+    def termination_stage_b(self, member_id, *, stage_a_id=None):
+        if not self._submit_termination("termination_stage_b", member_id, stage_a_id, intent="terminate"):
             return False
         self.lifecycle_notice = f"Confirming Termination Stage B for {member_id[:8]}..."
         return True
 
-    def termination_withdraw(self, member_id):
-        if type(member_id) is not str or _HEX32.fullmatch(member_id) is None:
-            return False
-        if not self._submit("termination_withdraw", notice_attr="lifecycle_notice",
-                            member_id=member_id, operation_id=uuid4().hex):
+    def termination_withdraw(self, member_id, *, stage_a_id=None):
+        if not self._submit_termination("termination_withdraw", member_id, stage_a_id):
             return False
         self.lifecycle_notice = f"Withdrawing Stage-A termination for {member_id[:8]}..."
         return True
 
-    def termination_clock_stop(self, member_id):
-        if type(member_id) is not str or _HEX32.fullmatch(member_id) is None:
-            return False
-        if not self._submit("termination_clock_stop", notice_attr="lifecycle_notice",
-                            member_id=member_id, operation_id=uuid4().hex):
+    def termination_clock_stop(self, member_id, *, stage_a_id=None):
+        if not self._submit_termination("termination_clock_stop", member_id, stage_a_id):
             return False
         self.lifecycle_notice = f"Stopping Stage-A 7-day clock in Reef for {member_id[:8]} (does not commit Stage B)..."
         return True
@@ -2076,7 +2105,11 @@ class LifecycleController:
         return True
 
     def apply_result(self, event):
-        self.inflight = False
+        if self._control_pending and event.get("action") == "lifecycle_control":
+            self._control_pending = False
+        else:
+            self._stage_b_pending = False
+        self.inflight = self._stage_b_pending or self._control_pending
         self.dirty = True
         action = event.get("action")
         arguments = event.get("arguments") or {}
@@ -2234,6 +2267,8 @@ class LifecycleController:
                     )
                 elif action == "termination_stage_a":
                     self.lifecycle_notice = "Termination Stage A active: new wakes and authorizations frozen."
+                elif action == "termination_stage_b" and result.get("termination_decided") is not True:
+                    self.lifecycle_notice = "Termination Stage B deferred. Refresh lifecycle before continuing."
                 elif action == "termination_stage_b":
                     self.lifecycle_notice = (
                         "Termination Stage B committed: member sealed indefinitely (B17 irreversible; "
@@ -2256,6 +2291,8 @@ class LifecycleController:
                         "B46 continuation recorded: same identity preserved, not termination, not a fresh birth."
                     )
                 self.needs_snapshot_refresh = True
+            elif reason in {"termination_intent_mismatch", "termination_intent_id_required"}:
+                self.lifecycle_notice = "Stage A could not be verified. Refresh lifecycle and review the request."
             elif status == "rejected":
                 self.lifecycle_notice = f"Lifecycle action rejected: {reason.replace('_', ' ') or 'rejected'}."
             else:
@@ -2266,7 +2303,9 @@ class LifecycleController:
     def tick(self):
         if self.closed or self.actions is None:
             return False
-        event = self.actions.take_result()
+        event = self._control_actions.take_result() if self._control_pending else None
+        if event is None:
+            event = self.actions.take_result()
         if event is None:
             return False
         self.apply_result(event)
@@ -2280,6 +2319,9 @@ class LifecycleController:
         self.member_lifecycle_by_id.clear()
         self.member_disclosures_by_id.clear()
         self.member_inspection_by_id.clear()
+        if self._control_actions is not None:
+            self._control_actions.close()
+        self._stage_b_pending = self._control_pending = self.inflight = False
         if self.actions is not None:
             self.actions.close()
 
@@ -2562,6 +2604,7 @@ class ReefDesktop:
         self.actions = actions
         self.chat = ConversationController(chat_actions)
         self.lifecycle = LifecycleController(lifecycle_actions)
+        self._displayed_stage_a = None
         self.chat_rendered = None
         self.mention_tags = {}
         self.mention_popup = self.group_window = self.invitation_window = None
@@ -4272,9 +4315,17 @@ class ReefDesktop:
             self.member_table.delete(row)
         for member in members:
             name = member["display_name"] if member["display_name"] != "Unknown" else member["member_id"]
+            cached = self.lifecycle.member_lifecycle_by_id.get(member["member_id"])
+            if cached is not None:
+                previous = cached.get("termination") if type(cached.get("termination")) is dict else {}
+                summary = member.get("lifecycle") or {}
+                if (previous.get("stage") != summary.get("termination_stage")
+                        or previous.get("stage_a_id") != summary.get("stage_a_id")):
+                    self.lifecycle.member_lifecycle_by_id.pop(member["member_id"])
+                    cached = None
             lc = member_lifecycle_view(
                 member,
-                self.lifecycle.member_lifecycle_by_id.get(member["member_id"]),
+                cached,
                 self.lifecycle.member_disclosures_by_id.get(member["member_id"]),
                 inspection=self.lifecycle.member_inspection_by_id.get(member["member_id"]),
             )
@@ -4823,6 +4874,7 @@ class ReefDesktop:
 
     def render_member_lifecycle(self):
         t = _THEME
+        self._displayed_stage_a = None
         self.lifecycle_notice_var.set(self.lifecycle.lifecycle_notice)
         member = self._selected_member_dict()
         can_act = self.connected and self.lifecycle.actions is not None and not self.lifecycle.inflight
@@ -4889,6 +4941,11 @@ class ReefDesktop:
         stage = term["stage"]
         term_lines = [f"Termination stage: {stage}"]
         if stage == "stage_a":
+            if term["stage_a_id"]:
+                self._displayed_stage_a = (member_id, term["stage_a_id"])
+                term_lines.append("Stage A ID: " + term["stage_a_id"])
+            else:
+                term_lines.append("Stage A ID unavailable. Refresh lifecycle before continuing.")
             if term["stage_a_at_ns"] is not None:
                 term_lines.append("Stage A started: " + chat_time_label(term["stage_a_at_ns"]))
             term_lines.append("Reminder / clock: " + term["reminder"]["label"])
@@ -4948,11 +5005,11 @@ class ReefDesktop:
 
         is_sealed = sl["b17_sealed"]
         self.lifecycle_refresh_button.configure(state="normal" if can_act else "disabled")
-        self.apply_control_button.configure(state="normal" if can_act and not is_sealed else "disabled")
+        self.apply_control_button.configure(
+            state="normal" if self.lifecycle.can_issue_control and not is_sealed else "disabled")
         self.stage_a_button.configure(state="normal" if can_act and stage not in {"stage_a", "sealed"} else "disabled")
-        self.stage_b_button.configure(state="normal" if can_act and stage == "stage_a" else "disabled")
-        self.term_withdraw_button.configure(state="normal" if can_act and stage == "stage_a" else "disabled")
-        self.term_clock_stop_button.configure(state="normal" if can_act and stage == "stage_a" else "disabled")
+        for button in (self.stage_b_button, self.term_withdraw_button, self.term_clock_stop_button):
+            button.configure(state="normal" if can_act and self._displayed_stage_a else "disabled")
         self.deletion_authorize_button.configure(state="normal" if can_act and stage == "sealed" else "disabled")
         self.deletion_schedule_button.configure(state="normal" if can_act and stage == "sealed" else "disabled")
         self.inspect_state_button.configure(state="normal" if can_act else "disabled")
@@ -5010,42 +5067,51 @@ class ReefDesktop:
         self.lifecycle.termination_stage_a(member["member_id"])
         self.render_member_lifecycle()
 
+    def _selected_stage_a(self):
+        # Tk can process snapshot updates while a confirmation dialog is open.
+        member = self._selected_member_dict()
+        if member and self._displayed_stage_a and self._displayed_stage_a[0] == member["member_id"]:
+            return member, self._displayed_stage_a[1]
+        return None, None
+
     def confirm_termination_stage_b(self):
         from tkinter import messagebox
-        member = self._selected_member_dict()
+        member, stage_a_id = self._selected_stage_a()
         if not member:
             return
         if not messagebox.askyesno(
             "FINAL CONFIRMATION: Termination Stage B",
-            f"Permanently commit Termination Stage B for {member['display_name']}?\n\n"
+            f"Permanently commit Termination Stage B for {member['display_name']}?\n"
+            f"Stage A ID: {stage_a_id}\n\n"
             "• B17: Termination is permanent and irreversible. This member can NEVER be revived.\n"
             "• B50: Data is sealed indefinitely by default (no automatic deletion).\n"
             "• Termination decided is recorded separately from execution confirmed stopped.",
             parent=self.window,
         ):
             return
-        self.lifecycle.termination_stage_b(member["member_id"])
+        self.lifecycle.termination_stage_b(member["member_id"], stage_a_id=stage_a_id)
         self.render_member_lifecycle()
 
     def withdraw_termination(self):
         from tkinter import messagebox
-        member = self._selected_member_dict()
+        member, stage_a_id = self._selected_stage_a()
         if not member:
             return
         if not messagebox.askyesno(
             "Withdraw Termination Stage A",
             f"Withdraw Stage-A termination for {member['display_name']}?\n"
+            f"Stage A ID: {stage_a_id}\n\n"
             "This is only available before Stage B is committed.",
             parent=self.window,
         ):
             return
-        self.lifecycle.termination_withdraw(member["member_id"])
+        self.lifecycle.termination_withdraw(member["member_id"], stage_a_id=stage_a_id)
         self.render_member_lifecycle()
 
     def stop_termination_clock(self):
-        member = self._selected_member_dict()
+        member, stage_a_id = self._selected_stage_a()
         if member:
-            self.lifecycle.termination_clock_stop(member["member_id"])
+            self.lifecycle.termination_clock_stop(member["member_id"], stage_a_id=stage_a_id)
             self.render_member_lifecycle()
 
     def authorize_member_deletion(self):

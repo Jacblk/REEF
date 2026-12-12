@@ -841,7 +841,9 @@ termination decided, execution confirmed stopped, sealing, and deletion.
 
 1. Start Stage A in the desktop, then repeat the Stage-A workflow for a second
    disposable member with `service termination_stage_a`. Record immediate
-   admission closure and the absence of a sealed record.
+   admission closure, each `stage_a_id`, and the absence of a sealed record.
+   Pass the corresponding `--stage-a-id` and a fresh `--operation-id` for each
+   subsequent clock stop, withdrawal or confirmation through the CLI.
 2. After a reminder exists, use the desktop and
    `service termination_clock_stop` to stop only the seven-day clock. Confirm
    `channel: in_reef`, `committed: false`, and continued Stage-A state.

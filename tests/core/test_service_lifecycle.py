@@ -316,6 +316,101 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             self.assertEqual(missing_rec["status"], "unknown")
             self.assertEqual(missing_rec["reason"], "birth_request_not_found")
 
+    def test_termination_followups_require_the_same_stage_a(self):
+        _, core = self.make_core()
+        with self.serving(core) as (_, client):
+            request_id = self.op()
+            client.request("birth_submit", request_id=request_id, intent="create_member")
+            approved = client.request("birth_approve", request_id=request_id, operation_id=self.op())
+            member = approved["result"]["member_id"]
+
+            def begin():
+                operation = self.op()
+                reply = client.request("termination_stage_a", member_id=member,
+                                       operation_id=operation, intent="terminate")
+                self.assertEqual(reply["result"]["stage_a_id"], operation)
+                return operation
+
+            original = begin()
+            withdrawn = client.request("termination_withdraw", member_id=member,
+                                       operation_id=self.op(), stage_a_id=original)
+            self.assertEqual(withdrawn["status"], "known", withdrawn)
+            current = begin()
+            snapshot = client.request("snapshot")["result"]
+            self.assertEqual(snapshot["members"][0]["lifecycle"]["stage_a_id"], current)
+            for action in ("termination_stage_b", "termination_withdraw", "termination_clock_stop"):
+                extra = {"intent": "terminate"} if action == "termination_stage_b" else {}
+                for invalid in ({}, {"stage_a_id": "not-an-id"}, {"stage_a_id": "A" * 32}):
+                    with self.subTest(action=action, invalid=invalid):
+                        reply = client.request(action, member_id=member, operation_id=self.op(),
+                                               **extra, **invalid)
+                        self.assertEqual(reply["reason"], "invalid_service_request", reply)
+                stale = client.request(action, member_id=member, operation_id=self.op(),
+                                       stage_a_id=original, **extra)
+                self.assertEqual(stale["status"], "rejected", stale)
+                self.assertEqual(stale["reason"], "termination_intent_mismatch", stale)
+                status = client.request("lifecycle_status", member_id=member)["result"]
+                self.assertEqual(status["termination"]["stage"], "stage_a")
+                self.assertEqual(status["termination"]["stage_a_id"], current)
+                self.assertIsNone(status["termination"]["reminder"]["clock_stopped_at_ns"])
+
+    def test_socket_accepts_emergency_stop_while_stage_b_waits_for_laya(self):
+        reviewing, release = threading.Event(), threading.Event()
+
+        def choose(purpose, projection, candidates):
+            if purpose == "termination_recheck":
+                reviewing.set()
+                return "pass" if release.wait(10) else "defer"
+            return candidates[0]["id"]
+
+        root, core = self.make_core(decision_model=_ScriptedDecisionModel(choose))
+        with self.serving(core) as (_, client):
+            if not isinstance(client, CoreServiceClient):
+                self.skipTest("Requires the non-root Linux service socket")
+            request_id = self.op()
+            client.request("birth_submit", request_id=request_id, intent="create_member")
+            approved = client.request("birth_approve", request_id=request_id, operation_id=self.op())
+            member = approved["result"]["member_id"]
+            stage_a = self.op()
+            started = client.request("termination_stage_a", member_id=member,
+                                     operation_id=stage_a, intent="terminate")
+            self.assertEqual(started["status"], "known", started)
+            confirmation = dict(member_id=member, operation_id=self.op(), stage_a_id=stage_a,
+                                intent="terminate")
+            results = []
+
+            def confirm():
+                results.append(client.request("termination_stage_b", **confirmation))
+
+            caller = threading.Thread(target=confirm)
+            caller.start()
+            try:
+                self.assertTrue(reviewing.wait(3))
+                other = CoreServiceClient(root, timeout_seconds=2)
+                replay = other.request("termination_stage_a", member_id=member,
+                                       operation_id=stage_a, intent="terminate")
+                self.assertEqual(replay, started)
+                with patch("reef.core._impl.service._MAX_STAGE_B_REVIEWS", 1):
+                    retry = other.request("termination_stage_b", **confirmation)
+                    self.assertEqual(retry["status"], "unknown", retry)
+                    self.assertEqual(retry["reason"], "termination_review_busy", retry)
+                stop = other.request(
+                    "lifecycle_control", action="emergency_stop", member_id=member,
+                    operation_id=self.op(), reason="urgent stop", scope="member_execution",
+                    expires_at_ns=self.now + 60_000_000_000,
+                )
+                self.assertEqual(stop["status"], "known", stop)
+                self.assertTrue(stop["result"]["effective"])
+            finally:
+                release.set()
+                caller.join(5)
+            self.assertFalse(caller.is_alive())
+            self.assertEqual(results[0]["status"], "rejected", results)
+            self.assertEqual(results[0]["reason"], "decision_snapshot_changed", results)
+            self.assertEqual(client.request("termination_stage_b", **confirmation), results[0])
+            status = client.request("lifecycle_status", member_id=member)["result"]
+            self.assertEqual(status["termination"]["stage"], "stage_a")
+
     def test_lifecycle_control_termination_deletion_storage_and_governance(self):
         backend = _ScriptedDecisionModel()
         root, core = self.make_core("lifecycle-flow", decision_model=backend)
@@ -373,29 +468,31 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             self.assertEqual(snap_sa["lifecycle"]["terminations"]["stage_a_member_ids"], [member_id])
 
             # Clock stop on Stage A uses fixed in_reef channel and never commits Stage B.
-            t_stop = client.request("termination_clock_stop", member_id=member_id, operation_id=self.op())
+            t_stop = client.request("termination_clock_stop", member_id=member_id, operation_id=self.op(),
+                                    stage_a_id=sa1["result"]["stage_a_id"])
             self.assertEqual(t_stop["status"], "known", t_stop)
             self.assertFalse(t_stop["result"]["committed"])
             self.assertEqual(t_stop["result"]["channel"], "in_reef")
 
             # Withdraw before Stage B reopens admission.
-            withdrawn = client.request("termination_withdraw", member_id=member_id, operation_id=self.op())
+            withdrawn = client.request("termination_withdraw", member_id=member_id, operation_id=self.op(),
+                                       stage_a_id=sa1["result"]["stage_a_id"])
             self.assertEqual(withdrawn["status"], "known", withdrawn)
             self.assertEqual(withdrawn["result"]["stage"], "withdrawn")
             self.assertFalse(client.request("lifecycle_status", member_id=member_id)["result"]["admissions_closed"])
 
             # Re-enter Stage A and commit Stage B.
-            self.assertEqual(
-                client.request("termination_stage_a", member_id=member_id, operation_id=self.op(),
-                               intent="terminate")["status"],
-                "known",
-            )
+            sa2 = client.request("termination_stage_a", member_id=member_id, operation_id=self.op(),
+                                 intent="terminate")
+            self.assertEqual(sa2["status"], "known", sa2)
             bad_b_intent = client.request(
                 "termination_stage_b", member_id=member_id, operation_id=self.op(), intent="not terminate",
+                stage_a_id=sa2["result"]["stage_a_id"],
             )
             self.assertEqual(bad_b_intent["reason"], "termination_intent_required")
             sb = client.request(
                 "termination_stage_b", member_id=member_id, operation_id=self.op(), intent="terminate",
+                stage_a_id=sa2["result"]["stage_a_id"],
             )
             self.assertEqual(sb["status"], "known", sb)
             self.assertTrue(sb["result"]["termination_decided"])
@@ -487,14 +584,12 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             sealed_id = birth("Sealed")
 
             # Seal sealed_id.
-            self.assertEqual(
-                client.request("termination_stage_a", member_id=sealed_id, operation_id=self.op(),
-                               intent="terminate")["status"],
-                "known",
-            )
+            sa = client.request("termination_stage_a", member_id=sealed_id, operation_id=self.op(),
+                                intent="terminate")
+            self.assertEqual(sa["status"], "known", sa)
             self.assertEqual(
                 client.request("termination_stage_b", member_id=sealed_id, operation_id=self.op(),
-                               intent="terminate")["status"],
+                               stage_a_id=sa["result"]["stage_a_id"], intent="terminate")["status"],
                 "known",
             )
 
@@ -687,9 +782,12 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             ["--root", "/tmp/r", "service", "lifecycle_control", "--control-action", "emergency_stop",
              "--member", mid, "--operation-id", op, "--reason", "check", "--scope", "member_execution", "--expires-at-ns", "123"],
             ["--root", "/tmp/r", "service", "termination_stage_a", "--member", mid, "--operation-id", op, "--intent", "terminate"],
-            ["--root", "/tmp/r", "service", "termination_stage_b", "--member", mid, "--operation-id", op, "--intent", "terminate"],
-            ["--root", "/tmp/r", "service", "termination_withdraw", "--member", mid, "--operation-id", op],
-            ["--root", "/tmp/r", "service", "termination_clock_stop", "--member", mid, "--operation-id", op],
+            ["--root", "/tmp/r", "service", "termination_stage_b", "--member", mid,
+             "--stage-a-id", rid, "--operation-id", op, "--intent", "terminate"],
+            ["--root", "/tmp/r", "service", "termination_withdraw", "--member", mid,
+             "--stage-a-id", rid, "--operation-id", op],
+            ["--root", "/tmp/r", "service", "termination_clock_stop", "--member", mid,
+             "--stage-a-id", rid, "--operation-id", op],
             ["--root", "/tmp/r", "service", "deletion_authorize", "--member", mid, "--scope", "sealed_member", "--operation-id", op],
             ["--root", "/tmp/r", "service", "deletion_schedule", "--member", mid, "--scope", "sealed_member", "--operation-id", op],
             ["--root", "/tmp/r", "service", "retained_storage_configure", "--capacity-bytes", "1000", "--alert-remaining-bytes", "100", "--operation-id", op],
@@ -762,10 +860,10 @@ class CoreServiceLifecycleTests(unittest.TestCase):
                               "--operation-id", self.op(), "--intent", "terminate")
             self.assertEqual(code, 0, sa)
             code, cstop = invoke("service", "termination_clock_stop", "--member", member_id,
-                                 "--operation-id", self.op())
+                                 "--operation-id", self.op(), "--stage-a-id", sa["result"]["stage_a_id"])
             self.assertEqual(code, 0, cstop)
             code, wd = invoke("service", "termination_withdraw", "--member", member_id,
-                              "--operation-id", self.op())
+                              "--operation-id", self.op(), "--stage-a-id", sa["result"]["stage_a_id"])
             self.assertEqual(code, 0, wd)
 
             # Simulate B46 total private-state loss and continue via CLI.
@@ -781,11 +879,17 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             self.assertEqual(len(disc["result"]["disclosures"]), 1)
 
             # Complete Stage A -> Stage B -> authorize deletion -> governance change -> snapshot.
-            code, _ = invoke("service", "termination_stage_a", "--member", member_id,
-                             "--operation-id", self.op(), "--intent", "terminate")
-            self.assertEqual(code, 0)
+            code, current = invoke("service", "termination_stage_a", "--member", member_id,
+                                   "--operation-id", self.op(), "--intent", "terminate")
+            self.assertEqual(code, 0, current)
+            code, stale = invoke("service", "termination_stage_b", "--member", member_id,
+                                 "--operation-id", self.op(), "--intent", "terminate",
+                                 "--stage-a-id", sa["result"]["stage_a_id"])
+            self.assertEqual(code, 2, stale)
+            self.assertEqual(stale["reason"], "termination_intent_mismatch")
             code, sb = invoke("service", "termination_stage_b", "--member", member_id,
-                              "--operation-id", self.op(), "--intent", "terminate")
+                              "--operation-id", self.op(), "--intent", "terminate",
+                              "--stage-a-id", current["result"]["stage_a_id"])
             self.assertEqual(code, 0, sb)
             self.assertTrue(sb["result"]["termination_decided"])
 

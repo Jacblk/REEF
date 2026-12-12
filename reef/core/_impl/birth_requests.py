@@ -880,6 +880,7 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                row = self._expire_if_due(db, row, self._clock())
                 if row["state"] != "submitted":
                     reply = _reply(
                         "known" if row["state"] == "queued" else "rejected",
@@ -896,6 +897,77 @@ class BirthRequestStore:
                     settled = reply["status"] == "rejected" or (reply.get("result") or {}).get("queued") is True
                     self._record_operation(db, operation_id, op_fingerprint, request_id, settled, reply)
             return reply
+
+    def _already_reserved(self, request_id):
+        if self._lookup_birth is None:
+            return False
+        prior = self._lookup_birth(request_id)
+        status = prior.get("status") if isinstance(prior, dict) else getattr(prior, "status", None)
+        result = prior.get("result") if isinstance(prior, dict) else getattr(prior, "result", None)
+        member = (result or {}).get("member") or {}
+        return status == "known" and member.get("identity_state") in {"preparing", "registered"}
+
+    @staticmethod
+    def _timeout_due(row, now, *, email_reply=False):
+        sent_at = row["reminder_sent_at_ns"]
+        if row["state"] != "queued" or sent_at is None:
+            return False
+        # A reply polled at the exact boundary precedes that poll's timeout sweep.
+        elapsed = now - sent_at
+        return elapsed > BIRTH_TIMEOUT_WAIT_NS if email_reply else elapsed >= BIRTH_TIMEOUT_WAIT_NS
+
+    def admission_refusal(self, request_id):
+        """Read only while the resource ledger holds its final admission lock."""
+        with self._database() as db:
+            row = db.execute("SELECT state, reminder_sent_at_ns FROM birth_requests WHERE request_id=?",
+                             (request_id,)).fetchone()
+            if row is None or row["state"] != "queued":
+                return "birth_not_queued"
+            if self._timeout_due(row, self._clock()):
+                return "birth_timeout_due"
+        return None
+
+    def _expire_if_due(self, db, row, now, *, email_reply=False):
+        """Apply B52 in the same write transaction as the competing decision."""
+        if not self._timeout_due(row, now, email_reply=email_reply):
+            return row
+        sent_at = row["reminder_sent_at_ns"]
+        request_id = row["request_id"]
+        # A registry commit can outlive its reply. Preserve its original recovery
+        # operation and notes even while the workflow still appears queued.
+        if self._already_reserved(request_id):
+            return row
+        _wipe_file(self.initial_notes_dir / (request_id + ".json"))
+        _wipe_file(self.reviewer_notes_dir / (request_id + ".json"))
+        db.execute(
+            """UPDATE birth_requests SET
+                state='withdrawn', queue_order=NULL,
+                initial_note_discarded=1, reviewer_note_discarded=1,
+                terminal_at_ns=?, terminal_reason='timeout'
+               WHERE request_id=?""",
+            (now, request_id),
+        )
+        self._append_event(db, request_id, "withdrawn", now, "core", {
+            "category": "withdrawn",
+            "reason": "timeout",
+            "effective_at_ns": now,
+            "reminder_sent_at_ns": sent_at,
+            "left_queue_uncommitted": True,
+            "initial_note_discarded": True,
+            "reviewer_note_discarded": True,
+        })
+        return db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+
+    def _commit_refusal(self, db, row, now, operation_id, fingerprint):
+        row = self._expire_if_due(db, row, now)
+        if row["state"] == "queued":
+            return None
+        reply = _reply("rejected", {"state": "blocked", "action": "commit_birth",
+                                    "request_id": row["request_id"], "birth_state": row["state"]},
+                       "birth_already_" + row["state"])
+        if operation_id is not None:
+            self._record_operation(db, operation_id, fingerprint, row["request_id"], True, reply)
+        return reply
 
     def commit(self, request_id, *, actor, operation_id=None, intent="approve_birth", extra_fields=None):
         """Approve and atomically commit one queued birth request serially."""
@@ -965,15 +1037,11 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
-                if row["state"] in {"withdrawn", "rejected"}:
-                    reason = "birth_already_" + row["state"]
-                    reply = _reply("rejected", {"state": "blocked", "action": "commit_birth",
-                                               "request_id": request_id, "birth_state": row["state"]}, reason)
-                    if operation_id is not None:
-                        self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
-                    return reply
-
                 approval_ns = self._clock()
+                refusal = self._commit_refusal(db, row, approval_ns, operation_id, op_fingerprint)
+                if refusal is not None:
+                    return refusal
+
                 self._append_event(
                     db, request_id, "approved", approval_ns, "named_human",
                     {
@@ -1086,16 +1154,7 @@ class BirthRequestStore:
                 recheck_reason = "deterministic_recheck_passed"
 
             capacity = self._check_capacity()
-            already_reserved = False
-            if not capacity["admissible"] and self._lookup_birth is not None:
-                prior_member = self._lookup_birth(request_id)
-                prior_status = (prior_member.get("status") if isinstance(prior_member, dict)
-                                else getattr(prior_member, "status", None))
-                prior_result = (prior_member.get("result") if isinstance(prior_member, dict)
-                                else getattr(prior_member, "result", None)) or {}
-                prior_identity = (prior_result.get("member") or {}).get("identity_state")
-                already_reserved = prior_status == "known" and prior_identity in {"preparing", "registered"}
-            if not capacity["admissible"] and not already_reserved:
+            if not capacity["admissible"] and not self._already_reserved(request_id):
                 now = self._clock()
                 reason = capacity["reason"] or "capacity_unavailable"
                 with self._database(write=True) as db:
@@ -1164,8 +1223,15 @@ class BirthRequestStore:
                             self._record_operation(db, operation_id, op_fingerprint, request_id, False, reply)
                     return reply
 
-            recheck_ns = self._clock()
             with self._database(write=True) as db:
+                current = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
+                                     (request_id,)).fetchone()
+                if current is None:
+                    return _reply("rejected", reason="birth_request_not_found")
+                recheck_ns = self._clock()
+                refusal = self._commit_refusal(db, current, recheck_ns, operation_id, op_fingerprint)
+                if refusal is not None:
+                    return refusal
                 self._append_event(
                     db, request_id, "commit_recheck", recheck_ns, recheck_actor,
                     {
@@ -1229,6 +1295,15 @@ class BirthRequestStore:
                     status = "unknown" if identity_state == "preparing" else "rejected"
                 commit_outcome = "unknown" if status == "unknown" else "failed"
                 with self._database(write=True) as db:
+                    # Admission has released the resource ledger. Apply any timeout
+                    # here so neither writer waits on the other's transaction.
+                    if reason == "birth_timeout_due":
+                        current = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
+                                             (request_id,)).fetchone()
+                        if current is not None:
+                            refusal = self._commit_refusal(db, current, now, operation_id, op_fingerprint)
+                            if refusal is not None:
+                                return refusal
                     self._append_event(
                         db, request_id, "commit_interrupted", now, "core",
                         {
@@ -1332,6 +1407,8 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                now = self._clock()
+                row = self._expire_if_due(db, row, now)
                 if row["state"] == "withdrawn" and row["terminal_reason"] == "human_cancelled":
                     reply = _reply("known", {
                         "state": "executed",
@@ -1353,7 +1430,6 @@ class BirthRequestStore:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
 
-                now = self._clock()
                 _wipe_file(self.initial_notes_dir / (request_id + ".json"))
                 _wipe_file(self.reviewer_notes_dir / (request_id + ".json"))
                 db.execute(
@@ -1430,6 +1506,8 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                now = self._clock()
+                row = self._expire_if_due(db, row, now)
                 if row["state"] == "rejected" and row["terminal_reason"] == rejection_reason:
                     reply = _reply("known", {
                         "state": "executed",
@@ -1451,7 +1529,6 @@ class BirthRequestStore:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
 
-                now = self._clock()
                 _wipe_file(self.initial_notes_dir / (request_id + ".json"))
                 _wipe_file(self.reviewer_notes_dir / (request_id + ".json"))
                 db.execute(
@@ -1522,6 +1599,8 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                now = self._clock()
+                row = self._expire_if_due(db, row, now, email_reply=channel == "email_reply")
                 if row["state"] != "queued":
                     reason = "birth_not_queued" if row["state"] == "submitted" else "birth_already_" + row["state"]
                     reply = _reply("rejected", reason=reason)
@@ -1534,7 +1613,6 @@ class BirthRequestStore:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
 
-                now = self._clock()
                 db.execute(
                     """UPDATE birth_requests SET
                         reminder_sent_at_ns=NULL, reminder_template_id=NULL,
@@ -1580,29 +1658,7 @@ class BirthRequestStore:
                     request_id = row["request_id"]
                     sent_at = row["reminder_sent_at_ns"]
                     if sent_at is not None:
-                        if now - sent_at >= BIRTH_TIMEOUT_WAIT_NS:
-                            _wipe_file(self.initial_notes_dir / (request_id + ".json"))
-                            _wipe_file(self.reviewer_notes_dir / (request_id + ".json"))
-                            db.execute(
-                                """UPDATE birth_requests SET
-                                    state='withdrawn', queue_order=NULL,
-                                    initial_note_discarded=1, reviewer_note_discarded=1,
-                                    terminal_at_ns=?, terminal_reason='timeout'
-                                   WHERE request_id=?""",
-                                (now, request_id),
-                            )
-                            self._append_event(
-                                db, request_id, "withdrawn", now, "core",
-                                {
-                                    "category": "withdrawn",
-                                    "reason": "timeout",
-                                    "effective_at_ns": now,
-                                    "reminder_sent_at_ns": sent_at,
-                                    "left_queue_uncommitted": True,
-                                    "initial_note_discarded": True,
-                                    "reviewer_note_discarded": True,
-                                },
-                            )
+                        if self._expire_if_due(db, row, now)["state"] == "withdrawn":
                             timed_out_ids.append(request_id)
                         continue
 
@@ -1809,19 +1865,19 @@ class BirthRequestStore:
                 self._record_operation(db, operation_id, op_fingerprint, None, True, reply)
                 return reply
 
-    def retained_size(self, request_id):
-        """Measure the non-private workflow record without exposing note bodies."""
+    def retained_record(self, request_id):
+        """Read size and lifecycle state together for resource accounting."""
         request_id = self._identifier(request_id, "request")
         with self._lock:
             if not self.path.exists():
-                return 0
+                return 0, None
             self._ensure()
             with self._database() as db:
                 row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
                 if row is None:
-                    return 0
+                    return 0, None
                 value = {"request": self._state_view(row), "events": self._events_view(db, request_id)}
-                return len(canonical(value))
+                return len(canonical(value)), row["state"]
 
     def status(self, request_id=None, *, actor=None):
         """Read non-private birth-request state and stage events."""
@@ -1983,8 +2039,11 @@ class BirthRequestStore:
                     reply = _reply("rejected", reason="birth_request_in_progress")
                     self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                if row["reviewer_note_present"] and not row["reviewer_note_discarded"]:
+                    reply = _reply("rejected", reason="delete_reviewer_note_first")
+                    self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
                 _wipe_file(self.initial_notes_dir / (request_id + ".json"))
-                _wipe_file(self.reviewer_notes_dir / (request_id + ".json"))
                 db.execute("DELETE FROM birth_events WHERE request_id=?", (request_id,))
                 db.execute("DELETE FROM birth_requests WHERE request_id=?", (request_id,))
                 reply = _reply("known", {

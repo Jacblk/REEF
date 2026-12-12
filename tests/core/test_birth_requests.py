@@ -469,6 +469,35 @@ class BirthRequestTests(unittest.TestCase):
             self.assertEqual(auto_read["policy"]["wake_on"], [])
             self.assertEqual(core.autonomous_snapshot(newcomer)["state"], "resting")
 
+    def test_record_deletion_requires_separate_deletion_of_committed_reviewer_note(self):
+        self.provision()
+        core = self.open_core()
+        request = self.make_request(reviewer_note="Private review")
+        rid = request["request_id"]
+        core.submit_birth_request(request, actor=dict(HUMAN))
+        committed = core.approve_birth_request(rid, self.op(), actor=dict(HUMAN))
+        self.assertEqual(committed["result"]["birth_state"], "committed")
+        original = core.birth_request_status(rid)
+        attempt = self.op()
+        blocked = core.delete_birth_record(rid, attempt, actor=dict(HUMAN))
+        self.assertEqual(blocked["status"], "rejected")
+        self.assertEqual(blocked["reason"], "delete_reviewer_note_first")
+
+        core = self.open_core()
+        self.assertEqual(core.birth_request_status(rid), original)
+        note = core.read_birth_reviewer_note(rid, actor=dict(HUMAN))
+        self.assertEqual(note["result"]["reviewer_note"], "Private review")
+        deleted = core.delete_birth_reviewer_note(rid, self.op(), actor=dict(HUMAN))
+        self.assertTrue(deleted["result"]["deleted"])
+        self.assertEqual(core.delete_birth_record(rid, attempt, actor=dict(HUMAN)), blocked)
+        self.assertEqual(core.birth_request_status(rid)["status"], "known")
+
+        fresh = self.op()
+        removed = core.delete_birth_record(rid, fresh, actor=dict(HUMAN))
+        self.assertTrue(removed["result"]["deleted"])
+        self.assertEqual(core.delete_birth_record(rid, fresh, actor=dict(HUMAN)), removed)
+        self.assertEqual(core.birth_request_status(rid)["status"], "unknown")
+
     def test_three_way_privacy_split_visibility_retention_and_physical_erasure(self):
         self.provision(max_members=4)
         initial_secret = "INITIAL-SECRET-9f8e7d6c5b4a"
@@ -819,10 +848,13 @@ class BirthRequestTests(unittest.TestCase):
 
         # Interrupted commit recovery at max_members=1 using the same request_id
         int_root = self.provision(self.folder / "interrupted-commit", max_members=1)
-        int_core = self.open_core(int_root)
-        req_int = self.make_request(display_name="Interrupted", initial_note="recover-me")
+        int_core = self.open_core(int_root, birth_reminder_sender=[].append)
+        req_int = self.make_request(display_name="Interrupted", initial_note="recover-me",
+                                    reviewer_note="keep after commit")
         rid_int = req_int["request_id"]
         self.assertEqual(int_core.submit_birth_request(req_int, actor=dict(HUMAN))["status"], "known")
+        self.now += BIRTH_REMINDER_WAIT_NS
+        self.assertEqual(int_core.evaluate_birth_reminders()["result"]["sent_request_ids"], [rid_int])
 
         real_commit = int_core._decisions.births._commit_birth
         attempts = []
@@ -841,11 +873,139 @@ class BirthRequestTests(unittest.TestCase):
         self.assertEqual(first_try["result"]["birth_state"], "queued")
         self.assertTrue((int_root / "decisions" / "initial_notes" / f"{rid_int}.json").exists())
 
+        # A lost reply cannot make an existing member and its private note time out.
+        self.now += BIRTH_TIMEOUT_WAIT_NS
+        self.assertEqual(int_core.evaluate_birth_reminders()["result"]["timed_out_request_ids"], [])
         retry = int_core.approve_birth_request(rid_int, self.op(), actor=dict(HUMAN))
         self.assertEqual(retry["status"], "known", retry)
         self.assertEqual(retry["result"]["birth_state"], "committed")
+        self.assertEqual(int_core.read_birth_reviewer_note(rid_int, actor=HUMAN)["result"]["reviewer_note"],
+                         "keep after commit")
         self.assertEqual(len(self.members(int_core)), 1)
         self.assertFalse((int_root / "decisions" / "initial_notes" / f"{rid_int}.json").exists())
+
+    def test_approval_enforces_seven_day_deadline_before_next_reminder_scan(self):
+        self.provision()
+        sent = []
+        core = self.open_core(birth_reminder_sender=sent.append)
+        before, at, after = (self.op() for _ in range(3))
+        for request_id in (before, at, after):
+            request = self.make_request(request_id, initial_note="draft", reviewer_note="restricted")
+            core.submit_birth_request(request, actor=HUMAN)
+        self.now += BIRTH_REMINDER_WAIT_NS
+        self.assertEqual(core.evaluate_birth_reminders()["result"]["sent_request_ids"], [before, at, after])
+        deadline = sent[0]["sent_at_ns"] + 7 * 86400 * 1_000_000_000
+        self.now = deadline - 1
+        approved = core.approve_birth_request(before, self.op(), actor=HUMAN)
+        self.assertEqual(approved["result"]["birth_state"], "committed")
+
+        # Reopening without a sender must preserve an already running timeout.
+        core = self.open_core()
+        for offset, request_id in enumerate((at, after)):
+            self.now = deadline + offset
+            operation = self.op()
+            refusal = core.approve_birth_request(request_id, operation, actor=HUMAN)
+            self.assertEqual(refusal["reason"], "birth_already_withdrawn")
+            self.assertEqual(refusal, core.approve_birth_request(request_id, operation, actor=HUMAN))
+            status = core.birth_request_status(request_id)["result"]
+            self.assertEqual(status["request"]["state"], "withdrawn")
+            self.assertEqual(status["request"]["terminal_reason"], "timeout")
+            self.assertNotIn("approved", [ev["stage"] for ev in status["events"]])
+            events = [ev for ev in status["events"] if ev["stage"] == "withdrawn"]
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["reminder_sent_at_ns"], sent[0]["sent_at_ns"])
+            self.assertTrue(events[0]["initial_note_discarded"])
+            self.assertTrue(events[0]["reviewer_note_discarded"])
+        self.assertEqual(core.birth_request_status()["result"]["queue"], [])
+        self.assertEqual(core.evaluate_birth_reminders()["result"]["timed_out_request_ids"], [])
+        self.assertEqual([m["member_id"] for m in self.members(core)], [approved["result"]["member_id"]])
+
+    def test_birth_expires_during_model_recheck_and_releases_admission(self):
+        self.provision()
+
+        def choose(purpose, projection, candidates):
+            if purpose == "birth_recheck":
+                self.now += 1
+            return candidates[0]["id"]
+
+        core = self.open_core(decision_model=ScriptedDecisionBackend(choose),
+                              birth_reminder_sender=[].append)
+        request = self.make_request()
+        request_id = request["request_id"]
+        core.submit_birth_request(request, actor=HUMAN)
+        self.now += BIRTH_REMINDER_WAIT_NS
+        core.evaluate_birth_reminders()
+        self.now += BIRTH_TIMEOUT_WAIT_NS - 1
+        core.precheck_birth_request(request_id, self.op(), actor=HUMAN)
+        operation = self.op()
+        refusal = core.approve_birth_request(request_id, operation, actor=HUMAN)
+        self.assertEqual(refusal["reason"], "birth_already_withdrawn")
+        self.assertEqual(refusal, core.approve_birth_request(request_id, operation, actor=HUMAN))
+        self.assertEqual(self.members(core), [])
+        events = core.resource_events(0)["result"]["events"]
+        self.assertEqual([event["kind"] for event in events if event["kind"].startswith("birth_admission")],
+                         ["birth_admission_requested", "birth_admission_withdrawn"])
+
+    def test_birth_deadline_is_checked_again_at_resource_admission(self):
+        self.provision()
+        core = self.open_core(birth_reminder_sender=[].append)
+        request = self.make_request()
+        request_id = request["request_id"]
+        core.submit_birth_request(request, actor=HUMAN)
+        self.now += BIRTH_REMINDER_WAIT_NS
+        core.evaluate_birth_reminders()
+        self.now += BIRTH_TIMEOUT_WAIT_NS - 1
+
+        # Simulate a wait after the lifecycle recheck, before final admission.
+        commit = core._decisions.births._commit_birth
+
+        def delayed_admission(*args):
+            self.now += 1
+            return commit(*args)
+
+        core._decisions.births._commit_birth = delayed_admission
+        reply = core.approve_birth_request(request_id, self.op(), actor=HUMAN)
+        self.assertEqual(reply["reason"], "birth_already_withdrawn")
+        self.assertEqual(core.birth_request_status(request_id)["result"]["request"]["terminal_reason"],
+                         "timeout")
+        self.assertEqual(self.members(core), [])
+
+    def test_late_replies_cannot_restart_an_expired_birth(self):
+        self.provision()
+        core = self.open_core(birth_reminder_sender=[].append)
+        for channel in ("in_reef", "email_reply"):
+            with self.subTest(channel=channel):
+                request = self.make_request()
+                request_id = request["request_id"]
+                core.submit_birth_request(request, actor=HUMAN)
+                self.now += BIRTH_REMINDER_WAIT_NS
+                core.evaluate_birth_reminders()
+                self.now += BIRTH_TIMEOUT_WAIT_NS + 1
+                late = core.stop_birth_clock(request_id, self.op(), actor=HUMAN, channel=channel)
+                self.assertEqual(late["reason"], "birth_already_withdrawn")
+                status = core.birth_request_status(request_id)["result"]
+                self.assertEqual(status["request"]["terminal_reason"], "timeout")
+                self.assertNotIn("clock_stopped", [event["stage"] for event in status["events"]])
+                self.assertEqual(core.approve_birth_request(request_id, self.op(), actor=HUMAN)["status"],
+                                 "rejected")
+        self.assertEqual(self.members(core), [])
+
+    def test_timeout_precedes_late_queue_actions_even_without_a_sweep(self):
+        self.provision()
+        core = self.open_core(birth_reminder_sender=[].append)
+        for action in ("precheck_birth", "withdraw_birth", "reject_birth", "commit_birth"):
+            with self.subTest(action=action):
+                request = self.make_request()
+                request_id = request["request_id"]
+                core.submit_birth_request(request, actor=HUMAN)
+                self.now += BIRTH_REMINDER_WAIT_NS
+                core.evaluate_birth_reminders()
+                self.now += BIRTH_TIMEOUT_WAIT_NS
+                response = core.execute_decision(action, self.op(), actor=HUMAN, request_id=request_id)
+                self.assertEqual(response["reason"], "birth_already_withdrawn")
+                status = core.birth_request_status(request_id)["result"]
+                self.assertEqual(status["request"]["terminal_reason"], "timeout")
+                self.assertEqual(status["events"][-1]["actor_role"], "core")
 
     def test_24h_reminder_paused_mailbox_clock_stop_and_7d_timeout(self):
         # Part A: Paused mailbox (birth_reminder_sender=None)

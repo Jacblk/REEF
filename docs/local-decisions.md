@@ -63,9 +63,9 @@ precheck and commit re-check fallbacks (`fallback_used: true`) without ever
 creating a member without human approval. After a passing re-check, Core commits
 through the member registry without requiring an external model provider or OAuth
 credential; the backend is never that caller. Final birth commits execute
-globally serially under one birth queue lock, lifecycle operations for one
-member are serialized on that Core, and retries of the same operation or
-`request_id` with identical inputs are idempotent. A sealed member stays sealed.
+globally serially under one birth queue lock. Core checks the member revision
+when committing a reviewed decision. Retries of a completed operation with
+identical inputs return its original receipt. A sealed member stays sealed.
 The record reports termination decided separately from execution confirmed
 stopped, and it does not claim an off-host stop. Sealing is not deletion and
 does not remove the registry identity. The first version does not copy or fork a
@@ -107,9 +107,11 @@ First-version human birth follows D01/H7 (`B56`-`B60`) and D01/H8 (`B61`):
   `decisions/reviewer_notes/`. Only the named human reads or (at submission)
   writes `reviewer_note`; it never enters backend projections, stage logs,
   reminders, or member private stores. Completed non-private records remain
-  indefinitely until `Core.delete_birth_record`; post-commit `reviewer_note`
-  files remain until `Core.delete_birth_reviewer_note`; uncommitted notes are
-  zero-wiped immediately on `withdrawn` or `rejected`.
+  indefinitely until `Core.delete_birth_record`. If a committed reviewer note
+  remains, record deletion returns `delete_reviewer_note_first` and leaves both
+  intact. The named human may explicitly call `Core.delete_birth_reviewer_note`
+  and then request record deletion with a fresh operation ID. Uncommitted notes
+  are zero-wiped immediately on `withdrawn` or `rejected`.
 - **Five states, immutability, and global queue:** Requests transition through
   `submitted`, `queued`, `committed`, `withdrawn`, and `rejected`. Replaying
   identical `request_id` inputs returns current state idempotently; reusing the
@@ -122,12 +124,19 @@ First-version human birth follows D01/H7 (`B56`-`B60`) and D01/H8 (`B61`):
   when a queued request becomes ready (`ready_since_ns`). After 24 hours without
   approval or withdrawal, reminder evaluation reports readiness and, when a
   reminder sender is configured, emits a non-private payload
-  (`reef-birth-reminder-v1`) and starts the 7-day timeout clock. While mailbox
-  setup remains unconfigured (`birth_reminder_sender=None`), Core sends no
-  email, starts no 7-day clock, and never silently withdraws waiting requests.
-  `stop_birth_clock` (`in_reef` or `email_reply`) stops the 7-day clock without
-  triggering commit and restarts a fresh 24-hour cycle. Every lifecycle transition
-  appends to `birth_events` with `request_id`, `stage`, `timestamp_ns`,
+  (`reef-birth-reminder-v1`) and starts the 7-day timeout clock. A request that
+  has never had a reminder sent waits indefinitely while the mailbox remains
+  unconfigured (`birth_reminder_sender=None`). Removing the sender does not
+  cancel a running clock.
+  Before expiry, `stop_birth_clock` (`in_reef` or `email_reply`) stops the 7-day
+  clock without triggering commit and restarts a fresh 24-hour cycle. Approval,
+  commit re-check and final resource admission enforce the deadline even if the
+  reminder sweep has not run. At seven days a still-uncommitted request is
+  withdrawn with reason `timeout`. A reply polled exactly at the boundary can
+  still stop the clock before that sweep. An existing registry reservation
+  remains recoverable with its original request ID after a lost reply.
+  Every lifecycle transition appends to `birth_events` with `request_id`,
+  `stage`, `timestamp_ns`,
   `actor_role` (`named_human`, `core`, or `laya`), and distinct `requester` and
   `approver` disclosures.
 
@@ -136,9 +145,22 @@ First-version human birth follows D01/H7 (`B56`-`B60`) and D01/H8 (`B61`):
 D01/H6 (`B51`-`B55`), D01/H8 (`B62`-`B66`), and D08/H7 (`B67`) add the
 first-version stable-operation rules below.
 
+- **Stage A identifies each termination request (`B40`).** Core returns the
+  Stage A operation ID as `stage_a_id`. Pass that ID to `Core.execute_decision` for
+  `termination_stage_b` or `withdraw_termination`, and to
+  `Core.stop_termination_clock`. Each action has its own operation ID.
+  `Core.decision_status(member_id)` includes the reference in
+  `result.termination`. It also identifies a timeout suspension when resolving
+  `B55`. A pending Stage A cannot be replaced in place. Withdrawal and
+  resubmission require a fresh review of the new intent. A late clock stop
+  or Stage B confirmation after seven days triggers timeout withdrawal into
+  `B55` suspension even before the next reminder sweep.
 - **Per-target precedence (`B63`):** Core automatic catalog containment and
   named-human direct containment use the priority commit path and do not wait
-  for routine model evaluation. Their audit rows and reasons remain separate;
+  for model evaluation, including a Stage B re-check. A stop that takes effect
+  during review invalidates that confirmation. A second concurrent Stage B
+  for the member returns `unknown` with `termination_review_busy` without
+  queuing another review. Each stop keeps its own audit row and reason, and
   the strictest effective containment scope is reported without overwriting
   either row. Termination Stage A and Stage B rank next. Stage A closes new
   wakes, authorizations, and routine resource admissions; a later routine

@@ -31,6 +31,7 @@ from .runtime import ModelNotConfigured
 
 
 FRAME_BYTES = 131072
+_MAX_STAGE_B_REVIEWS = 4
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _REASON = re.compile(r"[a-z0-9_]{1,100}\Z")
 _SCOPE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
@@ -359,9 +360,9 @@ class CoreService:
             "lifecycle_status": set(),
             "lifecycle_control": {"action", "member_id", "operation_id", "reason", "scope", "expires_at_ns"},
             "termination_stage_a": {"member_id", "operation_id", "intent"},
-            "termination_stage_b": {"member_id", "operation_id", "intent"},
-            "termination_withdraw": {"member_id", "operation_id"},
-            "termination_clock_stop": {"member_id", "operation_id"},
+            "termination_stage_b": {"member_id", "operation_id", "stage_a_id", "intent"},
+            "termination_withdraw": {"member_id", "operation_id", "stage_a_id"},
+            "termination_clock_stop": {"member_id", "operation_id", "stage_a_id"},
             "deletion_authorize": {"member_id", "scope", "operation_id"},
             "deletion_schedule": {"member_id", "scope", "operation_id"},
             "retained_storage_configure": {"capacity_bytes", "alert_remaining_bytes", "operation_id"},
@@ -422,7 +423,7 @@ class CoreService:
         if "destination" in arguments and (type(arguments["destination"]) is not str
                 or not arguments["destination"] or len(arguments["destination"]) > 4096):
             raise ValueError("Invalid recovery destination")
-        for name in ("member_id", "account_id", "operation_id", "target_operation_id",
+        for name in ("member_id", "account_id", "operation_id", "target_operation_id", "stage_a_id",
                      "conversation_id", "invitation_id", "membership_id", "request_id", "reference"):
             if name in arguments and (type(arguments[name]) is not str or not _ID.fullmatch(arguments[name])):
                 raise ValueError("Invalid identifier")
@@ -667,14 +668,16 @@ class CoreService:
             if action in {"termination_stage_a", "termination_stage_b"}:
                 return self.core.execute_decision(
                     action, arguments["operation_id"], actor=actor,
-                    member_id=arguments["member_id"], intent=arguments["intent"])
+                    member_id=arguments["member_id"], intent=arguments["intent"],
+                    stage_a_id=arguments.get("stage_a_id"))
             if action == "termination_withdraw":
                 return self.core.execute_decision(
                     "withdraw_termination", arguments["operation_id"], actor=actor,
-                    member_id=arguments["member_id"])
+                    member_id=arguments["member_id"], stage_a_id=arguments["stage_a_id"])
             if action == "termination_clock_stop":
                 return self.core.stop_termination_clock(
-                    arguments["member_id"], arguments["operation_id"], actor=actor, channel="in_reef")
+                    arguments["member_id"], arguments["operation_id"], actor=actor, channel="in_reef",
+                    stage_a_id=arguments["stage_a_id"])
             if action == "deletion_authorize":
                 return self.core.execute_decision(
                     "authorize_deletion", arguments["operation_id"], actor=actor,
@@ -963,6 +966,7 @@ class CoreService:
                         "admissions_closed": bool(decision.get("admissions_closed")),
                         "active_control_count": len(member_active_controls),
                         "termination_stage": term_stage,
+                        "stage_a_id": termination.get("stage_a_id"),
                         "termination_clock_active": term_clock_active,
                         "b55_suspended": b55_suspended,
                         "deletions": list(decision.get("deletions") or []),
@@ -1569,6 +1573,15 @@ class CoreService:
         finally:
             self._autonomy_gate.release()
 
+    def _serve_stage_b(self, peer, request):
+        """Finish a model re-check even if the original client disconnects."""
+        with peer:
+            result = self.request("termination_stage_b", **request["arguments"])
+            try:
+                _send(peer, {"request_id": request["request_id"], **result})
+            except (OSError, ValueError):
+                pass
+
     def serve_forever(self, *, stop_event=None):
         """Serve same-UID Linux peers; one bounded JSON exchange per connection."""
         if not self._opened:
@@ -1588,6 +1601,7 @@ class CoreService:
             path.unlink()
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         identity = None
+        reviews = []
         try:
             listener.bind(str(path))
             path.chmod(0o600)
@@ -1621,12 +1635,32 @@ class CoreService:
                                 or type(request["request_id"]) is not str
                                 or not _ID.fullmatch(request["request_id"]) or type(request["arguments"]) is not dict):
                             raise ValueError("Invalid service envelope")
-                        result = self.request(request["action"], **request["arguments"])
+                        # Keep the listener available for immediate human stops
+                        # while Stage B waits for Laya. Never queue a confirmation
+                        # behind other reviews or infer the original outcome.
+                        if request["action"] == "termination_stage_b":
+                            reviews = [worker for worker in reviews if worker.is_alive()]
+                            if len(reviews) < _MAX_STAGE_B_REVIEWS:
+                                channel = peer.dup()
+                                worker = threading.Thread(target=self._serve_stage_b,
+                                                          args=(channel, request), name="reef-stage-b")
+                                try:
+                                    worker.start()
+                                except RuntimeError:
+                                    channel.close()
+                                else:
+                                    reviews.append(worker)
+                                    continue
+                            result = _reply("unknown", reason="termination_review_busy")
+                        else:
+                            result = self.request(request["action"], **request["arguments"])
                         _send(peer, {"request_id": request["request_id"], **result})
                     except (OSError, ValueError, TypeError, KeyError, RecursionError):
                         continue
         finally:
             listener.close()
+            for worker in reviews:
+                worker.join()
             if identity and path.exists() and (path.stat().st_dev, path.stat().st_ino) == identity:
                 path.unlink()
 
