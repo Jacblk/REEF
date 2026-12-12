@@ -1727,7 +1727,8 @@ def system_alerts_view(snapshot):
                 "code": "retained_storage_pressure",
                 "severity": "danger",
                 "title": "Retained storage capacity pressure (B62)",
-                "detail": f"Retained storage {occ} / {cap} (obligations: {retained['obligation_count']}); new admission blocked.",
+                "detail": (f"Retained storage {occ} / {cap} ({retained['obligation_count']} obligations). "
+                           "New births and retained storage growth are blocked. Host safety checks still apply."),
             })
         else:
             alerts.append({

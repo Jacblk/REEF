@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.brains import opt_in_member_stores
@@ -587,20 +588,54 @@ class LifecycleGovernanceTests(unittest.TestCase):
         self.assertNotIn("lifecycle", backend.bindings)
         self.assertEqual(len(core.decision_status(target)["result"]["controls"]), 1)
 
-    def test_birth_recheck_publishes_priority_and_rejects_ledger_drift(self):
+    def test_deferred_birth_preserves_approval_without_blocking_workers_after_reopen(self):
+        class DeferBirth:
+            def evaluate(self, projection, candidates, *, purpose, **binding):
+                choice = "defer" if purpose == "birth_recheck" else candidates[0]["id"]
+                return {"status": "selected", "candidate_id": choice, "reason": "fixture"}
+
+        core = self.core(decision_model=DeferBirth())
+        core.configure_resources({"worker_slots": 3, "reserve_slots": 1,
+                                  "source": "fixture", "observed_at_ns": self.now}, self.op())
+        ledger = CoreResources(self.root, clock=lambda: self.now)
+        held, active = self.op(), self.op()
+        for operation in (held, active):
+            self.assertEqual(ledger.admit_api_key(self.op(), operation, connection_id="local")["status"], "known")
+        ledger.finish(held, "held", worker_quiescent=True)
+        request_id = self.op()
+        core.submit_birth_request({"request_id": request_id, "intent": "create_member"}, actor=dict(HUMAN))
+        reply = core.approve_birth_request(request_id, self.op(), actor=dict(HUMAN))
+        self.assertEqual(reply["result"]["state"], "deferred")
+        self.assertEqual(ledger.snapshot()["occupancy"]["workers"], 1)
+        ledger = CoreResources(self.root, clock=lambda: self.now)
+        self.assertEqual(ledger.resume(held, self.op())["status"], "known")
+        self.assertEqual(ledger.admit_api_key(self.op(), self.op(), connection_id="local")["reason"],
+                         "local_capacity_busy")
+        ledger.finish(held, "ended")
+        self.assertEqual(ledger.admit_api_key(self.op(), self.op(), connection_id="local")["status"], "known")
+        self.assertEqual(ledger.dispatch(active, self.op(), kind="tool")["status"], "known")
+        reopened = self.core()
+        status = reopened.birth_request_status(request_id)["result"]
+        self.assertEqual(status["request"]["state"], "queued")
+        self.assertIn("approved", [event["stage"] for event in status["events"]])
+        result = reopened.approve_birth_request(request_id, self.op(), actor=dict(HUMAN))
+        self.assertEqual(result["result"]["birth_state"], "committed")
+        self.assertEqual(ledger.snapshot()["occupancy"]["workers"], 2)
+
+    def test_birth_recheck_allows_unrelated_workers_and_rejects_ledger_drift(self):
         owner = self
 
         class BirthDriftBackend:
             def __init__(self):
                 self.core = None
-                self.priority_reason = None
+                self.eligible = None
 
             def evaluate(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
                 if purpose == "birth_recheck":
                     other = CoreResources(owner.root, clock=lambda: owner.now)
                     preview = other.preview([{"member_id": "a" * 32, "operation_id": "b" * 32,
                         "admission": "api_key", "connection_id": "fixture"}])
-                    self.priority_reason = preview["excluded"][0]["reason"]
+                    self.eligible = preview["eligible_count"]
                     self.core.configure_resources({"worker_slots": 1, "reserve_slots": 0,
                         "source": "fixture", "observed_at_ns": owner.now}, owner.op())
                     return {"status": "selected", "candidate_id": "pass", "reason": "stale"}
@@ -609,13 +644,95 @@ class LifecycleGovernanceTests(unittest.TestCase):
         backend = BirthDriftBackend()
         core = self.core(decision_model=backend)
         backend.core = core
+        core.configure_resources({"worker_slots": 2, "reserve_slots": 0,
+                                  "source": "fixture", "observed_at_ns": self.now}, self.op())
         request_id = self.op()
         core.submit_birth_request({"request_id": request_id, "intent": "create_member"}, actor=dict(HUMAN))
         result = core.approve_birth_request(request_id, self.op(), actor=dict(HUMAN))
         self.assertEqual(result["reason"], "decision_snapshot_changed", result)
-        self.assertEqual(backend.priority_reason, "birth_admission_priority")
+        self.assertEqual(backend.eligible, 1)
         listed = core.execute("members", "list", {"cursor": "", "limit": 32})
         self.assertEqual(listed["result"]["members"], [])
+
+    def test_approved_birth_only_precedes_registration_competing_for_last_capacity(self):
+        core = self.core()
+        args = {"name": "Direct", "initial_note": "", "storage_bytes": 1048576}
+        request_id = self.op()
+        core.submit_birth_request({"request_id": request_id, "intent": "create_member"}, actor=dict(HUMAN))
+        other = CoreResources(self.root, clock=lambda: self.now)
+        other.request_birth_admission(request_id)
+
+        def direct(op, size):
+            return core.execute("members", "create", dict(args, storage_bytes=size), op)
+
+        self.assertEqual(direct(request_id, 1048576)["reason"], "birth_admission_priority")
+        self.assertEqual(direct(self.op(), 4 * 1048576)["reason"], "birth_admission_priority")
+        original = self.op()
+        self.assertEqual(direct(original, 1048576)["status"], "known")
+        self.assertEqual(direct(self.op(), 1048576)["status"], "known")
+        self.assertEqual(direct(self.op(), 1048576)["status"], "known")
+        self.assertEqual(direct(self.op(), 1048576)["reason"], "birth_admission_priority")
+        self.assertEqual(direct(original, 1048576)["status"], "known")
+        result = core.approve_birth_request(request_id, self.op(), actor=dict(HUMAN))
+        self.assertEqual(result["result"]["birth_state"], "committed")
+
+    def test_direct_registration_checks_growth_without_hiding_original_receipts(self):
+        core = self.core()
+        core.register_deepseek()
+        core.set_default_connection("deepseek-flash")
+        original = self.op()
+        member = core.create_member("Original", "", original)["result"]["member"]
+        core.configure_retained_storage(1024, 512, self.op())
+        denied = self.op()
+        self.assertEqual(core.create_member("Next", "", denied)["reason"], "retained_storage_pressure")
+        self.assertNotIn(denied, core.profile.get("creation_intents", {}))
+        self.assertEqual(core.create_member("Original", "", original)["result"]["member"], member)
+        args = {"name": "Direct", "initial_note": "", "storage_bytes": 1048576}
+        self.assertEqual(core.execute("members", "create", args, self.op())["reason"],
+                         "retained_storage_pressure")
+        core.configure_retained_storage(2097152, 0, self.op())
+        with patch("shutil.disk_usage", side_effect=OSError):
+            self.assertEqual(core.execute("members", "create", args, self.op())["reason"],
+                             "resource_ledger_capacity")
+            self.assertEqual(core.create_member("Original", "", original)["result"]["member"], member)
+        self.assertEqual(core.create_member("Next", "", self.op())["status"], "known")
+        CoreResources(self.root).freeze_admissions("host_collapse_resource_use", self.op())
+        self.assertEqual(core.execute("members", "create", args, self.op())["reason"],
+                         "host_exhaustion_admission_frozen")
+
+    def test_registration_recovery_obeys_host_freeze_without_a_second_storage_charge(self):
+        core = self.core()
+        original, interrupted = self.op(), self.op()
+        args = {"name": "Direct", "initial_note": "", "storage_bytes": 1048576}
+        existing = core.execute("members", "create", args, original)
+
+        def interrupt(event):
+            if event == "create_reserved":
+                raise RuntimeError("Lost reply after reserving the member")
+
+        core.members.checkpoint = interrupt
+        self.assertEqual(core.execute("members", "create", args, interrupted)["status"], "unknown")
+        reopened = self.core()
+        reserved = reopened.members.lookup(reopened.context, interrupted).result["member"]
+        self.assertEqual(reserved["identity_state"], "preparing")
+
+        def changes():
+            return [item["kind"] for item in reopened.resource_events(0)["result"]["events"]
+                    if item["operation_id"] == interrupted]
+
+        self.assertEqual(changes(), ["member_registration_reserved"])
+        ledger = CoreResources(self.root, clock=lambda: self.now)
+        ledger.freeze_admissions("host_collapse_resource_use", self.op())
+        self.assertEqual(reopened.execute("members", "create", args, original), existing)
+        self.assertEqual(reopened.execute("members", "create", args, interrupted)["reason"],
+                         "host_exhaustion_admission_frozen")
+        reopened.configure_retained_storage(1024, 0, self.op())
+        reopened.restore_resource_admissions({"source": "fixture", "observed_at_ns": self.now,
+                                              "safe_headroom": True}, self.op())
+        result = reopened.execute("members", "create", args, interrupted)["result"]["member"]
+        self.assertEqual(result["identity_state"], "registered")
+        self.assertEqual(result["member_id"], reserved["member_id"])
+        self.assertEqual(changes(), ["member_registration_reserved", "member_registered"])
 
     def test_birth_priority_shares_allocation_gate_and_stale_allocation_cannot_commit(self):
         root = self.folder / "shared-gate"
@@ -717,7 +834,7 @@ class LifecycleGovernanceTests(unittest.TestCase):
         configured = core.configure_retained_storage(occupied + 512, 512, self.op())
         self.assertEqual(configured["status"], "known", configured)
         pressure = core.resource_snapshot()["retained_storage"]
-        self.assertTrue(pressure["pressure"])
+        self.assertFalse(pressure["pressure"])
         self.assertTrue(pressure["alert"])
         self.assertEqual(pressure["occupied_bytes"], occupied)
         request_id = self.op()

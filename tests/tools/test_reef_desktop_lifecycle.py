@@ -449,6 +449,8 @@ class PureLifecycleProjectionTests(unittest.TestCase):
         codes = {item["code"] for item in alerts["alerts"]}
         self.assertIn("host_admissions_frozen", codes)
         self.assertIn("retained_storage_pressure", codes)
+        alert = next(item for item in alerts["alerts"] if item["code"] == "retained_storage_pressure")
+        self.assertIn("births and retained storage growth", alert["detail"])
         self.assertIn("reminder_mailbox_paused", codes)
         self.assertIn("pending_births", codes)
         self.assertIn("pending_stage_a", codes)

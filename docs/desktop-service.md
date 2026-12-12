@@ -246,6 +246,10 @@ lifecycle summaries:
   (explicit `paused_unconfigured` state and `timeout_clock_started: false` while
   the mailbox remains unconfigured under `B54`), and `state_loss` (`B46`
   affected member counts and total disclosure counts).
+  A retained-storage alert means the configured warning margin has been
+  reached. The pressure flag means no room remains for new retained bytes.
+  A particular birth can exceed the available space before that flag is set.
+  Only the separate host freeze suspends general admission for host safety.
 - Per-member `members[].lifecycle`: `admissions_closed`, active control count,
   termination stage, `stage_a_id`, `B55` suspension flag, deletion states, and per-member
   `B46` `state_loss` summary (`disclosure_count`,

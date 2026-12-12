@@ -190,13 +190,19 @@ first-version stable-operation rules below.
 - **One admission/ledger commit gate (`B64`):** Final birth commits, routine
   allocations, worker reacquisition, and observed capacity release pass through
   the same Core admission gate. An approved birth waiting for final admission
-  has priority over routine new activity, but never revokes an existing grant.
+  has priority over a competing direct registration. Allow both when the
+  registry has enough member slots and bytes. An approved request and its
+  re-check history survive deferral. Birth never uses a model account or a
+  worker slot, so it cannot exclude a worker candidate, prevent reacquisition
+  or revoke an existing grant.
   Model evaluation occurs before final admission; real member and ledger
   revisions bind every decision, and `decision_snapshot_changed` or
-  `allocation_snapshot_changed` discards a stale plan. The in-process gate gives
-  births priority; durable pending birth intents defer routine admissions
-  across Core instances, and the ledger write transaction serializes their
-  final commits. Deterministic resource fallback uses
+  `allocation_snapshot_changed` discards a stale plan. The in-process gate handles
+  requests in arrival order. At direct registration, durable pending
+  approvals count only toward the slots and bytes they still need. A previous
+  registry reservation is already charged. The ledger write transaction
+  serializes the capacity check and registration across Core instances.
+  Deterministic resource fallback uses
   this same gate. Member stop fallback never approves the stop.
 - **Host exhaustion and observed release:** A `host_collapse_resource_use`
   automatic stop bypasses routine allocation and freezes new births and new
@@ -215,8 +221,14 @@ first-version stable-operation rules below.
   obligation and leaves the files in place. A missing store is not created and
   does not fail the seal. `Core.configure_retained_storage` accepts an
   operator-supplied authorized envelope and alert margin; the implementation
-  selects no numeric default. Pressure emits a non-private resource
-  event and rejects new birth/storage admission. Deleting a workflow record
+  selects no numeric default. At the alert margin, Core raises a non-private
+  event and displays the warning in the operator snapshot. The scheduler
+  can see the alert and pressure flags when ranking feasible workers. It
+  receives no retained records or identities. Growth must fit in the remaining
+  authorized bytes. A new birth still checks the initial storage it needs
+  at precheck and under the final gate. Mandatory sealing, control and audit
+  evidence remain chargeable even when capacity has been reached.
+  Deleting a workflow record
   changes its charge to `releasing`, not zero. Only an obligation already in
   that authorized state can be reduced by `Core.observe_retained_release`
   after independent release evidence. For sealed member data, the named human's

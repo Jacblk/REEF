@@ -64,6 +64,14 @@ class ResourceCapacityTests(unittest.TestCase):
         self.assertIsNone(storage["admission_bytes"])
         self.assertGreater(storage["reserve_bytes"], 4 * 1024**2)
 
+    def test_birth_commit_checks_ledger_headroom_before_new_registration(self):
+        with patch("shutil.disk_usage", side_effect=OSError):
+            self.assertEqual(self.ledger.retained_admission_reason(new_storage=1048576),
+                             "resource_ledger_capacity")
+            result = self.ledger.commit_birth(identity(100), inspect_capacity=lambda: {"admissible": True},
+                                              commit=lambda: self.fail("unfunded registration"))
+            self.assertEqual(result["reason"], "resource_ledger_capacity")
+
     def test_new_dispatches_respect_independent_freezes_after_headroom_recovers(self):
         self.direct(10)
         self.ledger.dispatch(identity(10), identity(20), kind="tool")
@@ -84,11 +92,76 @@ class ResourceCapacityTests(unittest.TestCase):
                                         "safe_headroom": True}, identity(31))
         self.ledger.configure_retained(1024, 512, identity(32))
         self.ledger.track_retained("sealed_member", identity(1), 512)
-        self.assertEqual(self.ledger.dispatch(identity(10), identity(24), kind="model")["reason"],
-                         "retained_storage_pressure")
+        self.assertTrue(self.ledger.dispatch(identity(10), identity(24), kind="model")["result"]["admitted"])
+        self.ledger.settle_dispatch(identity(10), identity(24), "settled")
         self.ledger.release_retained("sealed_member", identity(1))
         self.ledger.observe_retained_release("sealed_member", identity(1), 512, identity(33))
-        self.assertTrue(self.ledger.dispatch(identity(10), identity(24), kind="model")["result"]["admitted"])
+        self.assertTrue(self.ledger.dispatch(identity(10), identity(25), kind="model")["result"]["admitted"])
+
+    def test_retained_pressure_never_claims_workers_or_replaces_host_protection(self):
+        self.direct(10)
+        self.ledger.finish(identity(10), "held", worker_quiescent=True)
+        self.ledger.configure_retained(10000, 1000, identity(30))
+        self.ledger.track_retained("sealed_member", identity(1), 10000)
+        ledger = CoreResources(self.root)
+        self.assertTrue(ledger.snapshot()["retained_storage"]["pressure"])
+        self.assertEqual(ledger.retained_admission_reason(new_storage=1), "retained_storage_pressure")
+        self.assertIsNone(ledger.retained_admission_reason())
+        self.assertEqual(ledger.resume(identity(10), identity(31))["status"], "known")
+        self.assertEqual(ledger.admit_api_key(identity(2), identity(11), connection_id="local")["status"], "known")
+        for index, kind in enumerate(("model", "compaction", "tool")):
+            self.assertEqual(ledger.dispatch(identity(10), identity(40 + index), kind=kind)["status"], "known")
+            ledger.settle_dispatch(identity(10), identity(40 + index), "settled")
+        ledger.freeze_admissions("host_collapse_resource_use", identity(50))
+        self.assertEqual(ledger.dispatch(identity(10), identity(51), kind="tool")["reason"],
+                         "host_exhaustion_admission_frozen")
+        self.assertEqual(ledger.retained_admission_reason(new_storage=1), "host_exhaustion_admission_frozen")
+        self.assertEqual(ledger.stop(identity(52), identity(10), identity(1))["status"], "known")
+        self.assertEqual(ledger.finish(identity(10), "ended")["status"], "known")
+        self.assertEqual(ledger.snapshot()["retained_storage"]["occupied_bytes"], 10000)
+
+    def test_retained_warning_reaches_operator_and_scheduler_without_obligation_details(self):
+        projections = []
+
+        class Scheduler:
+            def evaluate(self, projection, candidates, **binding):
+                projections.append(projection)
+                return {"status": "selected", "candidate_id": candidates[0]["id"], "reason": "ranked"}
+
+        ledger = CoreResources(self.root, decision_model=Scheduler())
+        ledger.configure_retained(10000, 1000, identity(30))
+        ledger.track_retained("sealed_member", identity(31), 8999)
+        self.assertFalse(ledger.snapshot()["retained_storage"]["alert"])
+        warning = ledger.track_retained("birth_record", identity(32), 1)
+        self.assertTrue(warning["alert"])
+        self.assertFalse(warning["pressure"])
+        self.assertIsNone(ledger.retained_admission_reason(new_storage=1000))
+        self.assertEqual(ledger.retained_admission_reason(new_storage=1001), "retained_storage_pressure")
+        candidates = [{"member_id": identity(i), "operation_id": identity(i + 10),
+                       "admission": "api_key", "connection_id": "local"} for i in (1, 2)]
+        allocation = ledger.allocate(candidates, identity(33))
+        self.assertEqual(allocation["result"]["state"], "admitted")
+        self.assertEqual(projections[0]["retained_storage"], {"alert": True, "pressure": False})
+        self.assertNotIn(identity(31), str(projections[0]))
+        full = ledger.track_retained("birth_record", identity(32), 1001)
+        self.assertTrue(full["pressure"])
+        alerts = [event for event in ledger.events()["result"]["events"]
+                  if event["kind"] in {"retained_storage_alert", "retained_storage_pressure"}]
+        self.assertEqual([e["kind"] for e in alerts], ["retained_storage_alert", "retained_storage_pressure"])
+        self.assertTrue(all(e["operation_id"] is None for e in alerts))
+
+    def test_smaller_charge_cannot_bypass_observed_release(self):
+        self.ledger.configure_retained(10000, 1000, identity(30))
+        self.ledger.track_retained("sealed_member", identity(31), 10000)
+        self.ledger.release_retained("sealed_member", identity(31))
+        retained = self.ledger.track_retained("sealed_member", identity(31), 0)
+        self.assertTrue(retained["pressure"])
+        self.assertEqual(retained["occupied_bytes"], 10000)
+        self.ledger.observe_retained_release("sealed_member", identity(31), 500, identity(32))
+        observed = self.ledger.snapshot()["retained_storage"]
+        self.assertEqual(observed["occupied_bytes"], 9500)
+        self.assertTrue(observed["alert"])
+        self.assertFalse(observed["pressure"])
 
     def test_pressure_refusals_cannot_reconfigure_or_resume_after_recovery(self):
         self.direct(10)

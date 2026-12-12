@@ -54,6 +54,30 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(second, self.admit(member=2, operation=20))
         self.assertEqual("known", self.admit(member=2, operation=21)["status"])
 
+    def test_birth_and_retained_pressure_preserve_both_routes_and_real_constraints(self):
+        self.provision(slots=2)
+        self.ledger.request_birth_admission(identity(40))
+        self.ledger.configure_retained(100, 10, identity(41))
+        self.ledger.track_retained("sealed_member", identity(42), 100)
+        self.assertEqual(self.ledger.observe(self.account, self.observation(), identity(43))["status"], "known")
+        self.assertEqual(self.ledger.configure({"worker_slots": 3, "reserve_slots": 1,
+            "source": "fixture", "observed_at_ns": self.now}, identity(44))["status"], "known")
+        candidates = [{"member_id": identity(1), "operation_id": identity(10),
+                       "account_ref": self.account, "binding_version": 0},
+                      {"member_id": identity(2), "operation_id": identity(20),
+                       "admission": "api_key", "connection_id": "local"}]
+        self.assertEqual(self.ledger.preview(candidates)["eligible_count"], 2)
+        self.assertEqual(self.admit()["status"], "known")
+        self.assertEqual(self.admit(member=3, operation=11)["reason"], "account_busy")
+        self.assertEqual(self.ledger.admit_api_key(identity(2), identity(20), connection_id="local")["status"],
+                         "known")
+        self.assertEqual(self.ledger.admit_api_key(identity(4), identity(21), connection_id="local")["reason"],
+                         "local_capacity_busy")
+        self.assertEqual(self.ledger.dispatch(identity(10), identity(50), kind="model")["status"], "known")
+        self.ledger.observe(self.account, self.observation(availability="limited"), identity(45))
+        self.assertEqual(self.ledger.dispatch(identity(10), identity(51), kind="model")["reason"], "no_allowance")
+        self.assertEqual(self.ledger.dispatch(identity(20), identity(52), kind="tool")["status"], "known")
+
     def test_stop_fences_new_and_rechecked_dispatch_and_preserves_effects(self):
         self.provision()
         self.admit()
