@@ -39,6 +39,7 @@ from .routes import api_key_route, direct_route, subscription_route
 
 
 FORMAT = "reef-core-v1"
+_BIRTH_BYTES = 1048576
 _AUTO_COMPACTION = object()
 _MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 _CONNECTION_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -57,6 +58,11 @@ class ModelNotConfigured(Exception):
 
     def __init__(self):
         super().__init__(self.reason)
+
+
+def _validate_registration(arguments, operation_id):
+    MembersAdapter.commands["create"].validate(arguments)
+    identifier(operation_id)
 
 
 def linux_identity():
@@ -1477,23 +1483,27 @@ class Core:
         self._resources.release_retained("sealed_member", member_id)
 
     def _check_birth_capacity(self):
-        retained_reason = self._resources.retained_admission_reason(new_storage=1048576)
+        retained_reason = self._resources.retained_admission_reason(new_storage=_BIRTH_BYTES)
         if retained_reason is not None:
             return {"admissible": False, "reason": retained_reason,
                     "occupied_members": 0, "max_members": 0, "occupied_bytes": 0, "capacity_bytes": 0}
-        observed = self.members.inspect_admission(self.context, storage_bytes=1048576)
+        observed = self.members.inspect_admission(self.context, storage_bytes=_BIRTH_BYTES)
         if observed.status != "known" or type(observed.result) is not dict:
             return {"admissible": False, "reason": observed.reason or "capacity_unavailable",
                     "occupied_members": 0, "max_members": 0, "occupied_bytes": 0, "capacity_bytes": 0}
         return observed.result
 
+    def _registration_state(self, operation_id):
+        observed = self._lookup_birth_member(operation_id)
+        if observed.status == "known":
+            return observed.result["member"]["identity_state"]
+        if observed.reason != "operation_not_found":
+            raise PermissionError("Cannot verify original member registration")
+        return None
+
     def _check_final_birth_capacity(self, request_id):
-        prior = self._lookup_birth_member(request_id)
-        status = prior.get("status") if type(prior) is dict else getattr(prior, "status", None)
-        result = (prior.get("result") if type(prior) is dict else getattr(prior, "result", None)) or {}
-        member = result.get("member") or {}
-        if status == "known" and member.get("identity_state") in {"preparing", "registered"}:
-            return {"admissible": True, "reason": None}
+        if self._registration_state(request_id) in {"preparing", "registered"}:
+            return {"admissible": True, "reserved": True, "reason": None}
         capacity = self._check_birth_capacity()
         refusal = self._decisions.births.admission_refusal(request_id)
         if refusal is not None:
@@ -1504,15 +1514,37 @@ class Core:
         return self.members.lookup(self.context, request_id)
 
     def _commit_birth_member(self, name, note, operation_id):
-        arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576}
-        MembersAdapter.commands["create"].validate(arguments)
-        if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
-            raise ValueError("An original creation operation ID is required")
+        arguments = {"name": name, "initial_note": note, "storage_bytes": _BIRTH_BYTES}
+        _validate_registration(arguments, operation_id)
         return self._resources.commit_birth(
             operation_id,
             inspect_capacity=lambda: self._check_final_birth_capacity(operation_id),
-            commit=lambda: self.execute("members", "create", arguments, operation_id),
+            commit=lambda: self._register_member(arguments, operation_id),
         )
+
+    def _registration_contention(self, pending, storage_bytes):
+        # Previously reserved places already appear in registry occupancy.
+        waiting = sum(self._registration_state(request_id) is None for request_id in pending)
+        if not waiting:
+            return None
+        available = self.members.inspect_admission(self.context, storage_bytes=storage_bytes)
+        if available.status != "known":
+            return available.reason or "capacity_unavailable"
+        view = available.result
+        if (view["max_members"] - view["occupied_members"] <= waiting
+                or view["capacity_bytes"] - view["occupied_bytes"] < storage_bytes + waiting * _BIRTH_BYTES):
+            return "birth_admission_priority"
+        return None
+
+    def _direct_registration(self, arguments, operation_id):
+        return self._resources.direct_registration(
+            operation_id, arguments["storage_bytes"], identity_state=self._registration_state,
+            competing=self._registration_contention)
+
+    def _register_member(self, arguments, operation_id):
+        """Run only inside the final birth or direct registration gate."""
+        return self._operator.execute("members", {"version": 1, "action": "create",
+            "arguments": arguments, "operation_id": operation_id})
 
     def _halt_member_execution(self, member_id):
         """Interrupt the current turn after a stop, suspension, or isolation.
@@ -2337,12 +2369,12 @@ class Core:
 
     @owned_mutation
     def create_member(self, name, note, operation_id, *, connection_id=None):
-        arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576}
-        MembersAdapter.commands["create"].validate(arguments)
-        if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
-            raise ValueError("An original creation operation ID is required")
-        with _configuration_lock(self.root):
+        arguments = {"name": name, "initial_note": note, "storage_bytes": _BIRTH_BYTES}
+        _validate_registration(arguments, operation_id)
+        with self._direct_registration(arguments, operation_id) as reason, _configuration_lock(self.root):
             self._current()
+            if reason is not None:
+                return {"status": "rejected", "reason": reason, "operation": None, "result": None}
             if connection_id is None:
                 connection_id = self._default_connection_id()
             if connection_id is None:
@@ -2365,7 +2397,7 @@ class Core:
                 # The provider selection belongs to the original registry
                 # operation, including a crash before registration or binding.
                 self._save_profile({**self.profile, "creation_intents": intents})
-        created = self.execute("members", "create", arguments, operation_id)
+            created = self._register_member(arguments, operation_id)
         if created["status"] == "known":
             if created["result"]["member"]["identity_state"] == "removed":
                 return created
@@ -2389,6 +2421,16 @@ class Core:
 
     @owned_command
     def execute(self, capability, action, arguments, operation_id=None):
+        if capability == "members" and action == "create":
+            try:
+                arguments = json_copy(arguments, 16384)
+                _validate_registration(arguments, operation_id)
+            except (ValueError, TypeError, RecursionError, UnicodeError):
+                return {"status": "rejected", "reason": "invalid_command", "operation": None, "result": None}
+            with self._direct_registration(arguments, operation_id) as reason:
+                if reason is not None:
+                    return {"status": "rejected", "reason": reason, "operation": None, "result": None}
+                return self._register_member(arguments, operation_id)
         if capability == "members" and action == "remove":
             try:
                 MembersAdapter.commands["remove"].validate(arguments)

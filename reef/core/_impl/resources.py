@@ -63,21 +63,19 @@ def _private(path, *, directory=False):
 
 
 class _AdmissionGate:
-    """In-process commit ordering with approved births ahead of routine work."""
+    """Serialize commits in arrival order. Only contending registrations give way."""
 
     def __init__(self):
         self._condition = threading.Condition()
         self._active = False
-        self._sequence = 0
         self._waiting = []
 
     @contextmanager
-    def hold(self, *, birth=False):
+    def hold(self):
         with self._condition:
-            self._sequence += 1
-            ticket = (0 if birth else 1, self._sequence)
+            ticket = object()
             self._waiting.append(ticket)
-            while self._active or min(self._waiting) != ticket:
+            while self._active or self._waiting[0] is not ticket:
                 self._condition.wait()
             self._waiting.remove(ticket)
             self._active = True
@@ -205,10 +203,6 @@ class CoreResources:
         free = db.execute("PRAGMA freelist_count").fetchone()[0]
         return (pages - free) * db.execute("PRAGMA page_size").fetchone()[0]
 
-    @staticmethod
-    def _birth_priority_pending(db):
-        return db.execute("SELECT 1 FROM birth_intents WHERE state='pending' LIMIT 1").fetchone() is not None
-
     def _storage_headroom(self, db):
         """Estimate space for control writes. No filesystem space is preallocated."""
         # Keep the former gap between admission and exhaustion for SQLite
@@ -225,10 +219,9 @@ class CoreResources:
                 "admission_closed": free is None or free <= reserve}
 
     def _admission_block(self, db):
+        """Worker and ledger writes consume no registration slots or retained bytes."""
         if self._setting(db, "host_admission_frozen", False):
             return "host_exhaustion_admission_frozen"
-        if self._retained_view(db)["pressure"]:
-            return "retained_storage_pressure"
         if self._storage_headroom(db)["admission_closed"]:
             return "resource_ledger_capacity"
         return None
@@ -436,8 +429,6 @@ class CoreResources:
 
     def _local_capacity_reason(self, db, member_id):
         """Host worker capacity only. No account, quota, or provider observation."""
-        if self._birth_priority_pending(db):
-            return "birth_admission_priority"
         if db.execute("SELECT 1 FROM grants WHERE member_id=? AND state!='ended'", (member_id,)).fetchone():
             return "member_busy"
         supply = self._setting(db, "supply")
@@ -449,8 +440,6 @@ class CoreResources:
         return None
 
     def _admission_reason(self, db, member_id, account_ref, route_id=None):
-        if self._birth_priority_pending(db):
-            return "birth_admission_priority"
         if type(account_ref) is not str or not _ACCOUNT.fullmatch(account_ref):
             return "account_identity_unverified"
         if db.execute("SELECT 1 FROM grants WHERE member_id=? AND state!='ended'", (member_id,)).fetchone():
@@ -496,19 +485,47 @@ class CoreResources:
                 db.execute("INSERT INTO birth_intents VALUES (?,?,?)", (request_id, "pending", self._clock()))
                 self._event(db, "birth_admission_requested", operation_id=request_id)
 
+    @contextmanager
+    def direct_registration(self, operation_id, storage_bytes, *, identity_state, competing):
+        """Hold the ledger gate through the direct registry reservation and commit."""
+        with self._admission_gate.hold(), self._database(write=True) as db:
+            before = identity_state(operation_id)
+            if before in {"registered", "removed"}:
+                # The registry validates the original arguments even during a freeze.
+                yield None
+                return
+            reason = self._growth_reason(db, 0 if before == "preparing" else storage_bytes)
+            if reason is None:
+                pending = [r[0] for r in db.execute("SELECT request_id FROM birth_intents WHERE state='pending'")]
+                if operation_id in pending:
+                    reason = "birth_admission_priority"
+                elif pending and before is None:
+                    reason = competing(pending, storage_bytes)
+            yield reason
+            if reason is None:
+                after = identity_state(operation_id)
+                if after == "registered":
+                    self._event(db, "member_registered", operation_id=operation_id)
+                elif before is None and after == "preparing":
+                    self._event(db, "member_registration_reserved", operation_id=operation_id)
+
     def commit_birth(self, request_id, *, inspect_capacity, commit):
         """Serialize final approved birth admission with routine resource grants."""
         _identifier(request_id)
         if not callable(inspect_capacity) or not callable(commit):
             raise ValueError("Birth capacity and commit callbacks are required")
         self.request_birth_admission(request_id)
-        with self._admission_gate.hold(birth=True), self._database(write=True) as db:
+        with self._admission_gate.hold(), self._database(write=True) as db:
             if self._setting(db, "host_admission_frozen", False):
                 return _reply("rejected", reason="host_exhaustion_admission_frozen")
             capacity = inspect_capacity()
             if type(capacity) is not dict or capacity.get("admissible") is not True:
                 reason = capacity.get("reason") if type(capacity) is dict else None
                 return _reply("rejected", reason=reason or "capacity_unavailable")
+            if capacity.get("reserved") is not True:
+                blocked = self._admission_block(db)
+                if blocked is not None:
+                    return _reply("rejected", reason=blocked)
             created = commit()
             member = (created.get("result") or {}).get("member") or {} if type(created) is dict else {}
             if (type(created) is dict and created.get("status") == "known"
@@ -525,9 +542,9 @@ class CoreResources:
             return created
 
     def cancel_birth_intent(self, request_id):
-        """Release routine admission from a finally approved birth that was withdrawn."""
+        """Release the priority of a withdrawn or rejected birth."""
         _identifier(request_id)
-        with self._admission_gate.hold(birth=True), self._database(write=True) as db:
+        with self._admission_gate.hold(), self._database(write=True) as db:
             changed = db.execute("""UPDATE birth_intents SET state='withdrawn',updated_at_ns=?
                 WHERE request_id=? AND state='pending'""", (self._clock(), request_id)).rowcount
             if changed:
@@ -562,30 +579,47 @@ class CoreResources:
             self._event(db, "host_admission_restored", operation_id=operation_id)
             return _reply("known", {"admission_frozen": False})
 
-    def _retained_view(self, db):
+    def _retained_capacity(self, db, occupied=None):
         capacity = self._setting(db, "retained_capacity")
-        reserve = self._setting(db, "retained_alert_remaining", 0)
+        margin = self._setting(db, "retained_alert_remaining", 0)
+        if occupied is None:
+            occupied = sum(row[0] for row in db.execute(
+                "SELECT occupied_bytes FROM retained_obligations WHERE state!='released'"))
+        return {"capacity_bytes": capacity, "alert_remaining_bytes": margin,
+                "occupied_bytes": occupied, "pressure": capacity is not None and occupied >= capacity,
+                "alert": capacity is not None and occupied + margin >= capacity}
+
+    def _retained_view(self, db):
         obligations = [dict(row) for row in db.execute(
             "SELECT kind,reference,occupied_bytes,state,updated_at_ns FROM retained_obligations "
             "WHERE state!='released' ORDER BY kind,reference")]
         occupied = sum(item["occupied_bytes"] for item in obligations)
-        pressure = capacity is not None and occupied + reserve >= capacity
-        return {"capacity_bytes": capacity, "alert_remaining_bytes": reserve,
-                "occupied_bytes": occupied, "pressure": pressure, "alert": pressure,
-                "obligations": obligations}
+        return {**self._retained_capacity(db, occupied), "obligations": obligations}
+
+    def _retained_alert(self, db, view, previous):
+        if view["pressure"] and not previous["pressure"]:
+            self._event(db, "retained_storage_pressure")
+        elif view["alert"] and not previous["alert"]:
+            self._event(db, "retained_storage_alert")
 
     def retained_admission_reason(self, *, new_storage=0):
         if not _integer(new_storage):
             raise ValueError("Invalid storage growth")
         with self._database() as db:
-            if self._setting(db, "host_admission_frozen", False):
-                return "host_exhaustion_admission_frozen"
-            view = self._retained_view(db)
-            capacity = view["capacity_bytes"]
-            if (capacity is not None and view["occupied_bytes"] + new_storage
-                    + view["alert_remaining_bytes"] > capacity):
-                return "retained_storage_pressure"
-            return None
+            return self._growth_reason(db, new_storage)
+
+    def _growth_reason(self, db, new_storage):
+        if not new_storage:
+            return ("host_exhaustion_admission_frozen"
+                    if self._setting(db, "host_admission_frozen", False) else None)
+        blocked = self._admission_block(db)
+        if blocked is not None:
+            return blocked
+        view = self._retained_capacity(db)
+        capacity = view["capacity_bytes"]
+        if capacity is not None and view["occupied_bytes"] + new_storage > capacity:
+            return "retained_storage_pressure"
+        return None
 
     def configure_retained(self, capacity_bytes, alert_remaining_bytes, operation_id):
         _identifier(operation_id)
@@ -598,12 +632,13 @@ class CoreResources:
             prior = self._prior(db, operation_id, request)
             if prior is not None:
                 return prior
+            previous = self._retained_capacity(db)
             self._set(db, "retained_capacity", capacity_bytes)
             self._set(db, "retained_alert_remaining", alert_remaining_bytes)
             view = self._retained_view(db)
-            self._event(db, "retained_storage_pressure" if view["pressure"]
-                        else "retained_storage_configured", operation_id=operation_id)
-            return self._record(db, operation_id, request, _reply("known", self._retained_view(db)))
+            self._event(db, "retained_storage_configured", operation_id=operation_id)
+            self._retained_alert(db, view, previous)
+            return self._record(db, operation_id, request, _reply("known", view))
 
     def track_retained(self, kind, reference, occupied_bytes):
         """Charge retained bytes; deletion scheduling never calls this a release."""
@@ -615,14 +650,18 @@ class CoreResources:
         with self._database(write=True) as db:
             row = db.execute("SELECT * FROM retained_obligations WHERE kind=? AND reference=?",
                              (kind, reference)).fetchone()
-            if row is not None and row["occupied_bytes"] == occupied_bytes and row["state"] == "charged":
+            # A smaller measurement cannot stand in for authorized, observed release.
+            if row is not None and row["occupied_bytes"] >= occupied_bytes:
                 return self._retained_view(db)
+            previous = self._retained_capacity(db)
             state = "releasing" if row is not None and row["state"] == "releasing" else "charged"
             db.execute("INSERT OR REPLACE INTO retained_obligations VALUES (?,?,?,?,?)", (
                 kind, reference, occupied_bytes, state, self._clock(),
             ))
             self._event(db, "retained_storage_charged", operation_id=reference)
-            return self._retained_view(db)
+            view = self._retained_view(db)
+            self._retained_alert(db, view, previous)
+            return view
 
     def release_retained(self, kind, reference):
         """Keep all bytes charged until an independent observed release arrives."""
@@ -998,9 +1037,7 @@ class CoreResources:
                 supply = self._setting(db, "supply")
                 occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
                 blocked = None if grant["worker"] else self._admission_block(db)
-                if not grant["worker"] and self._birth_priority_pending(db):
-                    reason = "birth_admission_priority"
-                elif blocked == "resource_ledger_capacity":
+                if blocked == "resource_ledger_capacity":
                     return self._reject_capacity(db, command_id, request)
                 elif blocked is not None:
                     reason = blocked
@@ -1292,13 +1329,17 @@ class CoreResources:
             # the original source lock plus a transactional claim authorizes it.
             continuing = commit_guard is not None and commit_claim is not None
             preview = self._preview(db, requests, continuing=continuing)
+            consult_scheduler = len(preview["eligible"]) > 1 and self._decision_model is not None
+            if consult_scheduler:
+                retained = self._retained_capacity(db)
         selected = preview["baseline_candidate"]
         decision = {"state": "deterministic_fallback", "reason": "decision_model_not_configured",
                     "observed_at_ns": self._clock()}
         if len(preview["eligible"]) == 1:
             decision["reason"] = "single_feasible_candidate"
-        if len(preview["eligible"]) > 1 and self._decision_model is not None:
+        if consult_scheduler:
             projection = {"worker_package": 1, "eligible_count": preview["eligible_count"],
+                          "retained_storage": {key: retained[key] for key in ("alert", "pressure")},
                           "fairness_forced": preview["fairness_forced"],
                           "candidate_order": "persistent_member_rotation"}
             judgment = consult(self._decision_model, projection, preview["candidates"],

@@ -172,13 +172,22 @@ time. Independently eligible human requests retain immediate refusal semantics.
 
 Final birth admission, direct and model-assisted worker grants, worker
 reacquisition, and observed capacity release share one serialized Core admission
-gate. A finally approved birth has priority over routine new activity without
-preempting an existing grant. A host-exhaustion automatic containment freezes
-all new birth and activity admission until a dated safe-headroom observation;
-it does not fabricate release from stopped or unknown work. Retained-storage
-pressure similarly blocks new storage growth. Sealed-member and birth-workflow
-obligations stay charged through deletion authorization and decrease only after
-observed release.
+gate. A finally approved birth gets priority when a direct registration
+would take the last member slots or registry bytes it needs. A deferred
+re-check leaves workers and model accounts available. Existing grants and
+original-operation recovery keep their identities.
+
+| Signal | Effect |
+| --- | --- |
+| Retained bytes plus the configured alert margin reach capacity | Core raises an operator alert. Laya sees only two flags about storage when ranking feasible allocations. |
+| A requested increase exceeds remaining retained capacity | Reject that growth or new birth with `retained_storage_pressure`. At or above capacity, the snapshot also sets `pressure`. The alert margin alone does not withhold bytes. |
+| Host-exhaustion containment under B49 | Freeze new admissions and dispatches until an authorized, dated safe-headroom observation. A change to retained capacity cannot lift the freeze. |
+
+Neither storage flag alone blocks worker grants, model access observations,
+reacquisition or dispatch of model, summary and tool calls. Ledger and
+journal space, account eligibility, stop controls and worker supply still
+apply. Sealed-member and birth-workflow obligations stay charged through
+deletion authorization and decrease only after observed release.
 
 `CoreResources.allocate_joint` applies multi-member plans as independent
 original operations, not a global atomic transaction. One member's rejection or
