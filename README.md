@@ -6,6 +6,10 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Member output events and recovery](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md)
+explains which output belongs in a member's QEMU and when Core may reclaim
+independent output. D02/H5 records B104 and B105 and the evidence for [PR #68](https://github.com/Jacblk/REEF/pull/68).
+
 [Resource ledger capacity and settled history](REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md)
 explains when Core can accept new work, what routine cleanup keeps and
 when a human can authorize full deletion. D06/H14 records B101–B103 and
