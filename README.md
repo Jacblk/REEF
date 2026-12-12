@@ -6,6 +6,11 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Brain operation history and recovery](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md)
+explains why a member can continue past 1,024 operations, how to recognize
+a retry after compaction and when to pause new work. D02/H6 records B106
+and B107.
+
 [Member output events and recovery](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md)
 explains which output belongs in a member's QEMU and when Core may reclaim
 independent output. D02/H5 records B104 and B105 and the evidence for [PR #68](https://github.com/Jacblk/REEF/pull/68).
