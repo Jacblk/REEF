@@ -1,8 +1,8 @@
 # REEF | Design Guide
 
-> Current guide version H116 (2026-12-12). Read [D04/H20](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md) for the agreed member QEMU profile and [D04/H21](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H21.md) for the implementation and offline checks in [PR #58](https://github.com/Jacblk/REEF/pull/58). [D10/H41](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H41.md) covers the separate lifecycle checks.
+> Current guide version H117 (2026-12-12). [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) records the removal of the 31-day cutoff and the rules for pausing and restoring model access (B97–B100). Read [D04/H20](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md) for the member QEMU profile and [D04/H21](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H21.md) for its offline checks. [D10/H41](Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H41.md) covers the lifecycle checks.
 >
-> Supersedes H115. The [previous shared documents](Historical_Archive/D04_H21_Previous_Shared_Documents.zip) preserve guide H115, baseline H45, register H115 and integrated design H99 with their source commit and checksums. This revision adds no decisions.
+> Supersedes H116. The [previous shared documents](Historical_Archive/D01_H9_Previous_Shared_Documents.zip) preserve guide H116, baseline H46, register H116 and integrated design H100 with their source commit and checksums.
 
 <details>
 <summary>Earlier handoffs through H114 (2026-12-10)</summary>
@@ -20,6 +20,7 @@
 
 | File | Purpose | Current status |
 | --- | --- | --- |
+| [Member continuity when model access lapses](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) | Member age, local inference and recovery after a provider refusal | D01/H9 records B97–B100. [PR #64](https://github.com/Jacblk/REEF/pull/64) proposes the implementation. |
 | [Member QEMU for the first experiment](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md) | Installed Debian 13 minimal amd64, member root, network, resources, privacy and snapshot recovery | D04/H20 consolidates D04/H3–H19 and D08/H8–H9 and compares the design with PR #56. |
 | [Member QEMU implementation and checks](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H21.md) | Member controls, port allocation, disk recovery and missing guest evidence | D04/H21 records [PR #58](https://github.com/Jacblk/REEF/pull/58) and offline tests. Native acceptance remains open. |
 | [The first experiment's 1 GB is memory](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H19.md) | For the first experiment, each member QEMU has 1 GB of memory, and this may change later. 「在说内存条」 | D04/H19. D04-027 adds B96. Michael, 2026-12-10 13:36 (Asia/Shanghai). This answers 「第一次实验是每个qemu1gb（后面可能会改）」. It agrees with B89 and does not supersede it. B88 stays the guest-visible 20 GB disk. On `main` the memory default is still `memory_mb=512`. The code is unchanged. |
@@ -50,10 +51,10 @@
 | [Laya's authority](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H6.md) | Core executes in-scope Laya decisions with no further human approval step. Laya can never create, terminate, delete member data, or authorize copies | D09/H6. B47. Laya may re-check a queued lifecycle commit and can only block or defer. The deterministic fallback remains (applied to birth in D01/H7 and to non-birth stops, Stage-B re-check, allocation, and stale-plan rejection in D01/H8). |
 | [Who may create and who may terminate](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H4.md) | Human-only creation and human-only termination; self-termination rejected | D01/H4. D01-002 revises B04 and D01-003 revises B06. H5 is now the current entry for the procedure. |
 | [Core local resource decisions](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H5.md) | Open-source local decision model inside Core, allocation candidates, adjustment authority and recovery | D09/H5. Placement and local deployment requirement confirmed; mechanisms, checkpoint and numerical settings proposed. H6 states Laya's authority. |
-| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H116 |
-| `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H46 links to the implementation choices without changing the baseline. |
-| `02_Decision_Register.md` | Sources, status and remaining decisions | H116 updates the D04 index, Q04 and the evidence record. B96/P58/Q34/R6 remain unchanged. |
-| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H100 adds §96 for the implementation. Section 95 retains the design and the comparison with PR #56. |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H117 |
+| `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H47 adds B97–B100 and keeps object custody and host capacity separate. |
+| `02_Decision_Register.md` | Sources, status and remaining decisions | H117 updates D01, Q05, Q27 and the evidence record. The latest identifiers are B100/P58/Q34/R06. |
+| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H101 adds §97 on returning to activity after a model interruption. |
 | [Member MVP](../prototypes/members/README.md) | Create and query a new identity, run its fixed first activity and recover original operations after coordinator loss | Implemented and locally tested through Session and real worker processes. A trusted local OS-account profile; no member Habitat, ongoing autonomy or model request in the bootstrap. |
 | [Unified brain connections](../prototypes/brains/README.md) | Member-bound sessions, text turns, events and capability-dependent runtime controls through registered protocols | Implemented Chat Completions text-loop and ACP subprocess adapters. Provider labels, credential strategies and execution kinds remain separate. New adapters have local fixture coverage, not live vendor acceptance. |
 | [Local member and brain validation](../prototypes/brains/VALIDATION.md) | Recorded test counts, source identity, exercised boundaries and remaining validation | Distinguishes local HTTP servers, ACP fixtures and coordinator kills from historical native Habitat and real-provider evidence. |
@@ -209,6 +210,8 @@ These definitions may be revised. Coordinate changes through M00 so that the sam
 The topic map and dated handoffs retain their stage-specific context. For later implementation evidence and unresolved scope, use the register's [current evidence section](02_Decision_Register.md#current-evidence-and-remaining-scope); an earlier statement that a test was pending is not the latest execution status.
 
 ### D01 | Individual identity, birth and lifecycle
+
+Read [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) for the rule that age cannot prevent a member from returning to activity. Model access can pause independently of the lifecycle decisions in D01/H5–H8.
 
 **Main question:** What makes an Agent the same individual after a restart, model replacement or environment rebuild?
 

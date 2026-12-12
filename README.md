@@ -6,6 +6,11 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Member continuity when model access lapses](REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md)
+records the removal of the 31-day cutoff and how to handle a lost credential,
+an expired subscription or an exhausted allowance. D01/H9 separates the four
+confirmed decisions from the implementation proposed in [PR #64](https://github.com/Jacblk/REEF/pull/64).
+
 For the first experiment, read [the member QEMU design](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md).
 It describes the Debian guest, member root access, network and snapshot rules,
 then compares them with the implementation on `main` after PR #56.
