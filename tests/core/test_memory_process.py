@@ -29,7 +29,7 @@ def exit_worker(configuration):
 
     core = Core(configuration["root"], principal=configuration["principal"],
         host_boot=configuration["host_boot"], memory_disclosure=lambda *args: True,
-        model_access_factory=models, image_builder=forbid_external_io,
+        model_access_factory=models,
         channel_factory=forbid_external_io)
 
     def stop(boundary):

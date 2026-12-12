@@ -73,6 +73,9 @@ class ReefAgentBackend:
     original turn and serialize admission with a host stop. They must not hold a
     host lock during the actual model or tool call. Callback failure never grants
     permission or makes uncertain work replayable.
+
+    Core sets guest_workspace when workspace runs in the member's QEMU. The
+    harness can settle its local dispatch with an unknown guest outcome.
     """
 
     capabilities = frozenset({"resume", "interrupt", "usage"})
@@ -141,12 +144,16 @@ class ReefAgentBackend:
     def __init__(self, root, *, model, sessions, checkpoint=None, clock=time.time,
                  compaction_policy=None, execution_limits=None, memory_context=None, input_budget=None,
                  dispatch_admission=None, dispatch_result=None, trace_dir=None,
-                 tool_output_max_chars=None, turn_meter=False, progress_reminder=None):
+                 tool_output_max_chars=None, turn_meter=False, progress_reminder=None,
+                 guest_workspace=False):
         if not callable(getattr(model, "step", None)) or not callable(sessions):
             raise ValueError("An injected model and member Session factory are required")
         self.root = safe_directory(root)
         self.path = self.root / "harness.sqlite"
         self.model, self.sessions = model, sessions
+        if type(guest_workspace) is not bool:
+            raise ValueError("guest_workspace must be a boolean")
+        self.guest_workspace = guest_workspace
         for callback in (dispatch_admission, dispatch_result):
             if callback is not None and not callable(callback):
                 raise ValueError("Dispatch callbacks must be callable")
@@ -1401,6 +1408,15 @@ class ReefAgentBackend:
         self._save(key, document)
         self.checkpoint("tool_saved")
 
+    def _guest_tool(self, item):
+        return self.guest_workspace and item["binding"]["capability"] == "workspace"
+
+    @staticmethod
+    def _guest_unknown(item):
+        # Bind the observation to the original call. A nonterminal guest reply
+        # cannot establish success or authorize a replacement operation.
+        return response("unknown", "guest_operation_unconfirmed_do_not_retry", item["reference"])
+
     def _execute(self, call, key, document, item, session, guard):
         binding = item["binding"]
         try:
@@ -1450,25 +1466,34 @@ class ReefAgentBackend:
         if outcome["status"] == "unknown" or (outcome["status"] == "known" and
                 item["reference"] is not None and
                 not session.operation_complete(item["reference"], outcome)):
-            item["result"] = outcome
-            self._stop(key, document, "unknown", "tool_outcome_unknown")
-            self._dispatch_finished(call, key, document, "tool", item["operation_id"], "unknown")
-            return False
+            if not self._guest_tool(item):
+                item["result"] = outcome
+                self._stop(key, document, "unknown", "tool_outcome_unknown")
+                self._dispatch_finished(call, key, document, "tool", item["operation_id"], "unknown")
+                return False
+            outcome = self._guest_unknown(item)
         self._record_tool(key, document, item, outcome, call, session)
         self._dispatch_finished(call, key, document, "tool", item["operation_id"], "settled")
         return True
 
     def _reconcile(self, call, key, document, item, session):
-        if item["reference"] is None:
-            self._stop(key, document, "unknown", "tool_outcome_unavailable")
-            return False
-        outcome = session.lookup(item["reference"])
-        if outcome["status"] != "known" or not session.operation_complete(item["reference"], outcome):
-            item["lookup_result"] = outcome
-            self._stop(key, document, "unknown", "tool_outcome_unknown")
-            return False
+        # A guest intent can precede admission. In that case neither a guest
+        # lookup nor settlement of a host dispatch is warranted.
+        guest = self._guest_tool(item)
+        admitted = not guest or item.get("dispatch_admitted")
+        reference = item["reference"]
+        outcome = session.lookup(reference) if admitted and reference is not None else None
+        if outcome is None or outcome["status"] != "known" or not session.operation_complete(reference, outcome):
+            if not guest:
+                if outcome is not None:
+                    item["lookup_result"] = outcome
+                self._stop(key, document, "unknown",
+                           "tool_outcome_unavailable" if outcome is None else "tool_outcome_unknown")
+                return False
+            outcome = self._guest_unknown(item)
         self._record_tool(key, document, item, outcome, call, session)
-        self._dispatch_finished(call, key, document, "tool", item["operation_id"], "settled")
+        if admitted:
+            self._dispatch_finished(call, key, document, "tool", item["operation_id"], "settled")
         return True
 
     def interrupt(self, call, emit, guard):
@@ -1487,12 +1512,17 @@ class ReefAgentBackend:
             if not acquired:
                 return BackendResult("running", reason="interruption_requested")
             document = self._read(key)
+            # With the original worker gone, cancellation can close a local
+            # guest dispatch without contacting the VM or cancelling its effect.
+            for item in document["calls"]:
+                if item["phase"] == "dispatched" and self._guest_tool(item):
+                    item.update(phase="complete", result=self._guest_unknown(item))
+                    self._save(key, document)
+            if self.guest_workspace or document.get("transcript_expired"):
+                self._restore_dispatch_results(call, key, document)
             if document.get("transcript_expired"):
                 if document["state"] in transcripts.TERMINAL:
                     return self._result(call, document, confirms=True)
-                # Replaying a local settlement notification is permitted; model
-                # and tool work is never resumed after the body was removed.
-                self._restore_dispatch_results(call, key, document)
                 with self._db(write=True) as db:
                     saved = db.execute("SELECT document FROM turns WHERE turn_key=?", (key,)).fetchone()
                     document = json.loads(saved[0])

@@ -95,7 +95,7 @@ registers [BrainsAdapter](_impl/capability.py) and supplies authorization.
 | `submit` | `member_id`, `generation`, `prompt` | Asynchronously submit one original text turn, with at most 4096 prompt characters. |
 | `read` | `member_id` | Current metadata, state and usage; no dispatch or remote poll. |
 | `events` | `member_id`, `generation`, `cursor`, `limit` | Bounded event page, `next_cursor` and `has_more`. Start at cursor 0; `limit` is 1 to 32. |
-| `interrupt` | `member_id`, `generation` | Request cancellation; only confirmed terminal evidence ends the original turn. |
+| `interrupt` | `member_id`, `generation` | Request cancellation of the original turn. An interrupted turn can leave a guest effect unknown. |
 | `respond` | `member_id`, `generation`, `request_id`, `response` | Resolve an original permission with `{"option_id": "..."}` or `{"cancelled": true}`. |
 | `resume` | `member_id`, `generation` | Explicitly reconcile the original session and turn using declared backend support. |
 
@@ -131,6 +131,11 @@ later turns or rebinding; use `read` to observe the current member brain.
 Control-operation failure is separate from evidence that the original turn has
 ended. Adapters must explicitly mark confirmed original-turn observations before
 the manager reconciles that turn.
+
+Core's QEMU workspace can return an explicit `unknown` tool observation and
+continue the original turn without a complete guest record. A completed turn
+can therefore contain an unconfirmed guest effect. The harness retains its
+original identity and never retries it. See the [guest evidence policy](../../docs/reef-agent.md#durability-and-limits).
 
 | Recovery point | Behavior |
 | --- | --- |

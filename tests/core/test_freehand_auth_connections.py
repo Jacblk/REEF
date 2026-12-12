@@ -30,6 +30,7 @@ from reef.core._impl.api_providers import (
     find_service,
 )
 from reef.habitats import QemuManager
+from tests.habitats._image import raw_image
 
 
 def _responses_sse(text: str) -> bytes:
@@ -198,11 +199,9 @@ class TestCoreMultiProviderAndService(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="reef-freehand-auth-")
         self.addCleanup(self.tmp.cleanup)
         self.folder = Path(self.tmp.name)
-        self.kernel = self.folder / "kernel"
-        self.kernel.write_bytes(b"kernel")
-        os.chmod(self.kernel, 0o600)
+        self.image = raw_image(self.folder)
         self.root = self.folder / "core"
-        Core.provision(self.root, kernel=self.kernel, max_members=4)
+        Core.provision(self.root, image=self.image, disk_mb=32, max_members=4)
 
     def open_core(self) -> Core:
         return Core(self.root, habitat_factory=QemuManager)
@@ -291,7 +290,7 @@ class TestCoreMultiProviderAndService(unittest.TestCase):
 
         # Legacy top-level core.json["model"] is explicitly rejected.
         legacy_root = self.folder / "legacy-model-core"
-        Core.provision(legacy_root, kernel=self.kernel, max_members=2)
+        Core.provision(legacy_root, image=self.image, disk_mb=32, max_members=2)
         legacy_profile = json.loads((legacy_root / "core.json").read_text(encoding="ascii"))
         legacy_profile["model"] = "gpt-6.1-sol"
         (legacy_root / "core.json").write_text(json.dumps(legacy_profile), encoding="ascii")

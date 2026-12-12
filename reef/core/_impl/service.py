@@ -38,7 +38,9 @@ _SCOPE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _HUMAN_ACTOR = {"kind": "human"}
 _RETENTION_NS = 30 * 86400 * 1_000_000_000
 _LEDGER_BYTES = 16 * 1024 * 1024
-_MUTATIONS = {"run", "resume", "interrupt", "activity_stop", "allocate", "start", "stop"}
+_HABITAT_ACTIONS = {"allocate": "allocate", "start": "start", "stop": "stop",
+                    "habitat_snapshot": "snapshot", "habitat_restore": "restore"}
+_MUTATIONS = {"run", "resume", "interrupt", "activity_stop", *_HABITAT_ACTIONS}
 _CONTROLS = {"interrupt", "activity_stop"}
 _ACCOUNT_MUTATIONS = {"account_register", "account_bind", "account_verify", "account_refresh",
                       "login_start", "login_cancel"}
@@ -323,8 +325,7 @@ class CoreService:
             "resume": {"member_id", "operation_id"},
             "interrupt": {"member_id", "operation_id", "target_operation_id"},
             "activity_stop": {"member_id", "operation_id", "target_operation_id"},
-            "allocate": {"member_id", "operation_id"}, "start": {"member_id", "operation_id"},
-            "stop": {"member_id", "operation_id"},
+            **{name: {"member_id", "operation_id"} for name in _HABITAT_ACTIONS},
             "conversation_open": {"member_id", "operation_id"},
             "conversations": {"cursor"},
             "conversation_history": {"conversation_id", "before", "limit"},
@@ -596,9 +597,14 @@ class CoreService:
                     return self._events(arguments["cursor"])
                 if action == "read":
                     outcome = self.core.brain(arguments["member_id"], "read")
-                else:
-                    outcome = self.core.execute("habitats", "read", arguments)
-                return _reply(outcome["status"], _summary(outcome), outcome.get("reason"))
+                    return _reply(outcome["status"], _summary(outcome), outcome.get("reason"))
+                outcome = self.core.execute("habitats", "read", arguments)
+                habitat = (outcome.get("result") or {}).get("habitat") or {}
+                view = _summary(outcome)
+                view.update({key: habitat[key] for key in (
+                    "memory_mb", "vcpus", "disk_bytes", "host_port_start", "host_port_end",
+                    "external_network", "host_filesystem_shared") if key in habitat})
+                return _reply(outcome["status"], view, outcome.get("reason"))
         except ModelNotConfigured:
             return _reply("rejected", reason="model_not_configured")
         except (ValueError, TypeError, KeyError, RecursionError):
@@ -1277,7 +1283,7 @@ class CoreService:
                     time.sleep(.03)
                     outcome = self.core.brain(member, "lookup", operation_id=op)
             else:
-                outcome = self.core.execute("habitats", action, {"member_id": member}, op)
+                outcome = self.core.execute("habitats", _HABITAT_ACTIONS[action], {"member_id": member}, op)
             summary = _summary(outcome)
             if action in _CONTROLS:
                 target = arguments["target_operation_id"]

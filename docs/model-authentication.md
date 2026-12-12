@@ -35,11 +35,12 @@ optional on presets; presets without one (such as `openai`, `ollama`, and
 
 ## Unified CLI commands
 
-Run from the repository root against a private Core root:
+Run from the repository root against a private Core root. For a new profile,
+set `DEBIAN_IMAGE` to the [bootable Debian 13 amd64 disk](debian-guest.md).
 
 ```sh
 # Initialize without a global default model
-python -B -m reef.core --root "$CORE_ROOT" init --kernel "$KERNEL"
+python -B -m reef.core --root "$CORE_ROOT" init --image "$DEBIAN_IMAGE"
 
 # Register and store a key for an API-key preset (hidden prompt or --stdin)
 python -B -m reef.core --root "$CORE_ROOT" login anthropic --model claude-opus-5-5

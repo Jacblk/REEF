@@ -27,16 +27,13 @@ class HabitatRecoverySnapshotTests(unittest.TestCase):
             "name": "Fern", "initial_note": "SECRET_NOTE",
             "storage_bytes": 1048576, "retention_seconds": 3600}, uuid4().hex)
         self.member_id = created.result["member"]["member_id"]
-        kernel = self.root / "kernel"
-        kernel.write_bytes(b"trusted fixture kernel")
         self.driver = Mock()
         self.manager = QemuManager(self.root / "habitats", members=self.members,
-            authorize=lambda *args: True, kernel=kernel, initrd=self.root / "unread-image",
-            driver=self.driver)
+            authorize=lambda *args: True, image=None, driver=self.driver)
         self.path = self.root / "habitats" / "habitats.sqlite"
         self.operation_id, self.start_id = uuid4().hex, uuid4().hex
-        profile = {"kernel": str(kernel), "initrd": str(self.root / "SECRET_IMAGE_PATH"),
-            "kernel_sha256": self.manager.kernel_sha256, "initrd_sha256": "d" * 64,
+        profile = {"kernel": str(self.root / "unread-kernel"), "initrd": str(self.root / "SECRET_IMAGE_PATH"),
+            "kernel_sha256": "c" * 64, "initrd_sha256": "d" * 64,
             "memory_mb": 512, "vcpus": 1, "disk_bytes": 128 * 1048576,
             "unknown_future_field": "SECRET_FUTURE_PROFILE"}
         with closing(sqlite3.connect(self.path)) as database:
@@ -49,12 +46,42 @@ class HabitatRecoverySnapshotTests(unittest.TestCase):
                 "e" * 64, "operator", self.context.scope, self.operation_id, "start", self.member_id,
                 "f" * 64, self.start_id, "dispatched", '{"private":"SECRET_RESULT"}'))
             database.commit()
-        kernel.unlink()
 
-    def test_original_artifact_metadata_without_disk_or_driver_access(self):
+    def test_debian_image_and_fixed_port_are_exported_without_reading_template_or_slot(self):
+        manager = QemuManager(self.root / "habitats", members=self.members,
+            authorize=lambda *args: True, image=self.root / "SECRET_TEMPLATE",
+            image_sha256="a" * 64, driver=self.driver)
+        profile = {"image_sha256": "b" * 64, "memory_mb": 1024, "vcpus": 1,
+                   "disk_bytes": 20 * 1024**3, "host_port_start": 2048,
+                   "private_field": "SECRET_FUTURE_PROFILE"}
+        with closing(sqlite3.connect(self.path)) as database:
+            database.execute("UPDATE allocations SET profile=?", (json.dumps(profile),))
+            database.commit()
+        with manager.recovery_snapshot(self.context) as snapshot:
+            metadata = snapshot["allocations"][0]["profile"]
+            self.assertEqual(metadata["host_port_start"], 2048)
+            self.assertEqual(metadata["image_sha256"], "b" * 64)
+            self.assertEqual(snapshot["configuration"]["image_sha256"], "a" * 64)
+            self.assertIn("guest_snapshots", snapshot["uncovered"])
+            self.assertNotIn("SECRET_", json.dumps(snapshot))
+            self.assertNotIn(str(self.root), json.dumps(snapshot))
+            self.assertEqual(self.driver.mock_calls, [])
+
+    def test_a_profile_cannot_export_private_data_inside_a_port_field(self):
+        profile = {"image_sha256": "b" * 64, "memory_mb": 1024, "vcpus": 1,
+                   "disk_bytes": 20 * 1024**3, "host_port_start": {"path": "SECRET"}}
+        with closing(sqlite3.connect(self.path)) as database:
+            database.execute("UPDATE allocations SET profile=?", (json.dumps(profile),))
+            database.commit()
+        with self.assertRaises(ValueError):
+            with self.manager.recovery_snapshot(self.context):
+                self.fail("Untrusted nested metadata was exported")
+
+    def test_legacy_artifact_metadata_without_disk_or_driver_access(self):
         with self.manager.recovery_snapshot(self.context) as snapshot:
             allocation = snapshot["allocations"][0]
             self.assertEqual(allocation["active_start"], self.start_id)
+            self.assertEqual(allocation["profile"]["kernel_sha256"], "c" * 64)
             self.assertEqual(allocation["profile"]["initrd_sha256"], "d" * 64)
             self.assertEqual(snapshot["operations"][0]["operation_id"], self.operation_id)
             self.assertEqual(snapshot["operations"][0]["phase"], "dispatched")

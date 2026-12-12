@@ -11,6 +11,10 @@ class HabitatsAdapter:
                     ("allocate", "Core allocation of one independent member habitat.", ("storage_reservation",)),
                     ("start", "Core launch of the original member KVM habitat.", ("qemu_process_start",)),
                     ("stop", "Core termination of the identity-verified original habitat.", ("qmp_quit",)),
+                    ("snapshot", "Stop this QEMU and replace its one saved snapshot with the current disk.",
+                     ("qmp_quit", "snapshot_replace")),
+                    ("restore", "Stop this QEMU and overwrite its current disk with the saved snapshot.",
+                     ("qmp_quit", "disk_restore")),
                     ("read", "Read the original habitat without launching or reconnecting work.", ("qmp_observation",)))}
 
     def __init__(self, context, manager):

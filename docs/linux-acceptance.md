@@ -81,6 +81,7 @@ sign-in links, tokens, or provider bodies into them.
 | Service restart does not duplicate an original operation | Not run |
 | Duplicate execution owner is refused | Not run |
 | Host reboot does not duplicate an original operation | Not run |
+| Member QEMU boot, root, networking and single disk snapshot | Not run |
 | Laya under real Habitat contention | Not run |
 | OS, Core, Laya, and recovery headroom | Not run |
 | Per-member 1 GiB / 168 h history limits | Not run |
@@ -115,14 +116,16 @@ Evidence directory:
 - `$REEF_CORE_ROOT` is the private Core root. Record `stat` of that directory:
   mode `700`, owner `reef-admin`. Record whether `/dev/kvm` is readable by that
   user. Do not copy credentials to make the paths match.
-- Initialize a new root without any preset model, then register explicit
+- Set `DEBIAN_IMAGE` to the [bootable Debian 13 amd64 disk](debian-guest.md).
+  Initialize a new root without any preset model, then register explicit
   provider connections (API key, local loopback, or optional OpenAI OAuth). See
   [Operator workflow](core-habitats.md#operator-workflow) and
   [Model authentication](model-authentication.md).
 
 ```sh
-python -B -m reef.core --root "$REEF_CORE_ROOT" init --kernel "$GUEST_KERNEL"
+python -B -m reef.core --root "$REEF_CORE_ROOT" init --image "$DEBIAN_IMAGE"
 ```
+
 - Choose an evidence directory outside the Core root, the external recovery
   repository, and the git checkout.
 
@@ -487,6 +490,49 @@ Duplicate owner: Not run
 Service restart: Not run
 
 Host reboot: Not run
+
+## Member QEMU boot, root, networking and single disk snapshot
+
+### Preconditions
+
+Use a disposable test member with explicit authorization for native KVM,
+network exposure and a disk rollback. Use a separate Core profile with the default
+image and resource settings. Leave this profile outside service ownership
+so the [foreground operator](core-habitats.md#operator-workflow) can exercise
+`Core.workspace(member_id, discover=False)` directly, without a provider call.
+Use one fresh operation ID per mutation and wait for each original receipt.
+
+### Steps
+
+1. Allocate and start the member. Read its Habitat state, memory and inclusive
+   port range. Compare the range with `/proc/sys/net/ipv4/ip_local_port_range`.
+2. Through the member's serial workspace tools, check `id -u`, `/etc/os-release`,
+   `dpkg --print-architecture` and `/sys/block/vda/size`. Write and sync a
+   disposable marker under `/etc`.
+3. Check DNS and outbound access to an authorized test service. Run disposable
+   TCP and UDP listeners as guest services on both ends of the assigned range.
+   From a separate authorized machine, send test traffic to the corresponding
+   host ports and verify replies from the guest. Stop the test services.
+4. Request a disk snapshot and confirm the VM is stopped. Explicitly start
+   it, change and sync the marker, then request a restore. Start again and
+   check the marker and assigned ports.
+
+### Expected result
+
+The guest reports UID 0, Debian 13 (trixie), amd64 and 41,943,040 sectors of
+512 bytes. QEMU receives 1024 MiB of RAM. The same 1024 host ports remain
+assigned across starts and restores, with no overlap with the host ephemeral
+range. Record external routing limitations separately. The restored marker
+contains the value saved before the change.
+
+### Evidence
+
+Keep the original operation IDs, measured sizes, assigned ports, test results
+and a pass/fail marker comparison. Leave private disk contents out of the report.
+
+### Result
+
+Member QEMU: Not run
 
 ## Laya under real contention
 
@@ -995,6 +1041,7 @@ not perform them:
 - Private-chat identity, group membership, and structured mention selection.
 - Service restart, duplicate-owner refusal, and reboot, checked with lookup of
   existing original operation ids.
+- Member QEMU boot, serial root tools, network reach and disk restoration.
 - Laya latency and memory while a member Habitat is consuming the same CPU and
   memory.
 - Measured OS, Core, Laya, and filesystem headroom on that host.

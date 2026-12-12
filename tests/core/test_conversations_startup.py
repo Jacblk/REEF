@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from reef.core import Core, CoreService
 from tests.core import test_runtime as fixtures
+from tests.habitats._image import raw_image
 
 
 def corrupt_conversations(root):
@@ -158,11 +159,9 @@ class ConversationStartupTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="reef-conversations-startup-")
         self.addCleanup(temporary.cleanup)
         folder = Path(temporary.name)
-        kernel = folder / "vmlinuz"
-        kernel.write_bytes(b"trusted-test-kernel")
-        kernel.chmod(0o600)
+        image = raw_image(folder)
         root = folder / "core"
-        Core.provision(root, kernel=kernel)
+        Core.provision(root, image=image, disk_mb=32)
         path, original = corrupt_conversations(root)
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(CoreService, "serve_forever", lambda self, stop_event=None: None), \

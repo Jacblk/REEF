@@ -17,6 +17,7 @@ from unittest.mock import patch
 from reef.core import Core, CoreService, CoreServiceClient, ReminderMailbox, ReminderMailboxError
 from reef.core._impl.birth_requests import BIRTH_REMINDER_WAIT_NS, BIRTH_TIMEOUT_WAIT_NS
 from reef.core._impl.decision_execution import TERMINATION_REMINDER_WAIT_NS
+from tests.habitats._image import raw_image
 
 
 class _SMTP:
@@ -543,10 +544,8 @@ class ReminderMailboxCoreServiceTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
         self.root = self.folder / "core"
-        self.kernel = self.folder / "kernel"
-        self.kernel.write_bytes(b"offline-mailbox-test-kernel")
-        self.kernel.chmod(0o600)
-        Core.provision(self.root, kernel=self.kernel, principal="fixture-operator")
+        self.image = raw_image(self.folder)
+        Core.provision(self.root, image=self.image, disk_mb=32, principal="fixture-operator")
         self.now = 1_700_000_000_000_000_000
         self.smtp_password = self.folder / "smtp-password"
         self.imap_password = self.folder / "imap-password"
@@ -649,7 +648,7 @@ class ReminderMailboxCoreServiceTests(unittest.TestCase):
                 imap.assert_not_called()
 
         other_root = self.folder / "other-core"
-        Core.provision(other_root, kernel=self.kernel, principal="fixture-operator")
+        Core.provision(other_root, image=self.image, disk_mb=32, principal="fixture-operator")
         self.root = other_root
         mailbox = self.mailbox()
         core = self.core(mailbox)

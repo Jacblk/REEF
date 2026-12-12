@@ -23,6 +23,7 @@ from reef.core._impl.decision_execution import (
     TERMINATION_REMINDER_WAIT_NS,
     TERMINATION_TIMEOUT_WAIT_NS,
 )
+from tests.habitats._image import raw_image
 
 
 def _frame_size(result):
@@ -52,9 +53,7 @@ class CoreServiceLifecycleTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="reef-svc-life-")
         self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name)
-        self.kernel = self.folder / "kernel"
-        self.kernel.write_bytes(b"trusted-service-lifecycle-kernel")
-        self.kernel.chmod(0o600)
+        self.image = raw_image(self.folder)
         self.principal = "michael-named-human"
         self.host_boot = str(uuid4())
         self.now = 1_700_000_000_000_000_000
@@ -65,7 +64,7 @@ class CoreServiceLifecycleTests(unittest.TestCase):
     def make_core(self, name="core", *, max_members=6, decision_model=None, reminder_sender=None):
         root = self.folder / name
         if not root.exists():
-            Core.provision(root, kernel=self.kernel, max_members=max_members,
+            Core.provision(root, image=self.image, disk_mb=32, max_members=max_members,
                            principal=self.principal)
         return root, Core(
             root,

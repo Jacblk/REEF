@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from reef.core import Core
 from reef.core._impl.api_providers import API_KEY_PROVIDERS, ApiKeyProvider, find_provider
+from tests.habitats._image import raw_image
 
 
 _FLASH = {"connection_id": "deepseek-flash", "provider": "DeepSeek", "auth_method": "api_credentials",
@@ -26,10 +27,8 @@ class DeepSeekModelChoiceTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
         self.root = self.folder / "core"
-        kernel = self.folder / "vmlinuz"
-        kernel.write_bytes(b"trusted-test-kernel")
-        kernel.chmod(0o600)
-        Core.provision(self.root, kernel=kernel, max_members=2)
+        image = raw_image(self.folder)
+        Core.provision(self.root, image=image, disk_mb=32, max_members=2)
         seeded = Core(self.root)
         seeded.register_openai("reef-core", model="oauth-fixture-model", reasoning_effort="max")
         seeded.set_default_connection("reef-core")

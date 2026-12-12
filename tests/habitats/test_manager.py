@@ -1,10 +1,8 @@
 """Core-to-habitat lifecycle behavior, without launching a native hypervisor."""
 
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -13,18 +11,14 @@ from reef.capabilities import Context, Session
 from reef.members import MemberRegistry, MembersAdapter
 from reef.habitats import HabitatsAdapter, QemuManager
 from reef.habitats._impl.qemu import LinuxQemuDriver
+from tests.habitats._image import raw_image
 
 
 class Driver:
     def __init__(self):
         self.processes, self.launches, self.stops = {}, [], []
-        self.disks = []
         self.host_boot = "fixture-boot"
         self.missing_runtime_observer = None
-
-    def create_disk(self, path, disk_bytes):
-        path.write_bytes(b"fixture-volume")
-        self.disks.append((path, disk_bytes))
 
     def launch(self, allocation, *, authorize):
         if not authorize():
@@ -51,14 +45,15 @@ class Driver:
         return {"state": "stopped"}
 
 
-class HabitatTests(unittest.TestCase):
+class HabitatFixture(unittest.TestCase):
     def setUp(self):
+        network = patch("reef.habitats._impl.network._ephemeral_range", return_value=(32768, 60999))
+        network.start()
+        self.addCleanup(network.stop)
         self.temporary = tempfile.TemporaryDirectory(prefix="reef-habitats-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.kernel, self.initrd = self.root / "vmlinuz", self.root / "initramfs"
-        self.kernel.write_bytes(b"trusted-kernel")
-        self.initrd.write_bytes(b"trusted-member-image")
+        self.image = raw_image(self.root)
         MemberRegistry.provision(self.root / "members")
         QemuManager.provision(self.root / "habitats")
         self.context = Context("core", "habitat-test", str(uuid4()))
@@ -80,7 +75,7 @@ class HabitatTests(unittest.TestCase):
 
     def make_manager(self, **changes):
         return QemuManager(self.root / "habitats", **{"members": self.members, "authorize": self.authorize,
-            "kernel": self.kernel, "initrd": self.initrd, "driver": self.driver, **changes})
+            "image": self.image, "disk_mb": 32, "driver": self.driver, **changes})
 
     def make_session(self, manager=None, context=None):
         context = context or self.context
@@ -120,6 +115,8 @@ class HabitatTests(unittest.TestCase):
         with patch("sys.platform", "linux"), patch.object(Path, "read_text", autospec=True, side_effect=read_proc):
             yield
 
+
+class HabitatTests(HabitatFixture):
     def test_two_members_get_independent_disks_processes_and_control_paths(self):
         other = self.create_member()
         self.allocate()
@@ -132,14 +129,18 @@ class HabitatTests(unittest.TestCase):
         self.assertNotEqual(one.vm_uuid, two.vm_uuid)
         self.assertTrue(self.manager.verify(one))
         self.assertTrue(self.session.operation_complete(first["operation"], first))
-        self.assertFalse(second["result"]["habitat"]["external_network"])
+        self.assertTrue(second["result"]["habitat"]["external_network"])
+        self.assertEqual((one.host_port_start, two.host_port_start), (1024, 2048))
+        self.assertEqual(two.public()["host_port_end"], 3071)
+        self.assertEqual(one.memory_mb, 1024)
+        self.assertEqual(one.disk_path.stat().st_size, 32 * 1048576)
         self.assertFalse(second["result"]["habitat"]["host_filesystem_shared"])
 
     def test_member_cannot_provision_its_own_habitat(self):
         context = Context(self.member, self.context.scope, self.context.guest_boot)
         result = self.make_session(context=context).execute("habitats", self.command("allocate"))
         self.assertEqual(result["status"], "rejected")
-        self.assertEqual(self.driver.disks, [])
+        self.assertFalse((self.manager.root / self.member).exists())
 
     def test_only_registered_members_and_current_scope_can_allocate_or_read(self):
         self.assertEqual(self.session.execute("habitats", self.command("allocate", "f" * 32))["status"], "rejected")
@@ -153,18 +154,41 @@ class HabitatTests(unittest.TestCase):
         other = self.create_member()
         denied = limited.execute("habitats", self.command("allocate", other))
         self.assertEqual(denied["reason"], "habitat_capacity_unavailable")
-        self.assertEqual(len(self.driver.disks), 1)
+        self.assertEqual(len(list(self.manager.root.glob("*/state.raw"))), 1)
 
-    def test_member_image_factory_is_invoked_once_and_pinned(self):
-        calls = []
-        def image(context, member_id):
-            calls.append((context, member_id))
-            return self.initrd
-        session = self.make_session(self.make_manager(initrd=image))
+    def test_changed_template_is_rejected_before_reserving_any_resources(self):
         command = self.command("allocate")
-        self.assertEqual(session.execute("habitats", command)["status"], "known")
-        self.assertEqual(session.execute("habitats", command)["status"], "known")
-        self.assertEqual(calls, [(self.context, self.member)])
+        self.image.chmod(0o644)
+        with self.image.open("r+b") as stream:
+            first = stream.read(1)
+            stream.seek(0)
+            stream.write(b"X")
+        result = self.session.execute("habitats", command)
+        self.assertEqual((result["status"], result["reason"]), ("rejected", "debian_image_changed"))
+        self.assertFalse((self.manager.root / self.member).exists())
+        with self.image.open("r+b") as stream:
+            stream.write(first)
+        retry = self.session.execute("habitats", command)
+        self.assertEqual(retry["result"]["habitat"]["host_port_start"], 1024)
+
+    def test_allocation_replay_does_not_reinstall_the_image_or_change_the_network(self):
+        command = self.command("allocate")
+        original = self.session.execute("habitats", command)
+        disk = self.manager.allocation(self.context, self.member).disk_path
+        with disk.open("r+b") as stream:
+            stream.write(b"mine")
+        self.assertEqual(self.make_session(self.make_manager()).execute("habitats", command), original)
+        with disk.open("rb") as stream:
+            self.assertEqual(stream.read(4), b"mine")
+
+    def test_port_policy_changes_block_start_without_losing_the_original_binding(self):
+        self.allocate()
+        command = self.command("start")
+        with patch("reef.habitats._impl.network._ephemeral_range", return_value=(2047, 61000)):
+            refused = self.session.execute("habitats", command)
+            self.assertEqual(refused["reason"], "habitat_ports_unavailable")
+            self.assertEqual(self.driver.launches, [])
+        self.assertEqual(self.session.execute("habitats", command)["result"]["habitat"]["host_port_start"], 1024)
 
     def test_lost_start_receipt_reconciles_original_without_second_launch(self):
         self.allocate()
@@ -233,7 +257,8 @@ class HabitatTests(unittest.TestCase):
             historical = native.lookup(started["operation"])
             self.assertEqual(historical["result"]["habitat"]["start_id"], original.start_id)
         self.assertEqual(len(self.driver.launches), 1)
-        self.assertEqual(original.disk_path.read_bytes(), b"fixture-volume")
+        with original.disk_path.open("rb") as stream:
+            self.assertEqual(stream.read(14), b"fixture-volume")
 
     def test_missing_or_invalid_boot_identity_does_not_confirm_stop(self):
         native = self.make_session(self.make_manager(driver=LinuxQemuDriver()))
@@ -272,6 +297,29 @@ class HabitatTests(unittest.TestCase):
         with self.linux_proc(original.host_boot):
             observed = native.execute("habitats", self.command("read"))
             self.assertEqual(observed["result"]["habitat"]["state"], "stopped", observed)
+
+    def test_unreadable_process_state_cannot_authorize_disk_replacement(self):
+        self.driver.host_boot = str(uuid4())
+        self.allocate()
+        self.start()
+        original = self.manager.allocation(self.context, self.member)
+        native = self.make_session(self.make_manager(driver=LinuxQemuDriver()))
+        with original.disk_path.open("r+b") as stream:
+            stream.write(b"live")
+        for failure in (PermissionError(), OSError(), "malformed", f"{original.pid} (qemu) S 1"):
+            def read_proc(path, **kwargs):
+                if path.name == "boot_id":
+                    return self.driver.host_boot
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+
+            with self.subTest(failure=failure), patch.object(Path, "read_text", autospec=True, side_effect=read_proc):
+                for action in ("snapshot", "restore"):
+                    result = native.execute("habitats", self.command(action))
+                    self.assertEqual(result["reason"], "original_habitat_unresolved", result)
+                with original.disk_path.open("rb") as stream:
+                    self.assertEqual(stream.read(4), b"live")
 
     def test_host_reboot_with_reused_pid_does_not_terminate_current_process(self):
         self.driver.host_boot = "12345678-1234-4234-8234-123456789abc"
@@ -329,8 +377,9 @@ class HabitatTests(unittest.TestCase):
         self.assertNotEqual(current.start_id, original.start_id)
         self.assertNotEqual(current.vm_uuid, original.vm_uuid)
         self.assertEqual(current.disk_path, original.disk_path)
-        self.assertEqual(current.disk_path.read_bytes(), b"fixture-volume")
-        self.assertEqual(len(self.driver.disks), 1)
+        with current.disk_path.open("rb") as stream:
+            self.assertEqual(stream.read(14), b"fixture-volume")
+        self.assertEqual(len(list(self.manager.root.glob("*/state.raw"))), 1)
         self.assertEqual(len(self.driver.launches), 2)
 
     def test_lost_stop_reply_reconciles_without_reissuing_quit(self):
@@ -358,14 +407,17 @@ class HabitatTests(unittest.TestCase):
         self.assertEqual(result["status"], "unknown")
         self.assertEqual(self.driver.stops, [])
 
-    def test_native_command_has_no_external_network_host_share_or_tcg_fallback(self):
+    def test_native_command_has_nat_and_no_host_share_or_tcg_fallback(self):
         self.allocate()
         self.start()
         allocation = self.manager.allocation(self.context, self.member)
         with patch.object(LinuxQemuDriver, "_binary", return_value="qemu-system-x86_64"):
             command = LinuxQemuDriver().command(allocation)
         self.assertIn("q35,accel=kvm,dump-guest-core=off,mem-merge=off", command)
-        self.assertEqual(command[command.index("-nic") + 1], "none")
+        self.assertTrue(command[command.index("-netdev") + 1].startswith("user,"))
+        self.assertNotIn("-kernel", command)
+        self.assertNotIn("-initrd", command)
+        self.assertIn("-fw_cfg", command)
         self.assertIn("-nodefaults", command)
         self.assertIn("-no-user-config", command)
         self.assertNotIn("-virtfs", command)

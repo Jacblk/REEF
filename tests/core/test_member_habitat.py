@@ -1,0 +1,160 @@
+"""Member-initiated maintenance stays available without a healthy guest."""
+
+import json
+import unittest
+from uuid import uuid4
+
+from tests.core import test_runtime as fixtures
+
+
+def command(action, **arguments):
+    value = {"version": 1, "action": action, "arguments": arguments}
+    if action != "read":
+        value["operation_id"] = uuid4().hex
+    return value
+
+
+class MemberHabitatTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+    choose = staticmethod(fixtures.CoreRuntimeTests.choose)
+    final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def test_member_replaces_own_slot_and_core_restores_only_on_request(self):
+        first, second = self.member("One"), self.member("Two")
+        owner = self.core.workspace(first)
+        other = self.core.workspace(second)
+        view = owner.execute("habitat", command("read"))
+        self.assertEqual(view["status"], "known", view)
+        self.assertEqual(view["result"]["habitat"]["host_port_end"] -
+                         view["result"]["habitat"]["host_port_start"], 1023)
+        self.assertNotIn("pid", view["result"]["habitat"])
+        self.assertNotIn(str(self.root), json.dumps(view))
+        foreign = owner.execute("habitat", command("restore", member_id=second))
+        self.assertEqual(foreign["status"], "rejected")
+        self.assertEqual(other.execute("habitat", command("read"))["result"]["habitat"]["state"], "running")
+
+        disk = self.driver.launches[0].disk_path
+        with disk.open("r+b") as stream:
+            stream.write(b"saved")
+        request = command("snapshot")
+        saved = owner.execute("habitat", request)
+        self.assertEqual(saved["status"], "known", saved)
+        self.assertTrue(owner.operation_complete(saved["operation"], saved))
+        self.assertEqual(other.lookup(saved["operation"])["status"], "rejected")
+        self.assertEqual(other.lookup(dict(saved["operation"], principal=second))["status"], "unknown")
+        with disk.open("r+b") as stream:
+            stream.write(b"after")
+        fresh = self.reopen().workspace(first)
+        self.assertEqual(fresh.execute("habitat", request), saved)
+        self.assertEqual(fresh.lookup(saved["operation"]), saved)
+        self.assertEqual(fresh.execute("habitat", dict(request, action="restore"))["reason"], "operation_conflict")
+        with disk.open("rb") as stream:
+            self.assertEqual(stream.read(5), b"after")
+        restored = fresh.execute("habitat", command("restore"))
+        self.assertEqual(restored["result"]["habitat"]["state"], "stopped")
+        with disk.open("rb") as stream:
+            self.assertEqual(stream.read(5), b"saved")
+        self.assertEqual(len(self.driver.launches), 2)
+        self.assertEqual(fresh.execute("habitat", command("start"))["result"]["habitat"]["state"], "running")
+        self.assertEqual(len(self.driver.launches), 3)
+        self.assertEqual(self.model_requests, [])
+
+    def test_guest_crash_still_allows_member_to_ask_core_for_birth_disk(self):
+        member = self.member()
+        original = self.driver.launches[0]
+        self.driver.runtimes[original.start_id] = {"state": "stopped"}
+        with original.disk_path.open("r+b") as stream:
+            stream.write(b"broken")
+        session = self.core.workspace(member)
+        self.assertEqual(session.execute("workspace", command("read", path="secret"))["status"], "rejected")
+        with original.disk_path.open("rb") as stream:
+            self.assertEqual(stream.read(6), b"broken")
+        self.steps.extend((self.choose("tools.connect", {"capability": "habitat"}, "connect"),
+                           self.choose("habitat.restore", {}, "restore"),
+                           self.final("I asked Core to restore the disk.")))
+        result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Restore my birth disk.")
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        with original.disk_path.open("rb") as stream:
+            self.assertEqual(stream.read(14), b"fixture-volume")
+        self.assertEqual(self.channels, [])
+        self.assertEqual(len(self.driver.launches), 1)
+
+    def test_restore_does_not_replay_sent_effects_even_if_the_guest_journal_is_lost(self):
+        member = self.member()
+        original = self.core.workspace(member)
+        write = command("write", path="note", content="only once")
+        self.assertEqual(original.execute("workspace", write)["status"], "known")
+        self.assertEqual(original.execute("habitat", command("restore"))["status"], "known")
+        # The serial fixture lives outside the disk. Simulate the old guest
+        # restored to its birth state, before either file existed.
+        service = self.services[member]
+        note = service.workspace / "note"
+        note.unlink()
+        for journal in service.workspace.parent.joinpath("journal").glob("*.sqlite"):
+            journal.unlink()
+        self.assertEqual(original.execute("habitat", command("start"))["status"], "known")
+        fresh = self.reopen().workspace(member)
+        replayed = fresh.execute("workspace", write)
+        self.assertEqual(replayed["status"], "unknown", replayed)
+        self.assertFalse(note.exists())
+        self.assertNotIn("execute", self.channels[-1]["methods"])
+        changed = dict(write, arguments={"path": "other", "content": "changed"})
+        self.assertEqual(fresh.execute("workspace", changed)["reason"], "operation_conflict")
+
+    def test_active_serial_request_excludes_restore_but_missing_evidence_does_not(self):
+        member = self.member()
+        owner = self.core.workspace(member)
+        service = self.services[member]
+        attempts = []
+
+        def lose_reply(request):
+            attempts.append(owner.execute("habitat", command("restore")))
+            raise TimeoutError("Unconfirmed effect")
+
+        service.handle = lose_reply
+        result = owner.execute("workspace", command("write", path="test", content="maybe"))
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(attempts[0]["status"], "rejected")
+        self.assertEqual(owner.execute("habitat", command("restore"))["status"], "known")
+
+    def test_broken_serial_service_does_not_prevent_member_requested_repair(self):
+        member = self.member()
+
+        class Broken:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def hello(self):
+                raise TimeoutError("No guest reply")
+
+        self.factories["channel_factory"] = Broken
+        session = self.reopen().workspace(member)
+        self.assertEqual(session.execute("workspace", command("read", path="test"))["status"], "rejected")
+        self.assertEqual(session.execute("habitat", command("restore"))["status"], "known")
+
+    def test_snapshot_cannot_overwrite_another_active_host_dispatch(self):
+        member = self.member()
+        attempts = []
+
+        def during_model_request(request):
+            attempts.append(self.core.execute("habitats", "restore", {"member_id": member}, uuid4().hex))
+
+        self.before_model = during_model_request
+        self.steps.append(self.final("Still active."))
+        result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="No disk changes.")
+        self.assertEqual(result["result"]["operation_state"], "completed")
+        self.assertEqual(attempts[0]["status"], "rejected", attempts)
+        self.assertEqual(self.core.habitats.allocation(self.core.context, member).state, "running")
+
+    def test_termination_hold_blocks_restore_and_start_from_a_previously_bound_session(self):
+        member = self.member()
+        existing = self.core.workspace(member)
+        stage = self.core.execute_decision("termination_stage_a", uuid4().hex, actor={"kind": "human"},
+                                           member_id=member, intent="terminate")
+        self.assertEqual(stage["status"], "known", stage)
+        for action in ("restore", "snapshot", "start"):
+            result = existing.execute("habitat", command(action))
+            self.assertEqual(result["status"], "rejected", result)
+        self.assertEqual(len(self.driver.launches), 1)

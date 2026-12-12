@@ -28,32 +28,92 @@ Operator credential and connection management stay separate core actions; see
 [model connections and authentication](model-authentication.md).
 
 Credentials stay on the core host. They are excluded from guest images, guest
-disks, shared directories, tool frames and guest process environments. The guest
-image contains its member binding and execution runtime, not the credential
-store, brain store or harness journal. No host filesystem share is enabled by
+disks, shared directories, tool frames and guest process environments. The shared template contains the
+guest service. Core supplies its member binding separately at boot. No host filesystem share is enabled by
 the QEMU profile.
 
 ## Guest execution
 
-Core allocates a private disk and QEMU runtime for the selected member. Memory,
-vCPU and disk limits belong to the trusted allocation. The Linux execution
-profile requires a non-root core account with KVM access and trusted boot assets;
-there is no silent fallback to host shell execution or another runtime.
+This profile follows the member QEMU decisions in
+[design PR #55](https://github.com/Jacblk/REEF/pull/55), consolidated in
+D04/H20 by [design PR #57](https://github.com/Jacblk/REEF/pull/57).
+Each allocation starts from a [minimal Debian 13 amd64 disk](debian-guest.md).
+Core verifies the template digest before reservation and checks that the source
+remains unchanged while copying it to a private disk.
+The default 20 GiB covers the entire guest-visible boot disk, including Debian.
+One vCPU and 1024 MiB of RAM are the defaults. The operator can change these
+initial budgets. Storage for the template and saved disk is on the host and
+does not reduce the guest disk size. There is no separate 10 GB allowance.
 
-The agent loop and model connection remain in core. Model-selected tool calls
-cross the member's bound serial control channel and are validated again by a
-guest Session. File and process actions execute inside that VM. The dispatcher
-keeps its private operation journal separate from the writable member workspace,
-and member processes run under an unprivileged guest UID.
+The member runs as root inside its own guest. It can install packages, modify
+the kernel, change its own dispatcher or journal, and run persistent services.
+Guest root grants no host or cross-member authority. Core keeps model access
+and runs the harness on the host. QEMU passes just the member identity and
+scope as a firmware configuration file. The serial v2 handshake checks those
+fields, the boot identity and the expected root tool service. Guest statements
+are observations from a member-controlled system, never proof of host identity.
 
-The profile has no external guest network adapter. Filesystem and process
-authority inside the guest does not imply network or installation permission.
-Adding such capabilities requires an explicit delegated profile; neither model
-text nor a newly written script can change the core's grant.
+File helpers use `/state/workspace`. The argument-vector tool runs there as root
+and can reach the rest of the guest. The standard dispatcher cleans up the
+command's cgroup, checks that it is empty and syncs the filesystem. A failed
+containment check stops the dispatcher. Services created independently through
+systemd survive command cleanup. The member can change this behavior in the VM.
 
-The existing local member bootstrap and filesystem-only agent operator remain
-supported alternatives. They do not acquire QEMU isolation merely because these
-modules exist.
+### Network and ports
+
+QEMU user-mode NAT shares the outer host network without a REEF firewall,
+bandwidth cap or destination filter. Core reserves consecutive 1024-port blocks
+under the allocation journal lock, starting at 1024. On a typical Linux host the
+first three are 1024–2047, 2048–3071 and 3072–4095. Reservations include pending
+allocations and survive stop, restart, restore and logical removal.
+
+For the open implementation choices in H20, Core skips an entire block if it
+intersects the inclusive Linux `ip_local_port_range`. It refuses an unreadable
+range or exhaustion. A later overlap or an existing local listener prevents
+startup and leaves the assigned block unchanged. Release conflicting listeners
+through the appropriate service owner before starting the guest. Use one Core
+profile as the allocator on the host. Independent profiles do not coordinate.
+
+**Network exposure begins at startup.** Each port forwards both TCP and UDP
+from all host IPv4 interfaces to the same guest port, using QEMU `hostfwd`.
+Reachability still depends on upstream routing. Services reachable from a
+guest, including host-local services, need their own authentication. Keep
+model keys in Core even when a member runs a network service. No guest mounts
+a host directory.
+
+### One disk snapshot
+
+At allocation Core installs an independent working disk and one saved copy
+of that birth disk. The member can discover and connect `habitat` in a Core
+tool session even after its guest stops or the dispatcher fails.
+
+| Member action | Effect |
+| --- | --- |
+| `habitat.read` | Read this member's state, budgets and assigned port range. |
+| `habitat.snapshot` | Replace the one saved disk with the current disk. |
+| `habitat.restore` | Ask Core to overwrite the working disk from the saved copy. |
+| `habitat.start` | Explicitly start the assigned disk. A fresh session binds its new guest tools. |
+
+These commands take no member ID, path or operator credentials. Core decides
+each request locally. It checks the current member, retention and lifecycle
+holds, outstanding host dispatches, the original QEMU and the saved disk's
+size, private binding and SHA-256 before restoration. Another in-flight serial
+command excludes replacement. Unconfirmed host execution cannot be replaced.
+The request does not require a human approval or a complete guest history.
+
+**Save application data first.** Snapshot and restore stop a running guest
+through QMP and leave it stopped. They capture disk state only. QMP quit can
+lose application buffers and RAM. For application consistency, shut down
+services and flush their data first. An interrupted publication has an
+uncertain outcome. Core rejects a saved disk whose contents do not match
+its recorded digest. The member can explicitly save a new snapshot.
+
+A restore never recreates an identity, reverses external effects, changes
+eligibility, or rolls back Core journals or separately stored memory. It is
+independent of workspace Git history and the metadata-only recovery export.
+Members deal with damage or data loss from their own QEMU. Core never repairs
+a broken system or restores it automatically. This responsibility rule does
+not cover failure of Core or the outer VM.
 
 ## Original operations and recovery
 
@@ -80,18 +140,17 @@ Observation never launches a replacement, signals a reused PID, or establishes
 completion of guest or model operations. Original start receipts remain unchanged;
 use `habitat --member` to observe the current execution state.
 
-The guest channel uses bounded frames and request correlation. A lost response
-does not authorize a replacement tool operation: core looks up the original
-member/scope/capability/operation reference and requires terminal evidence before
-continuing the harness. Failure to establish completion remains `unknown`.
+The serial channel uses bounded, correlated frames and checks the QEMU peer.
+Only the read-only handshake can be retried during Debian startup. Core
+records the member, operation ID and request digest before dispatching a
+workspace mutation. Reusing the ID after a guest rollback can only look up
+the original effect. A conflicting request is refused.
 
-Before acknowledging a process result, the guest confirms that member processes
-have exited and synchronizes the state filesystem. Unconfirmed containment stops
-the dispatcher instead of allowing root file operations to race surviving member
-code. Workspace journals use SQLite `synchronous=EXTRA`, which also synchronizes
-the directory after deleting a rollback journal; `FULL` alone does not provide
-that power-loss guarantee in DELETE mode. See the
-[SQLite synchronization documentation](https://www.sqlite.org/pragma.html#pragma_synchronous).
+If evidence is absent, the harness may continue with a guest outcome of
+`unknown` and the original reference. It does not claim success, authorize
+another operation or investigate missing private activity. The Core journal
+records host dispatch separately from the member-controlled guest journal.
+A completed turn can include an unconfirmed guest effect.
 
 OAuth refresh remains explicit and serialized around the rotating-token exchange;
 an operator can authorize the [maintenance timer](#scheduled-oauth-maintenance)
@@ -101,9 +160,9 @@ route: absence of local completion evidence is not permission to replay inferenc
 
 ## Limits and verification
 
-The implemented isolation profile excludes host filesystem sharing and guest
-networking. It still trusts the core OS account, installed QEMU/KVM and the guest
-kernel. It does not establish protection from host compromise, hypervisor escape,
+The isolation boundary relies on the host OS, Core account and installed
+QEMU/KVM. Privileged outer VM administrators can access guest storage.
+This profile does not establish protection from host compromise, hypervisor escape,
 or every concurrent/combined failure. Reboot observation assumes the state remains
 on the original trusted host. It does not support copied or migrated core stores,
 host snapshot rollback, or fencing execution on another machine. Automatic VM
@@ -124,10 +183,18 @@ ignored local paths; do not infer live success from fixture or catalog results.
 ## Operator workflow
 
 Run these commands from the project root on the Linux core host. Set `CORE_ROOT`
-to a new private directory with a short absolute path and `GUEST_KERNEL` to a trusted
-readable Linux kernel with built-in virtio block, ext4 and serial support. QEMU, KVM,
-BusyBox, Python and `mkfs.ext4` must already be available; the operator does not
-install packages.
+to a new private directory with a short absolute path. Set `DEBIAN_IMAGE` to the
+trusted [bootable raw disk](debian-guest.md). The Linux Core account must be
+non-root with KVM access, Python, `qemu-system-x86_64` with user networking and
+seccomp, and sufficient file descriptors. Allow at least 4096 open files per
+QEMU. The systemd example sets this limit. For a foreground shell check
+`ulimit -Sn` and use `ulimit -Sn 4096` if necessary and permitted.
+Choose a root short enough to fit the 107-byte Unix socket path limit.
+
+`Core.provision(root, image=...)` and `init --image` replace kernel-only
+provisioning. Existing kernel-only profiles retain the original VM observation
+and stop paths. Their state volumes cannot boot Debian. Core never reformats
+them or silently converts old allocations. Use a fresh profile for this guest.
 
 `init` writes format `reef-core-v1` with no top-level `model` field and no
 built-in `reef-core` connection. Nothing fills that omission with a placeholder
@@ -136,7 +203,7 @@ and selected (or passed with `--connection`), and `create` without `--connection
 returns the same reason until a fallback connection is chosen.
 
 ```sh
-python -m reef.core --root "$CORE_ROOT" init --kernel "$GUEST_KERNEL" --max-members 2
+python -m reef.core --root "$CORE_ROOT" init --image "$DEBIAN_IMAGE" --max-members 3
 python -m reef.core --root "$CORE_ROOT" connections
 ```
 
@@ -187,14 +254,17 @@ python -m reef.core --root "$CORE_ROOT" events --member "$MEMBER_ID"
 python -m reef.core --root "$CORE_ROOT" stop --member "$MEMBER_ID" --operation-id "$STOP_OP"
 ```
 
-Repeat create/allocate/start for a second member to obtain another disk, QEMU
-process and guest boot. A member sees `tools.discover`/`tools.connect` and its own
-workspace capability. It cannot discover the operator's habitat or OAuth actions.
-Guest `workspace.run` accepts an argument vector, including scripts the member
-writes; Python is available in the image. The guest has no package repository
-or external network access in this profile.
+The member can use `tools.discover` and `tools.connect` to find its own
+`workspace` and `habitat` tools. Operator habitat management and credentials
+are outside that session. The foreground operator equivalents for the
+two disk operations are shown below. Each is a separate deliberate action.
+Use `lookup --capability habitats` with its original ID after a lost reply.
 
-The defaults are 512 MiB RAM, one vCPU and a 128 MiB persistent disk per member.
+```sh
+python -m reef.core --root "$CORE_ROOT" snapshot --member "$MEMBER_ID" --operation-id "$SAVE_OP"
+python -m reef.core --root "$CORE_ROOT" restore --member "$MEMBER_ID" --operation-id "$RESTORE_OP"
+```
+
 New Core-managed turns explicitly have no total elapsed-time or model-step
 ceiling. Individual model requests retain their configured timeout (90 seconds
 by default), while tool safeguards, context capacity and a 128 MiB turn-evidence
@@ -496,9 +566,10 @@ account owner and dispatch gate, and still contribute to observed usage.
 Every summary uses the member's same model, provider, reasoning effort and
 core-bound credentials, with no tools offered. The original context, model and
 tool evidence remains in the core journal; only the next model input is reduced.
-Guest data access still requires its existing tool grant. Unresolved tool effects
-block compaction, and a lost summary response remains `unknown` without automatic
-replay. Summaries are included in cumulative inference usage. See the
+Guest data access still requires its existing tool grant. Pending tool dispatches
+block compaction. A settled dispatch can contain an unknown guest outcome.
+A lost summary response remains `unknown` without automatic replay.
+Summaries are included in cumulative inference usage. See the
 [harness compaction contract](reef-agent.md#context-compaction) for retention,
 crash recovery, bounded-input failures and summary-quality limitations.
 
@@ -529,8 +600,8 @@ python -m reef.core --root "$CORE_ROOT" events --member "$MEMBER_ID" --generatio
 Read the current generation before rotation and retain each original operation
 ID. The command accepts a locally settled unknown model turn only when the
 Reef-owned backend can lock and fence its original execution and confirm there
-are no unfinished guest tool calls. It refuses active workers, pending controls
-and uncertain guest effects. Rotation is not provider cancellation: the original
+are no unfinished local dispatches. It refuses active workers and pending
+controls. A settled dispatch can retain an unknown guest effect. Rotation is not provider cancellation: the original
 unknown outcome, events and lookup result remain unchanged. A retry observes the
 same rotation receipt and cannot restore an older current generation.
 

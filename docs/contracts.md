@@ -31,7 +31,9 @@ remain unchanged by the source-tree migration.
 `Session.operation_complete()` classifies an existing observation using the
 adapter's trusted terminal-evidence hook. It does not dispatch, perform lookup,
 or grant authority. Absent or nonterminal evidence is false. The Reef-owned
-harness requires affirmative evidence before continuing past a mutating tool.
+harness normally requires affirmative evidence to continue past a mutation.
+For Core's member-controlled QEMU workspace, it can record an `unknown`
+guest outcome and continue without claiming completion or retrying the call.
 
 ## Members
 
@@ -242,8 +244,9 @@ initial profile assignments are not rewritten during rebind.
 
 The separate operator `rotate`
 command can establish a fresh generation only after the registered backend
-fences the settled unknown turn and proves no local worker or unfinished guest
-tool effect remains. Rotation does not cancel or complete the original provider
+fences the settled unknown turn and proves no local worker or unfinished host
+dispatch remains. A settled dispatch can retain an unknown guest effect.
+Rotation does not cancel or complete the original provider
 request: its unknown snapshot, operation identity and events remain available.
 The new generation starts a new session, while member identity and habitat stay
 unchanged. Unsupported fencing and pending control operations block rotation.
@@ -276,8 +279,9 @@ support are outside the fixture-based acceptance record. See the
 `ReefAgentBackend` registers `reef_agent/1/reef_loop` and owns the complete
 model/tool loop through injected model access and member-bound capability
 sessions. It persists full context, tool bindings, call IDs, stable child
-operations and results. Uncertain child effects are looked up under the original
-reference and require terminal evidence; unknown model responses remain unknown.
+operations and results. Lookups use the original reference. Only Core's QEMU
+workspace supports continuing with an unconfirmed guest effect. Unknown model
+responses remain unknown.
 Stable output IDs make recovered emissions idempotent in BrainManager. Budgets
 and interruption stop new work without claiming in-flight effects were cancelled.
 
@@ -333,8 +337,8 @@ Compaction uses the same provider, model, reasoning effort, credentials and
 authorization as ordinary inference, with `tools=[]`. It preserves the latest
 user message and trusted system/developer messages verbatim, and keeps retained
 tool calls paired with their outputs. It accepts only a completed assistant text
-summary; that summary does not grant authority. Original unresolved effects must
-be reconciled before compaction. Intent, confirmed result and installation are
+summary. That summary grants no authority. Open dispatches must be reconciled
+before compaction. Intent, confirmed result and installation are
 durable: an unconfirmed summary remains `unknown` without replay, while a saved
 result can be installed without another model request after applicable memory
 dependency and disclosure checks. A failed summary leaves
@@ -385,11 +389,20 @@ checks the QEMU runtime identity; an uncertain start or lost tool reply does not
 authorize another launch or a repeated side effect. Guest-tool outcomes and
 terminal-operation evidence are distinct, as for other capabilities.
 
-The current QEMU profile has no guest network adapter or host filesystem share.
-The core-only OAuth profile must stay outside guest artifacts. Guest processes
-run under the member's guest UID, while the guest dispatcher protects its own
-operation journal. These controls do not establish immunity to a guest-kernel or
-hypervisor vulnerability, host-account compromise, or arbitrary host-loss recovery.
+The member controls the entire Debian 13 amd64 guest as root, including the
+kernel, dispatcher and guest journal. Core binds each workspace mutation ID to
+a request digest before sending it. A repeated ID can only look up the original
+request, even after guest rollback. Guest evidence grants no host authority.
+The guest has user-mode NAT with a fixed 1024-port TCP and UDP forwarding
+block. Core provides no host filesystem share or model credentials.
+
+The member-scoped `habitat` capability accepts `read`, `snapshot`, `restore`
+and `start` without target arguments. Core checks eligibility, host dispatches,
+original execution and disk content before replacing the working disk. The
+one saved disk starts at the birth image. Successful save and restore leave
+the VM offline. They exclude RAM, Core journals and separate private memory.
+These controls do not establish immunity to a hypervisor vulnerability,
+host-account compromise, or arbitrary host loss.
 See [core ownership and habitat limits](core-habitats.md).
 
 ## Core desktop execution service

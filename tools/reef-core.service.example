@@ -16,6 +16,8 @@ Environment=PYTHONUNBUFFERED=1
 # Environment=REEF_REMINDER_MAILBOX_CONFIG=/REPLACE/REEF_REMINDER_MAILBOX_CONFIG
 UMask=0077
 LimitCORE=0
+# Each QEMU listens on 1,024 TCP and 1,024 UDP sockets.
+LimitNOFILE=4096:524288
 NoNewPrivileges=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 Restart=on-failure
