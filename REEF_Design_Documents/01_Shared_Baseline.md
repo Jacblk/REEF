@@ -1,8 +1,8 @@
 # REEF | Shared Baseline
 
-> Current version H49 (2026-12-12). [D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md) adds B104 and B105 on the cumulative event limit and reclaiming completed independent output.
+> Current version H50 (2026-12-12). [D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md) adds B106 and B107 on admission and recovery of Brain operations.
 >
-> Supersedes H48. The [previous shared documents](Historical_Archive/D02_H5_Previous_Shared_Documents.zip) preserve guide H118, baseline H48, register H118 and integrated design H102 with their source commit and checksums.
+> Supersedes H49. The [previous shared documents](Historical_Archive/D02_H6_Previous_Shared_Documents.zip) preserve guide H119, baseline H49, register H119 and integrated design H103 with their source commit and checksums.
 
 <details>
 <summary>Earlier handoffs through H44 (2026-12-10)</summary>
@@ -126,6 +126,8 @@
 | B103 | An authorized human may explicitly approve full deletion of selected settled resource ledger history, including minimal proofs. Invalidate the corresponding old requests first. | [D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md), D06-009. The scope is the resource ledger alone. Preserve pending recovery. Neither Laya nor storage pressure authorizes full deletion. |
 | B104 | Remove the 1 MiB cumulative limit on output and permission events across a member's model generations. The member's registered storage does not set an equivalent event ceiling. | [D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md), D02-003. This decision leaves actual storage availability, operation counts and individual frame sizes separate. |
 | B105 | Core may release independent output text once the activity has completed and recovery no longer needs it. No recipient acknowledgement is required. | [D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md), D02-004. Preserve the outcome and evidence against replay. B36, chat deadlines, member-selected memory and guest files remain unaffected. |
+| B106 | Remove the cumulative 1,024-operation limit across each member's model generations. Under storage pressure, pause new tasks first and leave room for permission replies, interruptions and recovery. | [D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md), D02-005. Continuing inference still needs capacity. A full device can prevent even control writes. |
+| B107 | Compact completed Brain operations when safe. Keep minimal proof for original lookup, replay prevention and conflict detection. Retain all recovery evidence for unresolved work. | [D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md), D02-006. Existing audit duties remain. B103 applies only to the resource ledger. |
 
 ## 3. Design and archiving practices
 
@@ -138,9 +140,12 @@
 
 ## 4. Matters outside the confirmed baseline
 
+[D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md) leaves the reserve calculation, proof format and timing of
+compaction to implementation. Even compact records require space.
+
 [D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md) records the output decisions. The timing after a later successful turn,
 storage estimates, event encoding and cursor markers in [PR #68](https://github.com/Jacblk/REEF/pull/68) are implementation
-choices. The 1,024-operation limit remains under discussion.
+choices.
 
 [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) records the model-access rules. The credential exchange sequence,
 resumption controls and compatibility treatment in [PR #64](https://github.com/Jacblk/REEF/pull/64) are implementation

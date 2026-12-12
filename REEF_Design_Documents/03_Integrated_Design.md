@@ -1,8 +1,8 @@
 # REEF | Integrated Design
 
-> Version H103 (2026-12-12). Section 99 and [D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md) cover independent member output, its location and recovery evidence. Section 98 covers the resource ledger.
+> Version H104 (2026-12-12). Section 100 and [D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md) cover Brain operation history, controls under storage pressure and original outcomes. Section 99 covers member output.
 >
-> Supersedes H102. The [previous shared documents](Historical_Archive/D02_H5_Previous_Shared_Documents.zip) preserve guide H118, baseline H48, register H118 and integrated design H102 with their source commit and checksums.
+> Supersedes H103. The [previous shared documents](Historical_Archive/D02_H6_Previous_Shared_Documents.zip) preserve guide H119, baseline H49, register H119 and integrated design H103 with their source commit and checksums.
 
 <details>
 <summary>Earlier handoffs through H98 (2026-12-10)</summary>
@@ -1666,3 +1666,21 @@ reference and recovery evidence. Never repeat a write to reconstruct a reply.
 revision checks older output after a later turn succeeds in the same member
 generation. It preserves event identity, original lookup and the latest
 working context. Chat deadlines and B36 remain in force.
+
+## 100. D02/H6 | Brain operation history and recovery
+
+Suppose a member is waiting for a permission decision after its 1,024th
+Brain operation. Under B106, the count across model generations cannot
+block a reply or an interrupt. When space runs low, pause new tasks first
+to protect those controls and recovery. Even if the reply can be recorded,
+the next inference still needs capacity. A full device can prevent a write.
+
+After a completed operation is safe to compact, B107 requires enough proof
+to answer an authorized lookup and recognize an exact retry without a new
+effect. The same identity with changed arguments still conflicts. A reply
+can be final while the tool action it concerns remains uncertain. Preserve
+all evidence needed to resolve the original action.
+
+[D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md) leaves §99's output rules, chat deadlines, member-selected memory,
+QEMU files and audit obligations intact. The human deletion authority in
+§98 applies only to the resource ledger.
