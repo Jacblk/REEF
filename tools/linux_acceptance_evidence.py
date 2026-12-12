@@ -79,7 +79,9 @@ HOST_FILES = {
 CHECKLIST_ITEMS = (
     "boot_before_login",
     "local_graphical_entry",
-    "ssh_exclusion",
+    "ssh_exclusion",  # SSH cannot start the host's tty1 Xorg session.
+    "ssh_x11_manual_entry",
+    "remote_desktop_reconnect",
     "window_close_reopen_and_logout",
     "browser_focus_and_missing_browser",
     "chinese_ime",

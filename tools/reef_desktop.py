@@ -1,4 +1,4 @@
-"""Reef desktop for an existing local Linux graphical session.
+"""Open Reef in a Linux desktop session or over SSH X11 forwarding (ssh -X).
 
 Tk is an optional operating-system dependency. This tool only calls the public
 Core interface; closing it never requests Core or member shutdown.
@@ -2414,12 +2414,28 @@ class SnapshotPoller:
             self.wake.wait(self.interval_seconds)
 
 
-def local_display(environment):
-    """Return one canonical local X display, including equivalent screen forms."""
-    if any(environment.get(key) for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")):
-        return None
-    match = re.fullmatch(r"(?:unix)?:([0-9]+)(?:\.[0-9]+)?", environment.get("DISPLAY", ""))
+def ssh_session(environment):
+    return any(environment.get(key) for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
+
+
+def desktop_display(environment, *, allow_ssh=True):
+    """Canonicalize the lock scope without changing the display Tk connects to."""
+    display = environment.get("DISPLAY", "")
+    if ssh_session(environment):
+        if not allow_ssh:
+            return None
+        match = re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})(?:\.[0-9]+)?", display)
+        # An X11 TCP display uses port 6000 + its display number.
+        if not match or int(match.group(1)) > 65535 - 6000:
+            return None
+        return "localhost:" + str(int(match.group(1)))
+    match = re.fullmatch(r"(?:unix)?:([0-9]{1,5})(?:\.[0-9]+)?", display)
     return ":" + str(int(match.group(1))) if match else None
+
+
+def local_display(environment):
+    """Only local sessions may start a window manager or open the host browser."""
+    return desktop_display(environment, allow_ssh=False)
 
 
 def acquire_session_lock(scope, *, uid=None):
@@ -2595,12 +2611,13 @@ def _bind_mousewheel(canvas, widget):
 class ReefDesktop:
     """Widgets stay on the Tk thread; reads, commands and browser launch do not."""
 
-    def __init__(self, window, poller, *, fullscreen=False, maximized=False,
+    def __init__(self, window, poller, *, fullscreen=False, maximized=False, forwarded=False,
                  actions=None, chat_actions=None, lifecycle_actions=None):
         import tkinter as tk
         from tkinter import ttk
 
         self.window, self.poller = window, poller
+        self.forwarded = forwarded
         self.actions = actions
         self.chat = ConversationController(chat_actions)
         self.lifecycle = LifecycleController(lifecycle_actions)
@@ -5243,6 +5260,8 @@ class ReefDesktop:
             if attempt["reason"]:
                 text += "\nReason: " + attempt["reason"]
             self.login_message.set(text + "\nAttempt: " + attempt["operation_id"])
+        elif self.forwarded:
+            self.login_message.set("For SSH sign-in, open the link in a browser running on the Reef host.")
         else:
             self.login_message.set("Select " + OAUTH_SIGN_IN_BUTTON + " to open your system browser.")
         self.update_account_controls()
@@ -5256,7 +5275,7 @@ class ReefDesktop:
         has_url = active and bool(attempt.get("public_url"))
         for button, enabled in ((self.register_button, can_mutate),
                                 (self.sign_in_button, can_mutate and selected and not active),
-                                (self.browser_button, available and has_url),
+                                (self.browser_button, available and has_url and not self.forwarded),
                                 (self.copy_button, available and has_url),
                                 (self.cancel_login_button, available and active),
                                 (self.verify_account_button, can_mutate and selected and not active),
@@ -5293,10 +5312,14 @@ class ReefDesktop:
             return
         operation = uuid4().hex
         if self.submit_account("login_start", account_id=account, operation_id=operation):
-            self.login_operation = self.auto_open_operation = operation
+            self.login_operation = operation
+            self.auto_open_operation = None if self.forwarded else operation
             self.attempts[operation] = {"operation_id": operation, "account_id": account,
                                         "state": "starting", "reason": "", "updated_at_ns": time.time_ns()}
-            self.account_notice.set("Preparing sign-in. Your system browser will open when Core is ready.")
+            if self.forwarded:
+                self.account_notice.set("Use Copy sign-in link when ready. Open it in a browser on the Reef host.")
+            else:
+                self.account_notice.set("Preparing sign-in. Your system browser will open when Core is ready.")
             self.select_account()
 
     def maintain_account(self, action):
@@ -5327,7 +5350,7 @@ class ReefDesktop:
             return
         self.window.clipboard_clear()
         self.window.clipboard_append(public_login_url(attempt["public_url"]))
-        self.account_notice.set("Sign-in link copied. Open it in a browser on this Reef machine.")
+        self.account_notice.set("Sign-in link copied. Open it in a browser running on the Reef host.")
 
     def bind_account(self):
         if self.pending_lookup:
@@ -5478,9 +5501,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if sys.platform != "linux" or os.getuid() == 0 or os.getuid() != os.geteuid():
         parser.error("The desktop requires a non-root Linux user")
-    display = local_display(os.environ)
+    display = desktop_display(os.environ)
     if display is None:
-        parser.error("The desktop requires an existing local X display without an SSH session")
+        parser.error("Start Reef inside a graphical desktop (X11 or XWayland) or reconnect "
+                     "with ssh -X and X11 forwarding enabled. Do not set DISPLAY manually.")
     sys.path.insert(0, str(ROOT))
     try:
         lock = acquire_session_lock("display:" + display)
@@ -5499,9 +5523,11 @@ def main(argv=None):
         try:
             window = tk.Tk()
         except tk.TclError:
-            print("Reef could not open the local graphical display.", file=sys.stderr)
+            print("Reef could not open the display. Check X access and, for ssh -X, "
+                  "the client X server and xauth.", file=sys.stderr)
             return 1
         app = ReefDesktop(window, SnapshotPoller(args.root), fullscreen=args.fullscreen,
+                          forwarded=ssh_session(os.environ),
                           maximized=args.maximized, actions=AccountActions(args.root),
                           chat_actions=AccountActions(args.root),
                           lifecycle_actions=AccountActions(args.root))

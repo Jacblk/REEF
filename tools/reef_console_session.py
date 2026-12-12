@@ -1,8 +1,7 @@
-"""Enter Reef graphics only from the designated user's active local tty1 login.
+"""Manually start Reef on the designated user's active local tty1 with --start.
 
-Call this from the user's interactive login profile, never from an SSH hook.
-This tool checks the actual terminal and logind session before starting Xorg.
-It does not install packages, edit login files, or change Core's lifecycle.
+Older login profiles that omit --start leave the shell untouched. For an
+existing graphical desktop or SSH X11 forwarding, run reef_desktop.py directly.
 """
 
 import argparse
@@ -80,10 +79,11 @@ def startx_command(root, *, startx, xorg, window_manager, python=sys.executable,
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--start", action="store_true", help="Start Xorg and Reef on tty1 now.")
     parser.add_argument("--root", type=Path, required=True, help="Core service state directory.")
     parser.add_argument("--user", default="reef-admin", help="Designated local desktop login account.")
     args = parser.parse_args(argv)
-    if sys.platform != "linux":
+    if not args.start or sys.platform != "linux":
         return 0
     import pwd
 

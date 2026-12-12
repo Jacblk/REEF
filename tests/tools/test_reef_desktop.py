@@ -1,10 +1,13 @@
 """Exercise read-only desktop polling without provider calls or a Core service."""
 
+import contextlib
+import io
 import os
 from pathlib import Path
 import sys
 import threading
 import unittest
+from unittest import mock
 
 from tools import reef_desktop as desktop
 
@@ -116,6 +119,8 @@ class SnapshotPollingTests(unittest.TestCase):
         for private in ("private prompt", "secret", "private memory", "private body"):
             self.assertNotIn(private, repr(view))
 
+
+class DesktopEntryTests(unittest.TestCase):
     def test_remote_and_ssh_displays_are_not_local_desktop_targets(self):
         for display in ("", "example:0", "localhost:10.0", "127.0.0.1:1", ":0; bad"):
             with self.subTest(display=display):
@@ -124,6 +129,35 @@ class SnapshotPollingTests(unittest.TestCase):
             self.assertIsNone(desktop.local_display({"DISPLAY": ":0", ssh_key: "present"}))
         for display in (":0", ":0.0", "unix:0", "unix:00.1"):
             self.assertEqual(desktop.local_display({"DISPLAY": display}), ":0")
+
+    def test_manual_desktop_accepts_local_and_ssh_forwarded_displays_with_distinct_locks(self):
+        self.assertEqual(desktop.desktop_display({"DISPLAY": "unix:10.0"}), ":10")
+        for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+            for display in ("localhost:10.0", "127.0.0.1:10", "[::1]:010.1"):
+                with self.subTest(key=key, display=display):
+                    env = {"DISPLAY": display, key: "present"}
+                    self.assertEqual(desktop.desktop_display(env), "localhost:10")
+                    self.assertIsNone(desktop.local_display(env))
+        self.assertEqual(desktop.desktop_display({"DISPLAY": "localhost:11.0", "SSH_CLIENT": "set"}),
+                         "localhost:11")
+
+    def test_ssh_cannot_select_host_desktop_or_arbitrary_network_displays(self):
+        for display in ("", ":0", "unix:0.0", "host:10.0", "localhost.example:10", "localhost:10; bad",
+                        "localhost:10.0\n", "localhost:59536", "127.0.0.1:-1"):
+            with self.subTest(display=display):
+                self.assertIsNone(desktop.desktop_display({"SSH_CONNECTION": "set", "DISPLAY": display}))
+        self.assertIsNone(desktop.desktop_display({"DISPLAY": "localhost:10.0"}))
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux desktop only")
+    def test_ssh_without_forwarding_reports_how_to_open_the_desktop(self):
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {"SSH_CLIENT": "set"}, clear=True), \
+                mock.patch.object(os, "getuid", return_value=1000), \
+                mock.patch.object(os, "geteuid", return_value=1000), \
+                contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exit_status:
+            desktop.main(["--root", "unused"])
+        self.assertEqual(exit_status.exception.code, 2)
+        self.assertIn("ssh -X", stderr.getvalue())
 
     @unittest.skipUnless(sys.platform == "linux", "Linux abstract Unix sockets are required")
     def test_duplicate_session_lock_releases_on_close(self):

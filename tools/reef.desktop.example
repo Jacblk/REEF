@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Reef
+Comment=Open the Reef desktop for an existing Core profile
+Icon=applications-utilities
+# Replace all three paths before installing in the user's applications directory.
+Exec="/REPLACE/REEF_PYTHON" -B "/REPLACE/REEF_CHECKOUT/tools/reef_desktop.py" --root "/REPLACE/REEF_CORE_ROOT"
+Terminal=false
+Categories=Utility;

@@ -33,8 +33,9 @@ class AccountActionTests(unittest.TestCase):
         with mock.patch.object(os, "environ", {"DISPLAY": ":0"}):
             self.assertTrue(desktop.open_login_browser(URL, opener=lambda url: opened.append(url) or True))
         self.assertEqual(opened, [URL])
-        with mock.patch.object(os, "environ", {"DISPLAY": ":0", "SSH_CONNECTION": "present"}):
-            self.assertFalse(desktop.open_login_browser(URL, opener=lambda url: self.fail("SSH launch")))
+        for display in (":0", "localhost:10.0"):
+            with mock.patch.object(os, "environ", {"DISPLAY": display, "SSH_CONNECTION": "present"}):
+                self.assertFalse(desktop.open_login_browser(URL, opener=lambda url: self.fail("SSH launch")))
 
     def test_lost_reply_does_not_resubmit_and_close_does_not_cancel(self):
         calls = []
@@ -78,7 +79,7 @@ class AccountActionTests(unittest.TestCase):
 class AccountWidgetTests(unittest.TestCase):
     setUp = desktop_tests.DesktopWidgetTests.setUp
 
-    def make_app(self):
+    def make_app(self, *, forwarded=False):
         class Poller:
             def start(self):
                 pass
@@ -107,7 +108,7 @@ class AccountWidgetTests(unittest.TestCase):
                 self.calls.append(("close", {}))
 
         actions = Actions()
-        app = desktop.ReefDesktop(self.window, Poller(), actions=actions)
+        app = desktop.ReefDesktop(self.window, Poller(), actions=actions, forwarded=forwarded)
         self.addCleanup(app.close)
         reply = desktop_tests.response()
         reply["result"]["accounts"] = [{"account_id": "a" * 32, "alias": "ChatGPT",
@@ -133,6 +134,19 @@ class AccountWidgetTests(unittest.TestCase):
         self.assertEqual(len(actions.calls), 1)
         app.close()
         self.assertEqual(actions.calls[-1], ("close", {}))
+
+    def test_forwarded_window_offers_the_link_without_launching_a_host_browser(self):
+        app, actions, _ = self.make_app(forwarded=True)
+        app.start_login()
+        action, arguments = actions.calls.pop()
+        attempt = {"account_id": "a" * 32, "operation_id": arguments["operation_id"],
+                   "state": "waiting", "public_url": URL}
+        app.apply_account_result({"action": action, "arguments": arguments,
+                                  "reply": {"status": "known", "result": attempt}})
+        self.assertEqual(actions.calls, [])
+        self.assertEqual(str(app.browser_button.cget("state")), "disabled")
+        self.assertEqual(str(app.copy_button.cget("state")), "normal")
+        self.assertIn("Reef host", app.account_notice.get())
 
     def test_reconnect_discovers_attempt_without_opening_browser(self):
         app, actions, reply = self.make_app()
