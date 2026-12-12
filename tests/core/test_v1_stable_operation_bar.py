@@ -18,11 +18,7 @@ import unittest
 from uuid import uuid4
 
 from reef.core import Core, DecisionModel, LocalDecisionAdapter
-from reef.core._impl.birth_requests import (
-    BASELINE_RESOURCE_TERMS,
-    BIRTH_REMINDER_WAIT_NS,
-    BIRTH_TIMEOUT_WAIT_NS,
-)
+from reef.core._impl.birth_requests import BASELINE_RESOURCE_TERMS
 from reef.core._impl.decision_execution import (
     AUTO_STOP_CATALOG,
     TERMINATION_REMINDER_TEMPLATE_ID,
@@ -312,10 +308,19 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
                                               channel="email_reply", stage_a_id=timeout_stage_a_id)
         self.assertFalse(stopped["result"]["committed"])
         self.assertEqual(core.decision_status(m_timeout)["result"]["termination"]["stage"], "stage_a")
-        self.now += BIRTH_REMINDER_WAIT_NS
+        stopped_at = self.now
+        hour = 3600 * 1_000_000_000
+        for elapsed in (hour, 24 * hour - 1):
+            self.now = stopped_at + elapsed
+            early = core.evaluate_termination_reminders()["result"]
+            self.assertEqual(early["ready_member_ids"], [])
+            self.assertEqual(early["sent_member_ids"], [])
+            self.assertFalse(core.decision_status(m_timeout)["result"]["termination"]["reminder"]["clock_active"])
+        self.now = stopped_at + 24 * hour
         sent2 = core.evaluate_termination_reminders()
         self.assertEqual(sent2["result"]["sent_member_ids"], [m_timeout])
         second_sent = reminders[-1]["sent_at_ns"]
+        self.assertEqual(second_sent, self.now)
         self.now = second_sent + TERMINATION_TIMEOUT_WAIT_NS
         timed_out = core.evaluate_termination_reminders()
         self.assertEqual(timed_out["result"]["timed_out_member_ids"], [m_timeout])

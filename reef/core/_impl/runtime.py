@@ -1374,7 +1374,7 @@ class Core:
 
     @owned_mutation
     def evaluate_termination_reminders(self):
-        """Evaluate Stage-A 1h reminders, paused waiting, and 7-day withdrawals."""
+        """Evaluate Stage-A reminders after 1h initially or 24h after a clock stop, and 7-day withdrawals."""
         self._current(exact=True)
         result = self._decisions.evaluate_termination_reminders()
         self._current(exact=True)
