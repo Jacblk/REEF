@@ -45,6 +45,49 @@ class AutonomousRuntimeTests(unittest.TestCase):
     def candidates(self):
         return self.known(self.core.autonomous_candidates())["candidates"]
 
+    def test_only_the_original_claim_can_continue_a_pending_opportunity_after_migration(self):
+        member = self.member()
+        self.policy(member, wake_at=time.time_ns())
+        pending, = self.candidates()
+        with closing(sqlite3.connect(self.core._resources.path)) as db:
+            db.execute("INSERT INTO settings VALUES ('admission_closed','true')")
+            db.commit()
+        self.core = self.reopen()
+        original = pending["operation_id"]
+        self.assertEqual(self.candidates()[0]["operation_id"], original)
+        changed = self.core.allocate_activities([{"member_id": member, "operation_id": original,
+            "objective": "A different purpose."}], self.core.resource_operation_id())
+        self.assertEqual(changed["result"]["excluded"][0]["reason"], "operation_retired")
+        selected = self.known(self.core.select_autonomous([pending], self.core.resource_operation_id()))
+        self.assertEqual(selected["selected"]["operation_id"], original)
+        self.assertEqual(self.model_requests, [])
+
+    def test_new_chat_and_autonomous_wakes_after_legacy_admission_closure(self):
+        member = self.member()
+        with closing(sqlite3.connect(self.core._resources.path)) as db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('admission_closed','true')")
+            db.commit()
+        self.core = self.reopen()
+        prefix = self.core.resource_snapshot()["operation_prefix"]
+        self.assertTrue(prefix)
+        conversation = self.known(self.core.open_private(member, uuid4().hex))
+        conversations = store(self.core)
+        message = self.known(conversations.send(conversations.human_id, conversation["conversation_id"],
+                                                "A new request", uuid4().hex))
+        wake = message["wake"]["operation_id"]
+        self.assertTrue(wake.startswith(prefix))
+        self.assertTrue(self.known(conversations.claim_wake(message["message_id"], wake))["claimed"])
+        self.steps.append(self.final("Read the message."))
+        activity = self.core.brain(member, "run", operation_id=wake, objective="Read the new message.")
+        self.assertEqual(self.known(activity)["operation_state"], "completed")
+        self.policy(member, wake_at=time.time_ns())
+        candidates = self.candidates()
+        self.assertEqual(len(candidates), 1)
+        self.assertTrue(candidates[0]["operation_id"].startswith(prefix))
+        allocation = self.known(self.core.select_autonomous(candidates, self.core._resources.fresh_id()))
+        self.assertEqual(allocation["selected"]["operation_id"], candidates[0]["operation_id"])
+        self.assertEqual(len(self.model_requests), 1)
+
     def test_source_feed_excludes_own_and_direct_wakes_without_disclosing_body(self):
         first, second = self.member(), self.member("Moss")
         group = self.group((first, second))

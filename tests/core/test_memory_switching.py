@@ -180,6 +180,88 @@ class MemorySwitchingTests(unittest.TestCase):
         self.assertEqual(self.core.brain(member, "lookup", operation_id=operation_id)
                          ["result"]["operation_state"], "completed")
 
+    def held_direct_turn_across_purge(self):
+        recipients = self.register_target()
+        member = self.member()
+        record = self.record()
+        self.allow_source(member, record["source"], recipients=recipients[:1])
+        self.commit(member, 0, record=record, adopt=True, initial="required")
+        self.steps.append(self.final("Finished the unrelated subscription activity."))
+        deleted = self.core.resource_operation_id()
+        first = self.run_turn(member, "Earlier work.", operation_id=deleted)
+        self.assertEqual(first["result"]["operation_state"], "completed", first)
+        self.switch(member, 1)
+        original = self.core.resource_operation_id()
+        held = self.run_turn(member, "Continue this exact direct task.", operation_id=original)
+        self.assertEqual(held["result"]["operation_state"], "held", held)
+        self.assertEqual(held["result"]["brain"]["reason"], "required_memory_unavailable")
+        actor = {"kind": "human"}
+        preview = self.core.delete_resource_history([deleted], actor=actor)
+        result = self.core.delete_resource_history([deleted], actor=actor,
+            confirmation=preview["result"]["confirmation"])
+        self.assertEqual(result["result"]["deleted"], 1)
+        self.core = self.reopen()
+        self.allow_source(member, record["source"], recipients=recipients)
+        return member, original, deleted
+
+    def test_explicit_direct_resume_keeps_held_identity_after_unrelated_purge(self):
+        member, original, deleted = self.held_direct_turn_across_purge()
+        stale = self.core.brain(member, "resume", operation_id=self.core.resource_operation_id(),
+                                target_operation_id=deleted)
+        self.assertEqual(stale["reason"], "target_activity_changed")
+        self.steps.append(self.final("Completed the original direct turn."))
+        resumed = self.core.brain(member, "resume", operation_id=self.core.resource_operation_id(),
+                                  target_operation_id=original)
+        self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
+        self.assertEqual(resumed["result"]["brain"]["turn_id"], original)
+        self.assertEqual(self.wire_requests[-1]["model"], "deepseek-flash")
+        self.assertIn("Continue this exact direct task.", json.dumps(self.wire_requests[-1]))
+        supply = self.core.resource_snapshot()["supply"]
+        self.assertEqual(self.core.configure_resources(supply, deleted)["reason"], "operation_retired")
+        self.assertEqual(self.run_turn(member, "Earlier work.", operation_id=deleted)["reason"],
+                         "operation_retired")
+        self.assertEqual(len(self.wire_requests), 2)
+
+    def test_repaired_direct_turn_requires_original_target_and_current_account_after_purge(self):
+        member, original, deleted = self.held_direct_turn_across_purge()
+        repaired = self.core.repair_memory_model(member, "reef-core", 2, uuid4().hex)
+        self.assertEqual(repaired["status"], "known", repaired)
+        stale = self.core.brain(member, "resume", operation_id=self.core.resource_operation_id(),
+                                target_operation_id=deleted)
+        self.assertEqual(stale["reason"], "target_activity_changed")
+        evidence = self.core.resource_snapshot(member)["observations"][0]
+        observation = {key: evidence[key] for key in ("source", "observed_at_ns", "valid_for_seconds",
+            "authorization", "availability", "included_only", "experiment")}
+        self.core.observe_resources(evidence["route_id"], dict(observation, availability="limited"),
+                                    self.core.resource_operation_id())
+        refused = self.core.brain(member, "resume", operation_id=self.core.resource_operation_id(),
+                                  target_operation_id=original)
+        self.assertEqual(refused["reason"], "no_allowance", refused)
+        self.assertEqual(len(self.wire_requests), 1)
+        self.core.observe_resources(evidence["route_id"], observation, self.core.resource_operation_id())
+        self.steps.append(self.final("Completed the repaired original turn."))
+        resumed = self.core.brain(member, "resume", operation_id=self.core.resource_operation_id(),
+                                  target_operation_id=original)
+        self.assertEqual(resumed["status"], "known", resumed)
+        self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
+        self.assertEqual(resumed["result"]["brain"]["turn_id"], original)
+        self.assertEqual(self.wire_requests[-1]["model"], "fixture-model")
+        self.assertEqual(len(self.wire_requests), 2)
+        activity = self.core.resource_snapshot(member)["activities"][0]
+        self.assertEqual((activity["operation_id"], activity["state"]), (original, "ended"))
+
+    def test_direct_run_cannot_use_a_resource_configuration_receipt(self):
+        self.register_target()
+        member = self.member()
+        self.core.bind_model(member, "deepseek-flash")
+        command = self.core.resource_operation_id()
+        supply = self.core.resource_snapshot()["supply"]
+        self.assertEqual(self.core.configure_resources(supply, command)["status"], "known")
+        self.steps.append(self.final("Must not dispatch."))
+        result = self.run_turn(member, "Reused command ID.", operation_id=command)
+        self.assertEqual(result["reason"], "operation_conflict", result)
+        self.assertEqual(self.wire_requests, [])
+
     def test_smaller_target_window_holds_and_model_repair_keeps_the_new_original_turn(self):
         recipients = self.register_target()
         self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=32000),

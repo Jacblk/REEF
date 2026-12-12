@@ -69,10 +69,13 @@ class AutonomyStore:
 
     def __init__(self, root, *, clock=time.time_ns, max_members=4096,
                  max_receipts=65536, physical_bytes=32 * 1024**2,
-                 headroom_bytes=8 * 1024**2, disk_free=None):
+                 headroom_bytes=8 * 1024**2, disk_free=None, fresh_id=None):
         self.root = safe_directory(root)
         if not callable(clock):
             raise ValueError("An autonomy clock is required")
+        if fresh_id is not None and not callable(fresh_id):
+            raise ValueError("Invalid autonomous operation ID issuer")
+        self._fresh_id = fresh_id
         for value, minimum in ((max_members, 1), (max_receipts, 1),
                                (physical_bytes, 262144), (headroom_bytes, 0)):
             if not _integer(value, minimum):
@@ -192,6 +195,14 @@ class AutonomyStore:
             raise ValueError("Invalid wake policy")
         return {**value, "wake_on": sorted(wake_on)}
 
+    @staticmethod
+    def _prior_attempt(db, member, version, source):
+        # Issued IDs may change with resource ledger generations. The policy
+        # and exact source still identify the original one-shot opportunity.
+        return db.execute("SELECT state FROM operations WHERE member_id=? AND kind='attempt' "
+                          "AND policy_version=? AND fingerprint=? LIMIT 1",
+                          (member, version, digest(source))).fetchone()
+
     def read(self, member_id):
         _identifier(member_id)
         with self._database() as db:
@@ -212,8 +223,7 @@ class AutonomyStore:
             next_at = policy["wake_at_ns"]
             if next_at is not None:
                 next_at = max(next_at, policy["not_before_ns"])
-                timer = db.execute("SELECT state FROM operations WHERE operation_id=?",
-                                   (_operation(member_id, row["version"], _timer(member_id, row["version"])),)).fetchone()
+                timer = self._prior_attempt(db, member_id, row["version"], _timer(member_id, row["version"]))
                 if timer is not None and timer[0] != "pending":
                     next_at = None
             return _reply("known", {"member_id": member_id, "policy": policy, "version": row["version"],
@@ -344,13 +354,17 @@ class AutonomyStore:
                 if policy["wake_at_ns"] is not None and policy["wake_at_ns"] <= now:
                     sources.append(_timer(member, row["version"]))
                 for source in sources:
-                    operation = _operation(member, row["version"], source)
-                    if db.execute("SELECT 1 FROM operations WHERE operation_id=?", (operation,)).fetchone():
+                    if self._prior_attempt(db, member, row["version"], source) is not None:
                         continue
                     reason = self._capacity(db)
                     if reason:
                         self.block(member, reason)
                         break
+                    operation = _operation(member, row["version"], source)
+                    if self._fresh_id is not None:
+                        operation = _identifier(self._fresh_id(operation))
+                    if db.execute("SELECT 1 FROM operations WHERE operation_id=?", (operation,)).fetchone():
+                        continue
                     db.execute("INSERT INTO operations VALUES (?,?,'attempt',?,?,?,NULL,'pending',NULL,?,?)",
                                (operation, member, digest(source), row["version"], canonical(source), now, now))
                     active = db.execute("SELECT * FROM operations WHERE operation_id=?", (operation,)).fetchone()

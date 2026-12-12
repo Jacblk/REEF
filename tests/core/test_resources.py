@@ -248,16 +248,22 @@ class ResourceTests(unittest.TestCase):
             self.ledger.provider_feedback(self.account, {"code": code, "phase": "http_admission", "http_status": 429})
             self.assertEqual("provider_availability_unknown", self.admit(operation=10 + index)["reason"])
 
-    def test_control_storage_exhaustion_preserves_stop_and_never_revives_failed_wake(self):
+    def test_storage_pressure_preserves_settlement_and_reopens_only_for_new_wakes(self):
         self.provision()
         self.admit()
-        with patch("reef.core._impl.resources._ADMISSION_BYTES", 0):
+        self.ledger.dispatch(identity(10), identity(30), kind="model")
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = 1024
             refused = self.admit(member=2, operation=20)
-        self.assertEqual("resource_ledger_capacity", refused["reason"])
-        self.assertEqual("known", self.ledger.stop(identity(40), identity(10), identity(1))["status"])
-        self.ledger.finish(identity(10), "ended")
-        self.assertEqual(refused, self.admit(member=2, operation=20))
-        self.assertTrue(self.ledger.snapshot()["ledger_storage"]["admission_closed"])
+            self.assertEqual("resource_ledger_capacity", refused["reason"])
+            self.assertTrue(self.ledger.snapshot()["ledger_storage"]["admission_closed"])
+            self.assertEqual("known", self.ledger.stop(identity(40), identity(10), identity(1))["status"])
+            self.assertEqual("known", self.ledger.settle_dispatch(identity(10), identity(30), "settled")["status"])
+            self.assertEqual("ended", self.ledger.finish(identity(10), "ended")["result"]["state"])
+        self.ledger = CoreResources(self.root, clock=lambda: self.now)
+        self.assertFalse(self.ledger.snapshot()["ledger_storage"]["admission_closed"])
+        self.assertEqual("rejected", self.admit(member=2, operation=20)["status"])
+        self.assertEqual("known", self.admit(member=2, operation=21)["status"])
 
     def test_same_account_registrations_share_ownership_but_not_route_assurance(self):
         self.provision()

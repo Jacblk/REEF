@@ -1095,6 +1095,7 @@ class CoreService:
                       "connections": connections_overview["connections"],
                       "default_connection": connections_overview["default_connection"],
                       "resources": {"revision": resources["revision"], "occupancy": resources["occupancy"],
+                                    "operation_prefix": resources["operation_prefix"],
                                     "limits": resources["limits"],
                                     "admission_frozen": bool(resources.get("admission_frozen", False)),
                                     "retained_storage": dict(lifecycle_summary["retained_storage"])},
@@ -1198,6 +1199,10 @@ class CoreService:
         account = None
         target = arguments.get("target_operation_id")
         with self._lock:
+            if action in {"run", "resume", "interrupt", "activity_stop"}:
+                recorded = self.core._resources.lookup(op)
+                if recorded.get("reason") == "operation_retired":
+                    return recorded
             with self._database() as db:
                 cutoff = time.time_ns() - _RETENTION_NS
                 db.execute("DELETE FROM receipts WHERE state='settled' AND updated_ns<?", (cutoff,))
@@ -1568,7 +1573,7 @@ class CoreService:
 
             # Laya can take time; neither the UI nor a stop command waits on the
             # service mutex while it ranks the already feasible arrangements.
-            decision = self.core.select_autonomous(candidates, uuid4().hex,
+            decision = self.core.select_autonomous(candidates, self.core._resources.fresh_id(),
                                                     commit_guard=commit_guard)
             selected = (decision.get("result") or {}).get("selected")
             if selected is None:

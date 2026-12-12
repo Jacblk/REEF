@@ -130,6 +130,15 @@ def parser():
     evidence.add_argument("--operation-id", required=True)
     resources = commands.add_parser("resources", help="Read resource facts without inference or authorization refresh")
     resources.add_argument("--member")
+    commands.add_parser("resource-operation-id", help="Issue a fresh activity, control or allocation ID")
+    history = commands.add_parser("resource-history", help="List ended activities for maintenance")
+    history.add_argument("--after", help="Next cursor returned by the previous page")
+    commands.add_parser("compact-resources", help="Compact settled activity details and retain terminal proofs")
+    for name in ("preview-resource-deletion", "delete-resource-history"):
+        history = commands.add_parser(name, help="Inspect or confirm deletion of exact settled activity IDs")
+        history.add_argument("--activity-id", action="append", required=True, help="Original ID, repeat for a set")
+        if name == "delete-resource-history":
+            history.add_argument("--confirm", required=True, help="Confirmation from preview-resource-deletion")
     init = commands.add_parser("init")
     init.add_argument("--image", type=Path, required=True,
                       help="Trusted bootable minimal Debian 13 amd64 raw disk matching --disk-mb")
@@ -397,6 +406,15 @@ def run(options):
                                     authorize=lambda member: False)
     if options.action == "resources":
         return {"status": "known", "result": core.resource_snapshot(options.member)}
+    if options.action == "resource-operation-id":
+        return {"status": "known", "result": {"operation_id": core.resource_operation_id()}}
+    if options.action == "resource-history":
+        return core.resource_history(options.after)
+    if options.action == "compact-resources":
+        return core.compact_resource_history()
+    if options.action in {"preview-resource-deletion", "delete-resource-history"}:
+        return core.delete_resource_history(options.activity_id, actor={"kind": "human"},
+            confirmation=getattr(options, "confirm", None))
     if options.action == "measure-resources":
         return core.measure_resources(options.operation_id)
     if options.action == "observe-resources":

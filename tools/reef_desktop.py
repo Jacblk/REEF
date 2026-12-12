@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -653,6 +654,9 @@ def resource_view(value):
     """Project resource evidence without retaining prompts or provider secrets."""
     if type(value) is not dict:
         return None
+    prefix = value.get("operation_prefix", "")
+    if type(prefix) is not str or prefix and not re.fullmatch(r"[0-9a-f]{12}", prefix):
+        return None
     supply = value.get("supply")
     if type(supply) is dict:
         supply = {**{key: _number(supply.get(key)) for key in
@@ -694,6 +698,7 @@ def resource_view(value):
                            "available_bytes": _number(source.get("available_bytes")),
                            "source": label(source.get("source"))}
     return {"revision": _number(value.get("revision")), "supply": supply,
+        "operation_prefix": prefix,
         "occupancy": {key: _number(occupancy.get(key)) for key in ("workers", "account_owners", "unresolved")},
         "activities": activities, "observations": observations,
         "host_observation": host,
@@ -701,6 +706,12 @@ def resource_view(value):
         "experiment_configuration": {"configured_fraction": _number(experiment.get("configured_fraction")),
             **{key: label(experiment.get(key)) for key in ("enforcement", "scope", "account_ref")}},
         "decision": {key: label(decision.get(key)) for key in ("state", "reason")}}
+
+
+def new_activity_operation_id(snapshot):
+    """Mint a new command ID without changing the displayed activity or any pending command."""
+    prefix = snapshot["resources"].get("operation_prefix", "")
+    return prefix + secrets.token_hex(10) if prefix else uuid4().hex
 
 
 def elapsed_label(started_at_ns, now_ns=None):
@@ -5210,7 +5221,8 @@ class ReefDesktop:
         if (not self.connected or self.actions is None or self.pending_stop
                 or self.pending_lookup or self.activity_target is None):
             return
-        arguments = {"member_id": self.activity_target["member_id"], "operation_id": uuid4().hex,
+        arguments = {"member_id": self.activity_target["member_id"],
+                     "operation_id": new_activity_operation_id(self.last_snapshot),
                      "target_operation_id": self.activity_target["operation_id"]}
         if self.actions.submit("activity_stop", **arguments):
             self.pending_stop = arguments

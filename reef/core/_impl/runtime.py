@@ -253,7 +253,7 @@ class Core:
         from .resources import CoreResources
         self._resources = CoreResources(self.root, decision_model=decision_model, clock=self._decision_clock)
         from .autonomy import AutonomyStore
-        self._autonomy = AutonomyStore(self.root)
+        self._autonomy = AutonomyStore(self.root, fresh_id=self._resources.fresh_id)
         from .decision_execution import DecisionExecutor
         self._decisions = DecisionExecutor(
             self.root, decision_model, clock=self._decision_clock,
@@ -502,6 +502,36 @@ class Core:
         if not account.get("account_ref"):
             return account_reply("rejected", reason="account_identity_unverified")
         return self._resources.observe(account["account_ref"], observation, operation_id, route_id=account_id)
+
+    def resource_operation_id(self):
+        """Issue an ID for a new activity, allocation or control command."""
+        self._current()
+        return self._resources.fresh_id()
+
+    def resource_history(self, after=None):
+        """Read terminal IDs and outcomes for operator maintenance."""
+        self._current()
+        return self._resources.history(after)
+
+    @owned_mutation
+    def compact_resource_history(self):
+        """Reduce settled detail without losing original request checks."""
+        self._current(exact=True)
+        return self._resources.compact()
+
+    def delete_resource_history(self, activity_ids, *, actor, confirmation=None):
+        """Preview an exact deletion, or confirm that preview as the private operator."""
+        from .resource_recovery import recovery_pending
+        if self._decisions._actor(actor)["kind"] != "human":
+            return account_reply("rejected", reason="resource_history_owner_required")
+        if type(activity_ids) is not list or not activity_ids:
+            raise ValueError("Select original activity IDs")
+        selected = [identifier(operation) for operation in activity_ids]
+        with self.execution_owner():
+            if recovery_pending(self, selected):
+                return account_reply("rejected", reason="resource_history_recovery_pending")
+            return self._resources.purge(selected, profile=self.profile["profile_id"],
+                confirmation=confirmation)
 
     def resource_snapshot(self, member_id=None):
         """Read authoritative scoped facts without inference or credential I/O."""
@@ -834,7 +864,7 @@ class Core:
                     request = {"member_id": member, "operation_id": candidate["operation_id"],
                                "account_ref": account["account_ref"], "binding_version": account["version"],
                                "route_id": account["account_id"]}
-                preview = self._resources.preview([request])
+                preview = self._resources.preview([request], pending=True)
                 if not preview["eligible"]:
                     reason = preview["excluded"][0]["reason"]
             self._autonomy.block(member, reason)
@@ -1487,7 +1517,7 @@ class Core:
         No active turn is an idle stop. A failure does not undo the control.
         """
         try:
-            outcome = self.brain(member_id, "interrupt", operation_id=uuid4().hex)
+            outcome = self.brain(member_id, "interrupt", operation_id=self._resources.fresh_id())
         except Exception:
             return "not_confirmed"
         if type(outcome) is not dict:

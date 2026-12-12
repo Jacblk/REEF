@@ -1,7 +1,7 @@
 # Activity admission and resource observations
 
-Core now accounts for one member's whole-turn use of a ChatGPT account, separately
-from its local execution permit. The desktop shows the same resource evidence and
+Core accounts for local execution permits across model routes and for whole-turn
+account ownership on subscription routes. The desktop shows the same resource evidence and
 can stop a selected original activity. Closing the desktop does not release an
 account, stop a turn, or refresh provider information.
 
@@ -243,14 +243,101 @@ waiting for the original result; a legacy finite wait argument does not cancel
 the turn. Use the background service when the client needs a bounded wait and a
 durable receipt. The desktop never cancels merely because it stops waiting.
 
-The resource ledger has a 16 MiB SQLite page budget and a 2,048-event window.
-Operation receipts and unresolved commitments are not silently discarded to
-create new capacity. Exhaustion blocks further admission; this slice does not
-claim an operational backup, arbitrary-loss recovery, or physical quota system.
+### Resource ledger headroom
+
+Core checks the available space on the filesystem holding the resource ledger,
+both when building feasible choices for Laya and under the write transaction
+before admission. The old 12 MiB latch and 16 MiB SQLite cap are removed.
+`ledger_storage` reports occupied pages in bytes, current free bytes, the
+estimated reserve and whether storage admission is closed. An unavailable
+measurement appears as `null`. The former size thresholds are also `null`.
+
+The initial engineering estimate keeps the former 4 MiB margin for journals
+and control updates, plus one SQLite page for each open grant and unsettled
+dispatch. This estimate does not reserve filesystem blocks. Another process
+can still fill the volume, and a failed commit cannot prove settlement.
+
+Unknown or insufficient free space blocks new commitments and dispatches.
+Stop, original lookup and settlement remain available. Core records a refusal
+in existing pages when possible. If recording it would grow the database,
+Core rolls back the insert and retires the current request prefix instead.
+Fresh requests can proceed on the next healthy observation. Recovery never
+queues a denied wake or lifts an independent host freeze, retained-storage
+obligation, provider restriction or worker constraint. Laya only ranks
+feasible choices and has no history deletion authority.
+
+### Activity history
+
+Routine cleanup runs as an activity's end event leaves the existing
+2,048-event window when there is headroom. The operator can also run
+`compact-resources` to sweep eligible detail, including older ledgers.
+Only ended activities with a released worker, settled dispatches and no
+unconfirmed joint handoff qualify. Active, held, unknown and unreconciled
+work remains fully charged according to its original state.
+
+Cleanup removes dispatch detail and the full grant. It retains the original
+request fingerprint, terminal status, attribution and fields needed for
+conflict detection and recovery. Linked control and allocation receipts
+reflect the end state. The ledger can reuse empty pages without shrinking
+the file or returning space to the operating system.
+
+Use the private operator CLI to inspect ended activity IDs, including those
+already compacted. Pass the returned `next` value to `resource-history --after`
+for another page. These commands do not invoke a model.
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" compact-resources
+python -B -m reef.core --root "$REEF_CORE_ROOT" resource-history
+python -B -m reef.core --root "$REEF_CORE_ROOT" preview-resource-deletion \
+  --activity-id "$ACTIVITY_ID"
+```
+
+Full deletion is optional and limited to the resource ledger. Stop the
+execution owner first. The authorized human selects exact original activity
+IDs by repeating `--activity-id`, inspects the preview and separately
+authorizes the same selection with the returned `confirmation` value.
+The trusted Core interface uses `delete_resource_history(activity_ids, actor=...,
+confirmation=...)`. Omitting confirmation only previews the selection.
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" delete-resource-history \
+  --activity-id "$ACTIVITY_ID" --confirm "$CONFIRMATION"
+```
+
+Core rejects a changed scope or revision, outstanding recovery dependencies
+and unconfirmed settlement. One transaction retires the old request prefix
+before deleting the selected activities, their associated receipts and
+events, including the minimal proofs. A shared plan retains its other
+outcomes. Failure rolls back the entire change. Refresh expired event cursors
+from a new snapshot. The operation provides logical deletion in SQLite and
+does not guarantee physical media erasure.
+
+### Fresh IDs and upgrades
+
+Use `Core.resource_operation_id()` or the `resource-operation-id` command
+for each **new** resource request, including activity, allocation, stop,
+resume, supply and observation commands. Keep that ID for the same request.
+Never assign a new ID to retry a refused or uncertain request.
+
+An unrotated ledger accepts the existing 32 lowercase hexadecimal digits.
+After a full deletion, migration of a permanently closed ledger, or a
+pressure refusal that cannot fit in existing pages, new IDs must start with
+the current `operation_prefix` from the resource snapshot. The issuer combines
+that 12-digit prefix with 20 fresh hexadecimal digits. The first rotation
+chooses a range disjoint from recorded legacy requests. The old permanent
+latch did not save every denial, so previously unsubmitted IDs also expire.
+Custom clients must refresh the prefix before issuing new work.
+
+Existing receipts and grants remain available under their original IDs.
+The desktop, chat and autonomous issuers use the current prefix for new
+commands. A pending autonomous source still needs its original custody check
+and claim. A held turn needs an explicit fresh resume command targeting the
+same original turn. Switching prefixes does not authorize another invocation.
 
 ## Verification boundary
 
-Offline tests cover same-account contention, duplicate/replayed operations,
+Offline tests cover legacy ledger migration, storage pressure and reopening,
+history compaction, scoped deletion and rollback, same-account contention, duplicate/replayed operations,
 scoped reads, stale selection, provider restrictions, no-total-deadline behavior,
 normal/compaction/tool dispatch ordering, stopped-turn recovery, and desktop
 original-ID handling. Lifecycle fixtures also cover birth-priority admission,
