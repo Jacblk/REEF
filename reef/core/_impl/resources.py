@@ -311,13 +311,18 @@ class CoreResources:
                 response = _reply("known", {"account_ref": account_ref, "route_id": route_id, "observation": saved})
             return self._record(db, operation_id, request, response)
 
-    def _provider_reason(self, db, account_ref, route_id=None):
+    def _provider_reason(self, db, account_ref, route_id=None, *, for_tool=False):
         row = db.execute("SELECT data FROM observations WHERE account_ref=? AND route_id=?",
                          (account_ref, route_id or "")).fetchone()
-        if row is None:
+        return self.provider_reason(None if row is None else json.loads(row[0]), for_tool=for_tool)
+
+    def provider_reason(self, value, *, for_tool=False):
+        """Use the same dated evidence for admission and the operator's snapshot."""
+        if value is None:
             return "provider_availability_unknown"
-        value = json.loads(row[0])
-        if self._clock() >= value["observed_at_ns"] + int(value["valid_for_seconds"] * 1_000_000_000):
+        # Local tools need no fresh allowance proof, but a confirmed denial
+        # cannot lift itself just because the observation grew old.
+        if not for_tool and self._clock() >= value["observed_at_ns"] + int(value["valid_for_seconds"] * 1_000_000_000):
             return "provider_observation_expired"
         if value["authorization"] != "authorized":
             return "auth_required" if value["authorization"] == "required" else "authorization_unknown"
@@ -606,13 +611,14 @@ class CoreResources:
                 "source": "provider_response", "observed_at_ns": self._clock(), "valid_for_seconds": 60,
                 "authorization": "unknown", "availability": "unknown", "included_only": "unverified",
                 "experiment": {"configured_fraction": None, "enforcement": "unverified", "measured_fraction": None}}
-            if code in {"usage_limit", "usage_limit_reached", "usage_limit_exceeded",
+            if code in {"usage_limit", "usage_limit_reached", "usage_limit_exceeded", "model_quota_exhausted",
                         "subscription_sharing_usage_limit_exceeded"}:
                 value["availability"] = "limited"
             elif code in {"invalid_token", "token_expired", "invalid_grant", "authentication_error",
-                          "unauthorized", "subscription_sharing_invalid_user"} or http_status == 401:
+                          "unauthorized", "model_credential_rejected", "subscription_sharing_invalid_user",
+                          "chatpass_v2_invalid_authorization_context"} or http_status == 401:
                 value["authorization"] = "required"
-            elif code in {"model_not_found", "model_not_allowed", "permission_denied",
+            elif code in {"model_not_found", "model_not_allowed", "permission_denied", "subscription_expired",
                           "subscription_sharing_user_not_eligible", "chatpass_v2_scope_not_authorized"} or http_status == 403:
                 if value["availability"] != "limited":
                     value["availability"] = "restricted"
@@ -739,8 +745,12 @@ class CoreResources:
                 "SELECT 1 FROM dispatches WHERE operation_id=? AND state!='settled'",
                 (grant["operation_id"],)).fetchone():
             return "effects_unresolved"
-        if kind != "tool" and grant.get("admission") != "api_key":
-            return self._provider_reason(db, grant["account_ref"], grant.get("route_id"))
+        if grant.get("admission") != "api_key":
+            reason = self._provider_reason(db, grant["account_ref"], grant.get("route_id"), for_tool=kind == "tool")
+            # Confirmed loss pauses new actions. Original tool lookup and
+            # settlement stay available independently of provider access.
+            if kind != "tool" or reason in {"auth_required", "no_allowance", "provider_restricted"}:
+                return reason
         return None
 
     def check(self, member_id, operation_id, turn_id=None, *, kind="model"):

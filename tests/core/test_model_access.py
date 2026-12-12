@@ -5,9 +5,10 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from urllib.parse import parse_qs
 from uuid import uuid4
 
-from reef.brains import AuthRequired, ModelStepError, OpenAIResponsesModel, RefreshUnknown
+from reef.brains import AuthRequired, ModelStepError, OpenAIPlanOAuth, OpenAIResponsesModel, RefreshUnknown
 from reef.capabilities import Context
 from reef.core._impl.model_access import CoreModelAccess
 from reef.members import MemberRegistry
@@ -38,7 +39,7 @@ class OAuthFixture:
                               refresh=lambda value: self.fail_refresh(), expected_subject="operator-account")
 
     def fail_refresh(self):
-        raise AssertionError("A member must never refresh implicitly")
+        raise AssertionError("A current credential must not be renewed automatically")
 
     def refresh(self, *, refresh_window_seconds=30):
         self.calls.append("refresh")
@@ -95,6 +96,16 @@ class CoreModelAccessTests(unittest.TestCase):
             "models": ("allowed-model",), "oauth_factory": lambda root: self.oauth,
             "model_factory": self.model_factory, **changes})
 
+    def saved_plan(self, request, *, seed=True, **options):
+        clock = lambda: self.oauth.now
+        profile = OpenAIPlanOAuth(self.root / "oauth", request=request, clock=clock)
+        if seed:
+            profile._write({"schema": 1, "issuer": "https://auth.openai.com", "subject": "operator-account",
+                "ext_agent_host_id": profile.host_identity(), "client_id": "client", "id_token": "id",
+                "scopes": ["openid", "offline_access", "resource.invoke", "chatgpt.tokens.use.direct"],
+                "access_token": "old-access", "refresh_token": "old-refresh", "expires_ns": self.oauth.now})
+        return self.make_access(clock=clock, oauth_factory=lambda root: profile, **options)
+
     def authorize(self, *arguments):
         self.authorizations.append(arguments)
         return self.allowed
@@ -122,6 +133,135 @@ class CoreModelAccessTests(unittest.TestCase):
             self.assertEqual(arguments["member_id"], self.member_id)
             self.assertIsNone(operation)
         self.assertNotIn("core-private-", repr(result) + repr(self.access) + repr(self.proxy()))
+
+    def test_authorized_step_rotates_an_expired_plan_before_dispatch_only_once(self):
+        exchanges = []
+
+        def renew(method, url, body, headers):
+            exchanges.append((method, parse_qs(body.decode("ascii"))))
+            return {"access_token": "new-access", "refresh_token": "new-refresh",
+                    "token_type": "Bearer", "expires_in": 3600}
+
+        self.access = self.saved_plan(renew)
+        self.oauth.now -= 1
+        self.step()
+        self.assertEqual(exchanges, [])
+        self.oauth.now += 1
+        self.step()
+        self.access = self.saved_plan(renew, seed=False)
+        self.step()
+        self.assertEqual(len(exchanges), 1)
+        method, params = exchanges[0]
+        self.assertEqual((method, params["grant_type"], params["refresh_token"]),
+                         ("POST", ["refresh_token"], ["old-refresh"]))
+        self.assertEqual([call["secret_used_by_core"] for call in self.requests],
+                         ["old-access", "new-access", "new-access"])
+
+    def test_expired_plan_is_untouched_by_reads_and_rejected_requests(self):
+        exchanges, sent = [], []
+
+        def adapter(broker):
+            return OpenAIResponsesModel(broker, transport=lambda *args, **kwargs: sent.append(True))
+
+        self.access = self.saved_plan(lambda *args: exchanges.append(True), model_factory=adapter)
+        self.assertEqual(self.access.status()["reason"], "credential_expired")
+        self.assertIsNotNone(self.access.identity())
+        with self.assertRaisesRegex(AuthRequired, "credential_expired"):
+            self.access.catalog()
+        with self.assertRaisesRegex(AuthRequired, "credential_expired"):
+            self.access.context_limits("allowed-model")
+        with self.assertRaisesRegex(ModelStepError, "core_model_not_authorized"):
+            self.step(guard=lambda *args: False)
+        with self.assertRaisesRegex(ModelStepError, "model_interrupted"):
+            self.step(interrupted=lambda: True)
+        with self.assertRaisesRegex(ModelStepError, "subscription_output_limit_unsupported"):
+            self.step(max_output_tokens=32)
+        self.assertEqual((exchanges, sent), ([], []))
+
+    def test_expiry_does_not_override_invalid_credentials_or_subject_mismatch(self):
+        for change, reason in (({"refresh_token": ""}, "credential_invalid"),
+                               ({"subject": "other-account"}, "credential_subject_mismatch"),
+                               ({"expires_ns": 0}, "credential_expiry_invalid")):
+            with self.subTest(reason=reason):
+                self.access.begin_login()
+                self.oauth.record.update({"expires_ns": self.oauth.now, **change})
+                with self.assertRaisesRegex(AuthRequired, reason):
+                    self.step()
+                self.assertEqual(self.requests, [])
+
+    def test_failed_rotation_requires_operator_recovery_even_after_reopening(self):
+        for error, failure, state, reason in (
+                (AuthRequired("oauth_invalid_grant"), AuthRequired, "auth_required", "oauth_invalid_grant"),
+                (OSError("lost response"), RefreshUnknown, "unknown", "credential_exchange_unconfirmed")):
+            with self.subTest(state=state):
+                exchanges = []
+
+                def fail(*args):
+                    exchanges.append(True)
+                    raise error
+
+                self.access = self.saved_plan(fail)
+                with self.assertRaises(failure) as first:
+                    self.step()
+                self.access = self.saved_plan(fail, seed=False)
+                status = self.access.status()
+                self.assertEqual((status["state"], status["reason"]), (state, reason))
+                with self.assertRaises(failure) as reopened:
+                    self.step()
+                if failure is RefreshUnknown:
+                    self.assertIs(first.exception.model_not_sent, True)
+                    self.assertIs(reopened.exception.model_not_sent, True)
+                self.assertEqual(exchanges, [True])
+                self.assertEqual(self.requests, [])
+
+    def test_only_pre_dispatch_credential_uncertainty_is_marked_unsent(self):
+        class BusyProfile:
+            def bind(self, broker, reference):
+                raise RefreshUnknown("oauth_profile_busy")
+
+        self.access = self.make_access(oauth_factory=lambda root: BusyProfile())
+        with self.assertRaises(RefreshUnknown) as busy:
+            self.step()
+        self.assertIs(busy.exception.model_not_sent, True)
+        self.assertEqual(self.requests, [])
+
+        def uncertain(*args, **options):
+            raise RefreshUnknown("provider_reply_unknown")
+
+        self.access = self.make_access(model_factory=lambda broker: OpenAIResponsesModel(
+            broker, transport=uncertain))
+        self.access.begin_login()
+        with self.assertRaises(RefreshUnknown) as sent:
+            self.step()
+        self.assertFalse(getattr(sent.exception, "model_not_sent", False))
+
+    def test_authority_revoked_during_rotation_blocks_dispatch(self):
+        def renew(*args):
+            self.allowed = False
+            return {"access_token": "new-access", "refresh_token": "new-refresh",
+                    "token_type": "Bearer", "expires_in": 3600}
+
+        self.access = self.saved_plan(renew)
+        with self.assertRaisesRegex(ModelStepError, "core_model_not_authorized"):
+            self.step()
+        self.assertEqual(self.access.status()["state"], "ready")
+        self.assertEqual(self.requests, [])
+
+    def test_provider_rejection_or_uncertainty_never_triggers_rotation_or_replay(self):
+        for status, failure in ((401, AuthRequired), (503, ModelStepError)):
+            with self.subTest(status=status):
+                sent, exchanges = [], []
+
+                def send(*args, **options):
+                    sent.append(True)
+                    return status, b""
+
+                self.access = self.saved_plan(lambda *args: exchanges.append(True),
+                    model_factory=lambda broker: OpenAIResponsesModel(broker, transport=send))
+                self.oauth.now -= 1
+                with self.assertRaises(failure):
+                    self.step()
+                self.assertEqual((sent, exchanges), ([True], []))
 
     def test_payload_binding_rejects_a_provider_endpoint_outside_the_core_route(self):
         class RedirectedModel(OpenAIResponsesModel):

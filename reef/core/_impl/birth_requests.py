@@ -44,7 +44,6 @@ BIRTH_TIMEOUT_WAIT_NS = 7 * 86400 * 1_000_000_000
 BIRTH_REMINDER_TEMPLATE_ID = "reef-birth-reminder-v1"
 
 BASELINE_STORAGE_BYTES = 1048576
-BASELINE_RETENTION_SECONDS = 2678400
 BASELINE_RESOURCE_TERMS = {
     "envelope": "core_default_baseline_v1",
     "finite_resources": True,

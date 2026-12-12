@@ -68,8 +68,7 @@ def initialize(options, principal):
     if auth_root == workspace or workspace in auth_root.parents or auth_root in workspace.parents:
         raise ValueError("OAuth profile and workspace must be separate")
     root.mkdir(mode=0o700)
-    MemberRegistry.provision(root / "members", max_members=1, max_active=1,
-                             max_retention_seconds=2678400)
+    MemberRegistry.provision(root / "members", max_members=1, max_active=1, max_retention_seconds=None)
     BrainManager.provision(root / "brains")
     ReefAgentBackend.provision(root / "harness")
     (root / "tool-operations").mkdir(mode=0o700)
@@ -91,7 +90,7 @@ def initialize(options, principal):
     created = session.execute("members", {"version": 1, "action": "create",
         "operation_id": profile["create_operation"], "arguments": {
             "name": "Reef agent", "initial_note": "Work within the delegated workspace and current capabilities.",
-            "storage_bytes": 1048576, "retention_seconds": 2678400}})
+            "storage_bytes": 1048576}})
     if created["status"] != "known":
         return created
     member_id = created["result"]["member"]["member_id"]
@@ -119,7 +118,7 @@ def execute(options, principal, profile, *, model=None):
         current()
         return capability == "members" and action in {"read", "lookup"} and ctx.principal == principal
 
-    members = MemberRegistry(root / "members", authorize=member_authority)
+    members = MemberRegistry(root / "members", authorize=member_authority, legacy_managed=True)
     context = Context(principal, "members:" + members.config["registry_id"], str(uuid4()))
     member_id = _member_id(members, context, profile)
 

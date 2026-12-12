@@ -68,6 +68,67 @@ def _invalid_number(value):
     raise ValueError("Non-finite response number")
 
 
+_PROVIDER_REFUSALS = {
+    "insufficient_quota": "model_quota_exhausted",
+    "quota_exhausted": "model_quota_exhausted",
+    "model_quota_exhausted": "model_quota_exhausted",
+    "insufficient_balance": "model_quota_exhausted",
+    "insufficient_credits": "model_quota_exhausted",
+    "subscription_expired": "subscription_expired",
+    "invalid_api_key": "model_credential_rejected",
+    "invalid_token": "model_credential_rejected",
+    "token_expired": "model_credential_rejected",
+    "authentication_error": "model_credential_rejected",
+    "model_credential_rejected": "model_credential_rejected",
+    "rate_limit_exceeded": "model_rate_limited",
+    "rate_limit_error": "model_rate_limited",
+}
+
+
+def _http_error(data):
+    try:
+        value = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    error = value.get("error") if type(value) is dict else None
+    return error if type(error) is dict else None
+
+
+def _refusal_reason(error):
+    """Accept one unambiguous structured reason, never raw diagnostic text."""
+    if type(error) is not dict:
+        return None
+    reasons = set()
+    for field in ("code", "type", "status"):
+        code = error.get(field)
+        reason = _PROVIDER_REFUSALS.get(code.lower()) if type(code) is str else None
+        if reason is not None:
+            reasons.add(reason)
+    return reasons.pop() if len(reasons) == 1 else None
+
+
+def _refusal_error(reason):
+    if reason == "model_credential_rejected":
+        return AuthRequired(reason)
+    return ModelStepError(reason or "model_response_failed")
+
+
+def _check_direct_status(status, data):
+    if status == 200:
+        return
+    if status == 401:
+        raise AuthRequired("model_credential_rejected")
+    if data and 400 <= status < 500:
+        reason = _refusal_reason(_http_error(data))
+        if reason is not None:
+            raise _refusal_error(reason)
+    if status == 403:
+        raise ModelStepError("model_access_denied")
+    if status == 429:
+        raise ModelStepError("model_rate_limited")
+    raise ModelStepError(f"model_http_{status}", uncertain=status >= 500)
+
+
 def _loopback(host):
     if host == "localhost":
         return True

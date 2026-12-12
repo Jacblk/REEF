@@ -7,15 +7,26 @@ headers, name namespace tools, or map ChatGPT subscription error codes.
 import json
 import re
 
-from reef.brains._impl.model import _invalid_number, _json_object
+from reef.brains._impl.model import _invalid_number, _json_object, _refusal_reason
 
 
 class StreamTerminalFailure(Exception):
     """A terminal Responses event. ``code`` is the provider string, or None."""
 
-    def __init__(self, code):
+    def __init__(self, code, *, reason=None):
         self.code = code
+        self.reason = reason
         super().__init__(code if type(code) is str else "response_terminal")
+
+    @classmethod
+    def from_frame(cls, error, frames, index, *, field="code"):
+        """Only a fully delimited final error can confirm a provider refusal."""
+        if index == len(frames) - 1 or any(
+                line.startswith("data:") and line[5:].strip() not in ("", "[DONE]")
+                for frame in frames[index + 1:] for line in frame.split("\n")):
+            raise StreamUnconfirmed()
+        code = error.get(field) if type(error) is dict else None
+        return cls(code if type(code) is str else None, reason=_refusal_reason(error))
 
 
 class StreamUnconfirmed(Exception):
@@ -34,7 +45,8 @@ def parse_responses_sse(stream):
     except UnicodeError as exc:
         raise ValueError("invalid responses stream") from exc
     completed = None
-    for block in text.split("\n\n"):
+    frames = text.split("\n\n")
+    for index, block in enumerate(frames):
         data = "\n".join(line[5:].lstrip(" ") for line in block.split("\n") if line.startswith("data:"))
         if not data or data == "[DONE]":
             continue
@@ -42,13 +54,16 @@ def parse_responses_sse(stream):
         if type(event) is not dict:
             raise ValueError("invalid responses event")
         kind = event.get("type")
-        if kind in {"response.failed", "response.incomplete", "error"}:
+        if kind == "response.incomplete":
+            raise StreamTerminalFailure(None)
+        if kind in {"response.failed", "error"}:
             response = event.get("response")
+            if completed is not None or (type(response) is dict and response.get("status") not in (None, "failed")):
+                raise StreamUnconfirmed()
             error = response.get("error") if type(response) is dict else event.get("error")
             if kind == "error" and error is None:
                 error = event
-            code = error.get("code") if type(error) is dict else None
-            raise StreamTerminalFailure(code if type(code) is str else None)
+            raise StreamTerminalFailure.from_frame(error, frames, index)
         if kind == "response.completed":
             if completed is not None:
                 raise ValueError("repeated responses completion")

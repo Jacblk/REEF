@@ -18,6 +18,16 @@ def autonomous(state="blocked", **changes):
 
 
 class AutonomyProjectionTests(unittest.TestCase):
+    def test_model_pause_is_distinct_from_an_identity_change(self):
+        reply = desktop_tests.response()
+        member = reply["result"]["members"][0]
+        member.update(model_hold_reason="no_allowance", identity_state="registered")
+        view = desktop.snapshot_view(reply)["members"][0]
+        self.assertEqual(view["model_hold_reason"], "no_allowance")
+        self.assertEqual(view["identity_state"], "registered")
+        member["model_hold_reason"] = "raw provider diagnostic"
+        self.assertNotIn("model_hold_reason", desktop.snapshot_view(reply)["members"][0])
+
     def test_snapshot_preserves_autonomous_status_without_private_planning_text(self):
         reply = desktop_tests.response()
         reply["result"]["members"][0]["autonomy"] = autonomous(private_prompt="private planning text")

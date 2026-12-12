@@ -989,6 +989,8 @@ class CoreService:
                 if isinstance(route, dict):
                     row["connection"] = {key: route[key] for key in
                                          ("connection_id", "provider", "auth_method", "model")}
+                    if brain["brain_state"] in {"held", "auth_required"} and brain["reason"]:
+                        row["model_hold_reason"] = brain["reason"]
                 members.append(row)
             cursor = page["result"]["next_cursor"]
             if not cursor:
@@ -1064,6 +1066,25 @@ class CoreService:
         }
         fault = getattr(self.core, "_conversations_fault", None)
         connections_overview = self.core.connections_snapshot()
+        # Only project existing evidence. A model pause never changes lifecycle
+        # state and does not authorize a provider probe, login or new turn.
+        bindings = {item["member_id"]: item for item in accounts["bindings"]}
+        evidence = {(item["account_ref"], item.get("route_id")): item for item in resources["observations"]}
+        keys = {item["connection_id"]: item["credential"]["ready"] for item in connections_overview["connections"]}
+        for row in members:
+            route = row.get("connection")
+            if row["identity_state"] != "registered" or row["lifecycle"]["termination_stage"] == "sealed":
+                row.pop("model_hold_reason", None)
+                continue
+            if api_key_route(route) and not keys.get(route["connection_id"]):
+                row["model_hold_reason"] = "auth_required"
+            elif subscription_route(route):
+                binding = bindings.get(row["member_id"], {})
+                if binding.get("state") == "bound":
+                    observed = evidence.get((binding["account_ref"], binding["account_id"]))
+                    reason = self.core._resources.provider_reason(observed)
+                    if reason:
+                        row["model_hold_reason"] = reason
         snapshot = {"service": {"state": "stopping" if self._closing else "ready",
                       "started_at_ns": self._started_ns, "epoch": self._epoch,
                       "instance_id": self._epoch, "pid": os.getpid(), "retention": self._retention,

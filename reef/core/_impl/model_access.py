@@ -17,9 +17,47 @@ from reef.brains import (AuthRequired, CredentialBroker, ModelStepError,
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 from reef.capabilities import Context
 from reef.capabilities.contracts import json_copy
+from reef.members import retention_allows_activity
 
 
 _CREDENTIAL = "reef-core-openai-plan"
+
+
+class _StepCredentials:
+    """Renew only at credential acquisition, after the adapter admits the payload."""
+
+    def __init__(self, broker, check):
+        self._broker, self._check = broker, check
+        self._first_lease = True
+
+    def acquire(self, reference, auth_method):
+        if not self._first_lease or auth_method != "oauth":
+            return self._broker.acquire(reference, auth_method)
+        self._first_lease = False
+        try:
+            return self._acquire_oauth(reference)
+        except RefreshUnknown as error:
+            # The credential exchange may have happened, but the adapter has
+            # not yet received a lease with which to send this model request.
+            error.model_not_sent = True
+            raise
+
+    def _acquire_oauth(self, reference):
+        try:
+            return self._broker.acquire(reference, "oauth")
+        except AuthRequired as error:
+            if str(error) != "credential_expired":
+                raise
+        # The same subject-pinned broker rechecks expiry under the profile lock
+        # and journals the exchange. No model request is ever retried here.
+        self._check()
+        result = self._broker.refresh(reference)
+        if result["state"] == "unknown":
+            raise RefreshUnknown(result["reason"])
+        if result["state"] != "ready":
+            raise AuthRequired(result["reason"])
+        self._check()
+        return self._broker.acquire(reference, "oauth")
 
 
 class _MemberModelPolicy:
@@ -54,8 +92,7 @@ class _MemberModelPolicy:
             member = outcome.result["member"] if outcome.status == "known" else None
             return (type(member) is dict and member.get("member_id") == member_id
                     and member.get("identity_state") == "registered"
-                    and type(member.get("retention_until_ns")) is int
-                    and self._clock() < member["retention_until_ns"])
+                    and retention_allows_activity(member, self._clock()))
         except Exception:
             return False
 
@@ -65,6 +102,9 @@ class _MemberModelPolicy:
             raise PermissionError("Existing registered member and current authority required")
         context = Context(member_id, self._context.scope, self._context.guest_boot)
         return _MemberModel(self, context, authorize)
+
+    def _step_model(self, check):
+        return self._model()
 
     def context_limits(self, model):
         """Explicit operator-only catalog lookup; never available on member proxies."""
@@ -154,11 +194,19 @@ class CoreModelAccess(_MemberModelPolicy):
             raise ModelStepError("model_not_configured")
         return [item for item in self._model().catalog(_CREDENTIAL) if item["slug"] in self._models]
 
-    def _model(self):
-        # A fresh broker can bind after an explicit login that followed an earlier
-        # auth_required result. Neither bind nor acquire exchanges credentials.
-        broker = CredentialBroker(clock=self._clock)
-        self._oauth.bind(broker, _CREDENTIAL)
+    def _step_model(self, check):
+        return self._model(refresh_guard=check)
+
+    def _model(self, *, refresh_guard=None):
+        broker = CredentialBroker(clock=self._clock, refresh_window_seconds=0)
+        try:
+            self._oauth.bind(broker, _CREDENTIAL)
+        except RefreshUnknown as error:
+            if refresh_guard is not None:
+                error.model_not_sent = True
+            raise
+        if refresh_guard is not None:
+            broker = _StepCredentials(broker, refresh_guard)
         if self._reasoning_effort is not None:
             return self._model_factory(broker, reasoning_effort=self._reasoning_effort)
         return self._model_factory(broker)
@@ -254,12 +302,16 @@ class _MemberModel:
         allowed.for_payload = for_payload
         allowed.for_request = for_request
 
-        if not allowed("model_request", {"model": model}):
-            raise ModelStepError("core_model_not_authorized")
-        if interrupted():
-            raise ModelStepError("model_interrupted")
+        def check():
+            if not allowed("model_request", {"model": model}):
+                raise ModelStepError("core_model_not_authorized")
+            if interrupted():
+                raise ModelStepError("model_interrupted")
+
+        check()
         try:
-            result = owner._model().step(model=model, input_items=copied["input_items"], tools=copied["tools"],
+            adapter = owner._step_model(check)
+            result = adapter.step(model=model, input_items=copied["input_items"], tools=copied["tools"],
                 credential_ref=owner._credential_ref, guard=allowed, timeout_seconds=timeout_seconds,
                 max_response_bytes=max_response_bytes, interrupted=interrupted, **output_options)
             # Only model observations cross this seam. Never return a broker,

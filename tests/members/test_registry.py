@@ -132,6 +132,42 @@ class MemberRegistryTests(unittest.TestCase):
         self.assertEqual(reply["reason"], "retention_expired")
         self.assertEqual(expired.lookup(created["operation"])["result"]["member"]["identity_state"], "registered")
 
+    def test_legacy_managed_registration_can_resume_and_activate_after_a_year(self):
+        root = self.root.parent / "old-profile"
+        MemberRegistry.provision(root, max_retention_seconds=2678400)
+        old_time = time.time_ns() - 365 * 86400 * 10**9
+
+        def interrupt(event):
+            if event == "create_prepared":
+                raise RuntimeError("Lost registration reply")
+
+        old = MemberRegistry(root, authorize=self.authorize, clock=lambda: old_time, checkpoint=interrupt)
+        context = Context("operator", "members:" + old.config["registry_id"], str(uuid4()))
+        arguments = {**self.arguments, "retention_seconds": 2678400}
+        with self.assertRaisesRegex(RuntimeError, "Lost registration reply"):
+            old.execute(context, "create", arguments, self.operation)
+        standalone = MemberRegistry(root, authorize=self.authorize)
+        self.assertEqual(standalone.execute(context, "create", arguments, self.operation).reason, "retention_expired")
+        original = standalone.lookup(context, self.operation).result["member"]
+        self.assertEqual(original["identity_state"], "preparing")
+        managed = MemberRegistry(root, authorize=self.authorize, legacy_managed=True)
+        self.assertTrue(managed.inspect_admission(context).result["admissible"])
+        del arguments["retention_seconds"]
+        created = managed.execute(context, "create", arguments, self.operation)
+        member = created.result["member"]
+        self.assertEqual(member["member_id"], original["member_id"])
+        self.assertIsNone(member["retention_until_ns"])
+        operation = uuid4().hex
+        result = managed.execute(context, "activate", {"member_id": member["member_id"]}, operation)
+        self.assertEqual(result.status, "known")
+        deadline = time.monotonic() + 10
+        while result.result["operation_state"] != "completed" and time.monotonic() < deadline:
+            time.sleep(.02)
+            result = managed.lookup(context, operation)
+        self.assertEqual(result.result["operation_state"], "completed")
+        with managed.recovery_snapshot(context) as backup:
+            self.assertEqual(backup["members"][0]["definition"]["retention_until_ns"], original["retention_until_ns"])
+
     def test_revocation_at_runtime_dispatch_prevents_the_actual_process_start(self):
         created = self.create()
         member_id = created["result"]["member"]["member_id"]

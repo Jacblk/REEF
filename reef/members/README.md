@@ -35,7 +35,7 @@ commands require explicit registration in the trusted embedding application.
 
 | Command | Arguments | Behavior |
 | --- | --- | --- |
-| `create` | `name`, `initial_note`, `storage_bytes`, `retention_seconds` | Reserve capacity, assign one member ID, prepare immutable private state, then commit registration. Requires a stable 32-character lowercase hexadecimal `operation_id`. |
+| `create` | `name`, `initial_note`, `storage_bytes`, `retention_seconds` (required in bounded registries) | Reserve capacity, assign one member ID, prepare immutable private state, then commit registration. Requires a stable 32-character lowercase hexadecimal `operation_id`. |
 | `read` | `member_id` | Observe authorized metadata, identity state and activity state. No operation ID; no execution, reservation or private contents in the response. |
 | `activate` | `member_id` | Reserve and dispatch one fixed first-activity process. Requires its own stable operation ID. Replays observe the original activation; another operation cannot replace it. |
 
@@ -59,8 +59,10 @@ not authorize its own birth. Current authorization is checked at execution,
 creation admission, formal registration and actual process dispatch. Resource
 admission separately checks registry-wide member count, reserved storage,
 retention duration and concurrent activation count. Pending creation and
-unresolved activation continue to occupy their reservations. Expiry blocks new
-activity and does not silently delete an identity or its data.
+unresolved activation continue to occupy their reservations. In a bounded
+registry, expiry blocks new activity and preserves the identity and its data.
+Core and the standalone agent omit `retention_seconds` and report a null
+`retention_until_ns`. See the [creation and upgrade rules](../../docs/contracts.md).
 
 ## First activity and recovery
 

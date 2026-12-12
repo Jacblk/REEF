@@ -31,6 +31,18 @@ from reef.capabilities import Session
 from reef.capabilities.contracts import json_copy, response
 
 
+# Only a confirmed refusal can be retried after the operator restores access.
+# Unsupported routes and capabilities remain terminal configuration failures.
+_PROVIDER_HOLDS = frozenset({
+    "credential_exchange_unconfirmed",
+    "model_access_denied", "model_http_402", "model_rate_limited", "model_quota_exhausted",
+    "subscription_expired", "subscription_sharing_usage_limit_exceeded",
+    "subscription_sharing_usage_unavailable", "subscription_sharing_user_not_eligible",
+    "subscription_sharing_invalid_user", "subscription_sharing_user_unavailable",
+    "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context",
+})
+
+
 def _arguments(raw):
     def unique(pairs):
         value = {}
@@ -790,6 +802,8 @@ class ReefAgentBackend:
     def _run(self, call, key, document, emit, guard, *, confirms=False):
         if not self._retained(key, document):
             return self._result(call, document, confirms=confirms)
+        if document["state"] == "unknown" and document.get("reason") == "credential_exchange_unconfirmed":
+            return self._result(call, document, confirms=confirms)
         repair = next((item for item in reversed(document.get("repairs", []))
                        if digest(item["connection"]) == digest(asdict(call.connection))), None)
         pending_repair = repair is not None and repair["operation_id"] != document.get("applied_repair")
@@ -971,15 +985,10 @@ class ReefAgentBackend:
                     timeout_seconds=self._request_timeout(settings, document),
                     max_response_bytes=settings["max_response_bytes"],
                     interrupted=lambda: self._interrupted(key), **output_options)
-            except AuthRequired:
+            except AuthRequired as error:
                 if self.trace is not None and trace_n is not None:
                     self.trace.response(trace_n, ok=False, error="AuthRequired")
-                document["phase"] = "ready"
-                document["steps"][-1]["phase"] = "not_sent"
-                document["model_steps"] -= 1
-                state = "auth_required" if not document["calls"] and document["model_steps"] == 0 else "unknown"
-                self._stop(key, document, state, "credential_required")
-                self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
+                self._provider_refused(call, key, document, error)
                 return self._result(call, document, confirms=confirms)
             except RefreshUnknown:
                 if self.trace is not None and trace_n is not None:
@@ -1011,6 +1020,9 @@ class ReefAgentBackend:
                     self._hold(key, document, model_guard.rejection["reason"])
                     self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
                     continue
+                if not error.uncertain and error.reason in _PROVIDER_HOLDS:
+                    self._provider_refused(call, key, document, error)
+                    return self._result(call, document, confirms=confirms)
                 document["phase"] = "model_unknown" if error.uncertain else "failed"
                 self._stop(key, document, "unknown" if error.uncertain else "failed", error.reason)
                 self._dispatch_finished(call, key, document, "model", dispatch_id,
@@ -1178,15 +1190,15 @@ class ReefAgentBackend:
                 timeout_seconds=self._request_timeout(settings, document),
                 max_response_bytes=settings["max_response_bytes"],
                 interrupted=lambda: self._interrupted(key), **output_options)
-        except (AuthRequired, RefreshUnknown) as error:
+        except AuthRequired as error:
+            self._provider_refused(call, key, document, error)
+            return False
+        except RefreshUnknown:
             step["phase"] = document["steps"][-1]["phase"] = "not_sent"
             document["model_steps"] -= 1
             document["phase"] = "compaction_ready"
-            state = "unknown" if isinstance(error, RefreshUnknown) or document["model_steps"] or document["calls"] else "auth_required"
-            self._stop(key, document, state, "credential_exchange_unconfirmed"
-                       if isinstance(error, RefreshUnknown) else "credential_required")
-            self._dispatch_finished(call, key, document, "compaction", dispatch_id,
-                                    "unknown" if isinstance(error, RefreshUnknown) else "settled")
+            self._stop(key, document, "unknown", "credential_exchange_unconfirmed")
+            self._dispatch_finished(call, key, document, "compaction", dispatch_id, "unknown")
             return False
         except ModelStepError as error:
             if not error.uncertain and self._interrupted(key):
@@ -1207,6 +1219,9 @@ class ReefAgentBackend:
                     return True
                 self._hold(key, document, model_guard.rejection["reason"])
                 self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
+                return False
+            if not error.uncertain and error.reason in _PROVIDER_HOLDS:
+                self._provider_refused(call, key, document, error)
                 return False
             document["phase"] = "compaction_unknown" if error.uncertain else "failed"
             plan["state"] = "unknown" if error.uncertain else "failed"
@@ -1249,6 +1264,33 @@ class ReefAgentBackend:
         self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
         self.checkpoint("compaction_response_saved")
         return True
+
+    def _provider_refused(self, call, key, document, error):
+        """Checkpoint the refusal and its settlement before notifying the owner."""
+        step = document["steps"][-1]
+        kind = step.get("kind", "model")
+        credential_error = isinstance(error, AuthRequired)
+        missing = credential_error and str(error) != "model_credential_rejected"
+        reason = "credential_required" if credential_error else error.reason
+        # The trusted adapter can confirm a pending credential exchange
+        # preceded model dispatch. A raw RefreshUnknown has no such guarantee.
+        not_sent = missing or reason == "credential_exchange_unconfirmed"
+        if not_sent:
+            document["model_steps"] -= 1
+        step.update(phase="not_sent" if not_sent else "completed", rejection_reason=reason,
+                    dispatch_state="settled")
+        if kind == "compaction":
+            document["compactions"][-1]["steps"][-1].update(step)
+            document["phase"] = "compaction_ready"
+        else:
+            document["phase"] = "ready"
+        if self._interrupted(key):
+            self._stop(key, document, "cancelled", "interrupted")
+        elif missing and not document["model_steps"] and not document["calls"]:
+            self._stop(key, document, "auth_required", reason)
+        else:
+            self._hold(key, document, reason)
+        self._dispatch_finished(call, key, document, kind, step["dispatch_id"], "settled")
 
     def _stop(self, key, document, state, reason):
         document.update(state=state, reason=reason)

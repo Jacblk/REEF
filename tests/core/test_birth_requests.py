@@ -137,6 +137,7 @@ class BirthRequestTests(unittest.TestCase):
         self.assertIs(committed["result"]["fallback_used"], True)
         member_id = committed["result"]["member_id"]
         self.assertEqual([item["member_id"] for item in self.members(bare)], [member_id])
+        self.assertIsNone(self.members(bare)[0]["retention_until_ns"])
 
         defer_root = self.provision(self.folder / "defer-root", model=None)
         phase = {"allow_queue": False}

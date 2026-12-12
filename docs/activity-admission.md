@@ -25,10 +25,11 @@ Provider eligibility evidence is keyed by both that identity and the specific
 account registration (`route_id`). An assurance imported for one issued-client
 session does not authorize another registration with the same subscriber.
 
-An API-key connection admitted by service run/resume, allocation, or autonomous
-activity needs a ready local key and a free local worker. That admission does
-not read the ChatGPT subscription ledger, included-only ratios, or ChatGPT error
-codes. OpenAI OAuth turns keep the account, quota, and experiment checks above.
+Direct connections use a local worker. API-key routes require the selected
+key. Loopback models with no authentication have no provider allowance.
+Neither route consults a subscription ledger. See
+[model access interruptions](model-authentication.md#model-access-interruptions)
+for recovery when a credential, subscription or usage grant becomes unavailable.
 
 The owner holds the account across normal inference, compaction, tools, and
 pauses between requests. Reef adds no account request-count or request-concurrency
@@ -41,7 +42,9 @@ The harness's trusted `dispatch_admission(call, kind, dispatch_id)` and
 `dispatch_result(call, kind, dispatch_id, state)` callbacks bind that permission
 and its `settled` or `unknown` evidence to the original turn. Normal and compaction
 requests use this path. A replayed transport guard does not create another
-dispatch or a new ownership claim.
+dispatch or a new ownership claim. Confirmed loss of access pauses new tool
+dispatches on that turn. Original effect lookup and settlement remain available.
+An expired observation alone cannot cancel an earlier denial.
 
 Release requires confirmed turn termination and reconciliation of its admitted
 effects. A timeout, quiet worker, GUI disconnect, process restart or old delayed

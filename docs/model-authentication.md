@@ -68,6 +68,37 @@ By default, API-key connections read only Core's private `api-key.json`. Pass
 preset's host environment variable on the Core host (host environment variables
 are still never forwarded into member guests).
 
+## Model access interruptions
+
+Core keeps the member registered when a credential fails, a subscription ends
+or the provider denies further usage. It preserves the assigned connection,
+private state and existing retention rules. It never changes providers or
+billing paths automatically.
+
+- **Local loopback** connections with `auth_method="none"` have no provider
+  allowance or key requirement. Host capacity, tool permissions and the local
+  server's own availability still apply.
+- **API keys** require a valid key for the selected connection. An operator
+  replaces a rejected key or restores provider access.
+- **OAuth** can renew an expired access token once while acquiring credentials
+  for an already authorized model request. The broker verifies the original
+  subject, serializes rotation and records a pending marker before exchange.
+  A failed or uncertain exchange requires human intervention. Reads never
+  initiate renewal. A 401 after sending does not trigger an automatic resend.
+  Renewal cannot restore a subscription or certify available allowance.
+
+Authenticated routes recognize explicit credential, subscription and billing
+refusals both in HTTP errors and in complete terminal error events on HTTP 200
+streams. A generic 429 indicates rate limiting and says nothing about the
+remaining balance.
+
+An existing turn waits in `auth_required` or `held` after a confirmed access
+refusal. Restore credentials or entitlement, update independent provider
+evidence where required, and explicitly resume the original turn. Already
+settled tools are preserved. An uncertain model send remains `unknown` and
+cannot be retried as a confirmed refusal. An activity refused before admission
+has no saved turn to resume. Its original refusal stands.
+
 ## Optional OpenAI OAuth sign-in
 
 When using an OpenAI OAuth connection (`register-openai`), browser sign-in,

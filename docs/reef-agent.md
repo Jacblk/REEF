@@ -52,8 +52,9 @@ profile can explicitly reference an existing Reef OAuth profile with
 The selected profile's status identifies the active account. There is no implicit
 account switching.
 
-Refresh and sign-out are explicit operator actions. `CredentialBroker` keeps its
-existing no-refresh-on-read behavior. A cross-process lock covers the pending
+The standalone agent uses explicit refresh and sign-out. Core also supports
+[renewal at dispatch](model-authentication.md#model-access-interruptions).
+Reading credential status never triggers renewal. A cross-process lock covers the pending
 marker, rotating exchange and atomic replacement. A failed exchange with an
 uncertain outcome stays pending; do not retry it blindly. A confirmed invalid
 grant requires sign-in again. Running `logout` attempts OAuth refresh-token
@@ -178,10 +179,12 @@ be established. The stateless HTTP route offers no persistent response lookup
 for recovering such a step. This is an explicit limitation, not an automatic
 retry opportunity. Read/events/inspect do not resume work or refresh credentials.
 
-Initial credential expiry can report `auth_required` before task effects. Expiry
-between steps retains the existing journal and requires explicit refresh/login
-then resume. Normal rejected tools and validation errors become observations for
-the model to choose its own recovery. Malformed output and repeated call IDs fail
+Initial credential expiry can report `auth_required` before task effects.
+Confirmed credential, subscription and usage refusals between steps leave the
+original turn `held` for explicit resume after access is restored. This applies
+to summary requests as well as normal inference. Rejected tools and validation
+errors become observations for the model to choose its own recovery. Malformed
+output and repeated call IDs fail
 closed. Process locks prevent concurrent workers from replaying a turn and are
 released by the OS after process death.
 

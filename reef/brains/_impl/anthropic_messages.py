@@ -22,7 +22,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired
-from reef.brains._impl.model import _Denied, _exchange, _invalid_number, _json_object, _payload_guard
+from reef.brains._impl.model import (
+    _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard, _refusal_error)
 from reef.brains._impl.protocol_convert import anthropic_to_responses, responses_to_anthropic
 from reef.brains._impl.responses_stream import StreamTerminalFailure, StreamUnconfirmed
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
@@ -127,7 +128,8 @@ def parse_anthropic_sse(stream: bytes) -> dict[str, Any]:
     blocks: dict[int, dict[str, Any]] = {}
     partial_json: dict[int, list[str]] = {}
 
-    for raw_block in text.split("\n\n"):
+    frames = text.split("\n\n")
+    for index, raw_block in enumerate(frames):
         data = "\n".join(line[5:].lstrip(" ") for line in raw_block.split("\n") if line.startswith("data:"))
         if not data:
             continue
@@ -136,9 +138,9 @@ def parse_anthropic_sse(stream: bytes) -> dict[str, Any]:
             raise ValueError("invalid anthropic event")
         kind = event.get("type")
         if kind == "error":
-            err = event.get("error")
-            code = err.get("type") if type(err) is dict else None
-            raise StreamTerminalFailure(code if type(code) is str else None)
+            if stopped:
+                raise StreamUnconfirmed()
+            raise StreamTerminalFailure.from_frame(event.get("error"), frames, index, field="type")
         if kind == "message_start":
             msg = event.get("message")
             if type(msg) is not dict:
@@ -384,22 +386,16 @@ class AnthropicMessagesModel:
                 guard,
                 {"model": model},
                 interrupted=interrupted,
+                read_error_body=True,
                 stop_body=_AnthropicStreamTerminal(),
             )
             if interrupted():
                 raise ModelStepError("model_interrupted", uncertain=True)
-            if status == 401:
-                raise AuthRequired("model_credential_rejected")
-            if status == 403:
-                raise ModelStepError("model_access_denied")
-            if status == 429:
-                raise ModelStepError("model_rate_limited")
-            if status != 200:
-                raise ModelStepError(f"model_http_{status}", uncertain=status >= 500)
+            _check_direct_status(status, data)
             try:
                 result = parse_anthropic_sse(data)
-            except StreamTerminalFailure:
-                raise ModelStepError("model_response_failed")
+            except StreamTerminalFailure as failure:
+                raise _refusal_error(failure.reason) from None
             except StreamUnconfirmed:
                 raise ModelStepError("model_stream_unconfirmed", uncertain=True)
             except (ValueError, UnicodeError, TypeError, RecursionError):

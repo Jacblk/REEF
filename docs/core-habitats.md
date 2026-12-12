@@ -17,7 +17,7 @@ Provider implementation remains reusable in `reef.brains`. `CoreApiKeyAccess`
 and `CoreModelAccess` own provider credentials, `CredentialBroker`, and model
 instances in the core-managed profile; source-code location does not grant
 credential ownership to a member. Their `for_member(member_id, authorize)` proxy
-validates the existing `MemberRegistry` identity, retention, model policy and
+validates the existing `MemberRegistry` identity, model policy and
 request limits. It rechecks member authorization and the harness guard when
 dispatching inference.
 
@@ -95,7 +95,7 @@ tool session even after its guest stops or the dispatcher fails.
 | `habitat.start` | Explicitly start the assigned disk. A fresh session binds its new guest tools. |
 
 These commands take no member ID, path or operator credentials. Core decides
-each request locally. It checks the current member, retention and lifecycle
+each request locally. It checks the current member and lifecycle
 holds, outstanding host dispatches, the original QEMU and the saved disk's
 size, private binding and SHA-256 before restoration. Another in-flight serial
 command excludes replacement. Unconfirmed host execution cannot be replaced.
@@ -152,9 +152,9 @@ another operation or investigate missing private activity. The Core journal
 records host dispatch separately from the member-controlled guest journal.
 A completed turn can include an unconfirmed guest effect.
 
-OAuth refresh remains explicit and serialized around the rotating-token exchange;
-an operator can authorize the [maintenance timer](#scheduled-oauth-maintenance)
-to invoke that action periodically.
+Core can renew an expired OAuth credential before an admitted model request.
+The [maintenance timer](#scheduled-oauth-maintenance) can also renew it in
+advance. Both use the same serialized rotating-token exchange.
 Lost model responses retain the same limitations as the stateless Responses
 route: absence of local completion evidence is not permission to replay inference.
 
@@ -285,7 +285,8 @@ work before returning its settled durable observation. Stopping QEMU preserves
 the member disk and journals; starting it again requires an explicit new start
 operation and produces a new guest boot identity. The same applies after a host
 reboot is observed as `stopped`: a new authorized `start` reuses the original
-persistent disk and still checks member eligibility, including retention. It
+persistent disk and still checks member eligibility. Member age never prevents
+restart in a Core profile. Restart
 does not replay an unfinished guest or model operation or restore VM memory.
 
 ## Scheduled OAuth maintenance

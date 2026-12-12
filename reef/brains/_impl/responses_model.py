@@ -11,7 +11,9 @@ import re
 from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
-from reef.brains._impl.model import _Denied, _exchange, _invalid_number, _json_object, _payload_guard
+from reef.brains._impl.model import (
+    _Denied, _check_direct_status, _exchange, _http_error, _invalid_number, _json_object, _payload_guard,
+    _refusal_error, _refusal_reason)
 from reef.brains._impl.responses_stream import (
     StreamTerminalFailure, StreamUnconfirmed, _StreamTerminal, parse_responses_sse)
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError as ModelError
@@ -33,7 +35,7 @@ def _observed_failure(error, code, *, phase, status=None, response_info=None, se
     Provider diagnostic text and arbitrary fields never leave this adapter.
     """
     availability = "unknown"
-    if code == "subscription_sharing_usage_limit_exceeded":
+    if code in {"subscription_sharing_usage_limit_exceeded", "model_quota_exhausted"}:
         availability = "limited"
     elif code == "model_rate_limited":
         availability = "rate_limited"
@@ -41,7 +43,7 @@ def _observed_failure(error, code, *, phase, status=None, response_info=None, se
                   "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context"}:
         availability = "authorization_required"
     elif code in {"subscription_sharing_user_not_eligible", "subscription_sharing_route_not_supported",
-                  "subscription_sharing_unsupported_capability", "model_access_denied"}:
+                  "subscription_sharing_unsupported_capability", "model_access_denied", "subscription_expired"}:
         availability = "restricted"
     request_id = (response_info or {}).get("request_id")
     if (type(request_id) is not str or re.fullmatch(r"[A-Za-z0-9_-]{1,200}", request_id) is None
@@ -201,15 +203,15 @@ class OpenAIResponsesModel:
             return _observed_failure(error, code, phase="http_admission", status=status,
                                      response_info=response_info, secret=secret)
 
-        if status != 200:
-            try:
-                value = json.loads(data)
-                error = value.get("error")
-                code = error.get("code") if type(error) is dict else None
-                if code in _ADMISSION_ERRORS:
-                    raise observed(ModelError(code), code)
-            except (ValueError, TypeError, AttributeError, UnicodeError):
-                pass
+        if status != 200 and data:
+            error = _http_error(data)
+            code = error.get("code") if error else None
+            if type(code) is str and code in _ADMISSION_ERRORS:
+                raise observed(ModelError(code), code)
+            if 400 <= status < 500 and status != 401:
+                reason = _refusal_reason(error)
+                if reason is not None:
+                    raise observed(_refusal_error(reason), reason)
         if status == 401:
             raise observed(AuthRequired("model_credential_rejected"), "model_credential_rejected")
         if status == 403:
@@ -283,7 +285,10 @@ class OpenAIResponsesModel:
             if interrupted():
                 raise ModelError("model_interrupted", uncertain=True)
             secret = headers["Authorization"][7:]
-            self._status(status, stream, response_info, secret=secret)
+            if self.auth_method == "oauth":
+                self._status(status, stream, response_info, secret=secret)
+            else:
+                _check_direct_status(status, stream)
             return self._completed(stream, response_info=response_info, secret=secret)
         except (AuthRequired, RefreshUnknown, ModelError):
             raise
@@ -293,14 +298,15 @@ class OpenAIResponsesModel:
             reason = "model_interrupted" if interrupted() else "model_stream_unconfirmed"
             raise ModelError(reason, uncertain=True) from None
 
-    @staticmethod
-    def _completed(stream, *, response_info=None, secret=None):
+    def _completed(self, stream, *, response_info=None, secret=None):
         try:
             return parse_responses_sse(stream)
         except StreamTerminalFailure as failure:
-            code = failure.code if failure.code in _ADMISSION_ERRORS else "model_response_failed"
-            raise _observed_failure(ModelError(code), code, phase="stream_terminal", status=200,
-                                    response_info=response_info, secret=secret)
+            if self.auth_method != "oauth":
+                raise _refusal_error(failure.reason) from None
+            code = failure.code if failure.code in _ADMISSION_ERRORS else failure.reason or "model_response_failed"
+            raise _observed_failure(_refusal_error(code), code, phase="stream_terminal", status=200,
+                                    response_info=response_info, secret=secret) from None
         except StreamUnconfirmed:
             raise ModelError("model_stream_unconfirmed", uncertain=True)
         except (ValueError, UnicodeError, TypeError, RecursionError):

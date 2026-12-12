@@ -229,6 +229,9 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" service state_loss_continue \
 `service snapshot` extends the wire-bounded response with strictly non-private
 lifecycle summaries:
 
+- An optional member field `model_hold_reason` describes a model access or
+  turn hold. The desktop shows the reason with the selected member. This
+  condition is independent of a B55 suspension and never changes identity.
 - `births`: mailbox configuration flag, active reminder-timer indicator, global
   queue order, state counts (`submitted`, `queued`, `in_progress`,
   `ready_for_reminder`, `clock_active`, `committed`, `withdrawn`, `rejected`),

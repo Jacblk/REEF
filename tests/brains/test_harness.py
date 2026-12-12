@@ -13,9 +13,8 @@ import time
 import unittest
 from uuid import uuid4
 
-from reef.brains.contracts import BackendCall, BrainConnection, ModelStepError
-from reef.brains._impl.auth import AuthRequired, RefreshUnknown
-from reef.brains._impl.harness import ReefAgentBackend
+from reef.brains import (AuthRequired, BackendCall, BrainConnection, ModelStepError,
+                         ReefAgentBackend, RefreshUnknown)
 from reef.capabilities import Context, Session, WorkspaceAdapter
 from reef.capabilities.contracts import CommandSpec, Field, Outcome
 from tests.brains._harness_recovery_fixture import fixture as recovery_fixture
@@ -320,12 +319,99 @@ class HarnessTests(unittest.TestCase):
 
         model = ScriptedModel(choose("counter.add", {"amount": 5}), expired, final("Five"))
         result = self.backend(model).submit(self.call, "Continue after expiry.", self.events.append, self.guard)
-        self.assertEqual(result.state, "unknown")
-        self.assertEqual(result.reason, "credential_required")
+        self.assertEqual((result.state, result.reason), ("held", "credential_required"))
+        restored = self.backend(model)
+        self.assertNotIn("secret_credential", repr(restored.inspect(self.call)))
+        self.assertEqual(restored.submit(self.call, "Continue after expiry.", self.events.append,
+                                         self.guard).state, "held")
+        self.assertEqual(len(model.requests), 2)
         self.assertEqual(self.backend(model).resume(replace(self.call, operation_id="b" * 32),
                          self.events.append, self.guard).state, "completed")
         self.assertEqual(adapter.total, 5)
         self.assertEqual(len(adapter.dispatches), 1)
+
+    def test_provider_refusal_waits_for_explicit_resume_of_the_original_turn(self):
+        for reason in ("model_access_denied", "model_http_402", "model_rate_limited",
+                       "model_quota_exhausted", "subscription_expired",
+                       "subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable",
+                       "subscription_sharing_user_not_eligible", "subscription_sharing_invalid_user",
+                       "subscription_sharing_user_unavailable", "chatpass_v2_scope_not_authorized",
+                       "chatpass_v2_invalid_authorization_context"):
+            with self.subTest(reason=reason):
+                def reject(request):
+                    raise ModelStepError(reason)
+
+                reports = []
+
+                def report(call, kind, dispatch_id, state):
+                    reports.append((kind, dispatch_id, state))
+
+                call = replace(self.call, turn_id=uuid4().hex)
+                counter = self.counter()
+                model = ScriptedModel(choose("counter.add", {"amount": 3}), reject, final("Three"))
+                backend = self.backend(model, dispatch_result=report)
+                result = backend.submit(call, "Add once.", self.events.append, self.guard)
+                self.assertEqual((result.state, result.reason), ("held", reason))
+                self.assertEqual([(kind, state) for kind, _, state in reports],
+                                 [("model", "settled"), ("tool", "settled"), ("model", "settled")])
+                restored = self.backend(model, dispatch_result=report)
+                self.assertEqual(restored.submit(call, "Add once.", self.events.append, self.guard).state, "held")
+                self.assertEqual(len(model.requests), 2)
+                result = restored.resume(replace(call, operation_id=uuid4().hex), self.events.append, self.guard)
+                self.assertEqual((result.turn_id, result.state), (call.turn_id, "completed"))
+                self.assertEqual(model.requests[-1]["input_items"], model.requests[1]["input_items"])
+                self.assertEqual(len({dispatch for _, dispatch, _ in reports}), 4)
+                self.assertEqual(counter.total, 3)
+
+    def test_restart_reconciles_a_saved_hold_before_resuming_the_turn(self):
+        def reject(request):
+            raise ModelStepError("model_quota_exhausted")
+
+        def crash(event):
+            if event == "memory_held":
+                raise SystemExit()
+
+        reports = []
+
+        def report(call, kind, dispatch_id, state):
+            reports.append((dispatch_id, state))
+
+        model = ScriptedModel(reject, final("Recovered"))
+        with self.assertRaises(SystemExit):
+            self.backend(model, checkpoint=crash, dispatch_result=report).submit(
+                self.call, "Finish.", self.events.append, self.guard)
+        self.assertEqual(reports, [])
+        restarted = self.backend(model, dispatch_result=report)
+        denied = restarted.resume(self.call, self.events.append, lambda *args: False)
+        self.assertEqual((denied.state, denied.reason), ("held", "model_quota_exhausted"))
+        self.assertEqual([state for _, state in reports], ["settled"])
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(restarted.resume(self.call, self.events.append, self.guard).state, "completed")
+        self.assertEqual(len({dispatch for dispatch, _ in reports}), 2)
+
+    def test_pre_send_credential_hold_preserves_the_request_budget(self):
+        def pending(request):
+            raise ModelStepError("credential_exchange_unconfirmed")
+
+        call = replace(self.call, connection=replace(self.connection, options={"max_model_steps": 1}))
+        model = ScriptedModel(pending, final("Completed after credential repair"))
+        result = self.backend(model).submit(call, "Finish.", self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("held", "credential_exchange_unconfirmed"))
+        self.assertEqual(self.backend(model).resume(call, self.events.append, self.guard).state, "completed")
+        self.assertEqual(len(model.requests), 2)
+
+    def test_unsupported_route_and_capability_remain_terminal(self):
+        for reason in ("subscription_sharing_route_not_supported", "subscription_sharing_unsupported_capability"):
+            with self.subTest(reason=reason):
+                def reject(request):
+                    raise ModelStepError(reason)
+
+                call = replace(self.call, turn_id=uuid4().hex)
+                model = ScriptedModel(reject)
+                result = self.backend(model).submit(call, "Check.", self.events.append, self.guard)
+                self.assertEqual((result.state, result.reason), ("failed", reason))
+                self.assertEqual(self.backend(model).resume(call, self.events.append, self.guard).state, "failed")
+                self.assertEqual(len(model.requests), 1)
 
     def test_uncertain_model_stream_never_runs_partial_tools_or_retries(self):
         adapter = self.counter()
@@ -343,6 +429,7 @@ class HarnessTests(unittest.TestCase):
 
     def test_model_error_text_and_refresh_failures_never_enter_journal(self):
         for exception, reason in ((RuntimeError("SECRET response body"), "model_outcome_unknown"),
+                                  (ModelStepError("model_http_402", uncertain=True), "model_http_402"),
                                   (RefreshUnknown("SECRET token"), "credential_exchange_unconfirmed")):
             with self.subTest(reason=reason):
                 call = replace(self.call, turn_id=uuid4().hex)
@@ -350,11 +437,14 @@ class HarnessTests(unittest.TestCase):
                 def fail(request):
                     raise exception
 
-                backend = self.backend(ScriptedModel(fail))
+                model = ScriptedModel(fail, final("Do not replay."))
+                backend = self.backend(model)
                 result = backend.submit(call, "Fail safely.", self.events.append, self.guard)
                 self.assertEqual(result.state, "unknown")
                 self.assertEqual(result.reason, reason)
                 self.assertNotIn("SECRET", repr(backend.inspect(call)))
+                self.assertEqual(self.backend(model).resume(call, self.events.append, self.guard).state, "unknown")
+                self.assertEqual(len(model.requests), 1)
 
     def test_interrupt_during_model_step_prevents_selected_tool_dispatch(self):
         adapter = self.counter()
