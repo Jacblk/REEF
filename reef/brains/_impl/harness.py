@@ -498,6 +498,8 @@ class ReefAgentBackend:
                 prior = json.loads(raw)
                 if "memory" in prior:
                     raise ModelStepError("memory_context_required")
+                if prior.get("output_reclaimed"):
+                    continue
                 if candidate is None and previous_identity[:-1] == identity[:-1]:
                     candidate = prior
             if candidate is not None:

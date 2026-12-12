@@ -1,7 +1,7 @@
 """Durable execution behind the brains capability, with no read-side dispatch."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -15,6 +15,7 @@ from reef._foundation import canonical, digest, safe_directory
 from reef.members import retention_allows_activity
 from reef.brains.contracts import BackendCall, BackendResult, BrainConnection, TERMINAL
 from reef.brains._impl import transcripts
+from reef.brains._impl.event_capacity import can_admit
 
 
 class BrainManager:
@@ -89,6 +90,7 @@ class BrainManager:
             if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise ValueError("Unknown brain store version")
             transcripts.manager_schema(db)
+            db.execute("CREATE INDEX IF NOT EXISTS operation_events ON events(operation_key)")
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="reef-brain")
         # Permission replies and cancellation must not queue behind blocked prompts.
         self._controls = ThreadPoolExecutor(max_workers=4, thread_name_prefix="reef-brain-control")
@@ -99,6 +101,13 @@ class BrainManager:
             self._closed = True
         self._pool.shutdown(wait=wait)
         self._controls.shutdown(wait=wait)
+
+    @classmethod
+    def reclaim_outputs(cls, root, harness_root, context, member_id, successor, *, settled):
+        """Release superseded Core output only after both journals agree on completion."""
+        from reef.brains._impl.output_history import reclaim
+
+        return reclaim(root, harness_root, context, member_id, cls._key(context, successor), settled)
 
     @classmethod
     def expire_transcripts(cls, root, operations=(), *, now=None):
@@ -182,11 +191,22 @@ class BrainManager:
             raise ValueError("Pinned connection configuration unavailable")
         return connection
 
+    def _dispatch_lost(self, operation):
+        if operation["phase"] != "dispatched":
+            return False
+        if operation["owner"] != self.instance:
+            return True
+        # The worker may have lost its final write after an external effect.
+        # Preserve the dispatch record and require original-turn recovery.
+        with self._lock:
+            worker = self._futures.get(operation["operation_key"])
+        return worker is not None and worker.done() and worker.exception() is not None
+
     def _view(self, db, binding):
         state = binding["state"]
         if binding["active_key"]:
             operation = self._operation(db, binding["active_key"])
-            if operation["phase"] == "dispatched" and operation["owner"] != self.instance:
+            if self._dispatch_lost(operation):
                 state = "unknown"
         return {"member_id": binding["member_id"], "generation": binding["generation"],
                 "connection": json.loads(binding["profile"]), "state": state,
@@ -199,7 +219,7 @@ class BrainManager:
         if operation["phase"] == "settled" and operation["result"]:
             return Outcome("known", json.loads(operation["result"]))
         state = operation["state"]
-        if operation["phase"] == "dispatched" and operation["owner"] != self.instance:
+        if self._dispatch_lost(operation):
             state = "unknown"
         return Outcome("known", {"brain": self._view(db, binding), "operation_state": state})
 
@@ -337,6 +357,8 @@ class BrainManager:
                     page_size = db.execute("PRAGMA page_size").fetchone()[0]
                     db.execute("PRAGMA max_page_count=" + str(
                         (transcripts.MANAGER_BYTES + transcripts.MANAGER_RESERVE_BYTES) // page_size))
+            if not self._output_fits(db, action, key, active):
+                return Outcome("rejected", reason="event_storage_unavailable")
             db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 key, context.principal, context.scope, operation_id, action, digest(arguments),
                 member_id, binding["generation"], "queued", "queued", None, target,
@@ -549,6 +571,30 @@ class BrainManager:
                 "member_id": arguments["member_id"], "generation": generation}, operation_id)
         return True
 
+    def _output_fits(self, db, action, key, original):
+        if action == "submit":
+            return can_admit(db, self.root, key)
+        if (action in {"respond", "resume"} and original and original["action"] == "submit"
+                and original["state"] not in TERMINAL):
+            return can_admit(db, self.root, original["operation_key"])
+        return True
+
+    def _history(self, db, member_id, generation):
+        history = []
+        for row in db.execute("""
+                SELECT operation_key,prompt,answer FROM operations
+                WHERE member_id=? AND generation=? AND action='submit'
+                  AND state='completed' AND prompt IS NOT NULL ORDER BY rowid
+                """, (member_id, generation)):
+            # Old journals have a materialized answer. New turns keep one
+            # copy in ordered events until their transcript is reclaimed.
+            answer = row["answer"]
+            if answer is None:
+                answer = self._answer(db, row["operation_key"])
+            history.extend(({"role": "user", "content": row["prompt"]},
+                            {"role": "assistant", "content": answer}))
+        return tuple(history)
+
     def _run(self, context, action, arguments, operation_id, key):
         with self._connect(write=True) as db:
             operation = self._operation(db, key)
@@ -558,24 +604,26 @@ class BrainManager:
             generation = operation["generation"]
             if generation != binding["generation"]:
                 return
+            target = self._operation(db, operation["target_key"]) if operation["target_key"] else None
+            if not self._output_fits(db, action, key, target):
+                # Space can disappear after queuing, including during credential
+                # recovery. Record a known failure before any dispatch intent.
+                if action == "respond" and target["state"] == "waiting_permission":
+                    db.execute("UPDATE permissions SET resolved=0 WHERE operation_key=? AND request_id=?",
+                               (operation["target_key"], arguments["request_id"]))
+                return self._finish(key, generation, BackendResult("failed",
+                    session_id=binding["session_id"], turn_id=binding["turn_id"],
+                    reason="event_storage_unavailable"), transaction=db)
             connection = self._profile(binding)
-            history = []
-            for row in db.execute("SELECT prompt,answer FROM operations WHERE member_id=? AND generation=? "
-                "AND action='submit' AND state='completed' AND prompt IS NOT NULL ORDER BY rowid", (operation["member_id"], generation)):
-                history.extend(({"role": "user", "content": row["prompt"]},
-                                {"role": "assistant", "content": row["answer"] or ""}))
+            history = self._history(db, operation["member_id"], generation) if action == "submit" else ()
             turn_id = binding["turn_id"]
             original_operation_id = operation_id if action == "submit" else None
-            if operation["target_key"]:
-                target = self._operation(db, operation["target_key"])
-                if target and target["action"] == "submit":
-                    original_operation_id = target["operation_id"]
-            if action == "resume" and operation["target_key"]:
-                original = self._operation(db, operation["target_key"])
-                if original["state"] in TERMINAL | {"ready", "auth_required"}:
-                    turn_id = None
+            if target and target["action"] == "submit":
+                original_operation_id = target["operation_id"]
+            if action == "resume" and target and target["state"] in TERMINAL | {"ready", "auth_required"}:
+                turn_id = None
             call = BackendCall(connection, operation["member_id"], generation, binding["session_id"],
-                               turn_id, operation_id, tuple(history), context, original_operation_id)
+                               turn_id, operation_id, history, context, original_operation_id)
             db.execute("UPDATE operations SET phase='dispatched',state='running',owner=? WHERE operation_key=?",
                        (self.instance, key))
             if action in {"open", "submit"}:
@@ -648,11 +696,8 @@ class BrainManager:
                         if previous != event:
                             raise ValueError("Conflicting output identity")
                         return
-            total = db.execute("SELECT COALESCE(SUM(length(payload)),0) FROM events WHERE member_id=?",
-                               (operation["member_id"],)).fetchone()[0]
-            member = self._member(context, operation["member_id"], effect=True)
-            if member is None or total + len(canonical(event)) > min(member["storage_bytes"], 1048576):
-                raise ValueError("Event capacity unavailable")
+            if self._member(context, operation["member_id"], effect=True) is None:
+                raise ValueError("Member unavailable")
             if kind == "permission":
                 options = [option["option_id"] for option in event["options"]]
                 if len(set(options)) != len(options):
@@ -661,11 +706,14 @@ class BrainManager:
                     event["request_id"], key, canonical(options)))
                 db.execute("UPDATE bindings SET state='waiting_permission' WHERE member_id=?", (operation["member_id"],))
                 db.execute("UPDATE operations SET state='waiting_permission' WHERE operation_key=?", (key,))
+            # Store the same UTF-8 representation that passed the frame check.
+            # Event JSON is read as data, never used as an operation digest.
+            payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
             db.execute("INSERT INTO events(member_id,generation,operation_key,payload) VALUES (?,?,?,?)",
-                       (operation["member_id"], generation, key, canonical(event)))
+                       (operation["member_id"], generation, key, payload))
 
-    def _finish(self, key, generation, result):
-        with self._connect(write=True) as db:
+    def _finish(self, key, generation, result, *, transaction=None):
+        with self._connect(write=True) if transaction is None else nullcontext(transaction) as db:
             operation = self._operation(db, key)
             binding = self._binding(db, operation["member_id"])
             if binding["generation"] != generation:
@@ -698,17 +746,11 @@ class BrainManager:
                     phase = "settled" if result.state in TERMINAL else original["phase"]
                     db.execute("UPDATE operations SET state=?,phase=?,owner=? WHERE operation_key=?",
                                (result.state, phase, self.instance, target))
-                    if original["action"] == "submit" and result.state == "completed":
-                        db.execute("UPDATE operations SET answer=? WHERE operation_key=?",
-                                   (self._answer(db, target), target))
-            answer = None
-            if operation["action"] == "submit" and result.state == "completed":
-                answer = self._answer(db, key)
             # auth_required is an adapter guarantee that no task effect was sent.
             # Only explicit replay of this exact operation may retry after login.
             phase = "queued" if result.state == "auth_required" else "settled"
-            db.execute("UPDATE operations SET state=?,phase=?,answer=? WHERE operation_key=?",
-                       (result.state, phase, answer, key))
+            db.execute("UPDATE operations SET state=?,phase=? WHERE operation_key=?",
+                       (result.state, phase, key))
             if result.state in TERMINAL and apply:
                 db.execute("UPDATE permissions SET resolved=1 WHERE operation_key=?", (target or key,))
             snapshot = {"brain": self._view(db, self._binding(db, operation["member_id"])),
