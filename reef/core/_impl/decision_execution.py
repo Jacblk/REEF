@@ -44,6 +44,7 @@ _BIRTH_ACTIONS = frozenset({
     "reorder_birth_queue", "edit_birth",
 })
 TERMINATION_REMINDER_WAIT_NS = 3600 * 1_000_000_000
+TERMINATION_REMINDER_AFTER_STOP_NS = 24 * 3600 * 1_000_000_000
 TERMINATION_TIMEOUT_WAIT_NS = 7 * 86400 * 1_000_000_000
 TERMINATION_REMINDER_TEMPLATE_ID = "reef-termination-reminder-v1"
 _PERFORMED = frozenset({
@@ -596,7 +597,9 @@ class DecisionExecutor:
                             timed_out.append(row["member_id"])
                         continue
                     ready_since = row["ready_since_ns"]
-                    if ready_since is not None and now - ready_since >= TERMINATION_REMINDER_WAIT_NS:
+                    wait_ns = (TERMINATION_REMINDER_WAIT_NS if row["clock_stopped_at_ns"] is None
+                               else TERMINATION_REMINDER_AFTER_STOP_NS)
+                    if ready_since is not None and now - ready_since >= wait_ns:
                         ready[row["member_id"]] = (self._stage_a_id(db, row["member_id"]), ready_since)
             if self._reminder_sender is not None:
                 for member_id, (stage_a_id, ready_since) in ready.items():

@@ -12,7 +12,6 @@ from uuid import uuid4
 
 from reef.brains import opt_in_member_stores
 from reef.core import Core
-from reef.core._impl.birth_requests import BIRTH_REMINDER_WAIT_NS, BIRTH_TIMEOUT_WAIT_NS
 from reef.core._impl.resources import CoreResources
 from tests.habitats._image import raw_image
 
@@ -117,20 +116,27 @@ class LifecycleGovernanceTests(unittest.TestCase):
         self.assertNotIn("reviewer_note", self.reminders[0])
         first_sent = self.reminders[0]["sent_at_ns"]
 
-        self.now += 3 * 86400 * 1_000_000_000
+        self.now = first_sent + 3 * 86400 * 1_000_000_000
         stopped = core.stop_termination_clock(
-            member_id, self.op(), actor=dict(HUMAN), channel="email_reply",
+            member_id, self.op(), actor=dict(HUMAN), channel="in_reef",
             stage_a_id=stage_a["result"]["stage_a_id"],
         )
         self.assertEqual(stopped["result"]["committed"], False, stopped)
         self.assertEqual(core.decision_status(member_id)["result"]["termination"]["stage"], "stage_a")
-        self.now += BIRTH_REMINDER_WAIT_NS
+        # The 24-hour wait starts at the stop and survives reopening Core.
+        core = self.core()
+        self.now += 24 * 3600 * 1_000_000_000 - 1
+        self.assertEqual(core.evaluate_termination_reminders()["result"]["ready_member_ids"], [])
+        self.assertEqual(len(self.reminders), 1)
+        self.now += 1
         retriggered = core.evaluate_termination_reminders()
         self.assertEqual(retriggered["result"]["sent_member_ids"], [member_id])
         second_sent = self.reminders[-1]["sent_at_ns"]
-        self.assertGreater(second_sent, first_sent)
+        self.assertEqual(second_sent, self.now)
 
-        self.now = second_sent + BIRTH_TIMEOUT_WAIT_NS
+        self.now = second_sent + 7 * 86400 * 1_000_000_000 - 1
+        self.assertEqual(core.evaluate_termination_reminders()["result"]["timed_out_member_ids"], [])
+        self.now += 1
         timed_out = core.evaluate_termination_reminders()
         self.assertEqual(timed_out["result"]["timed_out_member_ids"], [member_id])
         status = core.decision_status(member_id)["result"]
