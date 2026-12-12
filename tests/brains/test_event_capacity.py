@@ -5,8 +5,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from reef.brains import BrainManager
-from reef.brains._impl import transcripts
+from reef.brains import BackendResult, BrainManager
 from reef.capabilities import Session
 from reef.members import MembersAdapter
 from tests.brains import test_manager as fixtures
@@ -148,15 +147,34 @@ class EventCapacityTests(unittest.TestCase):
             self.assertEqual(self.submit(other)["status"], "known")
             self.wait_state(other, {"completed"})
 
-    def test_a_physical_page_limit_only_applies_when_retention_is_enabled(self):
+    def test_retained_output_cannot_close_other_members_at_the_former_shared_limit(self):
+        self.open_brain()
+        _, second = self.open_other_brain()
+        retained = self.open_session(transcript_retention_seconds=604800)
+
+        def emit_history(call, prompt, emit, guard):
+            if call.member_id != second:
+                for _ in range(100):
+                    emit({"kind": "output", "text": "字" * 1300})
+            return BackendResult("completed", session_id=call.session_id, turn_id=call.turn_id)
+
+        self.backend.submit = emit_history
+        # Each retained batch cost over 760 KiB under the old escaped JSON
+        # accounting. Nineteen batches left less than one new submit.
+        for _ in range(19):
+            self.assertEqual(self.submit(retained)["status"], "known")
+            self.wait_state(retained, {"completed"}, timeout=15)
+        self.member_id = second
+        fresh = self.open_session(transcript_retention_seconds=604800)
+        result = self.submit(fresh)
+        self.assertEqual(result["status"], "known", result)
+        self.wait_state(fresh, {"completed"})
+
+    def test_retention_does_not_bypass_physical_admission_or_close_control_reads(self):
         self.open_brain()
         retained = self.open_session(transcript_retention_seconds=60)
-        # Enough logical room for a small transcript, but not enough pages
-        # for both the existing SQLite schema and the projected output.
-        with patch.object(transcripts, "MANAGER_BYTES", transcripts.MANAGER_TURN_BYTES + 16384), \
-                patch.object(transcripts, "MANAGER_RESERVE_BYTES", 0):
-            refused = self.submit(retained)
-            self.assertEqual((refused["status"], refused["reason"]), ("rejected", "event_storage_unavailable"))
-            self.assertFalse(self.backend.entered.is_set())
-            self.assertEqual(self.submit(self.session)["status"], "known")
-            self.wait_state(self.session, {"completed"})
+        with patch("shutil.disk_usage", side_effect=OSError):
+            self.assertEqual(self.submit(retained)["reason"], "event_storage_unavailable")
+            self.wait_state(retained, {"ready"})
+        self.assertEqual(self.submit(retained)["status"], "known")
+        self.wait_state(retained, {"completed"})

@@ -6,10 +6,10 @@ from dataclasses import replace
 import json
 import sqlite3
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from reef.brains._impl import transcripts
 from tests.brains import test_manager as fixtures
 
 
@@ -32,11 +32,12 @@ class OperationReceiptTests(unittest.TestCase):
         base = {"member_id": self.member_id, "generation": 140}
         session.execute("brains", self.command("open", base))
         self.wait_state(session, {"ready"})
-        # One turn plus room for the proofs, too little for 140 full JSON snapshots.
-        with patch.object(transcripts, "MANAGER_BYTES", transcripts.MANAGER_TURN_BYTES + 224 * 1024):
-            work = session.execute("brains", self.command("submit", {**base, "prompt": "Still here"}))
-            self.assertEqual(work["status"], "known", work)
-            self.wait_state(session, {"completed"})
+        work = session.execute("brains", self.command("submit", {**base, "prompt": "Still here"}))
+        self.assertEqual(work["status"], "known", work)
+        self.wait_state(session, {"completed"})
+        with closing(sqlite3.connect(self.brain_root / "brains.sqlite")) as db:
+            stored = db.execute("SELECT sum(length(result)) FROM operations").fetchone()[0]
+            self.assertLess(stored, 224 * 1024)
         self.managers[-1].close()
         fresh = self.open_session()
         self.assertEqual(fresh.lookup(original["operation"]), original)
@@ -151,10 +152,9 @@ class OperationReceiptTests(unittest.TestCase):
         base = {"member_id": self.member_id, "generation": 24}
         session.execute("brains", self.command("open", base))
         self.wait_state(session, {"ready"})
-        # A later turn needs more physical headroom than this small logical
-        # fixture. The legacy receipts should still shrink on an admission attempt.
+        # Capacity can disappear between a successful maintenance check and admission.
         work = self.command("submit", {**base, "prompt": "First turn"})
-        with patch.object(transcripts, "MANAGER_BYTES", transcripts.MANAGER_TURN_BYTES + 21 * 1024):
+        with patch("shutil.disk_usage", side_effect=[SimpleNamespace(free=32 * 1024**2), SimpleNamespace(free=0)]):
             submitted = session.execute("brains", work)
             self.assertEqual(submitted["reason"], "event_storage_unavailable")
         self.assertEqual(session.lookup(old["operation"]), old)

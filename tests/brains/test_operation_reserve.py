@@ -31,12 +31,30 @@ class OperationReserveTests(unittest.TestCase):
         self.wait_state(self.session, {state})
         return original["operation"]
 
+    def test_safe_hold_releases_output_space_and_requires_a_new_check_before_resume(self):
+        self.open_brain()
+        other, second = self.open_other_brain()
+        original = self.pending_turn("held", "held")
+        self.backend.mode = "complete"
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = 7 * 1024**2
+            fresh = other.execute("brains", self.command("submit", {
+                "member_id": second, "generation": 1, "prompt": "New work"}))
+            self.assertEqual(fresh["status"], "known", fresh)
+            self.managers[-1].close(wait=True)
+            usage.return_value.free = 0
+            resume = self.command("resume", {"member_id": self.member_id, "generation": 1})
+            self.assertEqual(self.session.execute("brains", resume)["reason"], "event_storage_unavailable")
+        self.assertEqual(self.session.lookup(original)["result"]["operation_state"], "held")
+        self.assertEqual(self.session.execute("brains", resume)["status"], "known")
+        self.wait_state(self.session, {"completed"})
+
     def test_one_turn_fits_but_a_second_member_cannot_take_its_space(self):
         self.open_brain()
         other, second = self.open_other_brain()
         with patch("shutil.disk_usage") as usage:
             usage.return_value.free = 7 * 1024**2
-            for mode, state, action, extra in (PERMISSION, HELD):
+            for mode, state, action, extra in (PERMISSION, ("unknown", "unknown", "resume", {})):
                 with self.subTest(action=action):
                     original = self.pending_turn(mode, state)
                     refused = other.execute("brains", self.command("submit", {
@@ -71,13 +89,14 @@ class OperationReserveTests(unittest.TestCase):
     def test_held_turn_can_draw_on_the_control_reserve(self):
         self.continue_with_reserve(*HELD)
 
-    def test_recovery_must_not_spend_another_held_turns_reservation(self):
+    def test_recovery_must_not_spend_another_pending_permissions_reservation(self):
         self.open_brain()
         other, second = self.open_other_brain()
         original = self.pending_turn("held", "held")
         first, self.member_id = self.member_id, second
+        self.backend.mode = "permission"
         pending = self.submit(other)
-        self.wait_state(other, {"held"})
+        self.wait_state(other, {"waiting_permission"})
         with patch("shutil.disk_usage") as usage:
             usage.return_value.free = 5 * 1024**2
             arguments = {"member_id": first, "generation": 1}

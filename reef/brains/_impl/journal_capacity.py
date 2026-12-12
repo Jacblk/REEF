@@ -1,0 +1,42 @@
+"""Physical storage for current journal writes, independent of model budgets."""
+
+import sqlite3
+
+from reef.brains._impl import event_capacity, transcripts
+
+
+def _rollback_bytes(db, page):
+    # A running SQLite rewrite may need to journal the existing row. Paused
+    # turns retain their actual bytes on disk and release this scratch space.
+    size, count = db.execute("""
+        SELECT COALESCE(SUM(length(CAST(document AS BLOB))),0),count(*)
+        FROM turns WHERE state='running'
+    """).fetchone()
+    return size + count * page
+
+
+def remaining(db, root, manager_root):
+    """Report the tighter estimate. Never budget future prompts or tool calls."""
+    free, space, _, page = event_capacity.headroom(db, root)
+    free -= _rollback_bytes(db, page)
+    if manager_root is not None:
+        with transcripts.database(manager_root, "brains.sqlite") as manager:
+            other_free, other_space, reusable, _ = event_capacity.headroom(manager, manager_root)
+            # A new or pre-retention profile has no live Core submissions
+            # until the manager installs its schema on first use.
+            tracked = manager.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                      "AND name='transcript_retention'").fetchone()
+            outputs = event_capacity.outstanding(manager) * transcripts.MANAGER_TURN_BYTES if tracked else 0
+        growth = max(0, outputs - reusable)
+        if root.stat().st_dev == manager_root.stat().st_dev:
+            free -= growth
+        free = min(free, other_free - growth)
+        space = min(space, other_space - outputs)
+    return max(0, min(free, space) - transcripts.MANAGER_RESERVE_BYTES)
+
+
+def writable(db, root, manager_root, growth):
+    try:
+        return remaining(db, root, manager_root) > growth
+    except (OSError, AttributeError, NotImplementedError, ValueError, sqlite3.Error):
+        return False

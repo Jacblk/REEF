@@ -490,6 +490,7 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(model.requests[0]["input_items"], before["context"])
         self.assertNotIn("compaction_policy", self.backend(model).inspect(self.call))
         self.assertEqual(self.backend(model).inspect(self.call)["settings"]["max_model_steps"], 12)
+        self.assertEqual(self.backend(model).inspect(self.call)["settings"]["max_journal_bytes"], 128 * 1024**2)
 
     def test_interruption_before_summary_send_is_cancelled_without_provider_call(self):
         call = replace(self.call, history=({"role": "user", "content": "Earlier task."},

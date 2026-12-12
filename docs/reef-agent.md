@@ -249,9 +249,10 @@ remove the legacy 32,768-token cumulative input/output budget. These resolved
 settings are also snapshotted. Existing turns without policy or resolved settings
 retain their original limits. New Core turns explicitly use no total elapsed-time
 or model-step ceiling. Individual request timeouts, tool safeguards, bounded
-context and the 128 MiB turn-evidence admission budget remain separate. Summary
-calls retain their original identities and usage accounting. This is not
-unbounded storage or an unmetered subscription promise; see
+context and physical storage checks remain separate. New journals default
+to `max_journal_bytes=None`. A trusted finite limit or an existing saved
+limit still applies. Summary calls retain their original identities and
+usage accounting. For physical limits and upgrade requirements, see
 [activity admission and migration](activity-admission.md).
 
 When the threshold is reached, Reef asks the same configured provider and model

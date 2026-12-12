@@ -315,7 +315,7 @@ evidence, including an unknown original behind a completed control request.
 
 Existing JSON snapshots remain readable. With sufficient disk headroom,
 each new submission attempt can compact up to 64 old finished receipts for
-that member before the transcript budget check. This batch size bounds
+that member before storage admission. This batch size bounds
 maintenance work per attempt. Lookup and control requests do not require
 a migration pass. Receipt storage still grows with
 the number of distinct operations. History used by an adapter, retained
@@ -331,13 +331,17 @@ stream. Publishing a conversation message remains a separate operation.
 Output and permission events share no cumulative per-member byte ceiling.
 Before queuing and dispatching a submission or continuing an unfinished turn,
 the manager checks filesystem free space and available SQLite pages. It
-estimates 2 MiB plus 64 KiB per outstanding turn. New submissions must also
+estimates 2 MiB plus 64 KiB per outstanding output obligation. A settled
+hold or a confirmed unsent authentication wait releases that estimate if
+there are no pending permissions or unresolved controls. A continuation
+must qualify again. New submissions must also
 leave a 4 MiB control margin. A permission reply or recovery that may continue
 an original turn can draw up to one turn from this margin. The check still
 covers all live turns and preserves the remaining margin for control writes.
 These are estimates. A concurrent writer can consume space and a response
-can exceed the projection. Existing ordinary transcript budgets, transport
-limits and registration commitments apply independently.
+can exceed the projection. Chat deadlines, transport limits and registration
+commitments apply independently. The manager no longer sets a 16 MiB shared
+transcript ceiling or an associated 20 MiB SQLite page limit.
 
 Insufficient or unknown headroom returns `event_storage_unavailable` before
 dispatch. A queued operation that loses space before dispatch records a
@@ -392,9 +396,10 @@ the legacy context-byte and cumulative-token caps with an independent 32 MiB
 transport cap. Existing turns without these snapshots keep their prior behavior;
 tool-call, request-timeout and evidence-storage safeguards remain independent.
 New Core-managed turns explicitly remove the total elapsed-time and model-step
-ceilings; existing durable turns preserve their saved policy. The default
-per-turn journal admission budget is 128 MiB, including space reserved for
-bounded results and receipts before further dispatch.
+ceilings and the default cumulative journal limit. Existing durable turns
+preserve their saved policy. Members plan their own work using the advisory
+journal estimate in [activity admission](activity-admission.md#turn-policy-storage-and-migration).
+The execution journal no longer claims an entire turn at admission.
 Synthetic memory turns additionally retain the configured cumulative-token
 limit, including when compaction is enabled.
 

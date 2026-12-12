@@ -227,12 +227,42 @@ stopped turn. This adds no permanent pause to future independently admitted work
 
 ## Turn policy, storage and migration
 
-New Core-managed turns explicitly snapshot `max_elapsed_seconds=None` and
-`max_model_steps=None`. Individual request timeouts, tool safeguards, bounded
-context and retained evidence limits still apply. The harness's per-turn journal
-admission budget defaults to **128 MiB**, reserving room for bounded results and
-their original receipts before further dispatch. It is an evidence-storage
-boundary, not a periodic model allowance, a chat budget or an OS disk reservation.
+New Core-managed turns snapshot `max_elapsed_seconds=None`,
+`max_model_steps=None` and `max_journal_bytes=None`. The previous 256 MiB
+execution pool, 16 MiB management budget and their SQLite page limits are
+removed. A short request no longer consumes a 128 MiB claim. Request timeouts,
+tool safeguards, context limits and chat deadlines still apply.
+
+Members decide how to size or split their work. The read-only `resources.read`
+capability reports `journal_storage.planning` as `member` and
+`journal_storage.available_bytes` as an estimate or null when unavailable.
+No planning command or advance declaration is required. Core does not size
+a future model response or tool result for a member. The observation confers
+no grant and applies across local and hosted routes.
+
+Core checks actual storage before recording a new turn and again before
+dispatching a model, summary or tool. The estimate accounts for SQLite
+capacity, active row rollback space, existing manager output obligations
+and the control margin. A paused turn releases its active rewrite allowance.
+A safe hold with no outstanding permission or control also releases the
+manager output estimate. Original evidence and unresolved obligations remain.
+New work can fail
+before execution. An admitted turn can enter `held` with
+`turn_storage_unavailable`. An authorized resume checks storage again.
+Settlement, reconciliation, expiry and interruption remain independent of
+new-work admission. A concurrent writer or an unusually large reply can
+still exhaust storage. Preserve uncertain outcomes and never replay an
+effect to recover missing evidence.
+
+The first backend open upgrades v1/v2 harness stores to v3 transactionally.
+Upgrade all writers and maintenance processes together. Older clients cannot
+maintain split audit data. Preserve a consistent pre-upgrade backup and
+reconcile later effects before any rollback. The active row keeps the working
+context and original dispatch identities. Prior step payloads, finished
+compaction details and replaced memory context can live in separate rows of
+the same database. Trusted inspection verifies and rejoins them. Source
+expiry removes the parts in the same transaction as the working copy.
+SQLite record limits, memory and disk space remain real constraints.
 
 Existing durable turns retain their original settings, elapsed origin, operation
 history and usage. Resume does not replenish or silently remove a saved finite

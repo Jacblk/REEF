@@ -10,9 +10,6 @@ from reef.brains._impl import operation_receipts
 
 
 MAX_AGE_SECONDS = 604800
-HARNESS_BYTES = 256 * 1024 * 1024
-HARNESS_RESERVE_BYTES = 16 * 1024 * 1024
-MANAGER_BYTES = 16 * 1024 * 1024
 MANAGER_RESERVE_BYTES = 4 * 1024 * 1024
 MANAGER_TURN_BYTES = 2 * 1024 * 1024 + 65536
 TERMINAL = {"completed", "failed", "cancelled"}
@@ -58,20 +55,25 @@ def database(root, name):
         db.close()
 
 
+def turns(db):
+    """Walk a finite snapshot of row IDs without pinning a read across callbacks."""
+    last = db.execute("SELECT max(rowid) FROM turns").fetchone()[0]
+    cursor = 0
+    while last is not None and cursor < last:
+        batch = db.execute("SELECT rowid,turn_key,identity,document FROM turns "
+                           "WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT 4", (cursor, last)).fetchall()
+        if not batch:
+            break
+        yield from batch
+        cursor = batch[-1]["rowid"]
+
+
 def deadline(value, created):
     if value is None:
         return None
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         return 0
     return min(value, created + MAX_AGE_SECONDS)
-
-
-def charge(document):
-    size = len(canonical(document).encode("ascii"))
-    if ("transcript_expires" in document and not document.get("transcript_expired")
-            and document["state"] not in TERMINAL):
-        return max(size, document["settings"]["max_journal_bytes"])
-    return size
 
 
 def scrub(document, *, terminal=None, reason="transcript_expired"):
@@ -115,38 +117,30 @@ def settled(document):
 def manager_schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS transcript_retention (
         operation_key TEXT PRIMARY KEY, expires REAL NOT NULL, expired INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("CREATE INDEX IF NOT EXISTS control_history ON operations(target_key) WHERE target_key IS NOT NULL")
+    db.execute("CREATE INDEX IF NOT EXISTS pending_permissions ON permissions(operation_key) WHERE resolved=0")
+    db.execute("CREATE INDEX IF NOT EXISTS active_deadlines ON transcript_retention(expires) WHERE expired=0")
 
 
 def manager_expired(db, key):
     return db.execute("SELECT 1 FROM transcript_retention WHERE operation_key=? AND expired=1", (key,)).fetchone() is not None
 
 
-def manager_charge(db):
-    total = 0
-    by_operation = {}
-    for table in ("operations", "events", "permissions", "bindings", "transcript_retention", "receipt_profiles"):
-        for row in db.execute("SELECT * FROM " + table):
-            size = len(canonical(dict(row)).encode("ascii"))
-            total += size
-            key = row["operation_key"] if "operation_key" in row.keys() else None
-            if key is not None:
-                by_operation[key] = by_operation.get(key, 0) + size
-    for row in db.execute("SELECT o.operation_key,o.state FROM operations o JOIN transcript_retention t "
-                          "ON o.operation_key=t.operation_key WHERE t.expired=0"):
-        if row["state"] not in TERMINAL:
-            total += max(0, MANAGER_TURN_BYTES - by_operation.get(row["operation_key"], 0))
-    return total
-
-
 def expire_manager(db, operations, now):
-    requested = {(item["member_id"], item["operation_id"]) for item in operations}
+    # Ordinary reads need only newly due entries. Explicit maintenance also
+    # reports old expiries for reconciliation with the other store.
+    requested = {(item["member_id"], item["operation_id"]) for item in (operations or ())}
     for member, operation in requested:
         row = db.execute("SELECT operation_key FROM operations WHERE member_id=? AND operation_id=? "
                          "AND action='submit'", (member, operation)).fetchone()
         if row:
             db.execute("INSERT OR IGNORE INTO transcript_retention(operation_key,expires) VALUES (?,?)", (row[0], now))
-    rows = db.execute("SELECT o.*,t.expires,t.expired FROM operations o JOIN transcript_retention t "
-                      "ON o.operation_key=t.operation_key").fetchall()
+    query = ("SELECT o.operation_key,o.member_id,o.generation,o.operation_id,o.state,o.result,t.expires,t.expired "
+             "FROM transcript_retention t JOIN operations o ON o.operation_key=t.operation_key")
+    if operations is None:
+        rows = db.execute(query + " WHERE t.expired=0 AND t.expires<=?", (now,)).fetchall()
+    else:
+        rows = db.execute(query).fetchall()
     result = []
     for row in rows:
         if not row["expired"] and row["expires"] > now and (row["member_id"], row["operation_id"]) not in requested:

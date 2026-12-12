@@ -5,11 +5,9 @@ import json
 import threading
 import time
 import unittest
-from unittest import mock
 
 from reef.brains import BackendResult, BrainManager, ModelStepError, ReefAgentBackend
 from reef.capabilities import Session
-from reef.brains._impl import transcripts
 from tests.brains import test_harness as harness_fixtures
 from tests.brains import test_manager as manager_fixtures
 from tests.brains import test_memory_context as memory_fixtures
@@ -199,8 +197,7 @@ class HarnessTranscriptTests(unittest.TestCase):
         model = memory_fixtures.GuardedModel(harness_fixtures.final("S" * 70000))
         backend = ReefAgentBackend(self.root, model=model, sessions=lambda call: self.session,
                                    memory_context=memory, clock=lambda: self.now[0])
-        with mock.patch.object(transcripts, "HARNESS_BYTES", 65536), mock.patch.object(transcripts, "HARNESS_RESERVE_BYTES", 0):
-            self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(self.submit(backend).state, "completed")
         self.assertNotIn("transcript_expires", backend.inspect(self.call))
 
     def test_expired_unknown_model_effect_still_cannot_be_released_by_stop(self):
@@ -217,26 +214,38 @@ class HarnessTranscriptTests(unittest.TestCase):
         self.assertEqual(backend.inspect(self.call)["steps"][0]["dispatch_state"], "unknown")
         self.assertEqual(len(model.requests), 1)
 
-    def test_multiple_unresolved_turns_share_one_finite_transcript_pool(self):
+    def test_independent_turns_share_disk_without_claiming_whole_future_journals(self):
         self.memory.expiry = None
-        def unknown(request):
-            raise ModelStepError("model_lost", uncertain=True)
-        model = memory_fixtures.GuardedModel(unknown, unknown)
-        backend = self.backend(model, execution_limits={"max_journal_bytes": 262144,
-            "max_context_bytes": 1024, "max_total_tokens": None, "max_model_steps": None,
-            "max_elapsed_seconds": None})
-        connection = replace(self.call.connection, options={"max_response_bytes": 1024})
-        with mock.patch.object(transcripts, "HARNESS_BYTES", 524288):
-            # A tiny test pool verifies the same admission rule without large files.
-            first = replace(self.call, connection=connection)
-            second = replace(first, turn_id="b" * 32, operation_id="b" * 32)
-            third = replace(first, turn_id="c" * 32, operation_id="c" * 32)
-            self.assertEqual(self.submit(backend, first).state, "unknown")
-            self.assertEqual(self.submit(backend, second).state, "unknown")
-            result = self.submit(backend, third)
-            self.assertEqual(result.state, "failed")
-            self.assertEqual(result.reason, "transcript_storage_unavailable")
-            self.assertEqual(len(model.requests), 2)
+        model = memory_fixtures.GuardedModel(harness_fixtures.final("History"),
+                                             harness_fixtures.final("Independent"))
+        held = replace(self.call, turn_id="b" * 32, operation_id="b" * 32)
+        fresh = replace(self.call, turn_id="c" * 32, operation_id="c" * 32)
+        backend = self.backend(model, dispatch_admission=lambda call, *_: call != held)
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(self.submit(backend, held).state, "held")
+        self.assertEqual(self.submit(backend, fresh).state, "completed")
+        self.assertEqual(backend.inspect(held)["state"], "held")
+        self.assertEqual(len(model.requests), 2)
+
+    def test_reopen_preserves_prior_step_evidence_until_its_chat_source_expires(self):
+        counter = harness_fixtures.CounterAdapter(self.member_context)
+        self.session = Session(self.member_context, [counter], authorize=lambda *args: True)
+        model = memory_fixtures.GuardedModel(harness_fixtures.choose("counter.add", {"amount": 7}),
+                                             harness_fixtures.final("Finished"))
+        secret = "Private source on first step"
+        self.assertEqual(self.submit(self.backend(model), prompt=secret).state, "completed")
+        reopened = self.backend(model)
+        before = reopened.inspect(self.call)
+        self.assertIn(secret, json.dumps(before["steps"][0]["input_items"]))
+        self.assertEqual(before["steps"][0]["output"][0]["type"], "function_call")
+        self.now[0] = 21
+        ReefAgentBackend.expire_transcripts(self.root, now=21)
+        after = reopened.inspect(self.call)
+        self.assertNotIn(secret, json.dumps(after))
+        self.assertNotIn(secret.encode(), (self.root / "harness.sqlite").read_bytes())
+        self.assertEqual(after["calls"][0]["operation_id"], counter.dispatches[0])
+        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(counter.total, 7)
 
 
 class ManagerTranscriptTests(unittest.TestCase):
@@ -263,6 +272,21 @@ class ManagerTranscriptTests(unittest.TestCase):
         fresh.execute("brains", self.command("submit", {**args, "prompt": "New input"}))
         self.wait_state(fresh, {"completed"})
         self.assertEqual(self.backend.calls[-1][1].history, ())
+
+    def test_expiry_can_read_a_compact_ready_receipt_after_auth_recovery(self):
+        now = [time.time_ns()]
+        session = self.open_session(clock=lambda: now[0], transcript_retention_seconds=5)
+        self.open_brain(session)
+        self.backend.mode = "auth_required"
+        args = {"member_id": self.member_id, "generation": 1}
+        original = session.execute("brains", self.command("submit", {**args, "prompt": "Temporary"}))
+        self.wait_state(session, {"auth_required"})
+        session.execute("brains", self.command("resume", args))
+        self.wait_state(session, {"ready"})
+        now[0] += 6_000_000_000
+        result = session.lookup(original["operation"])
+        self.assertEqual(result["result"]["operation_state"], "held")
+        self.assertEqual(result["result"]["brain"]["reason"], "transcript_expired")
 
     def test_manager_clears_prompt_answer_and_event_text_after_retention(self):
         now = [time.time_ns()]
@@ -328,10 +352,9 @@ class ManagerTranscriptTests(unittest.TestCase):
                 emit({"kind": "output", "text": "S" * 4000})
             return BackendResult("completed", session_id=call.session_id, turn_id=call.turn_id)
         self.backend.submit = output
-        with mock.patch.object(transcripts, "MANAGER_BYTES", 65536), mock.patch.object(transcripts, "MANAGER_RESERVE_BYTES", 0):
-            self.session.execute("brains", self.command("submit", {
-                "member_id": self.member_id, "generation": 1, "prompt": "Legacy input"}))
-            self.wait_state(self.session, {"completed"})
+        self.session.execute("brains", self.command("submit", {
+            "member_id": self.member_id, "generation": 1, "prompt": "Legacy input"}))
+        self.wait_state(self.session, {"completed"})
 
 
 if __name__ == "__main__":

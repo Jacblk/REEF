@@ -302,7 +302,7 @@ class ResourceViewAdapter:
 
     name, version = "resources", 1
     commands = {
-        "read": CommandSpec("Read your current limits, resource grants and provider observations.", {}),
+        "read": CommandSpec("Read your grants, provider observations and available journal bytes. Plan your own work. Space can change.", {}),
         "events": CommandSpec("Read resource changes since your last resource revision.",
                               {"cursor": Field(int, minimum=0)}),
     }
