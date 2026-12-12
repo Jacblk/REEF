@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
 from reef.brains.contracts import ModelStepError
 from tests.brains import test_harness as fixtures
@@ -53,7 +54,62 @@ class ActivityPolicyTests(unittest.TestCase):
         self.assertEqual(model.requests, [])
         self.assertEqual(backend.inspect(call)["settings"]["max_elapsed_seconds"], 4)
 
-    def test_evidence_storage_shortage_holds_before_any_provider_dispatch(self):
+    def test_new_turn_has_no_automatic_journal_ceiling_or_next_request_allocation(self):
+        model = ScriptedModel(final("Small reply"))
+        backend = self.backend(model, execution_limits={"max_context_bytes": 32 * 1024**2})
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = 12 * 1024**2
+            result = backend.submit(self.call, "One short step", self.events.append, self.guard)
+        self.assertEqual(result.state, "completed")
+        self.assertIsNone(backend.inspect(self.call)["settings"]["max_journal_bytes"])
+
+    def test_unsafe_storage_after_tool_intent_holds_until_explicit_recovery(self):
+        counter = self.counter()
+        model = ScriptedModel(choose("counter.add", {"amount": 3}), final("Three"))
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = 32 * 1024**2
+
+            def lose_space(event):
+                if event == "tool_intent":
+                    usage.side_effect = OSError("No observation")
+
+            backend = self.backend(model, checkpoint=lose_space)
+            result = backend.submit(self.call, "Add once.", self.events.append, self.guard)
+            self.assertEqual((result.state, result.reason), ("held", "turn_storage_unavailable"))
+            self.assertEqual(counter.dispatches, [])
+        resumed = self.backend(model).resume(replace(self.call, operation_id="b" * 32),
+                                             self.events.append, self.guard)
+        self.assertEqual(resumed.state, "completed")
+        self.assertEqual(counter.total, 3)
+        self.assertEqual(len(model.requests), 2)
+
+    def test_known_initial_record_needs_room_for_rollback_as_well_as_insertion(self):
+        model = ScriptedModel(final("No dispatch"))
+        backend = self.backend(model)
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = 4 * 1024**2 + 150000
+            result = backend.submit(self.call, "x" * 100000, self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("failed", "turn_storage_unavailable"))
+        self.assertIsNone(backend.inspect(self.call))
+        self.assertEqual(model.requests, [])
+
+    def test_insufficient_resume_space_leaves_the_checkpoint_unchanged(self):
+        model = ScriptedModel(final("One send"))
+        paused = self.backend(model, dispatch_admission=lambda *args: False)
+        self.assertEqual(paused.submit(self.call, "x" * 100000, self.events.append, self.guard).state, "held")
+        before = paused.inspect(self.call)
+        fresh = self.backend(model)
+        retry = replace(self.call, operation_id="b" * 32)
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = 4 * 1024**2 + 50000
+            result = fresh.resume(retry, self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("held", "turn_storage_unavailable"))
+        self.assertEqual(fresh.inspect(self.call), before)
+        self.assertEqual(model.requests, [])
+        self.assertEqual(fresh.resume(retry, self.events.append, self.guard).state, "completed")
+        self.assertEqual(len(model.requests), 1)
+
+    def test_explicit_finite_journal_holds_before_any_provider_dispatch(self):
         model = ScriptedModel(final("Never"))
         backend = self.backend(model, execution_limits={"max_journal_bytes": 65536})
         result = backend.submit(self.call, "Keep bounded evidence.", self.events.append, self.guard)

@@ -101,7 +101,7 @@ def reclaim(root, harness_root, context, member, successor, settled):
         db.execute("PRAGMA harness.synchronous=FULL")
         db.execute("PRAGMA harness.secure_delete=ON")
         if (db.execute("PRAGMA main.user_version").fetchone()[0] != 1
-                or db.execute("PRAGMA harness.user_version").fetchone()[0] != 2):
+                or db.execute("PRAGMA harness.user_version").fetchone()[0] not in (2, 3)):
             return 0
         # SQLite's cross-file atomic commit requires rollback journals.
         for name in ("main", "harness"):

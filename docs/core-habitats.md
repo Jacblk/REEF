@@ -267,9 +267,10 @@ python -m reef.core --root "$CORE_ROOT" restore --member "$MEMBER_ID" --operatio
 
 New Core-managed turns explicitly have no total elapsed-time or model-step
 ceiling. Individual model requests retain their configured timeout (90 seconds
-by default), while tool safeguards, context capacity and a 128 MiB turn-evidence
-admission budget remain finite. Existing durable turns retain their saved
-policies and elapsed origin. These are local safeguards; the route does not
+by default). Tool safeguards and context limits remain. Members can read
+journal headroom through `resources.read` and choose how to divide their work.
+Existing durable turns retain their saved policies and elapsed origin.
+These are local safeguards. The route does not
 promise server-enforced completion-token limits. Subscription activity also
 requires the [account and resource admission gates](activity-admission.md). The
 default OpenAI OAuth connection, present when `init` was given `--model`, does not

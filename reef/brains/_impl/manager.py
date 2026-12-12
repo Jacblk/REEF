@@ -139,13 +139,9 @@ class BrainManager:
             if write:
                 db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcript_retention'").fetchone():
-                if db.execute("SELECT 1 FROM transcript_retention LIMIT 1").fetchone():
-                    page_size = db.execute("PRAGMA page_size").fetchone()[0]
-                    db.execute("PRAGMA max_page_count=" + str(
-                        (transcripts.MANAGER_BYTES + transcripts.MANAGER_RESERVE_BYTES) // page_size))
                 if not write:
                     db.execute("BEGIN IMMEDIATE")
-                transcripts.expire_manager(db, (), self.clock() / 1_000_000_000)
+                transcripts.expire_manager(db, None, self.clock() / 1_000_000_000)
                 if not write:
                     db.commit()
             yield db
@@ -355,11 +351,6 @@ class BrainManager:
                 if seconds is not None:
                     if type(seconds) not in (int, float) or not 0 < seconds <= transcripts.MAX_AGE_SECONDS:
                         raise ValueError("Invalid ordinary transcript retention")
-                    if transcripts.manager_charge(db) + transcripts.MANAGER_TURN_BYTES > transcripts.MANAGER_BYTES:
-                        return Outcome("rejected", reason="transcript_storage_unavailable")
-                    page_size = db.execute("PRAGMA page_size").fetchone()[0]
-                    db.execute("PRAGMA max_page_count=" + str(
-                        (transcripts.MANAGER_BYTES + transcripts.MANAGER_RESERVE_BYTES) // page_size))
             if not self._output_fits(db, action, key, active):
                 return Outcome("rejected", reason="event_storage_unavailable")
             db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (

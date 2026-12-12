@@ -50,6 +50,14 @@ class ActivityAdmissionTests(unittest.TestCase):
         result = session.execute("resources", {"version": 1, "action": "read", "arguments": {}})
         self.assertEqual(result["status"], "known", result)
         self.assertEqual(result["result"]["turn_policy"]["max_elapsed_seconds"], None)
+        storage = result["result"]["journal_storage"]
+        self.assertEqual(storage["planning"], "member")
+        self.assertGreater(storage["available_bytes"], 0)
+        self.assertNotIn(str(self.root), str(storage))
+        with patch("shutil.disk_usage", side_effect=OSError):
+            unavailable = session.execute("resources", {"version": 1, "action": "read", "arguments": {}})
+        self.assertEqual(unavailable["status"], "known", unavailable)
+        self.assertIsNone(unavailable["result"]["journal_storage"]["available_bytes"])
         self.assertEqual(self.model_requests, [])
         self.assertEqual(self.oauth_constructions, [])
         forbidden = session.execute("resources", {"version": 1, "action": "read",

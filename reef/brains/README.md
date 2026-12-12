@@ -157,7 +157,7 @@ Past operation count never prevents a new command. Completed receipts share
 public connection snapshots and preserve their original results across
 generations. New work leaves storage headroom for permission replies,
 interruption and recovery. Continuing inference still needs room for output.
-Ordinary transcript budgets still apply. See the
+Members plan their own work. Physical storage and chat deadlines still apply. See the
 [operation history contract](../../docs/contracts.md#operation-history).
 
 An independent Core turn may leave an output marker with

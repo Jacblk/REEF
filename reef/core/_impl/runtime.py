@@ -576,6 +576,7 @@ class Core:
                 result["lasting_memory"].update(state="member_scoped",
                     member_ceiling_bytes=self.memories.profile.max_member_bytes,
                     global_ceiling_bytes=self.memories.profile.max_bytes)
+        result["journal_storage"] = ReefAgentBackend.journal_storage(self.root / "harness", self.root / "brains")
         result["turn_policy"] = {"max_elapsed_seconds": None, "max_model_steps": None,
                                   "request_timeout_seconds": self.profile["budgets"]["timeout_seconds"]}
         if member_id is not None:
@@ -2687,7 +2688,7 @@ class Core:
         member_model = ObservedModel(access.for_member(member_id, model_authority), self,
             account_binding.get("account_ref") if account_binding else None,
             account_binding["account_id"] if account_binding else None)
-        backend = ReefAgentBackend(self.root / "harness",
+        backend = ReefAgentBackend(self.root / "harness", manager_root=self.root / "brains",
             model=member_model, sessions=sessions, guest_workspace=True,
             compaction_policy=policy, memory_context=self._memory_context,
             dispatch_admission=self._activity_dispatch,
