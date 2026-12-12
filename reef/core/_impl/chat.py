@@ -16,7 +16,8 @@ def store(core):
             human_id = digest([core.profile["profile_id"], core.context.principal, "human"])[:32]
             try:
                 current = ConversationStore(core.root, human_id=human_id,
-                                            member_available=core._member_available)
+                                            member_available=core._member_available,
+                                            fresh_id=core._resources.fresh_id)
             except ConversationStoreMalformed as error:
                 # Remember the refusal for this process. A later call must not
                 # create a replacement image while the bad file is still here,

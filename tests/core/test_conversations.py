@@ -100,6 +100,30 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual("refused", self.send(conversation)["result"]["wake"]["state"])
         self.assertEqual("conversation_source_unavailable", self.store.source(self.alice, message["message_id"])["reason"])
 
+    def test_only_new_human_wakes_receive_a_fresh_resource_id(self):
+        issued = []
+
+        def fresh_id(seed):
+            issued.append(seed)
+            return "ab12" + seed[4:]
+
+        conversation = self.conversation()
+        legacy = self.send(conversation)["result"]["wake"]
+        self.store = self.open_store(fresh_id=fresh_id)
+        self.assertEqual(self.send(conversation)["result"]["wake"], legacy)
+        self.assertEqual(self.send(conversation, operation=201, actor=self.alice)["result"]["wake"]["state"],
+                         "not_requested")
+        self.assertEqual(issued, [])
+        new = self.send(conversation, operation=202)["result"]
+        wake = new["wake"]["operation_id"]
+        self.assertEqual(wake, "ab12" + issued[0][4:])
+        self.assertTrue(self.store.claim_wake(new["message_id"], wake)["result"]["claimed"])
+        self.store = self.open_store(fresh_id=lambda seed: "ee00" + seed[4:])
+        self.store.recover_wakes()
+        replay = self.send(conversation, operation=202)["result"]["wake"]
+        self.assertEqual((replay["operation_id"], replay["state"]), (wake, "unknown"))
+        self.assertEqual(len(issued), 1)
+
     def test_capacity_eviction_is_per_member_and_never_refills_from_another_copy(self):
         self.small_store(history_bytes=10000)
         first_chat = self.conversation()

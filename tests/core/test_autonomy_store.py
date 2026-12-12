@@ -137,6 +137,29 @@ class AutonomyStoreTests(unittest.TestCase):
         self.assertIsNone(self.store.read(self.member)["result"]["next_at_ns"])
         self.assertEqual("unknown", self.store.resume(self.member, ident(99))["status"])
 
+    def test_id_rotation_preserves_pending_and_consumed_timers(self):
+        issued = []
+
+        def fresh_id(seed):
+            issued.append(seed)
+            return prefix + seed[len(prefix):]
+
+        policy = self.policy(wake_on=(), wake_at_ns=self.now)
+        self.store.configure(self.member, policy, 0, ident(2))
+        original = self.store.candidates()["result"]["candidates"][0]["operation_id"]
+        for version, prefix in enumerate(("abcd", "ef01"), 1):
+            self.store = self.open_store(fresh_id=fresh_id)
+            self.assertEqual(self.store.candidates()["result"]["candidates"][0]["operation_id"], original)
+            self.assertTrue(self.store.claim(self.member, original)["result"]["claimed"])
+            self.store.reconcile(self.member, original, "ended")
+            self.assertIsNone(self.store.read(self.member)["result"]["next_at_ns"])
+            self.assertEqual(self.store.candidates()["result"]["candidates"], [])
+            self.assertEqual(len(issued), version - 1)
+            self.store.configure(self.member, policy, version, ident(2 + version))
+            original = self.store.candidates()["result"]["candidates"][0]["operation_id"]
+            self.assertEqual(original, prefix + issued[-1][len(prefix):])
+            self.assertEqual(len(issued), version)
+
     def test_control_saturation_is_visible_and_never_forgets_unknown_claims(self):
         self.root = self.root / "small"
         self.root.mkdir(mode=0o700)

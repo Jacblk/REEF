@@ -13,6 +13,8 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
 import sqlite3
 import stat
 import threading
@@ -20,11 +22,11 @@ import time
 
 from reef._foundation import canonical, digest, safe_directory
 
+from . import resource_history
 from .decision import consult
 
 
-_BYTES = 16 * 1024 * 1024
-_ADMISSION_BYTES = 12 * 1024 * 1024
+_CONTROL_HEADROOM = 4 * 1024 * 1024
 _EVENTS = 2048
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _ACCOUNT = re.compile(r"openai:[0-9a-f]{64}\Z")
@@ -132,6 +134,13 @@ class CoreResources:
                 PRIMARY KEY(kind,reference))""")
             db.execute("""CREATE TABLE IF NOT EXISTS joint_plans (
                 operation_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,response TEXT NOT NULL)""")
+            resource_history.install(db)
+            if self._setting(db, "admission_closed", False):
+                # The old permanent latch did not record the IDs it refused.
+                # Reopen only for a fresh namespace, keeping known work intact.
+                self._advance_prefix(db)
+                db.execute("DELETE FROM settings WHERE key='admission_closed'")
+                self._event(db, "resource_ledger_migrated")
 
     @contextmanager
     def _database(self, *, write=False):
@@ -147,8 +156,7 @@ class CoreResources:
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA synchronous=FULL")
-            page_size = db.execute("PRAGMA page_size").fetchone()[0]
-            db.execute("PRAGMA max_page_count=" + str(_BYTES // page_size))
+            db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()
@@ -167,6 +175,30 @@ class CoreResources:
     def _set(db, key, value):
         db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, canonical(value)))
 
+    def _advance_prefix(self, db):
+        """Fence unseen IDs before removing the last evidence of an admission."""
+        prefix = self._setting(db, "operation_prefix")
+        if prefix is None:
+            # Choose a range that contains no legacy IDs, including the ones
+            # about to be deleted. Only the current epoch and range end survive.
+            prefix, limit = resource_history.unused_range(db)
+            self._set(db, "prefix_limit", limit)
+        else:
+            prefix = format(int(prefix, 16) + 1, "012x")
+            if prefix > self._setting(db, "prefix_limit") or len(prefix) != 12:
+                raise OverflowError("No unused activity namespace available")
+        self._set(db, "operation_prefix", prefix)
+
+    def fresh_id(self, seed=None):
+        """Issue a new activity ID. Never call this to retry a saved ID."""
+        value = secrets.token_hex(16) if seed is None else _identifier(seed)
+        with self._database() as db:
+            prefix = self._setting(db, "operation_prefix", "")
+            return prefix + value[len(prefix):]
+
+    def _retired(self, db, operation_id):
+        return not operation_id.startswith(self._setting(db, "operation_prefix", ""))
+
     @staticmethod
     def _occupied_bytes(db):
         pages = db.execute("PRAGMA page_count").fetchone()[0]
@@ -177,21 +209,68 @@ class CoreResources:
     def _birth_priority_pending(db):
         return db.execute("SELECT 1 FROM birth_intents WHERE state='pending' LIMIT 1").fetchone() is not None
 
-    def _admission_open(self, db):
+    def _storage_headroom(self, db):
+        """Estimate space for control writes. No filesystem space is preallocated."""
+        # Keep the former gap between admission and exhaustion for SQLite
+        # journals and indexes, plus one page per outstanding grant and effect.
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        owners = db.execute("SELECT COUNT(*) FROM grants WHERE state!='ended'").fetchone()[0]
+        pending = db.execute("SELECT COUNT(*) FROM dispatches WHERE state!='settled'").fetchone()[0]
+        reserve = _CONTROL_HEADROOM + (owners + pending) * page_size
+        try:
+            free = shutil.disk_usage(self.root).free
+        except OSError:
+            free = None
+        return {"free_bytes": free, "reserve_bytes": reserve,
+                "admission_closed": free is None or free <= reserve}
+
+    def _admission_block(self, db):
         if self._setting(db, "host_admission_frozen", False):
-            return False
-        if self._setting(db, "admission_closed", False):
-            return False
+            return "host_exhaustion_admission_frozen"
         if self._retained_view(db)["pressure"]:
-            return False
-        if self._occupied_bytes(db) >= _ADMISSION_BYTES:
-            # This latch is deliberately not reset by later page reuse. A failed
-            # human wake must not become eligible when storage pressure changes.
-            # Existing effects keep a separate finite stopping/recovery reserve.
-            self._set(db, "admission_closed", True)
-            self._event(db, "resource_ledger_admission_closed")
-            return False
-        return True
+            return "retained_storage_pressure"
+        if self._storage_headroom(db)["admission_closed"]:
+            return "resource_ledger_capacity"
+        return None
+
+    def _reject_capacity(self, db, operation_id, request):
+        # Use existing SQLite pages for a compact denial. If this would grow
+        # the file, retire the namespace instead. A flood of new IDs must not
+        # consume the space set aside for stopping existing activities.
+        response = _reply("rejected", reason="resource_ledger_capacity")
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+        db.execute("SAVEPOINT refusal")
+        self._record(db, operation_id, request, response)
+        if db.execute("PRAGMA page_count").fetchone()[0] > pages:
+            db.execute("ROLLBACK TO refusal")
+            self._advance_prefix(db)
+        db.execute("RELEASE refusal")
+        return response
+
+    def _admission_refusal(self, db, operation_id, request, *, continuing=False):
+        blocked = self._admission_block(db)
+        if not continuing and blocked == "resource_ledger_capacity":
+            return self._reject_capacity(db, operation_id, request)
+        return _reply("rejected", reason=blocked) if blocked is not None else None
+
+    def _check_grant_request(self, db, operation_id, request, *, continuing):
+        prior = self._prior(db, operation_id, request, continuing=continuing)
+        if prior is not None:
+            return prior
+        refused = self._admission_refusal(db, operation_id, request, continuing=continuing)
+        if refused is not None:
+            return refused
+        member = request["member_id"]
+        if request["action"] == "admit_api_key":
+            reason = self._local_capacity_reason(db, member)
+        else:
+            reason = self._admission_reason(db, member, request["account_ref"], request["route_id"])
+        if reason is None:
+            return None
+        # An unsuccessful reacquisition must not replace the original ID
+        # already in durable custody outside this ledger.
+        denied = _reply("rejected", reason=reason)
+        return denied if continuing else self._record(db, operation_id, request, denied)
 
     def _event(self, db, kind, *, member_id=None, account_ref=None, operation_id=None, route_id=None):
         revision = self._setting(db, "revision", 0) + 1
@@ -201,22 +280,35 @@ class CoreResources:
                 "route_id": route_id}
         db.execute("INSERT INTO events VALUES (?,?,?,?)",
                    (revision, member_id, account_ref, canonical(data)))
+        expired = db.execute("SELECT data FROM events WHERE sequence=?", (revision - _EVENTS,)).fetchone()
+        if expired is not None:
+            old = json.loads(expired[0])
+            if old["kind"] == "activity_ended" and not self._storage_headroom(db)["admission_closed"]:
+                resource_history.compact_one(db, old["operation_id"], resource_history.pending_dispatches(db))
         db.execute("DELETE FROM events WHERE sequence<=?", (revision - _EVENTS,))
         return revision
 
-    @staticmethod
-    def _prior(db, operation_id, request):
+    def _prior(self, db, operation_id, request, *, continuing=False):
         row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (operation_id,)).fetchone()
         if row is None:
+            if db.execute("SELECT 1 FROM joint_plans WHERE operation_id=?", (operation_id,)).fetchone():
+                return _reply("rejected", reason="operation_conflict")
+            if not continuing and self._retired(db, operation_id):
+                return _reply("rejected", reason="operation_retired")
             return None
         if row["fingerprint"] != digest(request):
             return _reply("rejected", reason="operation_conflict")
-        return json.loads(row["response"])
+        response = json.loads(row["response"])
+        if (request["action"] in {"admit", "admit_api_key", "resume"}
+                and (response.get("result") or {}).get("state") == "ended"):
+            return _reply("rejected", reason="original_activity_ended")
+        return response
 
     @staticmethod
     def _record(db, operation_id, request, response):
-        db.execute("INSERT INTO receipts VALUES (?,?,?)",
-                   (operation_id, digest(request), canonical(response)))
+        db.execute("INSERT INTO receipts VALUES (?,?,?,?)",
+                   (operation_id, digest(request), canonical(response),
+                    resource_history.target(response, operation_id)))
         return response
 
     @staticmethod
@@ -246,8 +338,9 @@ class CoreResources:
             prior = self._prior(db, operation_id, request)
             if prior is not None:
                 return prior
-            if not self._admission_open(db):
-                return _reply("rejected", reason="resource_ledger_capacity")
+            refused = self._admission_refusal(db, operation_id, request)
+            if refused is not None:
+                return refused
             occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
             if supply["worker_slots"] - supply["reserve_slots"] < occupied:
                 response = _reply("rejected", reason="capacity_committed")
@@ -292,8 +385,9 @@ class CoreResources:
             prior = self._prior(db, operation_id, request)
             if prior is not None:
                 return prior
-            if not self._admission_open(db):
-                return _reply("rejected", reason="resource_ledger_capacity")
+            refused = self._admission_refusal(db, operation_id, request)
+            if refused is not None:
+                return refused
             row = db.execute("SELECT data FROM observations WHERE account_ref=? AND route_id=?",
                              (account_ref, route_id or "")).fetchone()
             previous = None if row is None else json.loads(row[0])
@@ -342,10 +436,6 @@ class CoreResources:
 
     def _local_capacity_reason(self, db, member_id):
         """Host worker capacity only. No account, quota, or provider observation."""
-        if self._setting(db, "host_admission_frozen", False):
-            return "host_exhaustion_admission_frozen"
-        if self._setting(db, "admission_closed", False):
-            return "resource_ledger_capacity"
         if self._birth_priority_pending(db):
             return "birth_admission_priority"
         if db.execute("SELECT 1 FROM grants WHERE member_id=? AND state!='ended'", (member_id,)).fetchone():
@@ -359,10 +449,6 @@ class CoreResources:
         return None
 
     def _admission_reason(self, db, member_id, account_ref, route_id=None):
-        if self._setting(db, "host_admission_frozen", False):
-            return "host_exhaustion_admission_frozen"
-        if self._setting(db, "admission_closed", False):
-            return "resource_ledger_capacity"
         if self._birth_priority_pending(db):
             return "birth_admission_priority"
         if type(account_ref) is not str or not _ACCOUNT.fullmatch(account_ref):
@@ -382,20 +468,14 @@ class CoreResources:
             return "local_capacity_busy"
         return None
 
-    def _admit(self, db, member_id, account_ref, operation_id, binding_version, request_kind, demand_hash=None, route_id=None):
+    def _admit(self, db, member_id, account_ref, operation_id, binding_version, request_kind,
+               demand_hash=None, route_id=None, *, continuing=False):
         request = {"action": "admit", "member_id": member_id, "account_ref": account_ref,
                    "binding_version": binding_version, "request_kind": request_kind, "demand_hash": demand_hash,
                    "route_id": route_id}
-        prior = self._prior(db, operation_id, request)
-        if prior is not None:
-            return prior
-        if self._setting(db, "host_admission_frozen", False):
-            return _reply("rejected", reason="host_exhaustion_admission_frozen")
-        if not self._admission_open(db):
-            return _reply("rejected", reason="resource_ledger_capacity")
-        reason = self._admission_reason(db, member_id, account_ref, route_id)
-        if reason is not None:
-            return self._record(db, operation_id, request, _reply("rejected", reason=reason))
+        response = self._check_grant_request(db, operation_id, request, continuing=continuing)
+        if response is not None:
+            return response
         now = self._clock()
         grant = {"operation_id": operation_id, "member_id": member_id, "account_ref": account_ref,
             "binding_version": binding_version, "turn_id": None, "state": "active", "worker": True,
@@ -629,7 +709,8 @@ class CoreResources:
             db.execute("INSERT OR REPLACE INTO observations VALUES (?,?,?)", (account_ref, route_id or "", canonical(value)))
             return _reply("known", {"account_ref": account_ref, "route_id": route_id, "observation": value})
 
-    def admit(self, member_id, account_ref, operation_id, *, binding_version, request_kind="human", demand_hash=None, route_id=None):
+    def admit(self, member_id, account_ref, operation_id, *, binding_version, request_kind="human",
+              demand_hash=None, route_id=None, recovering_turn=False):
         """Atomically reserve one worker and account for an original member turn."""
         _identifier(member_id)
         _identifier(operation_id)
@@ -640,21 +721,17 @@ class CoreResources:
                     or re.fullmatch(r"[0-9a-f]{64}", demand_hash) is None)):
             raise ValueError("Invalid activity admission")
         with self._admission_gate.hold(), self._database(write=True) as db:
-            return self._admit(db, member_id, account_ref, operation_id, binding_version, request_kind, demand_hash, route_id)
+            return self._admit(db, member_id, account_ref, operation_id, binding_version, request_kind,
+                demand_hash, route_id, continuing=(recovering_turn is True and request_kind == "human"
+                                                  and demand_hash is None))
 
-    def _admit_api_key(self, db, member_id, operation_id, demand_hash, connection_id, request_kind):
+    def _admit_api_key(self, db, member_id, operation_id, demand_hash, connection_id, request_kind,
+                       *, continuing=False):
         request = {"action": "admit_api_key", "member_id": member_id, "connection_id": connection_id,
                    "request_kind": request_kind, "demand_hash": demand_hash}
-        prior = self._prior(db, operation_id, request)
-        if prior is not None:
-            return prior
-        if self._setting(db, "host_admission_frozen", False):
-            return _reply("rejected", reason="host_exhaustion_admission_frozen")
-        if not self._admission_open(db):
-            return _reply("rejected", reason="resource_ledger_capacity")
-        reason = self._local_capacity_reason(db, member_id)
-        if reason is not None:
-            return self._record(db, operation_id, request, _reply("rejected", reason=reason))
+        response = self._check_grant_request(db, operation_id, request, continuing=continuing)
+        if response is not None:
+            return response
         now = self._clock()
         grant = {"operation_id": operation_id, "member_id": member_id, "account_ref": "",
             "binding_version": 0, "turn_id": None, "state": "active", "worker": True,
@@ -724,7 +801,11 @@ class CoreResources:
             grant = self._grant(db, operation_id)
             if grant is not None:
                 return _reply("known", grant)
-            row = db.execute("SELECT response FROM receipts WHERE operation_id=?", (operation_id,)).fetchone()
+            row = db.execute("""SELECT response FROM receipts WHERE operation_id=?
+                UNION ALL SELECT response FROM joint_plans WHERE operation_id=?""",
+                (operation_id, operation_id)).fetchone()
+            if row is None and self._retired(db, operation_id):
+                return _reply("rejected", reason="operation_retired")
             return _reply("unknown", reason="operation_unknown") if row is None else json.loads(row[0])
 
     def owner(self, member_id):
@@ -795,8 +876,9 @@ class CoreResources:
                 if row["state"] != "active":
                     return _reply("rejected", {"admitted": False}, "original_dispatch_no_replay")
                 return _reply("known", {"admitted": True, "dispatch_id": dispatch_id, "state": "active"})
-            if not self._admission_open(db):
-                return _reply("rejected", {"admitted": False}, "resource_ledger_capacity")
+            blocked = self._admission_block(db)
+            if blocked is not None:
+                return _reply("rejected", {"admitted": False}, blocked)
             db.execute("INSERT INTO dispatches VALUES (?,?,?,'active')", (operation_id, dispatch_id, kind))
             self._event(db, "dispatch_admitted", member_id=grant["member_id"],
                         account_ref=grant["account_ref"], operation_id=operation_id)
@@ -896,10 +978,13 @@ class CoreResources:
             if reason is None:
                 supply = self._setting(db, "supply")
                 occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
+                blocked = None if grant["worker"] else self._admission_block(db)
                 if not grant["worker"] and self._birth_priority_pending(db):
                     reason = "birth_admission_priority"
-                elif not grant["worker"] and not self._admission_open(db):
-                    reason = "resource_ledger_capacity"
+                elif blocked == "resource_ledger_capacity":
+                    return self._reject_capacity(db, command_id, request)
+                elif blocked is not None:
+                    reason = blocked
                 elif supply is None:
                     reason = "resource_supply_unconfigured"
                 elif not grant["worker"] and occupied >= supply["worker_slots"] - supply["reserve_slots"]:
@@ -940,6 +1025,64 @@ class CoreResources:
                         account_ref=grant["account_ref"], operation_id=operation_id)
             return _reply("known", grant)
 
+    def history(self, after=None):
+        """List terminal activity IDs even after their detail leaves the event window."""
+        if after is not None:
+            _identifier(after)
+        with self._database() as db:
+            rows = db.execute("""SELECT r.operation_id, r.response, g.data
+                FROM receipts r LEFT JOIN grants g ON g.operation_id=r.operation_id
+                WHERE r.operation_id>? AND r.activity_id IS NULL
+                ORDER BY r.operation_id""", (after or "",))
+            activities = []
+            for row in rows:
+                value = (json.loads(row["data"]) if row["data"] is not None else
+                         json.loads(row["response"]).get("result") or {})
+                if value.get("state") == "ended" and "request_kind" in value:
+                    if len(activities) == 128:
+                        return _reply("known", {"activities": activities, "next": activities[-1]["operation_id"]})
+                    activities.append({key: value[key] for key in
+                                       ("operation_id", "member_id", "state", "reason", "request_kind")})
+            return _reply("known", {"activities": activities, "next": None})
+
+    def compact(self):
+        """Replace settled detail with original fingerprints and final outcomes."""
+        with self._admission_gate.hold(), self._database(write=True) as db:
+            rows = db.execute("SELECT operation_id FROM grants WHERE state='ended' AND worker=0").fetchall()
+            pending = resource_history.pending_dispatches(db)
+            count = sum(resource_history.compact_one(db, row[0], pending) for row in rows)
+            if count:
+                self._event(db, "resource_history_compacted")
+            return _reply("known", {"compacted": count})
+
+    def purge(self, operation_ids, *, profile, confirmation=None):
+        """Preview or apply an explicitly authorized, exact set of terminal activities."""
+        if type(operation_ids) is not list or not operation_ids:
+            raise ValueError("Select one or more original activity IDs")
+        activities = {_identifier(op) for op in operation_ids}
+        if len(activities) != len(operation_ids):
+            raise ValueError("Duplicate activity IDs")
+        with self._admission_gate.hold(), self._database(write=confirmation is not None) as db:
+            scope = resource_history.deletion_scope(db, activities)
+            if scope is None:
+                return _reply("rejected", reason="resource_history_not_settled")
+            commands, plans = scope
+            revision = self._setting(db, "revision", 0)
+            selected = sorted(activities)
+            token = digest(["delete_resource_history", profile, revision, selected, commands, plans])
+            if confirmation is None:
+                return _reply("known", {"activity_ids": selected, "receipts": len(commands),
+                    "joint_plans": len(plans), "revision": revision, "confirmation": token,
+                    "retire_unsubmitted_ids": True})
+            if type(confirmation) is not str or confirmation != token:
+                return _reply("rejected", reason="resource_history_confirmation_required")
+            self._advance_prefix(db)
+            resource_history.delete(db, activities, commands, plans)
+            self._set(db, "event_floor", revision)
+            self._event(db, "resource_history_deleted")
+            return _reply("known", {"deleted": len(activities), "receipts": len(commands),
+                                    "operation_prefix": self._setting(db, "operation_prefix")})
+
     def revision(self):
         """Read the monotonic ledger binding used by lifecycle commit re-checks."""
         with self._database() as db:
@@ -961,6 +1104,7 @@ class CoreResources:
                 for row in db.execute("SELECT account_ref,route_id,data FROM observations ORDER BY account_ref,route_id")
                 if member_id is None or (row[0], row[1] or None) in references]
             return {"revision": self._setting(db, "revision", 0), "supply": self._setting(db, "supply"),
+                "operation_prefix": self._setting(db, "operation_prefix", ""),
                 "occupancy": {"workers": db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0],
                     "account_owners": db.execute("SELECT COUNT(*) FROM grants WHERE state!='ended'").fetchone()[0],
                     "unresolved": db.execute("SELECT COUNT(*) FROM grants WHERE state IN ('held','unknown')").fetchone()[0]},
@@ -971,9 +1115,8 @@ class CoreResources:
                     "scope": "selected_experiment_only", "account_ref": None},
                 "decision": self._setting(db, "decision", {"state": "not_connected",
                     "reason": "no_allocation_observation", "observed_at_ns": None}),
-                "ledger_storage": {"limit_bytes": _BYTES, "admission_bytes": _ADMISSION_BYTES,
-                    "occupied_bytes": self._occupied_bytes(db),
-                    "admission_closed": self._setting(db, "admission_closed", False)},
+                "ledger_storage": {"limit_bytes": None, "admission_bytes": None,
+                    "occupied_bytes": self._occupied_bytes(db), **self._storage_headroom(db)},
                 "hardware_reservation": "not_enforced_by_ledger",
                 "birth_commits": db.execute("SELECT COUNT(*) FROM birth_commits").fetchone()[0],
                 "admission_frozen": self._setting(db, "host_admission_frozen", False),
@@ -1013,17 +1156,23 @@ class CoreResources:
             result.append(dict(request))
         return result
 
-    def _preview(self, db, requests):
+    def _preview(self, db, requests, *, continuing=False):
         rotation = {row["member_id"]: (row["last_granted"], row["bypasses"])
                     for row in db.execute("SELECT * FROM rotation")}
         eligible, excluded = [], []
+        blocked = self._admission_block(db)
         for request in requests:
-            if request.get("admission") == "api_key":
+            if blocked is not None:
+                reason = blocked
+            elif not continuing and self._retired(db, request["operation_id"]):
+                reason = "operation_retired"
+            elif request.get("admission") == "api_key":
                 reason = self._local_capacity_reason(db, request["member_id"])
             else:
                 reason = self._admission_reason(db, request["member_id"], request["account_ref"], request.get("route_id"))
-            if reason is None and db.execute("SELECT 1 FROM receipts WHERE operation_id=?",
-                                             (request["operation_id"],)).fetchone():
+            if reason is None and db.execute("""SELECT 1 FROM receipts WHERE operation_id=?
+                    UNION ALL SELECT 1 FROM joint_plans WHERE operation_id=?""",
+                    (request["operation_id"], request["operation_id"])).fetchone():
                 reason = "original_operation_has_receipt"
             if reason is None:
                 eligible.append(request)
@@ -1042,11 +1191,11 @@ class CoreResources:
                 "eligible": covered, "eligible_count": len(eligible), "excluded": excluded,
                 "fairness_forced": bool(overdue), "opportunities": eligible}
 
-    def preview(self, requests):
+    def preview(self, requests, *, pending=False):
         """Generate feasible candidates without model calls, grants, or queue custody."""
         requests = self._requests(requests)
         with self._database() as db:
-            return self._preview(db, requests)
+            return self._preview(db, requests, continuing=pending)
 
     def opportunity(self, account_ref, route_id):
         """Project only allowance, authorization and supply facts for autonomy.
@@ -1120,7 +1269,10 @@ class CoreResources:
             prior = self._prior(db, operation_id, request)
             if prior is not None:
                 return prior
-            preview = self._preview(db, requests)
+            # A persisted opportunity can survive a namespace change. Only
+            # the original source lock plus a transactional claim authorizes it.
+            continuing = commit_guard is not None and commit_claim is not None
+            preview = self._preview(db, requests, continuing=continuing)
         selected = preview["baseline_candidate"]
         decision = {"state": "deterministic_fallback", "reason": "decision_model_not_configured",
                     "observed_at_ns": self._clock()}
@@ -1150,10 +1302,9 @@ class CoreResources:
             prior = self._prior(db, operation_id, request)
             if prior is not None:
                 return prior
-            if self._setting(db, "host_admission_frozen", False):
-                return _reply("rejected", reason="host_exhaustion_admission_frozen")
-            if not self._admission_open(db):
-                return _reply("rejected", reason="resource_ledger_capacity")
+            refused = self._admission_refusal(db, operation_id, request)
+            if refused is not None:
+                return refused
             if self._setting(db, "revision", 0) != preview["snapshot_revision"]:
                 decision.update(state="blocked", reason="allocation_snapshot_changed")
                 response = _reply("rejected", reason="allocation_snapshot_changed")
@@ -1165,10 +1316,11 @@ class CoreResources:
             else:
                 if authorized is True and chosen.get("admission") == "api_key":
                     result = self._admit_api_key(db, chosen["member_id"], chosen["operation_id"],
-                        chosen.get("demand_hash"), chosen["connection_id"], "autonomous")
+                        chosen.get("demand_hash"), chosen["connection_id"], "autonomous", continuing=continuing)
                 elif authorized is True:
                     result = self._admit(db, chosen["member_id"], chosen["account_ref"],
-                        chosen["operation_id"], chosen["binding_version"], "autonomous", chosen.get("demand_hash"), chosen.get("route_id"))
+                        chosen["operation_id"], chosen["binding_version"], "autonomous", chosen.get("demand_hash"),
+                        chosen.get("route_id"), continuing=continuing)
                 else:
                     result = _reply("rejected", reason="allocation_authority_changed")
                 if result["status"] == "known":
@@ -1196,7 +1348,8 @@ class CoreResources:
         requests = self._requests(requests)
         if operation_id in {request["operation_id"] for request in requests}:
             raise ValueError("Joint and activity operations must be distinct")
-        fingerprint = digest({"action": "allocate_joint", "requests": requests})
+        request = {"action": "allocate_joint", "requests": requests}
+        fingerprint = digest(request)
         pending = []
         with self._admission_gate.hold():
             with self._database(write=True) as db:
@@ -1206,9 +1359,16 @@ class CoreResources:
                         return _reply("rejected", reason="operation_conflict")
                     saved = json.loads(row["response"])
                     return saved
-                interrupted = _reply("unknown", {"state": "dispatching"},
+                prior = self._prior(db, operation_id, request)
+                if prior is not None:
+                    return prior
+                refused = self._admission_refusal(db, operation_id, request)
+                if refused is not None:
+                    return refused
+                interrupted = _reply("unknown", {"state": "dispatching",
+                                     "operation_ids": [item["operation_id"] for item in requests]},
                                      "joint_dispatch_reconciliation_required")
-                db.execute("INSERT INTO joint_plans VALUES (?,?,?)", (
+                db.execute("INSERT INTO joint_plans VALUES (?,?,?,1)", (
                     operation_id, fingerprint, canonical(interrupted),
                 ))
             outcomes = []
@@ -1260,7 +1420,7 @@ class CoreResources:
             })
         response = _reply("known", {"operation_id": operation_id, "outcomes": outcomes})
         with self._database(write=True) as db:
-            db.execute("UPDATE joint_plans SET response=? WHERE operation_id=?",
+            db.execute("UPDATE joint_plans SET response=?,pending=0 WHERE operation_id=?",
                        (canonical(response), operation_id))
         return response
 
@@ -1285,7 +1445,7 @@ class CoreResources:
             revision = self._setting(db, "revision", 0)
             if cursor > revision:
                 return _reply("rejected", reason="resource_cursor_invalid")
-            oldest = max(0, revision - _EVENTS)
+            oldest = max(self._setting(db, "event_floor", 0), revision - _EVENTS)
             if cursor < oldest:
                 return _reply("rejected", {"revision": revision}, "resource_cursor_expired")
             references = set(routes)

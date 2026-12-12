@@ -135,11 +135,14 @@ class ConversationStore:
     def __init__(self, root, *, human_id, member_available, clock=time.time_ns,
                  history_bytes=HISTORY_BYTES, physical_bytes=16 * 1024**3,
                  headroom_bytes=128 * 1024**2, control_bytes=128 * 1024**2,
-                 max_receipts=262144, disk_free=None):
+                 max_receipts=262144, disk_free=None, fresh_id=None):
         self.root = safe_directory(root)
         self.human_id = _identifier(human_id)
         if not callable(member_available) or not callable(clock):
             raise ValueError("Conversation authority and clock are required")
+        if fresh_id is not None and not callable(fresh_id):
+            raise ValueError("Invalid wake operation ID issuer")
+        self._fresh_id = fresh_id
         for value, minimum in ((history_bytes, 1), (physical_bytes, 131072),
                                (headroom_bytes, 0), (control_bytes, 4096), (max_receipts, 1)):
             if type(value) is not int or value < minimum:
@@ -878,7 +881,11 @@ class ConversationStore:
                         db.execute("INSERT INTO retention VALUES (?,?,?)", (item["member_id"], message_id, charge))
             wakes = []
             for target in targets or [None]:
-                wake_id = digest(["wake", message_id, target] if is_group else ["wake", message_id])[:32] if target else None
+                wake_id = None
+                if target is not None:
+                    wake_id = digest(["wake", message_id, target] if is_group else ["wake", message_id])[:32]
+                    if self._fresh_id is not None:
+                        wake_id = _identifier(self._fresh_id(wake_id))
                 target_retained = any(item["member_id"] == target and item["retention"] == "accepted" for item in recipients)
                 state = ("pending" if target_retained else "refused") if wake_id else "not_requested"
                 reason = ("mention_not_member" if target not in participants else "target_retention_unavailable") if wake_id and not target_retained else None

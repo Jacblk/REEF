@@ -24,6 +24,29 @@ def resources():
 
 
 class ResourceProjectionTests(unittest.TestCase):
+    def test_new_activity_operations_use_the_current_ledger_prefix(self):
+        reply = desktop_tests.response()
+        reply["result"]["resources"] = {**resources(), "operation_prefix": "012345abcdef"}
+        snapshot = desktop.snapshot_view(reply)
+        first = desktop.new_activity_operation_id(snapshot)
+        second = desktop.new_activity_operation_id(snapshot)
+        self.assertRegex(first, r"^012345abcdef[0-9a-f]{20}$")
+        self.assertRegex(second, r"^012345abcdef[0-9a-f]{20}$")
+        self.assertNotEqual(first, second)
+
+    def test_legacy_resource_snapshots_still_use_uuid4_operations(self):
+        reply = desktop_tests.response()
+        for fields in ({}, {"operation_prefix": ""}):
+            with self.subTest(fields=fields):
+                reply["result"]["resources"] = {**resources(), **fields}
+                operation = desktop.new_activity_operation_id(desktop.snapshot_view(reply))
+                self.assertRegex(operation, r"^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$")
+
+    def test_invalid_prefix_does_not_authorize_a_stop_or_expose_private_data(self):
+        for prefix in ("ABCDEF012345", "abcd", "a" * 13, "private diagnostic", None, 1):
+            with self.subTest(prefix=prefix):
+                self.assertIsNone(desktop.resource_view({**resources(), "operation_prefix": prefix}))
+
     def test_poller_only_reads_resource_evidence_and_keeps_core_connected_on_missing_details(self):
         calls = []
 
@@ -70,18 +93,20 @@ class ResourceWidgetTests(unittest.TestCase):
 
     def test_stop_keeps_displayed_original_turn_when_later_snapshot_changes(self):
         app, actions, reply = self.make_app()
-        reply["result"]["resources"] = resources()
+        reply["result"]["resources"] = {**resources(), "operation_prefix": "012345abcdef"}
         app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
         app.member_table.selection_set("member-one")
         app.show_member_activity()
         app.stop_activity()
         action, arguments = actions.calls[-1]
         self.assertEqual(action, "activity_stop")
+        self.assertRegex(arguments["operation_id"], r"^012345abcdef[0-9a-f]{20}$")
         self.assertEqual(arguments["target_operation_id"], "c" * 32)
         self.assertEqual(arguments["member_id"], "member-one")
         app.apply_account_result({"action": action, "arguments": arguments,
             "reply": {"status": "unknown", "result": None}})
         reply["result"]["resources"]["activities"][0]["operation_id"] = "d" * 32
+        reply["result"]["resources"]["operation_prefix"] = "fedcba543210"
         app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
         app.stop_activity()
         self.assertEqual(len(actions.calls), 1)
@@ -92,6 +117,11 @@ class ResourceWidgetTests(unittest.TestCase):
                 "status": "known", "result": {"stop_state": "stopping"}}}}})
         self.assertIn("Stopping", app.activity_notice.get())
         self.assertIsNone(app.pending_lookup)
+        app.show_member_activity()
+        app.stop_activity()
+        self.assertEqual(len(actions.calls), 2)
+        self.assertRegex(actions.calls[-1][1]["operation_id"], r"^fedcba543210[0-9a-f]{20}$")
+        self.assertEqual(actions.calls[-1][1]["target_operation_id"], "d" * 32)
 
     def test_resource_panel_distinguishes_unknown_measurement_from_configured_limit(self):
         app, actions, reply = self.make_app()

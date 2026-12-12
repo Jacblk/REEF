@@ -85,6 +85,18 @@ class GroupConversationTests(unittest.TestCase):
         self.assertEqual([message["message_id"]], [row["message_id"]
             for row in self.store.history(self.alice, group)["result"]["messages"]])
 
+    def test_each_new_group_wake_is_issued_once_across_id_rotation(self):
+        group = self.create()
+        self.join(group, self.alice)
+        self.join(group, self.bob, operation=202)
+        members = [self.alice, self.bob]
+        self.store = self.open_store(fresh_id=lambda seed: "abcd" + seed[4:])
+        wakes = self.send(group, mentions=members)["result"]["wakes"]
+        self.assertEqual(len({item["operation_id"] for item in wakes}), 2)
+        self.assertTrue(all(item["operation_id"].startswith("abcd") for item in wakes))
+        self.store = self.open_store(fresh_id=lambda seed: "6789" + seed[4:])
+        self.assertEqual(self.send(group, mentions=members)["result"]["wakes"], wakes)
+
     def test_remove_and_rejoin_revoke_old_sources_triggers_and_stale_drafts(self):
         group = self.create()
         first = self.join(group, self.alice)
