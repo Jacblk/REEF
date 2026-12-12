@@ -81,7 +81,7 @@ python -B -m unittest discover -s tests/capabilities -t .
 
 ## Branches
 
-`main` is the integration branch. `design` is a read-only archive of the D01–D10 discussions and historical evidence. Never merge `design` into `main`.
+`main` is the integration branch. `design` is an archive of the D01–D10 discussions and historical evidence. Never merge `design` into `main`.
 
 Every change is a short-lived branch from `main`, a pull request, and a merge after CI is green on Python 3.11 and 3.14 and Michael approves the merge. Do not push directly to `main`. Do not force-push.
 
