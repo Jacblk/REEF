@@ -1,8 +1,8 @@
 # REEF | Design Guide
 
-> Current guide version H121 (2026-12-12). [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md) records B108 and B109 on journal capacity and member responsibility for planning work.
+> Current guide version H122 (2026-12-12). [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md) records B110 and B111 on birth priority and retained storage.
 >
-> Supersedes H120. The [previous shared documents](Historical_Archive/D02_H7_Previous_Shared_Documents.zip) preserve guide H120, baseline H50, register H120 and integrated design H104 with their source commit and checksums.
+> Supersedes H121. The [previous shared documents](Historical_Archive/D01_H10_Previous_Shared_Documents.zip) preserve guide H121, baseline H51, register H121 and integrated design H105 with their source commit and checksums.
 
 <details>
 <summary>Earlier handoffs through H114 (2026-12-10)</summary>
@@ -20,6 +20,7 @@
 
 | File | Purpose | Current status |
 | --- | --- | --- |
+| [Birth priority and retained storage](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md) | Shared capacity, operator alerts and safety controls | D01/H10 records B110 and B111 for items 04 and 05. |
 | [Member planning and Brain journal storage](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md) | Available space, outstanding work and safe pauses | D02/H7 records B108 and B109 for items 03, 06 and 28. |
 | [Brain operation history and recovery](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md) | Admission beyond 1,024 operations, pending controls and original outcomes | D02/H6 records B106 and B107 for item 02 of the limits review. |
 | [Member output events and recovery](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md) | Event capacity, guest files and cleanup after completion | D02/H5 records B104 and B105. [PR #68](https://github.com/Jacblk/REEF/pull/68) proposes the implementation. |
@@ -55,10 +56,10 @@
 | [Laya's authority](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H6.md) | Core executes in-scope Laya decisions with no further human approval step. Laya can never create, terminate, delete member data, or authorize copies | D09/H6. B47. Laya may re-check a queued lifecycle commit and can only block or defer. The deterministic fallback remains (applied to birth in D01/H7 and to non-birth stops, Stage-B re-check, allocation, and stale-plan rejection in D01/H8). |
 | [Who may create and who may terminate](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H4.md) | Human-only creation and human-only termination; self-termination rejected | D01/H4. D01-002 revises B04 and D01-003 revises B06. H5 is now the current entry for the procedure. |
 | [Core local resource decisions](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H5.md) | Open-source local decision model inside Core, allocation candidates, adjustment authority and recovery | D09/H5. Placement and local deployment requirement confirmed; mechanisms, checkpoint and numerical settings proposed. H6 states Laya's authority. |
-| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H121 |
-| `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H51 adds B108 and B109 on journal capacity and member planning. |
-| `02_Decision_Register.md` | Sources, status and remaining decisions | H121 updates D02 and Q05. The latest identifiers are B109/P58/Q34/R06. |
-| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H105 adds §101 on member planning and journal capacity. |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H122 |
+| `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H52 adds B110 and B111 on priority and retained storage. |
+| `02_Decision_Register.md` | Sources, status and remaining decisions | H122 updates D01, Q10 and Q17. The latest identifiers are B111/P58/Q34/R06. |
+| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H106 adds §102 on birth priority and retained storage. |
 | [Member MVP](../prototypes/members/README.md) | Create and query a new identity, run its fixed first activity and recover original operations after coordinator loss | Implemented and locally tested through Session and real worker processes. A trusted local OS-account profile; no member Habitat, ongoing autonomy or model request in the bootstrap. |
 | [Unified brain connections](../prototypes/brains/README.md) | Member-bound sessions, text turns, events and capability-dependent runtime controls through registered protocols | Implemented Chat Completions text-loop and ACP subprocess adapters. Provider labels, credential strategies and execution kinds remain separate. New adapters have local fixture coverage, not live vendor acceptance. |
 | [Local member and brain validation](../prototypes/brains/VALIDATION.md) | Recorded test counts, source identity, exercised boundaries and remaining validation | Distinguishes local HTTP servers, ACP fixtures and coordinator kills from historical native Habitat and real-provider evidence. |
@@ -71,6 +72,8 @@
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H6.md` | No successor for the named human in the first version, the seven-day Core reminder, withdrawal of in-progress birth and Stage-A termination, and suspension after that withdrawal | Source for B51–B55. Members gain no outbound email. Mailbox setup is not done. D01/H7 is the entry for birth requests; D01/H8 closes Stage-A reminder timing |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H7.md` | Birth-request fields, privacy split and visibility, local Core storage and retention, five states with a global birth queue and two-step approval, 24-hour reminder trigger and clock-stop reply rule, deterministic Core fallback, and append-only stage logging | Source for B56–B60. Storage engine stays unchosen; mailbox setup stays paused |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H8.md` | First-version zero implicit inheritance, host-pool resource responsibility and sealed-storage accounting, non-birth cross-member concurrency inside B48, and Stage-A termination 1-hour reminder / 24-hour post-clock-stop re-trigger rule | Current D01 entry for B61–B66. Companion D08/H7 records B67. Storage engine stays unchosen; mailbox setup stays paused |
+| `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md` | Member continuity and model access | D01-030–D01-033 cover B97–B100. |
+| `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md` | Birth priority and retained storage | D01-034/B110 and D01-035/B111 clarify B64 and B62. |
 | `Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H6.md` | Laya may manage, allocate, and approve within hard exclusions. Core executes those decisions directly. The deterministic fallback remains | Current D09 entry for Laya's authority. H5 remains the allocation proposal |
 | `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H1.md` | Persistent state, three types of startup, the self-model, model replacement, provenance and external disclosure | The original proposals are preserved in full. H2 refines them within the stated scope |
 | `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H2.md` | Current persistent records, adoption of self-reports, initial permission and its result, revocation, and handoff on dormancy | The additional proposals are preserved. H3 updates the previously open choice of an overall permission approach |
@@ -219,7 +222,7 @@ The topic map and dated handoffs retain their stage-specific context. For later 
 
 ### D01 | Individual identity, birth and lifecycle
 
-Read [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) for the rule that age cannot prevent a member from returning to activity. Model access can pause independently of the lifecycle decisions in D01/H5–H8.
+Read [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md) on birth priority and retained storage. Read [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) for the rule that age cannot prevent a member from returning to activity. Model access can pause independently of the lifecycle decisions in D01/H5–H8.
 
 **Main question:** What makes an Agent the same individual after a restart, model replacement or environment rebuild?
 

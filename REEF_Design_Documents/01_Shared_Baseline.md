@@ -1,8 +1,8 @@
 # REEF | Shared Baseline
 
-> Current version H51 (2026-12-12). [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md) adds B108 and B109 on journal capacity and member planning.
+> Current version H52 (2026-12-12). [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md) clarifies B64 and B62 with B110 and B111.
 >
-> Supersedes H50. The [previous shared documents](Historical_Archive/D02_H7_Previous_Shared_Documents.zip) preserve guide H120, baseline H50, register H120 and integrated design H104 with their source commit and checksums.
+> Supersedes H51. The [previous shared documents](Historical_Archive/D01_H10_Previous_Shared_Documents.zip) preserve guide H121, baseline H51, register H121 and integrated design H105 with their source commit and checksums.
 
 <details>
 <summary>Earlier handoffs through H44 (2026-12-10)</summary>
@@ -130,6 +130,8 @@
 | B107 | Compact completed Brain operations when safe. Keep minimal proof for original lookup, replay prevention and conflict detection. Retain all recovery evidence for unresolved work. | [D02/H6](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md), D02-006. Existing audit duties remain. B103 applies only to the resource ledger. |
 | B108 | Remove fixed cumulative limits on the shared execution journal, Brain management store and individual turn journals. Check available space and commitments across model routes. Release unnecessary allowances on a safe pause and recheck on resume. | [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md), D02-007. Pause new work first. Preserve controls, settlement and recovery under B106 and B107. |
 | B109 | Each member decides how to fit its next steps in available space. Core can report observations and must protect existing commitments and its records. | [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md), D02-008. No automatic future allocation, required declaration or new deletion authority. |
+| B110 | Give a finally approved birth priority only when competing for the same remaining capacity. Preserve the request and approval during a deferral. Admit unrelated work and recheck at commit without preempting existing allocations. | [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md), D01-034, refining B64. |
+| B111 | Warn the human and let Laya coordinate feasible work. When storage runs short, restrict new births and additional storage without freezing unrelated activity. Core contains a real threat to the host under B49. | [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md), D01-035, refining B62. No automatic deletion or release on authorization alone. |
 
 ## 3. Design and archiving practices
 
@@ -141,6 +143,9 @@
 | B28 | The current Windows host persistently prevents the hypervisor from starting with Windows. Continue testing the VMware → Ubuntu → KVM Habitat approach in that configuration. | The user said they had “permanently disabled the feature it relies on (preventing the hypervisor from starting with Windows).” Here “persistently” means the current boot configuration remains in effect. It is reversible. Consequently, VBS/Memory Integrity cannot serve as a current runtime security boundary. B28 supersedes B27's requirement to prioritize retaining VBS/HVCI. It does not change B07/B16/B19/B25/B26 or automatically authorize production KVM, software installation or adjustments to other host security features. |
 
 ## 4. Matters outside the confirmed baseline
+
+[D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md) leaves numeric warning margins, registration sizes and how the
+operator sees an alert to implementation and deployment.
 
 [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md) leaves storage estimates, journal layout, the resource view and
 treatment of existing checkpoints to implementation.
