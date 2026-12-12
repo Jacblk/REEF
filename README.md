@@ -6,6 +6,10 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Member planning and Brain journal storage](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md)
+covers how members size their own work and how Core protects unfinished
+operations under storage pressure. D02/H7 records B108 and B109.
+
 [Brain operation history and recovery](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H6.md)
 explains why a member can continue past 1,024 operations, how to recognize
 a retry after compaction and when to pause new work. D02/H6 records B106
