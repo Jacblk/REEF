@@ -1,8 +1,8 @@
 # REEF | Shared Baseline
 
-> Current version H48 (2026-12-12). [D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md) adds B101–B103 on resource ledger capacity, final outcomes and scoped deletion.
+> Current version H49 (2026-12-12). [D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md) adds B104 and B105 on the cumulative event limit and reclaiming completed independent output.
 >
-> Supersedes H47. The [previous shared documents](Historical_Archive/D06_H14_Previous_Shared_Documents.zip) preserve guide H117, baseline H47, register H117 and integrated design H101 with their source commit and checksums.
+> Supersedes H48. The [previous shared documents](Historical_Archive/D02_H5_Previous_Shared_Documents.zip) preserve guide H118, baseline H48, register H118 and integrated design H102 with their source commit and checksums.
 
 <details>
 <summary>Earlier handoffs through H44 (2026-12-10)</summary>
@@ -124,6 +124,8 @@
 | B101 | Remove the 12 MiB and 16 MiB ledger limits. Use available storage and protect room to stop and settle work. Pause new commitments and dispatches when space is insufficient or unknown. Allow fresh eligible requests when space returns. | [D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md), D06-007. Laya may rank feasible choices. Core checks admission. Refused requests stay refused. Independent restrictions still apply. |
 | B102 | Routine cleanup may reclaim detail from fully settled activities. Retain the final outcome and minimal evidence to prevent replay. | [D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md), D06-008. Preserve active, held, unknown and unsettled work, including unresolved joint handoffs. |
 | B103 | An authorized human may explicitly approve full deletion of selected settled resource ledger history, including minimal proofs. Invalidate the corresponding old requests first. | [D06/H14](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md), D06-009. The scope is the resource ledger alone. Preserve pending recovery. Neither Laya nor storage pressure authorizes full deletion. |
+| B104 | Remove the 1 MiB cumulative limit on output and permission events across a member's model generations. The member's registered storage does not set an equivalent event ceiling. | [D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md), D02-003. This decision leaves actual storage availability, operation counts and individual frame sizes separate. |
+| B105 | Core may release independent output text once the activity has completed and recovery no longer needs it. No recipient acknowledgement is required. | [D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md), D02-004. Preserve the outcome and evidence against replay. B36, chat deadlines, member-selected memory and guest files remain unaffected. |
 
 ## 3. Design and archiving practices
 
@@ -135,6 +137,10 @@
 | B28 | The current Windows host persistently prevents the hypervisor from starting with Windows. Continue testing the VMware → Ubuntu → KVM Habitat approach in that configuration. | The user said they had “permanently disabled the feature it relies on (preventing the hypervisor from starting with Windows).” Here “persistently” means the current boot configuration remains in effect. It is reversible. Consequently, VBS/Memory Integrity cannot serve as a current runtime security boundary. B28 supersedes B27's requirement to prioritize retaining VBS/HVCI. It does not change B07/B16/B19/B25/B26 or automatically authorize production KVM, software installation or adjustments to other host security features. |
 
 ## 4. Matters outside the confirmed baseline
+
+[D02/H5](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H5.md) records the output decisions. The timing after a later successful turn,
+storage estimates, event encoding and cursor markers in [PR #68](https://github.com/Jacblk/REEF/pull/68) are implementation
+choices. The 1,024-operation limit remains under discussion.
 
 [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) records the model-access rules. The credential exchange sequence,
 resumption controls and compatibility treatment in [PR #64](https://github.com/Jacblk/REEF/pull/64) are implementation
