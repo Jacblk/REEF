@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import json
+import re
 
 from reef._foundation import canonical, recovery_read
 from reef.capabilities.contracts import json_copy
@@ -32,8 +33,19 @@ def _allocation(row):
     value = {key: row[key] for key in (
         "member_id", "scope", "owner", "configuration", "state", "active_start")}
     profile = json.loads(row["profile"]) if row["profile"] else None
-    value["profile"] = None if profile is None else {key: profile[key] for key in (
-        "memory_mb", "vcpus", "disk_bytes", "kernel_sha256", "initrd_sha256")}
+    value["profile"] = None
+    if profile is not None:
+        numbers = ("memory_mb", "vcpus", "disk_bytes")
+        if "image_sha256" in profile:
+            numbers += ("host_port_start",)
+            hashes = ("image_sha256",)
+        else:
+            hashes = ("kernel_sha256", "initrd_sha256")
+        if (any(type(profile.get(key)) is not int for key in numbers)
+                or any(type(profile.get(key)) is not str or not re.fullmatch(r"[0-9a-f]{64}", profile[key])
+                       for key in hashes)):
+            raise ValueError("Invalid habitat recovery profile")
+        value["profile"] = {key: profile[key] for key in numbers + hashes}
     return value
 
 
@@ -47,10 +59,10 @@ def snapshot(manager, context):
         if database.execute("PRAGMA user_version").fetchone()[0] != 1:
             raise ValueError("Unknown habitat recovery schema")
         budget = [0, 0]
-        value = {"format": "reef-habitats-recovery-v1", "observation": "journal_only",
+        value = {"format": "reef-habitats-recovery-v2", "observation": "journal_only",
             "coverage": "metadata_only",
             "configuration": {"fingerprint": manager.configuration,
-                "kernel_sha256": manager.kernel_sha256, "memory_mb": manager.memory_mb,
+                "image_sha256": manager.image_sha256, "memory_mb": manager.memory_mb,
                 "vcpus": manager.vcpus, "disk_bytes": manager.disk_bytes,
                 "max_habitats": manager.max_habitats},
             "allocations": _rows(database, """SELECT member_id, scope, owner, configuration,
@@ -60,5 +72,6 @@ def snapshot(manager, context):
             "operations": _rows(database, """SELECT operation_key, caller, scope, operation_id,
                 action, member_id, request_hash, start_id, phase FROM operations
                 ORDER BY operation_key""", budget),
-            "uncovered": ["guest_disks", "guest_runtime", "kernel_image", "initrd_images", "executions"]}
+            "uncovered": ["guest_disks", "guest_snapshots", "guest_dispatches", "guest_runtime", "debian_template",
+                          "kernel_image", "initrd_images", "executions"]}
         yield json_copy(value, MAX_BYTES)

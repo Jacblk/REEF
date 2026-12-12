@@ -4,6 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+PORTS_PER_MEMBER = 1024
+
+
 @dataclass(frozen=True)
 class QemuAllocation:
     member_id: str
@@ -14,10 +17,7 @@ class QemuAllocation:
     disk_bytes: int
     runtime_dir: Path
     disk_path: Path
-    kernel: Path
-    kernel_sha256: str
-    initrd: Path
-    initrd_sha256: str
+    image_sha256: str | None
     start_id: str | None = None
     vm_uuid: str | None = None
     qmp_path: Path | None = None
@@ -25,9 +25,15 @@ class QemuAllocation:
     pid: int | None = None
     process_start: str | None = None
     host_boot: str | None = None
+    host_port_start: int | None = None
+
+    @property
+    def host_port_end(self):
+        return None if self.host_port_start is None else self.host_port_start + PORTS_PER_MEMBER - 1
 
     def public(self):
         return {"member_id": self.member_id, "scope": self.scope, "state": self.state,
                 "memory_mb": self.memory_mb, "vcpus": self.vcpus, "disk_bytes": self.disk_bytes,
                 "start_id": self.start_id, "vm_uuid": self.vm_uuid, "pid": self.pid,
-                "external_network": False, "host_filesystem_shared": False}
+                "host_port_start": self.host_port_start, "host_port_end": self.host_port_end,
+                "external_network": self.host_port_start is not None, "host_filesystem_shared": False}

@@ -11,6 +11,7 @@ import unittest
 from uuid import uuid4
 
 from reef.core import Core, DecisionModel, LocalDecisionAdapter
+from tests.habitats._image import raw_image
 
 
 MODEL = {"id": "convaiinnovations/laya-multilingual",
@@ -57,11 +58,9 @@ class DecisionExecutionTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
         self.root = self.folder / "core"
-        kernel = self.folder / "kernel"
-        kernel.write_bytes(b"trusted-test-kernel")
-        kernel.chmod(0o600)
+        image = raw_image(self.folder)
         self.principal, self.host_boot = "decision-operator", str(uuid4())
-        Core.provision(self.root, kernel=kernel, principal=self.principal)
+        Core.provision(self.root, image=image, disk_mb=32, principal=self.principal)
         self.now = 1_000_000_000_000
 
     def core(self, backend, clock=None, reminder_sender=None):
@@ -104,7 +103,7 @@ class DecisionExecutionTests(unittest.TestCase):
         duck = ScriptedBackend(lambda purpose, candidates: candidates[0]["id"])
         for backend in (vendor, duck):
             root = self.folder / backend.__class__.__name__
-            Core.provision(root, kernel=self.folder / "kernel", principal=self.principal)
+            Core.provision(root, image=self.folder / "trixie.raw", disk_mb=32, principal=self.principal)
             core = Core(root, principal=self.principal, host_boot=self.host_boot,
                         model_access_factory=lambda *args, **kwargs: object(), decision_model=backend)
             member = self.birth(core)
@@ -201,7 +200,7 @@ class DecisionExecutionTests(unittest.TestCase):
         self.assertEqual(len(self.members(blocked)), 1)
 
         missing_root = self.folder / "missing-backend-core"
-        Core.provision(missing_root, kernel=self.folder / "kernel", principal=self.principal)
+        Core.provision(missing_root, image=self.folder / "trixie.raw", disk_mb=32, principal=self.principal)
         missing = Core(missing_root, principal=self.principal, host_boot=self.host_boot,
                        model_access_factory=lambda *args, **kwargs: object(), decision_model=None)
         missing_req_id = self.op()
@@ -218,7 +217,7 @@ class DecisionExecutionTests(unittest.TestCase):
 
         passing = ScriptedBackend(lambda purpose, candidates: candidates[0]["id"])
         pass_root = self.folder / "passing-core"
-        Core.provision(pass_root, kernel=self.folder / "kernel", principal=self.principal)
+        Core.provision(pass_root, image=self.folder / "trixie.raw", disk_mb=32, principal=self.principal)
         born = Core(pass_root, principal=self.principal, host_boot=self.host_boot,
                     model_access_factory=lambda *args, **kwargs: object(), decision_model=passing)
         pass_req_id = self.op()

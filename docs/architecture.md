@@ -13,13 +13,15 @@ full design history maintained on `design`.
 | Members | `MemberRegistry`, `MembersAdapter`, `LocalRuntime`; local operator CLI | Reserve finite resources, initialize private state, register identities and recover the original first activity |
 | Memories | `MemoryStore`, `MemoriesAdapter`, `SyntheticMemoryProfile` | Retain immutable synthetic revisions and original receipts; order adoption, withdrawal, trusted source observations and disclosure admission |
 | Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
-| Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Reserve and operate an independent QEMU runtime and private disk for a registered member |
+| Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Manage a member's QEMU, fixed NAT port block, working disk and single saved disk |
 | Core | Core orchestration, `CoreModelAccess`, `DecisionModel`, `LocalDecisionAdapter` | Own OAuth profiles, authorize member model access, allocate habitats, connect the harness to guest tools, and execute in-scope decision-model approvals |
 
 The brains module exposes reusable `ReefAgentBackend`, `OpenAIPlanOAuth` and
 `OpenAIResponsesModel` implementations. In the core-managed mode, core owns their
 instances and the OAuth credential profile. The harness and model transport run
-in core; tools execute inside the selected member's QEMU guest. Credentials never
+in Core. Workspace tools execute as root inside the member's Debian guest.
+Core handles member requests to save, restore or start the VM independently of
+the guest dispatcher. Credentials never
 enter the guest image, disk or tool channel. This ownership does not require
 moving provider protocol code or introducing another member identity system.
 Capability discovery and original-operation completion evidence remain owned by

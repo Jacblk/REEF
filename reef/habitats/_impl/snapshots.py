@@ -1,0 +1,143 @@
+"""Single-slot, offline disk snapshots for Core-owned QEMU habitats."""
+
+from contextlib import contextmanager
+import errno
+import hashlib
+import os
+from pathlib import Path
+import stat
+import tempfile
+
+from reef._foundation import safe_directory
+
+
+def checked_file(path, size, *, private=True):
+    info = path.lstat()
+    if (path.resolve(strict=True) != path or not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1 or (size is not None and info.st_size != size)
+            or info.st_mode & 0o022
+            or private and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
+        raise ValueError("Invalid habitat file binding")
+    return info
+
+
+def _copy_sparse(source, target, size):
+    """Try a Linux copy-on-write clone, then copy extents without filling holes."""
+    import fcntl
+
+    try:
+        fcntl.ioctl(target.fileno(), getattr(fcntl, "FICLONE", 0x40049409), source.fileno())
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.EXDEV, errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL, errno.ENOSYS):
+            raise
+    target.truncate(size)
+    pos = 0
+    zeros = bytes(1048576)
+    while pos < size:
+        try:
+            pos = source.seek(pos, os.SEEK_DATA)
+            end = source.seek(pos, os.SEEK_HOLE)
+        except OSError as exc:
+            if exc.errno == errno.ENXIO:
+                break
+            if exc.errno not in (errno.EINVAL, errno.EOPNOTSUPP):
+                raise
+            end = size
+        if not pos < end <= size:
+            raise ValueError("Disk extents changed during copy")
+        source.seek(pos)
+        while pos < end:
+            chunk = source.read(min(len(zeros), end - pos))
+            if not chunk:
+                raise ValueError("Disk was truncated during copy")
+            if chunk != zeros[:len(chunk)]:
+                target.seek(pos)
+                target.write(chunk)
+            pos += len(chunk)
+
+
+def _unchanged(first, current):
+    return os.path.samestat(first, current) and first.st_ctime_ns == current.st_ctime_ns
+
+
+def pin_content(source, size, *, template=False):
+    """Bind SHA-256 to the same source inode through publication."""
+    before = checked_file(source, size, private=not template)
+    with source.open("rb") as stream:
+        if not _unchanged(before, os.fstat(stream.fileno())):
+            raise ValueError("Changed disk source")
+        if template:
+            # The installer produces a BIOS disk. Never impose its layout
+            # on a saved disk that the member is free to repartition.
+            stream.seek(510)
+            if stream.read(2) != b"\x55\xaa":
+                raise ValueError("Debian template lacks an MBR signature")
+            stream.seek(0)
+        content = hashlib.file_digest(stream, "sha256").hexdigest()
+    if not _unchanged(before, checked_file(source, size, private=not template)):
+        raise ValueError("Disk changed while hashing")
+    return content, before
+
+
+def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, authorize=None, source_pin=None):
+    """Publish a complete private disk in one step, retaining the old one on copy failure."""
+    parent = safe_directory(target.parent).stat()
+    if (parent.st_uid != os.geteuid() or parent.st_mode & 0o077
+            or source == target or type(disk_bytes) is not int or disk_bytes <= 0):
+        raise ValueError("Invalid private disk destination")
+    original = checked_file(source, disk_bytes, private=replace)
+    if source_pin is not None and not _unchanged(source_pin, original):
+        raise ValueError("Disk no longer matches verified content")
+    if replace:
+        previous = checked_file(target, None)
+    elif os.path.lexists(target):
+        raise FileExistsError(target)
+    with source.open("rb", buffering=0) as reader:
+        if not os.path.samestat(original, os.fstat(reader.fileno())):
+            raise ValueError("Disk source changed")
+        fd, name = tempfile.mkstemp(prefix=".disk-", dir=target.parent)
+        try:
+            with os.fdopen(fd, "wb") as writer:
+                os.fchmod(fd, 0o600)
+                _copy_sparse(reader, writer, disk_bytes)
+                writer.flush()
+                os.fsync(fd)
+                staged = os.fstat(fd)
+            if authorize is not None and authorize() is not True:
+                raise PermissionError("Current disk operation authority unavailable")
+            current = checked_file(source, disk_bytes, private=replace)
+            if not _unchanged(original, current):
+                raise ValueError("Disk changed during copy")
+            if not _unchanged(staged, checked_file(Path(name), disk_bytes)):
+                raise ValueError("Staged disk changed before publication")
+            if replace:
+                if not _unchanged(previous, checked_file(target, previous.st_size)):
+                    raise ValueError("Disk destination changed")
+                os.replace(name, target)
+            else:
+                os.link(name, target)
+        finally:
+            Path(name).unlink(missing_ok=True)
+    directory = os.open(target.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+@contextmanager
+def disk_lock(directory):
+    """Exclude start reservations and disk replacements for just this member."""
+    import fcntl
+
+    descriptor = os.open(directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(descriptor)

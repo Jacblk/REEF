@@ -3,7 +3,6 @@
 from collections import deque
 from dataclasses import asdict
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -17,21 +16,19 @@ from reef.capabilities import Context
 from reef.core import Core, CoreModelAccess
 from reef.core._impl.guest_runtime import GuestService
 from reef.habitats import QemuManager
+from tests.habitats._image import raw_image
 
 
 class QemuIO:
-    """Replace only disk formatting and QEMU process I/O, not habitat state."""
+    """Replace QEMU process I/O while retaining real disk allocation."""
 
     def __init__(self):
         self.runtimes, self.launches = {}, []
 
-    def create_disk(self, path, disk_bytes):
-        path.write_bytes(b"fixture-disk")
-        path.chmod(0o600)
-
     def launch(self, allocation, *, authorize):
         if authorize() is not True:
             raise PermissionError("Habitat authority revoked")
+        self.on_launch(allocation)
         self.launches.append(allocation)
         identity = {"pid": 2000 + len(self.launches), "process_start": str(len(self.launches)),
                     "host_boot": "fixture-host-boot"}
@@ -53,11 +50,9 @@ class CoreRuntimeTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name)
         self.root = self.folder / "core"
-        kernel = self.folder / "vmlinuz"
-        kernel.write_bytes(b"trusted-test-kernel")
-        kernel.chmod(0o600)
+        image = raw_image(self.folder)
         self.principal, self.host_boot = "core-operator", str(uuid4())
-        Core.provision(self.root, kernel=kernel, max_members=2, principal=self.principal)
+        Core.provision(self.root, image=image, disk_mb=32, max_members=2, principal=self.principal)
         self.driver = QemuIO()
         self.services, self.images, self.channels, self.executions = {}, [], [], []
         self.model_requests, self.model_constructions, self.credential_binds = [], [], []
@@ -112,10 +107,13 @@ class CoreRuntimeTests(unittest.TestCase):
         def habitats(root, **configuration):
             return QemuManager(root, **configuration, driver=self.driver)
 
-        def image(output, *, principal, scope):
+        def on_launch(allocation):
+            output = allocation.runtime_dir / "member.json"
+            binding = json.loads(output.read_text(encoding="ascii"))
+            principal, scope = binding["principal"], binding["scope"]
+            if principal in self.services:
+                return
             self.images.append({"principal": principal, "scope": scope, "path": output})
-            output.write_bytes(json.dumps({"principal": principal, "scope": scope}).encode("ascii"))
-            output.chmod(0o400)
             home = self.folder / ("guest-" + principal)
             home.mkdir(mode=0o700)
             workspace, journal = home / "workspace", home / "journal"
@@ -135,7 +133,8 @@ class CoreRuntimeTests(unittest.TestCase):
                 return {"exit_code": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
 
             self.services[principal] = GuestService(context, workspace, journal, runner=runner)
-            return output
+
+        self.driver.on_launch = on_launch
 
         def channel(path, *, principal, scope, peer_pid, verify):
             allocation = next(value for value in self.driver.launches if value.control_path == path)
@@ -164,7 +163,7 @@ class CoreRuntimeTests(unittest.TestCase):
             return ChannelIO()
 
         self.factories = {"model_access_factory": models, "habitat_factory": habitats,
-                          "image_builder": image, "channel_factory": channel}
+                          "channel_factory": channel}
         self.core = self.reopen()
 
     def reopen(self):
@@ -192,7 +191,8 @@ class CoreRuntimeTests(unittest.TestCase):
 
     def discover(self, session):
         discovered = session.execute("tools", {"version": 1, "action": "discover", "arguments": {}})
-        self.assertEqual([item["name"] for item in discovered["result"]["capabilities"]], ["autonomy", "resources", "workspace"])
+        self.assertEqual([item["name"] for item in discovered["result"]["capabilities"]],
+                         ["autonomy", "habitat", "resources", "workspace"])
         connected = session.execute("tools", {"version": 1, "action": "connect",
                                                "arguments": {"capability": "workspace"}})
         self.assertEqual(connected["status"], "known")
@@ -315,7 +315,7 @@ class CoreRuntimeTests(unittest.TestCase):
         oauth_root.mkdir(mode=0o700)
         (oauth_root / "private-fixture").write_text("credential-fixture", encoding="ascii")
         self.root = self.folder / "reused-core"
-        Core.provision(self.root, kernel=self.folder / "vmlinuz",
+        Core.provision(self.root, image=self.folder / "trixie.raw", disk_mb=32,
                        max_members=2, principal=self.principal, oauth_profile=oauth_root)
         factory, received = self.factories["model_access_factory"], []
 
@@ -383,7 +383,7 @@ class CoreRuntimeTests(unittest.TestCase):
     def enable_memories(self):
         from reef.memories import SyntheticMemoryProfile
         self.root = self.folder / "memory-core"
-        Core.provision(self.root, kernel=self.folder / "vmlinuz",
+        Core.provision(self.root, image=self.folder / "trixie.raw", disk_mb=32,
             max_members=2, principal=self.principal,
             memory_profile=SyntheticMemoryProfile(expires_ns=time.time_ns() + 3_600_000_000_000,
                                                    cleanup_owner="test-runtime-fixture"))

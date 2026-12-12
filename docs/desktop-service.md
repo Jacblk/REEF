@@ -34,7 +34,10 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" serve
 python -B -m reef.core --root "$REEF_CORE_ROOT" service snapshot
 ```
 
-`init` provisions a `reef-core-v1` profile with no top-level `model` field and
+`init --image "$DEBIAN_IMAGE"` uses a trusted, bootable minimal Debian 13
+amd64 raw disk. The image size must match `--disk-mb` (default 20480 MiB).
+Each guest starts with 1024 MiB of RAM unless `--memory-mb` overrides it.
+The new profile has no top-level `model` field and
 no implicit model connection. `service snapshot` reports the configured
 `connections` list and optional `default_connection` (`null` until chosen via
 `set-default-connection`); there is no legacy `default_model` field. An unknown
@@ -65,6 +68,32 @@ frame, an envelope request ID and separate durable mutation IDs. The service
 does not accept Python expressions, arbitrary methods or caller-supplied user
 identities. GUI clients use the public `CoreServiceClient` import and do not read
 private databases, credentials or harness journals.
+
+## Member disks and network
+
+`service habitat --member "$MEMBER_ID"` returns the guest's current state,
+assigned memory, disk size, and inclusive host port range. The range forwards
+TCP and UDP connections to the same guest ports through QEMU user networking.
+Reachable services can accept inbound connections as soon as they listen.
+Members administer their own guests as root. Keep model credentials on the
+Core host.
+
+While the service owns the profile, use its detached operations to replace
+the member's sole disk snapshot or restore it. Both actions stop a running
+guest and leave it stopped. Save work first. A snapshot replaces the previous
+saved disk. A restore discards changes to the working disk since the save.
+Neither operation saves RAM or rolls back the Core journals.
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" service habitat_snapshot \
+  --member "$MEMBER_ID" --operation-id "$SAVE_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service lookup --operation-id "$SAVE_ID"
+```
+
+For a restore, use `service habitat_restore` with the member ID and a fresh
+operation ID. Confirm `outcome.operation_state` is `completed` via `service lookup`
+before requesting an explicit start. The read-only `service snapshot` continues
+to report desktop metadata. It never saves a guest disk.
 
 ## Detached operations and recovery
 
@@ -311,9 +340,13 @@ existing profile owner and starts before graphical login. Copying and enabling
 it is an explicit deployment step, not an effect of running the desktop.
 
 Before installation, replace the labeled paths and account fields. Verify that
-the existing checkout, Python executable, private Core root, kernel, images and
+the existing checkout, Python executable, private Core root, Debian disk image and
 credentials are accessible before interactive login. Verify the owner's KVM
-permissions and required mounts. Do not relocate or copy credentials to make
+permissions and required mounts. Each QEMU needs 2048 forwarding sockets plus
+descriptors for storage, control channels and client connections. The example
+sets a soft open-file limit of 4096. For a foreground launch, check `ulimit -Sn`
+and raise it to at least 4096 with `ulimit -Sn 4096` if needed. Choose a higher
+limit for busy guests. Do not relocate or copy credentials to make
 the example paths fit. The unit intentionally has no graphical-session or Laya
 startup dependency: observation and recovery must work when Laya is unavailable.
 

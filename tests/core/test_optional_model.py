@@ -15,6 +15,7 @@ from reef.core import Core, CoreService, RecoveryView
 from reef.core._impl.model_access import CoreModelAccess
 from reef.core._impl.runtime import ModelNotConfigured
 from reef.habitats import QemuManager
+from tests.habitats._image import raw_image
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,9 +37,7 @@ class OptionalModelTests(unittest.TestCase):
         self.temporary = TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name)
-        self.kernel = self.folder / "kernel"
-        self.kernel.write_bytes(b"kernel")
-        os.chmod(self.kernel, 0o600)
+        self.image = raw_image(self.folder)
         self.principal = "optional-model-operator"
         self.host_boot = "00000000-0000-4000-8000-000000000007"
 
@@ -46,7 +45,7 @@ class OptionalModelTests(unittest.TestCase):
         return self.folder / name
 
     def provision(self, name, **extra):
-        return Core.provision(self.root(name), kernel=self.kernel,
+        return Core.provision(self.root(name), image=self.image, disk_mb=32,
                               principal=self.principal, max_members=2, **extra)
 
     def open(self, name, **extra):
@@ -234,9 +233,7 @@ class OptionalModelCommandTests(unittest.TestCase):
         self.temporary = TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name)
-        self.kernel = self.folder / "kernel"
-        self.kernel.write_bytes(b"kernel")
-        os.chmod(self.kernel, 0o600)
+        self.image = raw_image(self.folder)
 
     def invoke(self, root, *arguments, code=0):
         process = subprocess.run([sys.executable, "-B", "-m", "reef.core", "--root", str(root), *arguments],
@@ -247,7 +244,7 @@ class OptionalModelCommandTests(unittest.TestCase):
 
     def test_commands_omit_model_then_select_deepseek(self):
         bare = self.folder / "bare"
-        self.assertEqual(self.invoke(bare, "init", "--kernel", str(self.kernel))["status"], "known")
+        self.assertEqual(self.invoke(bare, "init", "--image", str(self.image), "--disk-mb", "32")["status"], "known")
         saved = json.loads((bare / "core.json").read_text(encoding="ascii"))
         self.assertEqual(saved["format"], "reef-core-v1")
         self.assertNotIn("model", saved)
@@ -277,13 +274,13 @@ class OptionalModelCommandTests(unittest.TestCase):
         root = self.folder / "modeled"
         process = subprocess.run(
             [sys.executable, "-B", "-m", "reef.core", "--root", str(root),
-             "init", "--kernel", str(self.kernel), "--model", "gpt-6.1-sol"],
+             "init", "--image", str(self.image), "--disk-mb", "32", "--model", "gpt-6.1-sol"],
             cwd=ROOT, text=True, capture_output=True, timeout=20,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self.assertEqual(process.returncode, 2)
         self.assertIn("unrecognized arguments: --model", process.stderr)
         self.assertFalse(root.exists())
-        self.assertEqual(self.invoke(root, "init", "--kernel", str(self.kernel))["status"], "known")
+        self.assertEqual(self.invoke(root, "init", "--image", str(self.image), "--disk-mb", "32")["status"], "known")
         mode = stat.S_IMODE((root / "core.json").stat().st_mode)
         self.assertEqual(mode & 0o077, 0)

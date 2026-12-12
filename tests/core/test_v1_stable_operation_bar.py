@@ -30,6 +30,7 @@ from reef.core._impl.decision_execution import (
     TERMINATION_TIMEOUT_WAIT_NS,
 )
 from reef.core._impl.resources import CoreResources
+from tests.habitats._image import raw_image
 
 
 HUMAN = {"kind": "human"}
@@ -79,9 +80,7 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="reef-b48-acceptance-")
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
-        self.kernel = self.folder / "kernel"
-        self.kernel.write_bytes(b"trusted-b48-acceptance-kernel")
-        self.kernel.chmod(0o600)
+        self.image = raw_image(self.folder)
         self.principal = "michael-named-human"
         self.host_boot = str(uuid4())
         self.now = 1_700_000_000_000_000_000
@@ -91,7 +90,7 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
 
     def provision(self, name="core", *, max_members=8, model=None):
         root = self.folder / name
-        Core.provision(root, kernel=self.kernel, max_members=max_members, principal=self.principal)
+        Core.provision(root, image=self.image, disk_mb=32, max_members=max_members, principal=self.principal)
         return root
 
     def open_core(self, root, *, decision_model=None, reminder_sender=None):

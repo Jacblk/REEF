@@ -34,6 +34,18 @@ creation/use, revocation, interruption and process-loss recovery; production
 isolation, live script/network/installation autonomy and host-loss recovery are
 not established by that run.
 
+## Member QEMU
+
+Offline product tests exercise the Debian build recipe and source allowlist,
+root dispatcher protocol, fixed NAT assignments, launch arguments, private
+sparse disk copies, snapshot replacement, rollback and recovery authorization.
+They also simulate missing guest evidence and repeated operation IDs after a
+rollback. The tests substitute build tools, QEMU and model transports.
+
+Boot, kernel and service behavior, network reachability and isolation on a
+KVM host require separate [Linux acceptance](linux-acceptance.md). The older
+guest experiments do not validate the Debian profile.
+
 ## Evidence availability
 
 The [synthetic member-memory milestones](member-memory.md#local-acceptance) record

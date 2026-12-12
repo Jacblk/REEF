@@ -13,6 +13,7 @@ from reef.core import Core, CoreService
 from reef.core._impl.chat import store as conversation_store
 from reef.members import LocalRuntime
 from tests.core import test_runtime as fixtures
+from tests.habitats._image import raw_image
 
 
 HUMAN = {"kind": "human"}
@@ -24,13 +25,11 @@ class TotalPrivateStateLossTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
         self.root = self.folder / "core"
-        self.kernel = self.folder / "kernel"
-        self.kernel.write_bytes(b"trusted-test-kernel")
-        self.kernel.chmod(0o600)
+        self.image = raw_image(self.folder)
         self.principal = "named-human-operator"
         self.host_boot = str(uuid4())
         self.now = 1_700_000_000_000_000_000
-        Core.provision(self.root, kernel=self.kernel, max_members=6, principal=self.principal)
+        Core.provision(self.root, image=self.image, disk_mb=32, max_members=6, principal=self.principal)
 
     def op(self):
         return uuid4().hex

@@ -14,6 +14,7 @@ from reef.brains import opt_in_member_stores
 from reef.core import Core
 from reef.core._impl.birth_requests import BIRTH_REMINDER_WAIT_NS, BIRTH_TIMEOUT_WAIT_NS
 from reef.core._impl.resources import CoreResources
+from tests.habitats._image import raw_image
 
 
 HUMAN = {"kind": "human"}
@@ -50,12 +51,10 @@ class LifecycleGovernanceTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
         self.root = self.folder / "core"
-        kernel = self.folder / "kernel"
-        kernel.write_bytes(b"trusted-test-kernel")
-        kernel.chmod(0o600)
+        image = raw_image(self.folder)
         self.principal = "named-human-operator"
         self.host_boot = str(uuid4())
-        Core.provision(self.root, kernel=kernel, max_members=4, principal=self.principal)
+        Core.provision(self.root, image=image, disk_mb=32, max_members=4, principal=self.principal)
         self.now = 1_700_000_000_000_000_000
         self.reminders = []
 

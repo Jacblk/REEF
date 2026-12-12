@@ -37,9 +37,13 @@ guest, call a model, refresh OAuth or inspect guest disks.
 | --- | --- | --- |
 | Members | Stable identities, scope, definition metadata, original receipts | Initial private notes and member files |
 | Brains | Binding/generation and original operation/control metadata | Prompts, answers, transcript events, permission payloads and harness context |
-| Habitats | Journal configuration, artifact identities, allocation and original runtime/operation IDs | Guest disks, live process observations and guest effect journals |
+| Habitats | Journal configuration, Debian image SHA-256, first assigned host port, legacy boot asset digests, allocation and original runtime/operation IDs | Debian template, guest working disks and saved snapshots, live process observations and guest effect journals |
 | Selected memory | Authorized current/selected exact revisions, source restrictions, withdrawal state and minimum original receipts | Unselected bodies, withdrawn bodies and synthetic profiles |
 | Core | Conversation identities/access intervals, invitation metadata with original deadlines, wake outcomes, autonomous rules, allocation commitments, dispatch and service receipts, account binding metadata | Chat/invitation bodies, group titles, OAuth/browser profiles and provider secrets |
+
+The Habitat section uses `reef-habitats-recovery-v2`. It records the original
+allocation even when the current template differs. Export never reads the
+member's saved disk snapshot. Staging this bundle cannot restore a QEMU disk.
 
 Configuration also records a secrets-free connection manifest and the default connection id. Each row has the provider, model, endpoint, auth method, and connection id. `oauth_tokens` and `provider_secrets` stay excluded, so a restored root still needs keys and tokens to be entered again.
 

@@ -27,7 +27,8 @@ from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, api_key_
                            build_adapter_factory, custom_endpoint_valid, effort_accepted,
                            find_provider, find_service, model_accepted, preset_catalog,
                            protocol_for, validate_catalog, _well_formed_model)
-from .guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
+from .guest import GuestChannel, GuestWorkspaceAdapter
+from .member_habitat import MemberHabitatAdapter, disk_request_allowed
 from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
 from .ownership import ExecutionOwnership, OwnedSession, owned_command, owned_mutation
@@ -116,8 +117,8 @@ class Core:
     """
 
     @classmethod
-    def provision(cls, root, *, kernel, max_members=8, memory_mb=512,
-                  vcpus=1, disk_mb=128, timeout_seconds=90, max_elapsed_seconds=None,
+    def provision(cls, root, *, image, max_members=8, memory_mb=1024,
+                  vcpus=1, disk_mb=20480, timeout_seconds=90, max_elapsed_seconds=None,
                   max_model_steps=None, max_tool_calls=32, max_total_tokens=32768,
                   principal=None, oauth_profile=None, memory_profile=None):
         if memory_profile is not None and type(memory_profile) is not SyntheticMemoryProfile:
@@ -136,9 +137,7 @@ class Core:
         for value, maximum in ((timeout_seconds, 120), *(() if max_elapsed_seconds is None else ((max_elapsed_seconds, 3600),))):
             if type(value) not in (float, int) or not math.isfinite(value) or not .1 <= value <= maximum:
                 raise ValueError("Invalid core time budget")
-        kernel = Path(kernel).absolute()
-        if not kernel.is_file() or kernel.resolve() != kernel:
-            raise ValueError("A canonical trusted Linux kernel is required")
+        image, image_sha256 = QemuManager.pin_image(image, disk_mb)
         root = Path(root).absolute()
         safe_directory(root.parent)
         oauth_root = safe_directory(oauth_profile) if oauth_profile is not None else root / "oauth"
@@ -147,7 +146,7 @@ class Core:
                 raise PermissionError("Reused OAuth must belong to the private core account")
         root.mkdir(mode=0o700)
         profile = {"format": FORMAT, "principal": principal, "enabled": True,
-            "profile_id": uuid4().hex, "kernel": str(kernel),
+            "profile_id": uuid4().hex, "image": str(image), "image_sha256": image_sha256,
             "oauth_profile": str(oauth_root),
             "max_members": max_members, "memory_mb": memory_mb, "vcpus": vcpus, "disk_mb": disk_mb,
             "budgets": {"timeout_seconds": timeout_seconds, "max_elapsed_seconds": max_elapsed_seconds,
@@ -163,7 +162,6 @@ class Core:
         BrainManager.provision(root / "brains")
         ReefAgentBackend.provision(root / "harness")
         QemuManager.provision(root / "h")
-        (root / "images").mkdir(mode=0o700)
         with (root / "core.json").open("x", encoding="ascii", newline="\n") as stream:
             os.chmod(stream.name, 0o600)
             stream.write(canonical(profile) + "\n")
@@ -173,7 +171,7 @@ class Core:
 
     def __init__(self, root, *, principal=None, host_boot=None,
                  model_access_factory=CoreModelAccess, habitat_factory=QemuManager,
-                 image_builder=build_guest_image, channel_factory=GuestChannel,
+                 channel_factory=GuestChannel,
                  api_model_access_factory=None, memory_disclosure=None, decision_model=None,
                  decision_clock=None, api_key_providers=None, birth_reminder_sender=None):
         if decision_model is not None and not callable(getattr(decision_model, "evaluate", None)):
@@ -201,12 +199,16 @@ class Core:
         if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
                 or self.profile.get("principal") != principal):
             raise PermissionError("Core operator or profile unavailable")
+        if "image" in self.profile or "image_sha256" in self.profile:
+            if (type(self.profile.get("image")) is not str or not Path(self.profile["image"]).is_absolute()
+                    or type(self.profile.get("image_sha256")) is not str):
+                raise ValueError("Missing Debian template binding")
         if "model" in self.profile:
             raise ValueError("Legacy top-level model field is unsupported; register connections instead")
         self._default_connection_id(self.profile)
         self._compaction_policies()
         self._compaction_overrides()
-        self._principal, self._image_builder, self._channel_factory = principal, image_builder, channel_factory
+        self._principal, self._channel_factory = principal, channel_factory
         self._builtin_api_access = api_model_access_factory is None
         if api_model_access_factory is None:
             from .api_keys import CoreApiKeyAccess
@@ -243,7 +245,8 @@ class Core:
             members=self.members, context=self.context, models=(),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"])
         self.habitats = habitat_factory(self.root / "h", members=self.members, authorize=self._operator_authority,
-            kernel=self.profile["kernel"], initrd=self._image, memory_mb=self.profile["memory_mb"],
+            image=self.profile.get("image"), image_sha256=self.profile.get("image_sha256"),
+            memory_mb=self.profile["memory_mb"],
             vcpus=self.profile["vcpus"], disk_mb=self.profile["disk_mb"], max_habitats=self.profile["max_members"])
         self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
             HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
@@ -1513,7 +1516,7 @@ class Core:
         if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
             return False
         watched = (capability == "members" and action == "activate"
-                   or capability == "habitats" and action in {"allocate", "start"})
+                   or capability == "habitats" and action in {"allocate", "start", "snapshot", "restore"})
         return watched and self._decisions.blocks_admission(member_id)
 
     def _current(self, *, exact=False):
@@ -1531,10 +1534,15 @@ class Core:
 
     def _operator_authority(self, context, capability, action, arguments, operation_id):
         self._current()
+        if self._lifecycle_closed(capability, action, arguments):
+            return False
+        if (capability == "habitats" and action in {"snapshot", "restore"} and arguments
+                and not disk_request_allowed(self, arguments["member_id"], operation_id)):
+            return False
         return context == self.context and (
             capability in {"members", "brains", "habitats"} and action == "recovery_snapshot"
             or capability == "members" and action in {"create", "read", "list", "rename", "remove", "lookup", "expand_capacity", "capacity"}
-            or capability == "habitats" and action in {"allocate", "start", "read", "stop", "lookup"})
+            or capability == "habitats" and action in {"allocate", "start", "snapshot", "restore", "read", "stop", "lookup"})
 
     def export_recovery(self, destination, operation_id, *, members, authorize):
         """Stage scoped critical data under explicit current memory-export rights."""
@@ -2347,14 +2355,6 @@ class Core:
         member = observed.result["member"]
         return member["identity_state"] == "registered" and time.time_ns() < member["retention_until_ns"]
 
-    def _image(self, context, member_id):
-        if context != self.context or not self._member_available(member_id):
-            raise PermissionError("Member image binding unavailable")
-        # A failed allocation must retain its original journal identity. The
-        # habitat manager never invokes this factory twice for an uncertain op.
-        return self._image_builder(self.root / "images" / (member_id + ".cpio"),
-                                   principal=member_id, scope=context.scope)
-
     @owned_command
     def execute(self, capability, action, arguments, operation_id=None):
         if capability == "members" and action == "remove":
@@ -2372,7 +2372,7 @@ class Core:
         command = {"version": 1, "action": action, "arguments": arguments}
         if operation_id is not None:
             command["operation_id"] = operation_id
-        if capability == "habitats" and action in {"allocate", "start", "stop"}:
+        if capability == "habitats" and action in {"allocate", "start", "snapshot", "restore", "stop"}:
             with _configuration_lock(self.root):
                 self._current()
                 return self._operator.execute(capability, command)
@@ -2387,11 +2387,17 @@ class Core:
             raise PermissionError("Member unavailable")
         self._ensure_private_state_for_continuation(member_id)
         allocation = self.habitats.allocation(self.context, member_id)
-        if allocation.state != "running":
-            raise PermissionError("Member habitat is not running")
-        channel = self._channel_factory(allocation.control_path, principal=member_id, scope=self.context.scope,
-            peer_pid=allocation.pid, verify=lambda: self.habitats.verify(allocation))
-        bound = channel.hello()
+        # Core's tools, including a request to restore a broken guest, do not
+        # depend on a healthy dispatcher. Never substitute host file execution.
+        channel = None
+        bound = Context(member_id, self.context.scope, self.context.guest_boot)
+        if allocation.state == "running":
+            try:
+                channel = self._channel_factory(allocation.control_path, principal=member_id, scope=self.context.scope,
+                    peer_pid=allocation.pid, verify=lambda: self.habitats.verify(allocation))
+                bound = channel.hello()
+            except (OSError, ValueError):
+                channel = None
         if bound.principal != member_id or bound.scope != self.context.scope:
             raise PermissionError("Assigned guest identity differs")
         if self.memories is not None and memory_generation is None:
@@ -2407,7 +2413,9 @@ class Core:
         def authorize(ctx, capability, action, arguments, operation_id):
             return (ctx == bound and self._member_available(member_id)
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
-                     or capability == "workspace" and action in {"list", "read", "write", "run", "lookup"}
+                     or capability == "habitat" and action in {"read", "start", "snapshot", "restore", "lookup"}
+                     or capability == "workspace" and channel is not None and not self._decisions.blocks_admission(member_id)
+                        and action in {"list", "read", "write", "run", "lookup"}
                      or capability == "resources" and action in {"read", "events"}
                      or capability == "autonomy" and action in {"read", "configure", "lookup"}
                      or capability == "conversations" and self.profile.get("ordinary_memory") is not None
@@ -2420,8 +2428,11 @@ class Core:
             self._current()
             from .activity import ResourceViewAdapter
             from .autonomy import AutonomyAdapter
-            adapters = [GuestWorkspaceAdapter(bound, channel), ResourceViewAdapter(bound, self),
+            adapters = [MemberHabitatAdapter(bound, self), ResourceViewAdapter(bound, self),
                         AutonomyAdapter(bound, self)]
+            if channel is not None:
+                adapters.append(GuestWorkspaceAdapter(bound, channel,
+                    dispatch=lambda command: self.habitats.guest_dispatch(self.context, allocation, command)))
             if self.profile.get("ordinary_memory") is not None:
                 from .chat import ConversationAdapter
                 adapters.append(ConversationAdapter(bound, self))
@@ -2646,7 +2657,7 @@ class Core:
             account_binding.get("account_ref") if account_binding else None,
             account_binding["account_id"] if account_binding else None)
         backend = ReefAgentBackend(self.root / "harness",
-            model=member_model, sessions=sessions,
+            model=member_model, sessions=sessions, guest_workspace=True,
             compaction_policy=policy, memory_context=self._memory_context,
             dispatch_admission=self._activity_dispatch,
             dispatch_result=self._activity_dispatch_result, **execution)

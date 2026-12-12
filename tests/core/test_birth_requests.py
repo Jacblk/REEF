@@ -21,6 +21,7 @@ from reef.core._impl.birth_requests import (
     BIRTH_TIMEOUT_WAIT_NS,
 )
 from reef.core._impl.chat import store as conversation_store
+from tests.habitats._image import raw_image
 
 
 HUMAN = {"kind": "human"}
@@ -63,9 +64,7 @@ class BirthRequestTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
         self.root = self.folder / "core"
-        self.kernel = self.folder / "kernel"
-        self.kernel.write_bytes(b"trusted-test-kernel")
-        self.kernel.chmod(0o600)
+        self.image = raw_image(self.folder)
         self.principal = "named-human-operator"
         self.host_boot = str(uuid4())
         self.now = 1_700_000_000_000_000_000
@@ -76,7 +75,7 @@ class BirthRequestTests(unittest.TestCase):
     def provision(self, root=None, *, model=None, max_members=8, memory_profile=None):
         target = root or self.root
         Core.provision(
-            target, kernel=self.kernel, max_members=max_members,
+            target, image=self.image, disk_mb=32, max_members=max_members,
             principal=self.principal, memory_profile=memory_profile,
         )
         return target

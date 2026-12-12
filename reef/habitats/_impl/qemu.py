@@ -1,7 +1,6 @@
 """Linux KVM execution and bounded, identity-checked QMP observations."""
 
 from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +12,11 @@ import subprocess
 import sys
 import time
 from uuid import UUID
+
+from reef._foundation import canonical
+from reef.habitats.contracts import PORTS_PER_MEMBER
+from .network import check_ports_free, validate_ports
+from .snapshots import checked_file
 
 
 _CHILDREN = {}
@@ -26,31 +30,25 @@ def _valid_boot_id(value):
         return False
 
 
-def asset(path):
-    path = Path(path).absolute()
-    info = path.lstat()
-    if (path.resolve(strict=True) != path or not stat.S_ISREG(info.st_mode)
-            or info.st_nlink != 1 or os.name == "posix" and info.st_mode & 0o022):
-        raise ValueError("Boot assets must be trusted ordinary files")
-    value = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1048576), b""):
-            value.update(block)
-    return path, value.hexdigest()
-
-
 def process_identity(pid):
+    """Return None only for a confirmed absent process or a zombie."""
     if type(pid) is not int or pid <= 0 or not sys.platform.startswith("linux"):
-        return None
+        raise ValueError("Process identity unavailable")
     try:
         raw = (Path("/proc") / str(pid) / "stat").read_text(encoding="ascii")
-        fields = raw[raw.rfind(") ") + 2:].split()
-        if fields[0] == "Z":
-            return None
-        return {"pid": pid, "process_start": fields[19],
-                "host_boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
-    except (OSError, IndexError):
+    except (FileNotFoundError, ProcessLookupError):
         return None
+    name, _, state = raw.rpartition(") ")
+    fields = state.split()
+    if (not name.startswith(f"{pid} (") or len(fields) < 20 or not fields[19].isdecimal()
+            or len(fields[0]) != 1):
+        raise ValueError("Malformed process identity")
+    if fields[0] == "Z":
+        return None
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if not _valid_boot_id(boot):
+        raise ValueError("Invalid host boot identity")
+    return {"pid": pid, "process_start": fields[19], "host_boot": boot}
 
 
 class Qmp:
@@ -109,73 +107,85 @@ class Qmp:
 
 
 class LinuxQemuDriver:
-    """No daemon, host filesystem export, network adapter, fallback, or PID kill."""
+    """A bootable private raw disk, user NAT and isolated control sockets."""
 
-    socket_path_limit = 100
+    socket_path_limit = 107  # Linux sockaddr_un.sun_path includes the trailing NUL.
 
-    def __init__(self, *, qemu_binary="qemu-system-x86_64", mkfs_binary="mkfs.ext4", timeout_seconds=5):
-        self.qemu_binary, self.mkfs_binary = qemu_binary, mkfs_binary
+    def __init__(self, *, qemu_binary="qemu-system-x86_64", timeout_seconds=5):
+        self.qemu_binary = qemu_binary
         self.timeout = timeout_seconds
 
     @staticmethod
     def _binary(name):
         path = shutil.which(name)
         if path is None:
-            raise ValueError("Required trusted executable is unavailable")
+            raise ValueError("qemu_binary_unavailable")
         return path
 
-    def create_disk(self, path, disk_bytes):
-        if not sys.platform.startswith("linux"):
-            raise ValueError("QEMU habitat provisioning requires Linux")
-        with path.open("xb") as stream:
-            os.chmod(path, 0o600)
-            stream.truncate(disk_bytes)
-            stream.flush()
-            os.fsync(stream.fileno())
-        subprocess.run([self._binary(self.mkfs_binary), "-q", "-F", "-L", "REEF_STATE", str(path)],
-                       check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=60, close_fds=True)
-        with path.open("rb") as stream:
-            os.fsync(stream.fileno())
-
     def command(self, allocation):
-        for path in (allocation.qmp_path, allocation.control_path, allocation.disk_path):
+        binding = allocation.runtime_dir / "member.json"
+        for path in (allocation.qmp_path, allocation.control_path, allocation.disk_path, binding):
             if path is None or "," in str(path):
-                raise ValueError("Unsupported QEMU path")
+                raise ValueError("unsupported_qemu_path")
+        validate_ports(allocation.host_port_start)
+        rules = (f"hostfwd={protocol}:0.0.0.0:{port}-:{port}"
+                 for port in range(allocation.host_port_start, allocation.host_port_end + 1)
+                 for protocol in ("tcp", "udp"))
         return [self._binary(self.qemu_binary), "-no-user-config", "-nodefaults", "-display", "none",
                 "-machine", "q35,accel=kvm,dump-guest-core=off,mem-merge=off", "-cpu", "host",
                 "-m", str(allocation.memory_mb), "-smp", str(allocation.vcpus),
                 "-name", "reef-" + allocation.member_id, "-uuid", allocation.vm_uuid,
-                "-kernel", str(allocation.kernel), "-initrd", str(allocation.initrd),
-                "-append", "console=ttyS0 panic=-1 init=/init", "-no-reboot", "-nic", "none",
+                "-fw_cfg", "name=opt/reef/member,file=" + str(binding),
+                "-netdev", "user,id=reefnet," + ",".join(rules),
+                "-device", "virtio-net-pci,netdev=reefnet",
                 "-serial", "null", "-chardev", "socket,id=reefctl,path=" + str(allocation.control_path)
                     + ",server=on,wait=off", "-serial", "chardev:reefctl",
                 "-qmp", "unix:" + str(allocation.qmp_path) + ",server=on,wait=off",
                 "-drive", "file=" + str(allocation.disk_path) + ",format=raw,if=none,id=state,cache=none",
-                "-device", "virtio-blk-pci,drive=state",
+                "-device", "virtio-blk-pci,drive=state,bootindex=1",
                 "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
 
-    def launch(self, allocation, *, authorize):
+    def check_launch(self, allocation):
+        """Reject known launch failures before Core records a start intent."""
+        self._prepare(allocation)
+
+    def _prepare(self, allocation):
         if (not sys.platform.startswith("linux") or os.geteuid() == 0
                 or not os.access("/dev/kvm", os.R_OK | os.W_OK)):
-            raise ValueError("A non-root Linux account with KVM access is required")
-        for path, expected in ((allocation.kernel, allocation.kernel_sha256),
-                               (allocation.initrd, allocation.initrd_sha256)):
-            if asset(path)[1] != expected:
-                raise ValueError("Pinned boot asset changed")
-        disk = allocation.disk_path.lstat()
-        if (allocation.disk_path.resolve() != allocation.disk_path or not stat.S_ISREG(disk.st_mode)
-                or disk.st_nlink != 1 or disk.st_uid != os.geteuid() or stat.S_IMODE(disk.st_mode) & 0o077
-                or disk.st_size != allocation.disk_bytes):
-            raise ValueError("Original private disk binding changed")
-        for path in (allocation.qmp_path, allocation.control_path):
-            if os.path.lexists(path):
-                raise ValueError("Original runtime socket already exists")
+            raise ValueError("non_root_linux_kvm_required")
+        import resource
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # One TCP and one UDP socket per port, plus QEMU's non-network handles.
+        if soft != resource.RLIM_INFINITY and soft < 2 * PORTS_PER_MEMBER + 128:
+            raise ValueError("qemu_file_limit_too_low")
         command = self.command(allocation)
+        for path in (allocation.qmp_path, allocation.control_path):
+            if len(os.fsencode(path)) > self.socket_path_limit:
+                raise ValueError("runtime_socket_path_too_long")
+            if os.path.lexists(path):
+                raise ValueError("runtime_socket_in_use")
+        try:
+            checked_file(allocation.disk_path, allocation.disk_bytes)
+        except (OSError, ValueError) as exc:
+            raise ValueError("habitat_disk_changed") from exc
+        try:
+            binding = allocation.runtime_dir / "member.json"
+            expected = canonical({"principal": allocation.member_id, "scope": allocation.scope}).encode("ascii")
+            checked_file(binding, len(expected))
+            if binding.read_bytes() != expected:
+                raise ValueError("Member binding differs")
+        except (OSError, ValueError) as exc:
+            raise ValueError("habitat_binding_changed") from exc
+        check_ports_free(allocation.host_port_start)
+        return command
+
+    def launch(self, allocation, *, authorize):
+        command = self._prepare(allocation)
         if authorize() is not True:
             raise PermissionError("Current habitat start authority unavailable")
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+                                 stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
+                                 env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, umask=0o077)
         _CHILDREN[allocation.start_id] = child
         identity = process_identity(child.pid)
         if identity is None:
@@ -217,16 +227,20 @@ class LinuxQemuDriver:
             if allocation.pid is not None:
                 try:
                     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-                except OSError:
+                except (OSError, ValueError):
                     boot = None
                 if _valid_boot_id(boot) and _valid_boot_id(allocation.host_boot):
                     if boot != allocation.host_boot:
                         # The recorded process belonged to a kernel boot that ended.
                         # This says nothing about completion of its guest operations.
                         return {"state": "stopped"}
-                    if process_identity(allocation.pid) != {
-                            "pid": allocation.pid, "process_start": allocation.process_start,
-                            "host_boot": allocation.host_boot}:
+                    try:
+                        identity = process_identity(allocation.pid)
+                    except (OSError, ValueError):
+                        return {"state": "unknown", "reason": "original_qemu_unconfirmed"}
+                    if identity is None or (isinstance(allocation.process_start, str)
+                            and allocation.process_start.isdecimal() and identity["host_boot"] == boot
+                            and identity["process_start"] != allocation.process_start):
                         return {"state": "stopped"}
             return {"state": "unknown", "reason": "original_qemu_unconfirmed"}
 

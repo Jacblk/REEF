@@ -3,7 +3,7 @@
 from ._impl.model_access import CoreModelAccess
 from ._impl.api_keys import CoreApiKeyAccess
 from ._impl.decision import DecisionModel, LocalDecisionAdapter
-from ._impl.guest import GuestChannel, GuestWorkspaceAdapter, build_guest_image
+from ._impl.guest import GuestChannel, GuestWorkspaceAdapter
 from ._impl.runtime import Core
 from ._impl.service import CoreService, CoreServiceClient
 from ._impl.recovery import RecoveryView
@@ -14,5 +14,5 @@ from ._impl.reminder_mailbox import ReminderMailbox, ReminderMailboxError
 
 __all__ = ["Core", "CoreApiKeyAccess", "CoreModelAccess", "CustodyDisposal", "DecisionModel",
            "GuestChannel", "GuestWorkspaceAdapter", "LocalDecisionAdapter", "ReminderMailbox",
-           "ReminderMailboxError", "build_guest_image", "CoreService",
+           "ReminderMailboxError", "CoreService",
            "CoreServiceClient", "ExternalBackup", "RecoveryControls", "RecoveryView"]

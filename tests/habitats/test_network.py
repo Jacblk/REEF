@@ -1,0 +1,180 @@
+"""Offline Linux port allocation and QEMU launch contracts."""
+
+from dataclasses import replace
+import io
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from reef.habitats import QemuAllocation
+from reef.habitats._impl.qemu import LinuxQemuDriver
+from reef.habitats._impl.network import allocate_ports, validate_ports
+
+
+class PortRangeTests(unittest.TestCase):
+    def test_allocation_skips_ephemeral_blocks_and_keeps_all_1024_ports(self):
+        with patch.object(Path, "read_text", return_value="32768\t60999\n"):
+            self.assertEqual(allocate_ports([]), 1024)
+            self.assertEqual(allocate_ports([1024]), 2048)
+            self.assertEqual(allocate_ports(range(1024, 32768, 1024)), 61440)
+            with self.assertRaises(ValueError):
+                allocate_ports(range(1024, 65536, 1024))
+
+        # The endpoints are inclusive, even when one ephemeral port
+        # straddles the end or the beginning of an otherwise free block.
+        with patch.object(Path, "read_text", return_value="2047 3072"):
+            self.assertEqual(allocate_ports([]), 4096)
+            for first in (1024, 2048, 3072):
+                with self.subTest(first=first), self.assertRaises(ValueError):
+                    validate_ports(first)
+            validate_ports(4096)
+            validate_ports(64512)
+
+    def test_bad_host_or_corrupt_ledger_never_defaults_to_a_guess(self):
+        for value in ("", "1024", "65535 1", "1 65536", "0 1", "a b", "1 2 3", "1_0 20"):
+            with self.subTest(value=value), patch.object(Path, "read_text", return_value=value):
+                with self.assertRaises(ValueError):
+                    allocate_ports([])
+                with self.assertRaises(ValueError):
+                    validate_ports(2048)
+        with patch.object(Path, "read_text", side_effect=PermissionError):
+            with self.assertRaises(ValueError):
+                allocate_ports([])
+        with patch.object(Path, "read_text", return_value="32768 60999"):
+            for malformed in (True, None, 1024.0, 0, 1025, 65536):
+                with self.subTest(malformed=malformed):
+                    with self.assertRaises(ValueError):
+                        allocate_ports([malformed])
+                    with self.assertRaises(ValueError):
+                        validate_ports(malformed)
+            with self.assertRaises(ValueError):
+                allocate_ports([1024, 1024])
+
+
+def _allocation(directory):
+    return QemuAllocation(
+        member_id="a" * 32, scope="reef", state="starting", memory_mb=1024, vcpus=1,
+        disk_bytes=20 * 1024**3, runtime_dir=directory, disk_path=directory / "state.raw",
+        image_sha256="b" * 64, start_id="c" * 32, vm_uuid="cccccccc-cccc-cccc-cccc-cccccccccccc",
+        qmp_path=directory / "q.sock", control_path=directory / "c.sock", host_port_start=64512)
+
+
+class LaunchTests(unittest.TestCase):
+    def test_public_range_is_inclusive_and_hides_host_storage(self):
+        public = _allocation(Path("/private/fixture")).public()
+        self.assertEqual(public["host_port_start"], 64512)
+        self.assertEqual(public["host_port_end"], 65535)
+        self.assertTrue(public["external_network"])
+        self.assertFalse(public["host_filesystem_shared"])
+        self.assertNotIn("/private", str(public))
+
+    def test_command_boots_only_the_assigned_disk_and_forwards_every_tcp_and_udp_port(self):
+        allocation = _allocation(Path("/private/fixture"))
+        with patch("shutil.which", return_value="qemu-system-x86_64"), \
+                patch.object(Path, "read_text", return_value="32768 60999"):
+            command = LinuxQemuDriver().command(allocation)
+        self.assertNotIn("-kernel", command)
+        self.assertNotIn("-initrd", command)
+        self.assertNotIn("-append", command)
+        self.assertIn("file=" + str(allocation.disk_path) + ",format=raw,", command[command.index("-drive") + 1])
+        self.assertIn("virtio-blk-pci,drive=state,bootindex=1", command)
+        self.assertEqual(command[command.index("-fw_cfg") + 1],
+            "name=opt/reef/member,file=" + str(allocation.runtime_dir / "member.json"))
+        self.assertIn("virtio-net-pci,netdev=reefnet", command)
+        backend = command[command.index("-netdev") + 1]
+        self.assertLess(len(backend.encode("ascii")), 131072)
+        name, identifier, *rules = backend.split(",")
+        self.assertEqual((name, identifier), ("user", "id=reefnet"))
+        self.assertEqual(len(rules), 2048)
+        self.assertEqual(set(rules), {f"hostfwd={protocol}:0.0.0.0:{port}-:{port}"
+            for protocol in ("tcp", "udp") for port in range(64512, 65536)})
+
+    def test_changed_ephemeral_range_and_option_injection_refuse_command(self):
+        allocation = _allocation(Path("/private/fixture"))
+        with patch("shutil.which", return_value="qemu-system-x86_64"), \
+                patch.object(Path, "read_text", return_value="1024 4095"):
+            for changed in (replace(allocation, host_port_start=2048),
+                            replace(allocation, host_port_start=None),
+                            replace(allocation, runtime_dir=Path("/private/dir,file=extra"))):
+                with self.subTest(changed=changed), self.assertRaises(ValueError):
+                    LinuxQemuDriver().command(changed)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() != 0,
+                     "The native launch contract uses a non-root Linux account")
+class LaunchPreflightTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.vm = replace(_allocation(root), disk_bytes=8)
+        self.vm.disk_path.write_bytes(b"testdisk")
+        self.vm.disk_path.chmod(0o600)
+        self.binding = root / "member.json"
+        self.binding.write_bytes(b'{"principal":"' + b"a" * 32 + b'","scope":"reef"}')
+        self.binding.chmod(0o600)
+        self.driver = LinuxQemuDriver()
+        self.enterContext(patch("shutil.which", return_value="/usr/bin/qemu-system-x86_64"))
+        self.enterContext(patch("os.access", return_value=True))
+        self.fd_limit = self.enterContext(patch("resource.getrlimit", return_value=(4096, 4096)))
+        self.launch = self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("No VM")))
+        self.sockets = {}
+        original = Path.open
+
+        def open_file(path, *args, **kwargs):
+            if path == Path("/proc/sys/net/ipv4/ip_local_port_range"):
+                return io.StringIO("32768 60999\n")
+            if path.parent == Path("/proc/net"):
+                return io.StringIO("sl local_address rem_address st\n" + self.sockets.get(path.name, ""))
+            return original(path, *args, **kwargs)
+
+        self.enterContext(patch.object(Path, "open", open_file))
+
+    def test_conflict_is_local_only_and_insufficient_descriptors_are_caught_before_spawn(self):
+        self.sockets["tcp"] = "0: 0100007F:0400 0100007F:FFFF 01\n"
+        self.driver.check_launch(self.vm)
+        for name in ("tcp", "udp", "tcp6", "udp6"):
+            self.sockets[name] = "0: 00000000:FFFF 00000000:0000 0A\n"
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "habitat_ports_in_use"):
+                self.driver.check_launch(self.vm)
+            del self.sockets[name]
+        self.sockets["udp"] = "0: 0100007F:malformed 00000000:0000 07\n"
+        with self.assertRaisesRegex(ValueError, "^habitat_ports_unavailable$"):
+            self.driver.check_launch(self.vm)
+        self.sockets.clear()
+        self.fd_limit.return_value = (1024, 4096)
+        with self.assertRaisesRegex(ValueError, "qemu_file_limit_too_low"):
+            self.driver.check_launch(self.vm)
+        self.launch.assert_not_called()
+
+    def test_launch_rechecks_files_authority_and_whitelists_process_environment(self):
+        self.driver.check_launch(self.vm)
+        with self.assertRaises(PermissionError):
+            self.driver.launch(self.vm, authorize=lambda: False)
+        self.launch.assert_not_called()
+        self.binding.write_bytes(self.binding.read_bytes().replace(b"reef", b"evil"))
+        with self.assertRaisesRegex(ValueError, "habitat_binding_changed"):
+            self.driver.launch(self.vm, authorize=lambda: True)
+        self.launch.assert_not_called()
+        self.binding.write_bytes(self.binding.read_bytes().replace(b"evil", b"reef"))
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "host-only-material"}):
+            with self.assertRaisesRegex(AssertionError, "No VM"):
+                self.driver.launch(self.vm, authorize=lambda: True)
+        self.launch.assert_called_once()
+        self.assertTrue(self.launch.call_args.kwargs["close_fds"])
+        self.assertNotIn("OPENAI_API_KEY", self.launch.call_args.kwargs["env"])
+        self.assertNotIn("host-only-material", str(self.launch.call_args))
+
+    def test_socket_limit_collision_and_disk_permissions_are_preflighted(self):
+        with self.assertRaisesRegex(ValueError, "runtime_socket_path_too_long"):
+            self.driver.check_launch(replace(self.vm, control_path=self.vm.runtime_dir / ("a" * 108)))
+        self.vm.qmp_path.touch()
+        with self.assertRaisesRegex(ValueError, "runtime_socket_in_use"):
+            self.driver.check_launch(self.vm)
+        self.vm.qmp_path.unlink()
+        self.vm.disk_path.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "habitat_disk_changed"):
+            self.driver.check_launch(self.vm)

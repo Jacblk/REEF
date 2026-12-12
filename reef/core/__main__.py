@@ -18,6 +18,12 @@ from reef.core._impl.service import CoreService, CoreServiceClient
 from reef.core import LocalDecisionAdapter, RecoveryView, ReminderMailbox
 
 
+_DISK_ACTIONS = {
+    "snapshot": "Stop a running QEMU and replace the member's sole saved disk with the current disk.",
+    "restore": "Stop a running QEMU and discard current disk changes by restoring the member's saved disk.",
+}
+
+
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--root", type=Path, required=True, help="Private core profile; keep the path short for UNIX sockets")
@@ -40,10 +46,12 @@ def parser():
     serve.add_argument("--reminder-mailbox-config", type=Path,
                        default=os.environ.get("REEF_REMINDER_MAILBOX_CONFIG"),
                        help="Owner-private reminder mailbox JSON outside the checkout; omission keeps reminders paused")
-    service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership")
+    service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership",
+        epilog="snapshot reads desktop metadata. habitat_snapshot and habitat_restore stop a running QEMU "
+               "and replace its saved disk or working disk respectively.")
     service.add_argument("command", choices=(
         "snapshot", "events", "lookup", "read", "habitat",
-        "run", "resume", "interrupt", "allocate", "start", "stop",
+        "run", "resume", "interrupt", "allocate", "start", "stop", "habitat_snapshot", "habitat_restore",
         "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
         "login_start", "login_status", "login_cancel", "resources",
         "resource_events", "activity_stop", "conversation_open",
@@ -123,12 +131,13 @@ def parser():
     resources = commands.add_parser("resources", help="Read resource facts without inference or authorization refresh")
     resources.add_argument("--member")
     init = commands.add_parser("init")
-    init.add_argument("--kernel", type=Path, required=True)
+    init.add_argument("--image", type=Path, required=True,
+                      help="Trusted bootable minimal Debian 13 amd64 raw disk matching --disk-mb")
     init.add_argument("--oauth-profile", type=Path, help="Reuse a private Reef OAuth profile on the same core host")
     init.add_argument("--max-members", type=int, default=8)
-    init.add_argument("--memory-mb", type=int, default=512)
+    init.add_argument("--memory-mb", type=int, default=1024, help="Guest RAM in MiB (default 1024)")
     init.add_argument("--vcpus", type=int, default=1)
-    init.add_argument("--disk-mb", type=int, default=128)
+    init.add_argument("--disk-mb", type=int, default=20480, help="Guest disk size in MiB (default 20480)")
     login = commands.add_parser("login",
         help="Configure a provider connection (API key, local loopback, or optional OpenAI OAuth)")
     login.add_argument("service", nargs="?", default=None,
@@ -238,8 +247,12 @@ def parser():
     create.add_argument("--note", default="Work within the assigned QEMU and delegated tools.")
     create.add_argument("--operation-id", required=True)
     create.add_argument("--connection", help="Registered connection. Omit only when a fallback connection is configured")
-    for action in ("allocate", "start", "stop", "run", "resume", "interrupt", "read", "events", "habitat", "lookup-brain"):
-        child = commands.add_parser(action)
+    for action in ("allocate", "start", "stop", *_DISK_ACTIONS, "run", "resume", "interrupt",
+                   "read", "events", "habitat", "lookup-brain"):
+        if action in _DISK_ACTIONS:
+            child = commands.add_parser(action, help=_DISK_ACTIONS[action], description=_DISK_ACTIONS[action])
+        else:
+            child = commands.add_parser(action)
         child.add_argument("--member", required=True)
         if action not in {"read", "events", "habitat"}:
             child.add_argument("--operation-id", required=True)
@@ -370,7 +383,7 @@ def run(options):
     if options.action == "refresh" and not 0 <= options.refresh_window_seconds <= 300:
         raise ValueError("Invalid OAuth refresh window")
     if options.action == "init":
-        Core.provision(options.root, kernel=options.kernel,
+        Core.provision(options.root, image=options.image,
             max_members=options.max_members, memory_mb=options.memory_mb, vcpus=options.vcpus,
             disk_mb=options.disk_mb, oauth_profile=options.oauth_profile)
         return {"status": "known", "result": {"initialized": True}}
@@ -517,7 +530,7 @@ def run(options):
         return {"status": "known", "result": access.catalog()}
     if options.action == "create":
         return core.create_member(options.name, options.note, options.operation_id, connection_id=options.connection)
-    if options.action in {"allocate", "start", "stop", "habitat"}:
+    if options.action in {"allocate", "start", "stop", "habitat", *_DISK_ACTIONS}:
         return core.execute("habitats", "read" if options.action == "habitat" else options.action,
             {"member_id": options.member}, getattr(options, "operation_id", None))
     if options.action == "lookup":

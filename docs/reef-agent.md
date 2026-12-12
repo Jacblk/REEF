@@ -158,15 +158,21 @@ an enabled compaction policy, this is the full conversation history. Connection 
 generation, caller, scope and member fence journal access. Output items have
 stable IDs so a crash after emission cannot duplicate BrainManager history.
 
-Intent is durable before model or tool dispatch. On recovery, a possibly sent
-mutating tool is reconciled only by `Session.lookup` of its original reference.
-`known` alone is an observation. Mutating adapters used by this harness must
-provide an `operation_complete(operation_id, outcome)` hook that establishes
-terminal evidence. `Session.operation_complete` invokes this trusted hook; an
-absent hook or pending domain state cannot finish a tool. Workspace, Members and
-Brains adapters provide the hook. It is not exposed as a model tool.
+Intent is durable before model or tool dispatch. After a crash, the harness
+can look up the original mutation through `Session.lookup`. The adapter's
+`operation_complete(operation_id, outcome)` hook tells the harness whether a
+`known` observation reports a terminal result. The default policy waits for
+that evidence before continuing past a possibly dispatched mutation.
 
-An unresolved effect stays `unknown`; it is never assigned a replacement ID.
+Core sets `guest_workspace=True` for the member's QEMU. A missing reply or a
+nonterminal workspace result gives the model an explicit `unknown` observation
+with the original operation reference when present. The host records that its
+dispatch has ended and may continue the turn. A missing guest journal on resume
+has the same effect. Interrupting a turn can leave the guest operation unknown.
+The guest's journal is under the member's control and gives only the guest's
+account of the operation. These rules leave host tools and model calls unchanged.
+
+An unresolved effect stays `unknown` and never receives a replacement ID.
 An interrupted or lost model response also stays unknown when completion cannot
 be established. The stateless HTTP route offers no persistent response lookup
 for recovering such a step. This is an explicit limitation, not an automatic
@@ -265,9 +271,9 @@ completed work, relevant evidence and remaining actions. Only completed assistan
 output text supplies the summary; reasoning content is not used as its substitute.
 The summary is model-generated assistant memory, not a new user instruction or
 permission grant. Current authorization and tool discovery still run through
-their original trusted interfaces. No compaction begins while a tool outcome is
-unresolved, and no summary can turn an `unknown` operation into a completed or
-cancelled operation.
+their original trusted interfaces. Compaction requires a paired output for each
+tool call. An explicit `unknown` guest observation satisfies the pairing rule.
+A summary cannot establish completion or cancellation of the underlying operation.
 
 The journal retains the original context snapshots, model steps, tool arguments,
 results and operation identities separately from the replacement context. It
@@ -310,6 +316,8 @@ outcomes for missing results.
 Run the [repository checks](development.md#current-commands), including the full
 offline suite. Focused behavior tests live in
 [harness tests](../tests/brains/test_harness.py),
+[missing guest evidence](../tests/brains/test_guest_evidence.py),
+[Core guest response loss](../tests/core/test_guest_evidence.py),
 [context compaction](../tests/brains/test_compaction.py),
 [both provider protocols](../tests/brains/test_compaction_providers.py),
 [compaction process recovery](../tests/brains/test_compaction_recovery.py),

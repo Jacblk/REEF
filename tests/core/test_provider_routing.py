@@ -18,6 +18,7 @@ from reef.brains import BrainManager, ModelStepError, OpenAIResponsesModel, Deep
 from reef.capabilities import Context, Session, WorkspaceAdapter
 from reef.core import Core, CoreApiKeyAccess, CoreModelAccess
 from reef.habitats import QemuManager
+from tests.habitats._image import raw_image
 
 
 def completed(output, *, input_tokens=6, output_tokens=3):
@@ -27,18 +28,15 @@ def completed(output, *, input_tokens=6, output_tokens=3):
 
 
 class QemuIO:
-    """Replace disk formatting and OS process effects while retaining the journal."""
+    """Replace OS process effects while retaining the disks and journal."""
 
     def __init__(self):
         self.instances, self.launches = {}, []
 
-    def create_disk(self, path, size):
-        path.write_bytes(b"fixture-private-disk")
-        path.chmod(0o600)
-
     def launch(self, allocation, *, authorize):
         if authorize() is not True:
             raise PermissionError("Habitat launch unavailable")
+        self.on_launch(allocation)
         self.launches.append(allocation)
         identity = {"pid": 3000 + len(self.launches), "process_start": str(len(self.launches)),
                     "host_boot": "host-fixture"}
@@ -60,11 +58,9 @@ class ProviderRoutingTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
         self.root = self.folder / "core"
-        kernel = self.folder / "kernel"
-        kernel.write_bytes(b"trusted-fixture-kernel")
-        kernel.chmod(0o600)
+        image = raw_image(self.folder)
         self.principal, self.boot = "core-operator", str(uuid4())
-        Core.provision(self.root, kernel=kernel, max_members=2,
+        Core.provision(self.root, image=image, disk_mb=32, max_members=2,
                        principal=self.principal)
         self.driver = QemuIO()
         self.steps = {"OpenAI": deque(), "DeepSeek": deque()}
@@ -128,11 +124,13 @@ class ProviderRoutingTests(unittest.TestCase):
         def habitats(root, **configuration):
             return QemuManager(root, **configuration, driver=self.driver)
 
-        def image(output, *, principal, scope):
-            binding = {"principal": principal, "scope": scope}
+        def on_launch(allocation):
+            output = allocation.runtime_dir / "member.json"
+            binding = json.loads(output.read_text(encoding="ascii"))
+            principal, scope = binding["principal"], binding["scope"]
+            if principal in self.guest_sessions:
+                return
             self.images.append(binding)
-            output.write_text(json.dumps(binding), encoding="ascii")
-            output.chmod(0o400)
             home = self.folder / principal
             home.mkdir(mode=0o700)
             workspace, journal = home / "workspace", home / "journal"
@@ -142,7 +140,8 @@ class ProviderRoutingTests(unittest.TestCase):
             self.guest_sessions[principal] = Session(context,
                 [WorkspaceAdapter(context, workspace, journal_root=journal)], authorize=lambda *args: True)
             self.guest_workspaces[principal] = workspace
-            return output
+
+        self.driver.on_launch = on_launch
 
         def channel(path, *, principal, scope, peer_pid, verify):
             session = self.guest_sessions[principal]
@@ -170,7 +169,7 @@ class ProviderRoutingTests(unittest.TestCase):
             return ChannelIO()
 
         self.factories = {"model_access_factory": oauth_access, "api_model_access_factory": api_access,
-                          "habitat_factory": habitats, "image_builder": image, "channel_factory": channel}
+                          "habitat_factory": habitats, "channel_factory": channel}
         self.core = self.reopen()
 
     def reopen(self):
@@ -607,13 +606,14 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(self.core.brain(first, "lookup", operation_id=operation)["result"], completed["result"])
         self.assertEqual(len(self.requests), 1)
 
-    def test_rotation_cannot_hide_an_unconfirmed_guest_tool_effect(self):
+    def test_rotation_after_unknown_guest_and_model_results_preserves_both(self):
         member = self.create("Unconfirmed guest effect", legacy=True)
         self.start(member)
         self.core.register_openai("replacement", model="gpt-6-astra", reasoning_effort="xhigh")
         self.steps["OpenAI"].extend((self.choose("tools.discover", {}, "discover"),
             self.choose("tools.connect", {"capability": "workspace"}, "connect"),
-            self.choose("workspace.write", {"path": "once.txt", "content": "Original effect"}, "write")))
+            self.choose("workspace.write", {"path": "once.txt", "content": "Original effect"}, "write"),
+            b'data: {"type":"response.in_progress"}\n\n'))
         guest = self.guest_sessions[member]
         execute = guest.execute
 
@@ -623,16 +623,22 @@ class ProviderRoutingTests(unittest.TestCase):
                 raise TimeoutError("Fixture response loss after a guest effect")
             return result
 
-        with patch.object(guest, "execute", side_effect=lose_ack):
+        with patch.object(guest, "execute", side_effect=lose_ack) as sent:
             unknown = self.run_member(member, "Write once inside the assigned guest")
         self.assertEqual(unknown["result"]["operation_state"], "unknown", unknown)
         self.assertEqual(self.guest_workspaces[member].joinpath("once.txt").read_text(), "Original effect")
+        sent.assert_called_once()
+        observation = json.loads(next(item["output"] for item in self.requests[-1]["payload"]["input"]
+                                      if item.get("call_id") == "write" and "output" in item))
+        self.assertEqual(observation["status"], "unknown")
+        self.assertEqual(observation["operation"]["operation_id"], sent.call_args.args[1]["operation_id"])
         rotated = self.core.rotate_model(member, "replacement", expected_generation=1, operation_id=uuid4().hex)
-        self.assertEqual((rotated["status"], rotated["reason"]), ("rejected", "runtime_not_quiescent"))
-        self.assertEqual(self.read(member)["generation"], 1)
+        self.assertEqual(rotated["status"], "known", rotated)
+        self.assertEqual(self.read(member)["generation"], 2)
         self.assertEqual(self.core.brain(member, "lookup", operation_id=unknown["operation"]["operation_id"])["result"],
                          unknown["result"])
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.core.resource_snapshot(member)["activities"][0]["state"], "unknown")
+        self.assertEqual(len(self.requests), 4)
         self.assertEqual(len(self.driver.launches), 1)
 
     def test_stopped_member_removal_keeps_unknown_audit_and_other_member_resources(self):

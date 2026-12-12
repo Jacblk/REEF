@@ -58,6 +58,7 @@ These are the provider, connection, and runtime guides. None of them imposes a g
 
 - [Model connections and authentication](docs/model-authentication.md), covering multi-provider API-key presets, local loopback (`auth_method="none"`) servers, Custom endpoints, and optional OpenAI OAuth
 - [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
+- [Build the minimal Debian 13 amd64 guest disk](docs/debian-guest.md)
 - [Reef-owned agent loop and model adapters](docs/reef-agent.md)
 
 - [Core background service and local desktop](docs/desktop-service.md)

@@ -1,16 +1,12 @@
-"""Build a credential-free member initramfs and proxy its bound guest tools."""
+"""Reach a member's workspace through the bound QEMU serial channel."""
 
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import re
 import socket
 import stat
 import struct
-import subprocess
-import sys
-import sysconfig
 import threading
 import time
 from uuid import uuid4
@@ -20,108 +16,6 @@ from reef.capabilities.contracts import CommandSpec, Field, Outcome, json_copy
 
 
 MAX_FRAME = 32768
-_INIT = b"""#!/bin/busybox sh
-export PATH=/usr/bin:/bin
-/bin/busybox mount -t proc proc /proc
-/bin/busybox mount -t sysfs sysfs /sys
-/bin/busybox mount -t devtmpfs devtmpfs /dev
-/bin/busybox mkdir -p /state /tmp /run
-/bin/busybox mount -t tmpfs -o mode=1777 tmpfs /tmp
-attempt=0
-while [ ! -b /dev/vda ] && [ "$attempt" -lt 100 ]; do
-  /bin/busybox sleep 0.1
-  attempt=$((attempt + 1))
-done
-/bin/busybox mount -t ext4 -o rw,nosuid,nodev /dev/vda /state || exec /bin/busybox poweroff -f
-/bin/busybox chmod 600 /dev/ttyS0 /dev/ttyS1 /dev/vda
-exec /usr/bin/python3 -I -B /opt/reef/guest_runtime.py
-"""
-
-
-def _entry(number, name, mode, contents=b"", *, device=(0, 0)):
-    encoded = name.encode("utf-8") + b"\0"
-    fields = (number, mode, 0, 0, 1, 0, len(contents), 0, 0, *device, len(encoded), 0)
-    header = b"070701" + "".join("%08x" % value for value in fields).encode("ascii") + encoded
-    return header + bytes(-len(header) % 4) + contents + bytes(-len(contents) % 4)
-
-
-def build_guest_image(output, *, principal, scope, busybox="/usr/bin/busybox", python_executable=None):
-    """Build on the Linux core host using its installed, trusted Python runtime.
-
-    No package installation or model access occurs. Only Python's standard
-    library, required shared libraries, BusyBox and Reef capability code enter
-    the initramfs. The separately provisioned private ext4 disk holds state.
-    """
-    if not sys.platform.startswith("linux"):
-        raise RuntimeError("Member images must be built on the Linux core host")
-    Context(principal, scope, str(uuid4()))
-    output = Path(output).absolute()
-    if output.exists() or output.parent.resolve(strict=True) != output.parent:
-        raise ValueError("Image output must be a new file in a canonical directory")
-    python = Path(python_executable or sys.executable).resolve(strict=True)
-    stdlib = Path(sysconfig.get_path("stdlib")).resolve(strict=True)
-    binary = Path(busybox).resolve(strict=True)
-    files, links, directories = {}, {}, {"dev", "proc", "sys", "state", "tmp", "run"}
-
-    def add(name, data, mode=0o644):
-        path = Path(name.lstrip("/"))
-        if ".." in path.parts:
-            raise ValueError("Invalid guest image path")
-        files[path.as_posix()] = (data, stat.S_IFREG | mode)
-        directories.update(parent.as_posix() for parent in path.parents if str(parent) != ".")
-
-    add("usr/bin/python3", python.read_bytes(), 0o755)
-    add("bin/busybox", binary.read_bytes(), 0o755)
-    for name in ("sh", "ls", "cat", "head", "tail", "wc", "sort", "mkdir", "rm", "cp", "mv", "sleep",
-                 "printf", "sha256sum", "id", "pwd", "env", "touch", "uname", "find", "grep", "sed"):
-        links["bin/" + name] = "busybox"
-    shared = [python, binary]
-    for path in sorted(stdlib.rglob("*")):
-        if not path.is_file() or "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}:
-            continue
-        add(path.as_posix(), path.read_bytes(), 0o755 if path.suffix == ".so" else 0o644)
-        if path.suffix == ".so":
-            shared.append(path)
-    for executable in shared:
-        result = subprocess.run(["ldd", str(executable)], capture_output=True, text=True, timeout=10,
-                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
-        if result.returncode and "not a dynamic executable" not in result.stdout + result.stderr:
-            raise ValueError("Cannot determine trusted runtime dependencies")
-        for match in re.finditer(r"(?:=>\s+)?(/[^\s()]+)", result.stdout):
-            dependency = Path(match.group(1))
-            add(dependency.as_posix(), dependency.read_bytes(), 0o755)
-    source = Path(__file__).resolve().parents[2]
-    for relative in ("__init__.py", "capabilities/__init__.py", "capabilities/contracts.py",
-                     "capabilities/_impl/__init__.py", "capabilities/_impl/session.py",
-                     "capabilities/_impl/workspace.py"):
-        add("opt/reef-source/reef/" + relative, (source / relative).read_bytes())
-    add("opt/reef/guest_runtime.py", Path(__file__).with_name("guest_runtime.py").read_bytes())
-    add("etc/reef/member.json", json.dumps({"principal": principal, "scope": scope}).encode(), 0o400)
-    add("init", _INIT, 0o755)
-    contents = []
-    number = 1
-    for directory in sorted(directories, key=lambda value: (value.count("/"), value)):
-        contents.append(_entry(number, directory, stat.S_IFDIR | 0o755))
-        number += 1
-    for name, device in (("dev/console", (5, 1)), ("dev/ttyS0", (4, 64)), ("dev/ttyS1", (4, 65))):
-        contents.append(_entry(number, name, stat.S_IFCHR | 0o600, device=device))
-        number += 1
-    for name, target in sorted(links.items()):
-        contents.append(_entry(number, name, stat.S_IFLNK | 0o777, target.encode()))
-        number += 1
-    for name, (data, mode) in sorted(files.items()):
-        contents.append(_entry(number, name, mode, data))
-        number += 1
-    contents.append(_entry(0, "TRAILER!!!", 0))
-    raw = b"".join(contents)
-    if len(raw) > 128 * 1024 * 1024:
-        raise ValueError("Guest runtime image exceeds profile budget")
-    with output.open("xb") as stream:
-        stream.write(raw)
-        stream.flush()
-        os.fsync(stream.fileno())
-    output.chmod(0o400)
-    return output
 
 
 def _decode(raw):
@@ -132,7 +26,13 @@ def _decode(raw):
                 raise ValueError("Duplicate transport key")
             result[key] = value
         return result
-    return json_copy(json.loads(raw, object_pairs_hook=unique), MAX_FRAME)
+    try:
+        value = json_copy(json.loads(raw, object_pairs_hook=unique), MAX_FRAME)
+    except RecursionError as exc:
+        raise ValueError("Guest frame exceeds nesting limit") from exc
+    if type(value) is not dict:
+        raise ValueError("Expected a guest response object")
+    return value
 
 
 class GuestChannel:
@@ -187,14 +87,23 @@ class GuestChannel:
                     if peer[0] != self.peer_pid or peer[1] != os.getuid():
                         raise ValueError("Guest socket peer differs from pinned QEMU")
                 connection.sendall(raw)
+                # QMP can report "running" before Debian opens ttyS1. Only an
+                # empty hello can be probed again on this verified connection.
+                probing = method == "hello" and not arguments and context is None
                 buffer = b""
                 discarded = 0
                 while True:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError("Guest response unconfirmed")
-                    connection.settimeout(remaining)
-                    chunk = connection.recv(4096)
+                    connection.settimeout(min(remaining, 1) if probing else remaining)
+                    try:
+                        chunk = connection.recv(4096)
+                    except TimeoutError:
+                        if not probing or time.monotonic() >= deadline:
+                            raise
+                        connection.sendall(raw)
+                        continue
                     if not chunk:
                         raise OSError("Guest control connection closed")
                     buffer += chunk
@@ -205,13 +114,14 @@ class GuestChannel:
                         if len(line) > MAX_FRAME:
                             raise ValueError("Guest response exceeds frame budget")
                         response = _decode(line)
-                        if response.get("request_id") != identity:
+                        if response.get("request_id") != identity or (probing and response == request):
                             discarded += 1
                             if discarded > 16:
                                 raise ValueError("Guest response correlation unavailable")
                             continue
                         bound = response.get("context")
-                        if (type(bound) is not dict or bound.get("principal") != self.principal
+                        if (type(bound) is not dict or set(bound) != {"principal", "scope", "guest_boot"}
+                                or type(bound["guest_boot"]) is not str or bound["principal"] != self.principal
                                 or bound.get("scope") != self.scope
                                 or context is not None and bound.get("guest_boot") != context.guest_boot):
                             raise ValueError("Guest identity or boot differs")
@@ -220,9 +130,10 @@ class GuestChannel:
 
     def hello(self):
         result = self.request("hello")
-        value = result["result"]
-        if (value.get("protocol") != "reef-guest-tools-v1" or value.get("service_uid") != 0
-                or value.get("member_uid") != 1000 or value.get("workspace") != "/state/workspace"):
+        value = result.get("result")
+        if (type(value) is not dict or value.get("protocol") != "reef-guest-tools-v2"
+                or any(type(value.get(key)) is not int or value[key] != 0 for key in ("service_uid", "member_uid"))
+                or value.get("workspace") != "/state/workspace"):
             raise ValueError("Guest execution boundary differs")
         return Context(**result["context"])
 
@@ -239,16 +150,22 @@ class GuestWorkspaceAdapter:
         "write": CommandSpec("Create or replace a UTF-8 file inside this member's QEMU workspace.",
             {"path": Field(str, max_length=256), "content": Field(str, max_length=8192)}, mutating=True,
             effects=("member_guest_filesystem_write",)),
-        "run": CommandSpec("Execute an argument vector as the unprivileged member inside its QEMU. "
-            "The workspace is /state/workspace; Python is /usr/bin/python3. Network is disabled.",
+        "run": CommandSpec("Run an argument vector as root in your Debian 13 amd64 QEMU, from /state/workspace. "
+            "You can install packages and change any guest file. Python is /usr/bin/python3. "
+            "Use systemd for persistent services. Ordinary child processes end with the command. "
+            "The guest shares the host network via unrestricted NAT. Use habitat.read to see forwarded ports. "
+            "Model keys stay in Core. "
+            "You handle guest breakage and data loss from guest crashes. Core keeps one replaceable "
+            "snapshot, initially the birth image, and decides your restore requests.",
             {"command": Field(list, max_length=64), "timeout_seconds": Field(int, minimum=1, maximum=60)},
             mutating=True, effects=("member_guest_process_execution",)),
     }
 
-    def __init__(self, context, channel):
+    def __init__(self, context, channel, *, dispatch=None):
         if context.principal != channel.principal or context.scope != channel.scope:
             raise ValueError("Guest channel belongs to a different member")
         self.context, self.channel = context, channel
+        self.dispatch = dispatch
         self._terminal = {}
 
     def _request(self, method, **arguments):
@@ -277,7 +194,14 @@ class GuestWorkspaceAdapter:
         command = {"version": self.version, "action": action, "arguments": arguments}
         if operation_id is not None:
             command["operation_id"] = operation_id
-        return self._request("execute", command=command)
+        if self.dispatch is None:
+            return self._request("execute", command=command)
+        with self.dispatch(command) as decision:
+            if decision == "lookup":
+                return self.lookup(operation_id)
+            if decision != "execute":
+                return Outcome("rejected", reason=decision)
+            return self._request("execute", command=command)
 
     def lookup(self, operation_id):
         reference = {"principal": self.context.principal, "scope": self.context.scope,
