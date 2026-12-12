@@ -14,6 +14,7 @@ from uuid import UUID
 from reef._foundation import canonical, digest, safe_directory
 from reef.capabilities.contracts import Outcome, json_copy
 from reef.habitats.contracts import QemuAllocation
+from reef.members import retention_allows_activity
 from . import snapshots
 from .network import allocate_ports, validate_ports
 from .qemu import LinuxQemuDriver
@@ -145,7 +146,7 @@ class QemuManager:
         value = observed.result.get("member", {})
         if value.get("identity_state") != "registered":
             return None
-        if active and self.clock() >= value["retention_until_ns"]:
+        if active and not retention_allows_activity(value, self.clock()):
             return None
         return value
 

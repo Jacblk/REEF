@@ -152,6 +152,21 @@ class ActivityRecoveryTests(unittest.TestCase):
                         if item["operation_id"] == original)
         self.assertEqual(activity["state"], "ended")
 
+    def test_credential_block_before_a_model_send_allows_operator_recovery(self):
+        member = self.member()
+        original = uuid4().hex
+        self.oauth_busy = True
+        blocked = self.core.brain(member, "run", operation_id=original, objective="Await access.")
+        self.assertEqual(blocked["result"]["operation_state"], "held", blocked)
+        self.assertEqual(self.model_requests, [])
+        self.oauth_busy = False
+        self.core = self.reopen()
+        self.steps.append(self.final("Access restored."))
+        result = self.core.brain(member, "resume", operation_id=uuid4().hex, target_operation_id=original)
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        self.assertEqual(len(self.model_requests), 1)
+        self.assertEqual(self.core.resource_snapshot(member)["activities"][0]["state"], "ended")
+
     def test_stop_between_model_admission_and_transport_check_prevents_send(self):
         member = self.member()
         entered, release = threading.Event(), threading.Event()

@@ -92,6 +92,9 @@ class CredentialBroker:
         try:
             value = entry.load()
         except Exception:
+            if entry.method == "api_credentials":
+                # Key lookup precedes dispatch and never rotates credentials.
+                raise AuthRequired("credential_storage_unavailable") from None
             raise RefreshUnknown("credential_storage_unavailable") from None
         if value is None:
             raise AuthRequired("credential_missing")

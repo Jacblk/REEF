@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from reef.capabilities.contracts import Outcome, json_copy
 from reef._foundation import canonical, digest, safe_directory
+from reef.members import retention_allows_activity
 from reef.brains.contracts import BackendCall, BackendResult, BrainConnection, TERMINAL
 from reef.brains._impl import transcripts
 
@@ -159,7 +160,7 @@ class BrainManager:
         member = result.result["member"]
         if member["identity_state"] not in ({"registered"} if effect else {"registered", "removed"}):
             return None
-        if effect and self.clock() >= member["retention_until_ns"]:
+        if effect and not retention_allows_activity(member, self.clock()):
             return None
         return member
 

@@ -12,10 +12,10 @@ class MembersAdapter:
     version = 1
     commands = {
         "create": CommandSpec(
-            "Register one member with immutable initial materials and bounded retention.",
+            "Register one member with immutable initial materials and reserved storage.",
             {"name": Field(str, max_length=80), "initial_note": Field(str, max_length=4096),
              "storage_bytes": Field(int, minimum=1048576, maximum=1073741824),
-             "retention_seconds": Field(int, minimum=60, maximum=2678400)},
+             "retention_seconds": Field(int, required=False, minimum=60, maximum=2678400)},
             mutating=True, effects=("member_registration", "private_initialization", "storage_reservation"),
             result_fields=RESULT),
         "read": CommandSpec("Read authorized member metadata without exposing private contents.",

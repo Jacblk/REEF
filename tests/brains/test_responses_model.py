@@ -215,6 +215,7 @@ class ResponsesModelTests(unittest.TestCase):
     def test_usage_unavailable_is_unknown_and_generic_rate_limit_is_not_no_allowance(self):
         cases = ((503, "subscription_sharing_usage_unavailable", "unknown"),
                  (429, "subscription_sharing_usage_limit_exceeded", "limited"),
+                 (429, "insufficient_quota", "limited"),
                  (429, "not_a_documented_code", "rate_limited"))
         for status, code, availability in cases:
             with self.subTest(code=code):
@@ -228,6 +229,23 @@ class ResponsesModelTests(unittest.TestCase):
                 self.assertNotIn("oauth-secret", repr(observation))
                 self.assertNotIn("remaining", observation)
                 self.assertNotIn("reset_at", observation)
+
+    def test_explicit_refusals_on_oauth_have_safe_normalized_observations(self):
+        for code, reason, availability in (
+                ("subscription_expired", "subscription_expired", "restricted"),
+                ("model_quota_exhausted", "model_quota_exhausted", "limited"),
+                ("insufficient_quota", "model_quota_exhausted", "limited"),
+                ("invalid_token", "model_credential_rejected", "authorization_required")):
+            body = json.dumps({"type": "error", "error": {"code": code, "message": "oauth-secret"}}).encode()
+            for status, data in ((403, body), (200, b"data: " + body + b"\n\n")):
+                with self.subTest(code=code, status=status):
+                    self.status, self.data = status, data
+                    error = AuthRequired if reason == "model_credential_rejected" else ModelStepError
+                    with self.assertRaises(error) as caught:
+                        self.step()
+                    self.assertEqual(str(caught.exception), reason)
+                    self.assertEqual(caught.exception.provider_observation["availability"], availability)
+                    self.assertNotIn("oauth-secret", repr(vars(caught.exception)))
 
     def test_required_output_limit_is_rejected_before_unsupported_route_dispatch(self):
         with self.assertRaisesRegex(ModelStepError, "subscription_output_limit_unsupported"):

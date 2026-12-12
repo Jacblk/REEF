@@ -17,7 +17,8 @@ import re
 from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired
-from reef.brains._impl.model import _Denied, _exchange, _json_object, _invalid_number, _payload_guard
+from reef.brains._impl.model import (
+    _Denied, _check_direct_status, _exchange, _json_object, _invalid_number, _payload_guard, _refusal_error)
 from reef.brains._impl.responses_model import OpenAIResponsesModel, _context_metadata
 from reef.brains._impl.responses_stream import (
     StreamTerminalFailure, StreamUnconfirmed, _StreamTerminal, parse_responses_sse)
@@ -165,21 +166,15 @@ class DeepSeekResponsesModel:
         try:
             status, data = self.transport(urlsplit(self.endpoint), body, headers,
                 {"timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes},
-                guard, {"model": model}, interrupted=interrupted, stop_body=_StreamTerminal())
+                guard, {"model": model}, interrupted=interrupted, read_error_body=True,
+                stop_body=_StreamTerminal())
             if interrupted():
                 raise ModelStepError("model_interrupted", uncertain=True)
-            if status == 401:
-                raise AuthRequired("model_credential_rejected")
-            if status == 403:
-                raise ModelStepError("model_access_denied")
-            if status == 429:
-                raise ModelStepError("model_rate_limited")
-            if status != 200:
-                raise ModelStepError("model_http_%d" % status, uncertain=status >= 500)
+            _check_direct_status(status, data)
             try:
                 result = parse_responses_sse(data)
-            except StreamTerminalFailure:
-                raise ModelStepError("model_response_failed")
+            except StreamTerminalFailure as failure:
+                raise _refusal_error(failure.reason) from None
             except StreamUnconfirmed:
                 raise ModelStepError("model_stream_unconfirmed", uncertain=True)
             except (ValueError, UnicodeError, TypeError, RecursionError):

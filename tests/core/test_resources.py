@@ -220,6 +220,20 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual("provider_observation_expired", self.ledger.dispatch(identity(10), identity(30), kind="model")["reason"])
         self.assertTrue(self.ledger.dispatch(identity(10), identity(31), kind="tool")["result"]["admitted"])
 
+    def test_confirmed_subscription_loss_holds_new_tools_but_keeps_original_evidence(self):
+        self.provision()
+        self.admit()
+        self.ledger.dispatch(identity(10), identity(30), kind="tool")
+        self.ledger.observe(self.account, self.observation(availability="limited"), identity(902))
+        self.assertEqual(self.ledger.dispatch(identity(10), identity(31), kind="tool")["reason"], "no_allowance")
+        self.assertEqual(self.ledger.settle_dispatch(identity(10), identity(30), "settled")["status"], "known")
+        self.ledger.observe(self.account, self.observation(authorization="required"), identity(903))
+        self.assertEqual(self.ledger.dispatch(identity(10), identity(31), kind="tool")["reason"], "auth_required")
+        self.now += 61_000_000_000
+        self.assertEqual(self.ledger.dispatch(identity(10), identity(31), kind="tool")["reason"], "auth_required")
+        self.ledger.observe(self.account, self.observation(), identity(904))
+        self.assertTrue(self.ledger.dispatch(identity(10), identity(31), kind="tool")["result"]["admitted"])
+
     def test_event_gap_requires_snapshot_instead_of_inventing_missing_changes(self):
         with patch("reef.core._impl.resources._EVENTS", 2):
             self.provision()

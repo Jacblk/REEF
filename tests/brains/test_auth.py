@@ -53,6 +53,22 @@ class CredentialBrokerTests(unittest.TestCase):
         self.assertEqual(saved[0]["refresh_token"], "new-refresh")
         self.assertEqual(broker.acquire("test-oauth", "oauth").access_token, "new-token")
 
+    def test_api_key_read_failure_requires_repair_without_an_uncertain_exchange(self):
+        key = None
+
+        def load():
+            if key is None:
+                raise OSError("private store failure")
+            return key
+
+        broker = CredentialBroker()
+        broker.register_api("api", load)
+        self.assertEqual(broker.status("api")["state"], "auth_required")
+        with self.assertRaisesRegex(AuthRequired, "^credential_storage_unavailable$"):
+            broker.acquire("api", "api_credentials")
+        key = "replacement-fixture-key"
+        self.assertEqual(broker.acquire("api", "api_credentials").access_token, key)
+
     def test_explicit_login_pins_subject_and_does_not_replace_another_account(self):
         candidate = {"access_token": "login-token", "refresh_token": "login-refresh", "subject": "account-one",
                      "expires_ns": time.time_ns() + 3_600_000_000_000}

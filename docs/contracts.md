@@ -46,11 +46,24 @@ The version 1 capability supports `create`, `read`, `rename`, `remove` and `acti
 - `remove` permanently tombstones an identity. New activity is refused, including replays that could otherwise finish preparing the member. Definitions, original operations, private material and reservations remain for audit; removal does not itself stop an already running external process. Core requires a confirmed stopped habitat before removal.
 - `activate` records and runs one fixed local first activity. Exact replay retains the original activation; an uncertain dispatch cannot become a replacement worker.
 
+Core creation, approved births and the standalone agent have no member age
+limit. The registry reports `retention_until_ns: null` for them. A member can
+rest indefinitely and take up an activity when authorized and supplied. A
+model access interruption pauses work without retiring the identity, starting a
+termination clock or granting permission to delete data.
+
+On reopening a Core or agent profile, the original v1 combination of a 1 MiB
+reservation and exactly 31 days from creation is treated as the former default.
+Those records did not distinguish manual use of the same values. Core accepts
+the corresponding original creation digest only with matching inputs and route.
+Private bindings, initial material and original receipts remain intact. Recovery
+exports preserve the historical definition. Standalone bounded registries still
+enforce their configured terms and require an explicit `retention_seconds`.
+
 Private initialization precedes registration. Current authority is rechecked at
-admission, registration and process dispatch. Expiry blocks new activity; it does
-not terminate identity or delete data. Pending creation and unknown activation
-retain their reservations. Read, `inspect_capacity`, `inspect_admission`, and
-lookup do not advance business state.
+admission, registration and process dispatch. Pending creation and unknown
+activation retain their reservations. Read, `inspect_capacity`, `inspect_admission`
+and lookup do not advance business state.
 
 The local member profile relies on the trusted OS account. Separate private stores
 alone do not establish per-member OS isolation. The core-managed mode adds an
@@ -354,16 +367,18 @@ See [context compaction](reef-agent.md#context-compaction) for limits and source
 `OpenAIPlanOAuth` supplies a separate Reef application identity and protected
 direct ChatGPT-plan credentials through the existing CredentialBroker.
 `OpenAIResponsesModel` implements one supported public Responses request with
-namespaced tools and validated streaming completion. Login and refresh remain
-explicit. The [agent guide](reef-agent.md) records configuration, account-route
+namespaced tools and validated streaming completion. The standalone agent uses
+explicit login and refresh. The [agent guide](reef-agent.md) records configuration, account-route
 restrictions, dynamic capabilities, runner isolation responsibilities and checks.
 
 In the core-managed mode, `CoreModelAccess` owns these authentication instances
 and protected credentials. Its member-bound proxy validates the existing registry
-identity and retention, configured models, per-request budgets, current member
+identity, configured models, per-request budgets, current member
 authorization and the harness's operation guard. Only model observations return
-to the caller. Login, account status, catalog access and refresh remain trusted
-core operator actions; guest tools cannot select or acquire a credential.
+to the caller. Core may renew an expired OAuth credential once before an
+authorized model send. Login and account management remain operator actions.
+Guest tools cannot select or acquire a credential. See
+[model access interruptions](model-authentication.md#model-access-interruptions).
 
 Multi-provider API-key presets (`OpenAI`, `Anthropic`, `DeepSeek`, `OpenRouter`,
 `Gemini`, `Kimi`, `Qwen`, `Zai`, `Zhipu`, `MiniMax`, `xAI`, `Groq`, `Mistral`),

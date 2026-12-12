@@ -2,15 +2,17 @@
 
 from reef.capabilities.contracts import CommandSpec, Field, Outcome
 from reef._foundation import digest
-from reef.brains import BrainsAdapter
+from reef.brains import BrainsAdapter, ModelStepError, RefreshUnknown
 
 from .accounts import identifier, reply
-from .routes import direct_route, subscription_route
+from .routes import api_key_route, direct_route, local_no_auth_route, subscription_route
 
 
 def api_key_ready(core, connection):
     """Local key presence only. This does not call the provider."""
     from .runtime import ModelNotConfigured
+    if local_no_auth_route(connection):
+        return True
     try:
         status = core.model_access(connection["connection_id"]).status()
     except (PermissionError, OSError, ValueError, KeyError, ModelNotConfigured):
@@ -186,6 +188,9 @@ def reserve(core, member_id, operation_id, objective):
 
 def dispatch(core, call, kind, dispatch_id):
     original = call.original_operation_id or call.turn_id or call.operation_id
+    if kind == "tool" and api_key_route(call.connection):
+        if not api_key_ready(core, core.connection(call.connection.connection_id)):
+            return False
     if subscription_route(call.connection):
         grant = core._resources.lookup(original)
         if grant["status"] != "known" or not isinstance(grant.get("result"), dict):
@@ -242,6 +247,12 @@ class ObservedModel:
     def step(self, **arguments):
         try:
             return self.model.step(**arguments)
+        except RefreshUnknown as error:
+            # Credential recovery remains operator-owned. A confirmed unsent
+            # inference can safely wait for it under the original turn ID.
+            if getattr(error, "model_not_sent", False) is True:
+                raise ModelStepError("credential_exchange_unconfirmed") from None
+            raise
         except Exception as error:
             observation = getattr(error, "provider_observation", None)
             if self.account_ref is not None and isinstance(observation, dict):

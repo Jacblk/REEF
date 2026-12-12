@@ -15,10 +15,19 @@ from uuid import uuid4
 
 from reef.capabilities.contracts import Outcome, json_copy
 from reef._foundation import canonical, digest, safe_directory
+from .runtime import LEGACY_MANAGED_SECONDS, LocalRuntime, retention_deadline
 
 
 FORMAT = "reef-members-v1"
 PROFILE = "local-bootstrap-v1"
+
+
+def retention_allows_activity(member, now_ns, *, legacy_managed=False):
+    """An explicit null means no age cutoff. Missing or malformed metadata fails closed."""
+    if "retention_until_ns" not in member:
+        return False
+    deadline = retention_deadline(member, legacy_managed)
+    return deadline is None or (type(deadline) is int and now_ns < deadline)
 
 
 class MemberRegistry:
@@ -26,13 +35,14 @@ class MemberRegistry:
     def provision(cls, root, *, max_members=8, capacity_bytes=8 * 1048576,
                   max_active=1, max_retention_seconds=86400):
         """Explicitly create an empty local registry; never overwrite an old one."""
-        limits = {"max_members": max_members, "capacity_bytes": capacity_bytes,
-                  "max_active": max_active, "max_retention_seconds": max_retention_seconds}
+        limits = {"max_members": max_members, "capacity_bytes": capacity_bytes, "max_active": max_active}
         if (any(type(value) is not int or value <= 0 for value in limits.values())
                 or max_members > 1000 or max_active > max_members
                 or capacity_bytes < 1048576 or capacity_bytes > 2**50
-                or max_retention_seconds < 60 or max_retention_seconds > 2678400):
+                or max_retention_seconds is not None and (
+                    type(max_retention_seconds) is not int or not 60 <= max_retention_seconds <= 2678400)):
             raise ValueError("Invalid local admission limits")
+        limits["max_retention_seconds"] = max_retention_seconds
         root = Path(root).absolute()
         safe_directory(root.parent)
         root.mkdir(mode=0o700)
@@ -63,20 +73,20 @@ class MemberRegistry:
                 (canonical({"format": FORMAT, "registry_id": uuid4().hex, **limits}),))
         return root
 
-    def __init__(self, root, *, authorize, runtime=None, clock=time.time_ns, checkpoint=None):
-        from reef.members._impl.runtime import LocalRuntime
-
+    def __init__(self, root, *, authorize, runtime=None, clock=time.time_ns, checkpoint=None,
+                 legacy_managed=False):
         if not callable(authorize):
             raise ValueError("An explicit current-authority check is required")
         self.root = safe_directory(root)
         self.path = self.root / "registry.sqlite"
         self.authorize, self.clock = authorize, clock
         self.checkpoint = checkpoint or (lambda event: None)
-        self.runtime = runtime or LocalRuntime(self.root / "private")
+        self.legacy_managed = legacy_managed is True
+        self.runtime = runtime or LocalRuntime(self.root / "private", legacy_managed=self.legacy_managed)
         with self._connect() as database:
             if database.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise ValueError("Unknown member registry version")
-            self.config = json.loads(database.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
+            self.config = self._configuration(database)
             if self.config["format"] != FORMAT:
                 raise ValueError("Unknown member registry format")
 
@@ -110,9 +120,21 @@ class MemberRegistry:
         except Exception:
             return False
 
-    @staticmethod
-    def _configuration(database):
-        return json.loads(database.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
+    def _configuration(self, database):
+        configuration = json.loads(database.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
+        if self.legacy_managed and configuration["max_retention_seconds"] == LEGACY_MANAGED_SECONDS:
+            configuration["max_retention_seconds"] = None
+        return configuration
+
+    def creation_hashes(self, arguments):
+        """Match a v1 managed creation intent even if it preceded registry admission."""
+        current = digest(arguments)
+        if self.legacy_managed and "retention_seconds" not in arguments and arguments["storage_bytes"] == 1048576:
+            return current, digest({**arguments, "retention_seconds": LEGACY_MANAGED_SECONDS})
+        return (current,)
+
+    def _eligible(self, definition, now_ns):
+        return retention_allows_activity(definition, now_ns, legacy_managed=self.legacy_managed)
 
     @staticmethod
     def _limits(configuration):
@@ -140,10 +162,15 @@ class MemberRegistry:
                 return Outcome("rejected", reason="not_authorized")
             return Outcome("known", {"capacity": self._limits(configuration)})
 
-    def inspect_admission(self, context, *, storage_bytes=1048576, retention_seconds=2678400):
+    @staticmethod
+    def _retention_admitted(configuration, seconds):
+        maximum = configuration["max_retention_seconds"]
+        return maximum is None or (seconds is not None and seconds <= maximum)
+
+    def inspect_admission(self, context, *, storage_bytes=1048576, retention_seconds=None):
         """Check current registry headroom without mutating configuration or state."""
         if (type(storage_bytes) is not int or storage_bytes <= 0
-                or type(retention_seconds) is not int or retention_seconds <= 0):
+                or retention_seconds is not None and (type(retention_seconds) is not int or retention_seconds <= 0)):
             raise ValueError("Positive admission probe dimensions are required")
         if not self._allowed(context, "capacity", {}, None):
             return Outcome("rejected", reason="not_authorized")
@@ -159,7 +186,7 @@ class MemberRegistry:
             if (occupied_members >= configuration["max_members"]
                     or occupied_bytes + storage_bytes > configuration["capacity_bytes"]):
                 reason = "capacity_unavailable"
-            elif retention_seconds > configuration["max_retention_seconds"]:
+            elif not self._retention_admitted(configuration, retention_seconds):
                 reason = "retention_not_admitted"
             return Outcome("known", {
                 "admissible": reason is None,
@@ -287,7 +314,8 @@ class MemberRegistry:
     def _view(self, database, row):
         definition = json.loads(row["definition"])
         view = {name: definition[name] for name in (
-            "member_id", "name", "created_at_ns", "retention_until_ns", "storage_bytes", "runtime_profile")}
+            "member_id", "name", "created_at_ns", "storage_bytes", "runtime_profile")}
+        view["retention_until_ns"] = retention_deadline(definition, self.legacy_managed)
         if database.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='display_names'").fetchone():
             display = database.execute("SELECT name FROM display_names WHERE member_id=?", (row["member_id"],)).fetchone()
             if display is not None:
@@ -373,14 +401,14 @@ class MemberRegistry:
         if not name.isprintable() or (name != "" and not name.strip()):
             return Outcome("rejected", reason="invalid_name")
         seed = self._initial_seed(arguments["initial_note"])
-        key, request_hash = self._key(context, operation_id), digest(arguments)
+        key, request_hashes = self._key(context, operation_id), self.creation_hashes(arguments)
         with self._connect(write=True) as database:
             configuration = self._configuration(database)
             if self._capacity_operation(database, key) is not None:
                 return Outcome("rejected", reason="operation_conflict")
             operation = self._operation(database, key)
             if operation is not None:
-                if operation["action"] != "create" or operation["arguments_hash"] != request_hash:
+                if operation["action"] != "create" or operation["arguments_hash"] not in request_hashes:
                     return Outcome("rejected", reason="operation_conflict")
                 row = self._member(database, operation["member_id"])
                 if row["identity_state"] in {"registered", "removed"}:
@@ -391,25 +419,26 @@ class MemberRegistry:
                         sum(item["storage_bytes"] for item in definitions) + arguments["storage_bytes"]
                         > configuration["capacity_bytes"]):
                     return Outcome("rejected", reason="capacity_unavailable")
-                if arguments["retention_seconds"] > configuration["max_retention_seconds"]:
+                seconds = arguments.get("retention_seconds")
+                if not self._retention_admitted(configuration, seconds):
                     return Outcome("rejected", reason="retention_not_admitted")
                 if not self._allowed(context, "create", arguments, operation_id):
                     return Outcome("rejected", reason="not_authorized")
                 now = self.clock()
                 definition = {"member_id": uuid4().hex, "name": name,
-                    "created_at_ns": now, "retention_until_ns": now + arguments["retention_seconds"] * 10**9,
+                    "created_at_ns": now, "retention_until_ns": None if seconds is None else now + seconds * 10**9,
                     "storage_bytes": arguments["storage_bytes"], "runtime_profile": PROFILE,
                     "registry_id": configuration["registry_id"], "creation_key": key,
                     "initial_sha256": digest(seed)}
                 database.execute("INSERT INTO members VALUES (?,?,?,?,?,NULL)",
                     (definition["member_id"], context.principal, context.scope, canonical(definition), "preparing"))
                 database.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,NULL)",
-                    (key, context.principal, context.scope, operation_id, "create", request_hash,
+                    (key, context.principal, context.scope, operation_id, "create", request_hashes[0],
                      definition["member_id"], "preparing"))
                 row = self._member(database, definition["member_id"])
         self.checkpoint("create_reserved")
         definition = json.loads(row["definition"])
-        if self.clock() >= definition["retention_until_ns"]:
+        if not self._eligible(definition, self.clock()):
             return Outcome("rejected", reason="retention_expired")
         if not self._allowed(context, "create", arguments, operation_id):
             return Outcome("rejected", reason="not_authorized")
@@ -425,7 +454,7 @@ class MemberRegistry:
             if current["identity_state"] == "removed":
                 return self._observation(database, current, self._operation(database, key))
             if (not self._allowed(context, "create", arguments, operation_id)
-                    or self.clock() >= definition["retention_until_ns"]):
+                    or not self._eligible(definition, self.clock())):
                 return Outcome("rejected", reason="creation_conditions_changed")
             database.execute("UPDATE members SET identity_state='registered' WHERE member_id=?", (row["member_id"],))
             database.execute("UPDATE operations SET phase='completed' WHERE operation_key=?", (key,))
@@ -492,13 +521,14 @@ class MemberRegistry:
                 return self._observation(database, row, original)
             if row["identity_state"] != "registered":
                 return Outcome("rejected", reason="member_not_registered")
-            if self.clock() >= json.loads(row["definition"])["retention_until_ns"]:
+            definition = json.loads(row["definition"])
+            if not self._eligible(definition, self.clock()):
                 return Outcome("rejected", reason="retention_expired")
             self.checkpoint("rename_prepared")
             if not self._allowed(context, "rename", arguments, operation_id):
                 return Outcome("rejected", reason="not_authorized")
             now = self.clock()
-            if now >= json.loads(row["definition"])["retention_until_ns"]:
+            if not self._eligible(definition, now):
                 return Outcome("rejected", reason="retention_expired")
             # Keep definition byte-for-byte unchanged: private initialization
             # and runtime receipts pin its digest, including its original name.
@@ -537,7 +567,7 @@ class MemberRegistry:
                 if row["activation_key"] is not None:
                     return Outcome("rejected", reason="first_activity_already_reserved")
                 definition = json.loads(row["definition"])
-                if self.clock() >= definition["retention_until_ns"]:
+                if not self._eligible(definition, self.clock()):
                     return Outcome("rejected", reason="retention_expired")
                 active = sum(self._view(database, item)["activity_state"] != "completed" for item in
                     database.execute("SELECT * FROM members WHERE activation_key IS NOT NULL").fetchall())
@@ -551,7 +581,7 @@ class MemberRegistry:
                 operation = self._operation(database, key)
         self.checkpoint("activate_reserved")
         definition = json.loads(row["definition"])
-        if self.clock() >= definition["retention_until_ns"]:
+        if not self._eligible(definition, self.clock()):
             return Outcome("rejected", reason="retention_expired")
         if not self.runtime.inspect_prepared(row["member_id"], definition):
             return Outcome("unknown", reason="private_preparation_unconfirmed")
@@ -577,8 +607,10 @@ class MemberRegistry:
             if not self._allowed(context, "activate", arguments, operation_id):
                 return Outcome("rejected", reason="not_authorized")
             try:
+                # The v1 one-shot worker journal requires a positive SQLite INTEGER.
+                deadline = retention_deadline(definition, self.legacy_managed)
                 self.runtime.start(row["member_id"], operation["activation_id"],
-                    expires_ns=definition["retention_until_ns"],
+                    expires_ns=deadline if deadline is not None else 2**63 - 1,
                     authorize=lambda: self._allowed(context, "activate", arguments, operation_id))
             except PermissionError:
                 return Outcome("rejected", reason="not_authorized")

@@ -21,7 +21,7 @@ from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 from reef.capabilities import Context, Session
 from reef.capabilities.contracts import json_copy
 from reef.habitats import HabitatsAdapter, QemuManager
-from reef.members import MemberRegistry, MembersAdapter
+from reef.members import MemberRegistry, MembersAdapter, retention_allows_activity
 from reef.memories import MemoryStore, MemoriesAdapter, SyntheticMemoryProfile, OrdinaryMemoryProfile
 from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, api_key_adapter,
                            build_adapter_factory, custom_endpoint_valid, effort_accepted,
@@ -153,7 +153,7 @@ class Core:
                 "max_model_steps": max_model_steps, "max_tool_calls": max_tool_calls,
                 "max_total_tokens": max_total_tokens}}
         MemberRegistry.provision(root / "members", max_members=max_members, max_active=max_members,
-                                 capacity_bytes=max_members * 1048576, max_retention_seconds=2678400)
+                                 capacity_bytes=max_members * 1048576, max_retention_seconds=None)
         if memory_profile is not None:
             member_profile = MemberRegistry(root / "members", authorize=lambda *args: False).config
             MemoryStore.provision(root / "memories", profile=memory_profile,
@@ -215,7 +215,7 @@ class Core:
             api_model_access_factory = CoreApiKeyAccess
         self._api_model_access_factory = api_model_access_factory
         self._model_access_factory = model_access_factory
-        self.members = MemberRegistry(self.root / "members", authorize=self._operator_authority)
+        self.members = MemberRegistry(self.root / "members", authorize=self._operator_authority, legacy_managed=True)
         self.context = Context(principal, "members:" + self.members.config["registry_id"], host_boot)
         self._memory_disclosure = memory_disclosure
         self._memory_store_loss = None
@@ -1448,9 +1448,7 @@ class Core:
         if retained_reason is not None:
             return {"admissible": False, "reason": retained_reason,
                     "occupied_members": 0, "max_members": 0, "occupied_bytes": 0, "capacity_bytes": 0}
-        observed = self.members.inspect_admission(
-            self.context, storage_bytes=1048576, retention_seconds=2678400,
-        )
+        observed = self.members.inspect_admission(self.context, storage_bytes=1048576)
         if observed.status != "known" or type(observed.result) is not dict:
             return {"admissible": False, "reason": observed.reason or "capacity_unavailable",
                     "occupied_members": 0, "max_members": 0, "occupied_bytes": 0, "capacity_bytes": 0}
@@ -1473,7 +1471,7 @@ class Core:
         return self.members.lookup(self.context, request_id)
 
     def _commit_birth_member(self, name, note, operation_id):
-        arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576, "retention_seconds": 2678400}
+        arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576}
         MembersAdapter.commands["create"].validate(arguments)
         if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
             raise ValueError("An original creation operation ID is required")
@@ -2207,7 +2205,7 @@ class Core:
         access = self._model_access_factory(account_directory(self.root, account_id),
             members=self.members, context=self.context, models=(configured["model"],),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"], **options)
-        return access, {key: binding[key] for key in ("account_id", "version")}
+        return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
 
     def model_access(self, connection_id):
         configured = self.connection(connection_id)
@@ -2306,7 +2304,7 @@ class Core:
 
     @owned_mutation
     def create_member(self, name, note, operation_id, *, connection_id=None):
-        arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576, "retention_seconds": 2678400}
+        arguments = {"name": name, "initial_note": note, "storage_bytes": 1048576}
         MembersAdapter.commands["create"].validate(arguments)
         if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
             raise ValueError("An original creation operation ID is required")
@@ -2320,16 +2318,17 @@ class Core:
                 self.connection(connection_id)
             except ModelNotConfigured:
                 return {"status": "rejected", "reason": "model_not_configured", "operation": None, "result": None}
-            requested = {"connection_id": connection_id, "arguments_hash": digest(arguments)}
+            requests = tuple({"connection_id": connection_id, "arguments_hash": value}
+                             for value in self.members.creation_hashes(arguments))
             intents = dict(self.profile.get("creation_intents", {}))
             original = self.members.lookup(self.context, operation_id)
             known_member = (original.result or {}).get("member", {}) if original.status == "known" else {}
             prior_route = self._member_connection(known_member["member_id"]) if known_member else None
-            if (operation_id in intents and intents[operation_id] != requested
+            if (operation_id in intents and intents[operation_id] not in requests
                     or known_member and prior_route != connection_id):
                 return {"status": "rejected", "reason": "operation_conflict", "operation": None, "result": None}
             if operation_id not in intents and not known_member:
-                intents[operation_id] = requested
+                intents[operation_id] = requests[0]
                 # The provider selection belongs to the original registry
                 # operation, including a crash before registration or binding.
                 self._save_profile({**self.profile, "creation_intents": intents})
@@ -2353,7 +2352,7 @@ class Core:
         if observed.status != "known":
             return False
         member = observed.result["member"]
-        return member["identity_state"] == "registered" and time.time_ns() < member["retention_until_ns"]
+        return member["identity_state"] == "registered" and retention_allows_activity(member, time.time_ns())
 
     @owned_command
     def execute(self, capability, action, arguments, operation_id=None):

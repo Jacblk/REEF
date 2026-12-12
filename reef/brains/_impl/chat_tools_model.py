@@ -18,7 +18,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from reef.brains._impl.auth import AuthRequired
-from reef.brains._impl.model import _Denied, _exchange, _invalid_number, _json_object, _payload_guard
+from reef.brains._impl.model import (
+    _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard, _refusal_error)
 from reef.brains._impl.protocol_convert import chat_to_responses, responses_to_chat
 from reef.brains._impl.responses_stream import StreamTerminalFailure, StreamUnconfirmed
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
@@ -104,7 +105,8 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
     done = False
     usage: dict[str, int] = {}
 
-    for block in text.split("\n\n"):
+    frames = text.split("\n\n")
+    for index, block in enumerate(frames):
         data = "\n".join(line[5:].lstrip(" ") for line in block.split("\n") if line.startswith("data:"))
         if not data:
             continue
@@ -115,9 +117,9 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
         if type(event) is not dict:
             raise ValueError("invalid chat event")
         if "error" in event and event["error"] is not None:
-            err = event["error"]
-            code = err.get("code") if type(err) is dict else None
-            raise StreamTerminalFailure(code if type(code) is str else None)
+            if done or finish_reason is not None or event.get("type") not in (None, "error") or event.get("choices"):
+                raise StreamUnconfirmed()
+            raise StreamTerminalFailure.from_frame(event["error"], frames, index)
 
         eid = event.get("id")
         if isinstance(eid, str) and eid:
@@ -327,7 +329,8 @@ class ChatToolsModel:
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
-        if self.auth_method != "none":
+        authenticated = self.auth_method != "none"
+        if authenticated:
             lease = self.broker.acquire(self.credential_ref, "api_credentials")
             secret = lease.access_token
             headers["Authorization"] = "Bearer " + secret
@@ -340,22 +343,16 @@ class ChatToolsModel:
                 guard,
                 {"model": model},
                 interrupted=interrupted,
+                read_error_body=authenticated,
                 stop_body=_ChatStreamTerminal(),
             )
             if interrupted():
                 raise ModelStepError("model_interrupted", uncertain=True)
-            if status == 401:
-                raise AuthRequired("model_credential_rejected")
-            if status == 403:
-                raise ModelStepError("model_access_denied")
-            if status == 429:
-                raise ModelStepError("model_rate_limited")
-            if status != 200:
-                raise ModelStepError(f"model_http_{status}", uncertain=status >= 500)
+            _check_direct_status(status, data if authenticated else None)
             try:
                 result = parse_chat_sse(data)
-            except StreamTerminalFailure:
-                raise ModelStepError("model_response_failed")
+            except StreamTerminalFailure as failure:
+                raise _refusal_error(failure.reason if authenticated else None) from None
             except StreamUnconfirmed:
                 raise ModelStepError("model_stream_unconfirmed", uncertain=True)
             except (ValueError, UnicodeError, TypeError, RecursionError):

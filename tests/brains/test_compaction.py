@@ -10,7 +10,7 @@ import unittest
 from uuid import uuid4
 
 from reef.brains import (AuthRequired, BackendCall, BrainConnection, ContextCompactionPolicy,
-                         ReefAgentBackend)
+                         ModelStepError, ReefAgentBackend, RefreshUnknown)
 from reef.capabilities import Context, Session
 from tests.brains.test_harness import CounterAdapter, ScriptedModel, choose, final
 
@@ -284,6 +284,75 @@ class CompactionTests(unittest.TestCase):
         result = self.backend(model).resume(call, self.events.append, lambda *args: True)
         self.assertEqual(result.state, "completed")
         self.assertEqual(len(model.requests), 3)
+
+    def test_remote_credential_rejection_preserves_spent_step_in_both_phases(self):
+        def denied(request):
+            raise AuthRequired("model_credential_rejected")
+
+        history = ({"role": "user", "content": "Earlier task."}, final("x" * 18000)["output"][0])
+        for generation, prior in enumerate(((), history), 1):
+            with self.subTest(compaction=bool(prior)):
+                call = replace(self.call, generation=generation, history=prior,
+                    connection=replace(self.call.connection, options={"max_model_steps": 1}))
+                model = ScriptedModel(denied, final("Should never be sent"))
+                backend = self.backend(model)
+                result = self.submit(backend, call, "Finish.")
+                self.assertEqual((result.state, result.reason), ("held", "credential_required"))
+                resumed = backend.resume(call, self.events.append, lambda *args: True)
+                self.assertEqual(resumed.reason, "model_step_budget_exceeded")
+                self.assertEqual(len(model.requests), 1)
+
+    def test_refused_summary_after_tools_resumes_the_same_batch_without_repeating_tools(self):
+        for generation, (error, reason) in enumerate((
+                (AuthRequired("private detail"), "credential_required"),
+                (ModelStepError("credential_exchange_unconfirmed"), "credential_exchange_unconfirmed"),
+                (ModelStepError("model_http_402"), "model_http_402"),
+                (ModelStepError("model_rate_limited"), "model_rate_limited")), 1):
+            with self.subTest(reason=reason):
+                def refuse(request):
+                    raise error
+
+                counter = CounterAdapter(self.session.context)
+                self.session = Session(self.session.context, [counter], authorize=lambda *args: True)
+                call = replace(self.call, generation=generation, history=(
+                    {"role": "user", "content": "Earlier observations."}, final("x" * 15000)["output"][0]))
+                model = ScriptedModel(with_usage(choose("counter.add", {"amount": 7}),
+                    input_tokens=3950, output_tokens=20), refuse, final("Counter is seven."), final("Seven"))
+                reports = []
+
+                def report(call, kind, dispatch_id, state):
+                    reports.append((kind, dispatch_id, state))
+
+                backend = self.backend(model, dispatch_result=report)
+                result = self.submit(backend, call, "Add seven once.")
+                self.assertEqual((result.state, result.reason), ("held", reason))
+                self.assertEqual((reports[-1][0], reports[-1][2]), ("compaction", "settled"))
+                self.assertNotIn("private detail", repr(backend.inspect(call)))
+                restored = self.backend(model, dispatch_result=report)
+                self.assertEqual(self.submit(restored, call, "Add seven once.").state, "held")
+                self.assertEqual(len(model.requests), 2)
+                result = restored.resume(call, self.events.append, lambda *args: True)
+                self.assertEqual(result.state, "completed")
+                self.assertEqual(json.loads(model.requests[1]["input_items"][1]["content"]),
+                                 json.loads(model.requests[2]["input_items"][1]["content"]))
+                self.assertEqual(model.requests[2]["tools"], [])
+                self.assertEqual(len({dispatch for _, dispatch, _ in reports}), 5)
+                self.assertEqual(counter.total, 7)
+
+    def test_uncertain_summary_or_credential_exchange_is_never_replayed(self):
+        for generation, error in enumerate((RefreshUnknown("secret"),
+                ModelStepError("model_rate_limited", uncertain=True)), 1):
+            with self.subTest(error=type(error).__name__):
+                def fail(request):
+                    raise error
+
+                call = replace(self.call, generation=generation, history=(
+                    {"role": "user", "content": "Earlier task."}, final("x" * 18000)["output"][0]))
+                model = ScriptedModel(fail, final("Do not replay."))
+                self.assertEqual(self.submit(self.backend(model), call, "Finish.").state, "unknown")
+                result = self.backend(model).resume(call, self.events.append, lambda *args: True)
+                self.assertEqual(result.state, "unknown")
+                self.assertEqual(len(model.requests), 1)
 
     def test_large_new_objective_that_still_fits_is_not_discarded_or_summarized(self):
         objective = "Keep this exact new request: " + "x" * 18000

@@ -1125,6 +1125,9 @@ def snapshot_view(response):
         connection = member_connection_view(member.get("connection"))
         if connection is not None:
             viewed["connection"] = connection
+        reason = member.get("model_hold_reason")
+        if type(reason) is str and re.fullmatch(r"[a-z0-9_]{1,100}", reason):
+            viewed["model_hold_reason"] = reason
         members.append(viewed)
     accounts, bindings, attempts = [], [], []
     for item in result.get("accounts", []):
@@ -4355,8 +4358,11 @@ class ReefDesktop:
             }.get(lc["badge"], lc["badge"])
             if lc["state_loss"]["has_alert"]:
                 short_badge += " · B46"
+            brain_state = member["brain_state"]
+            if member.get("model_hold_reason") and brain_state not in {"running", "unknown"}:
+                brain_state = "Paused"
             self.member_table.insert("", "end", iid=member["member_id"], values=(
-                name, member["identity_state"], member["brain_state"],
+                name, member["identity_state"], brain_state,
                 member["habitat_state"],
                 member.get("autonomy", {}).get("state", "unavailable").replace("_", " ").capitalize(),
                 short_badge,
@@ -4515,6 +4521,8 @@ class ReefDesktop:
                      if autonomy["next_at_ns"] is not None else "Not scheduled")]
         if autonomy["reason"]:
             lines.append("Reason: " + autonomy["reason"].replace("_", " "))
+        if self.connected and member.get("model_hold_reason"):
+            lines.append("Model paused · " + member["model_hold_reason"].replace("_", " "))
         self.autonomy_notice.set("\n".join(lines))
         if self.pending_stop:
             self.stop_button.configure(state="disabled")

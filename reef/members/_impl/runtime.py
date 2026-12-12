@@ -21,6 +21,16 @@ import time
 ID = re.compile(r"[0-9a-f]{32}")
 DATABASE = "private.sqlite"
 _CHILDREN = {}
+LEGACY_MANAGED_SECONDS = 31 * 86400
+
+
+def retention_deadline(binding, legacy_managed):
+    """Interpret v1 Core and agent bindings without changing the original digest."""
+    deadline = binding["retention_until_ns"]
+    if (legacy_managed and type(deadline) is int and binding["storage_bytes"] == 1048576
+            and deadline == binding["created_at_ns"] + LEGACY_MANAGED_SECONDS * 10**9):
+        return None
+    return deadline
 
 
 def _identifier(value):
@@ -192,13 +202,14 @@ def _authorize(authorize, expires_ns):
 class LocalRuntime:
     """Use only an explicitly provisioned, trusted local private directory."""
 
-    def __init__(self, root, *, hook=None, worker_delay_seconds=0):
+    def __init__(self, root, *, hook=None, worker_delay_seconds=0, legacy_managed=False):
         self.root = _directory(root)
         if type(worker_delay_seconds) not in (int, float) or not 0 <= worker_delay_seconds <= 5:
             raise ValueError("Local worker delay must be between zero and five seconds")
         if hook is not None and not callable(hook):
             raise ValueError("Runtime checkpoint must be callable")
         self.hook = hook
+        self.legacy_managed = legacy_managed is True
         self.worker_delay_seconds = worker_delay_seconds
 
     def _path(self, member_id):
@@ -435,7 +446,8 @@ class LocalRuntime:
                 return self.observe(member_id, activation_id)
             _authorize(authorize, expires_ns)
             binding = json.loads(meta["binding"])
-            if expires_ns > binding.get("retention_until_ns", 2 ** 63 - 1):
+            deadline = retention_deadline(binding, self.legacy_managed) if "retention_until_ns" in binding else None
+            if deadline is not None and expires_ns > deadline:
                 raise ValueError("Activation exceeds the member retention arrangement")
             launcher_start = _process_start(os.getpid())
             if launcher_start is None:

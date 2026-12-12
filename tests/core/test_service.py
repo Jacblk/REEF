@@ -168,6 +168,45 @@ class CoreServiceTests(unittest.TestCase):
                 finally:
                     release.set()
 
+    def test_subscription_pause_preserves_identity_and_does_not_limit_a_local_model(self):
+        from tests.core._resource_fixture import default_account_id, observe
+        cloud = self.member("Cloud")
+        self.core.register_local("loopback", model="local-model")
+        local = self.member("Local", bind_account=False)
+        self.core.bind_model(local, "loopback")
+        observation = self.core.resource_snapshot()["observations"][0]
+        fields = {key: observation[key] for key in ("source", "valid_for_seconds", "authorization",
+            "included_only", "experiment")}
+        fields.update(availability="limited", observed_at_ns=time.time_ns())
+        self.core.observe_resources(default_account_id(self.core), fields, uuid4().hex)
+        with CoreService(self.core) as service:
+            def members():
+                return {row["member_id"]: row for row in service.request("snapshot")["result"]["members"]}
+
+            before = members()
+            self.assertEqual(before[cloud]["identity_state"], "registered")
+            self.assertEqual(before[cloud]["model_hold_reason"], "no_allowance")
+            self.assertNotIn("model_hold_reason", before[local])
+            self.assertFalse(before[cloud]["lifecycle"]["b55_suspended"])
+            denied = service.request("run", member_id=cloud, operation_id=uuid4().hex, objective="Wait")
+            self.assertEqual(denied["reason"], "no_allowance")
+            with patch("reef.brains._impl.chat_tools_model.ChatToolsModel.step",
+                       return_value=self.final("Local response")) as step:
+                op = uuid4().hex
+                accepted = service.request("run", member_id=local, operation_id=op, objective="Run locally")
+                self.assertEqual(accepted["status"], "known", accepted)
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    receipt = service.request("lookup", operation_id=op)["result"]
+                    if receipt["state"] == "settled":
+                        break
+                    time.sleep(.01)
+                self.assertEqual(receipt["outcome"]["operation_state"], "completed", receipt)
+                step.assert_called_once()
+            self.assertEqual(observe(self.core)["status"], "known")
+            self.assertNotIn("model_hold_reason", members()[cloud])
+            self.assertEqual(self.model_requests, [])
+
     def test_detached_run_is_deduplicated_and_lookup_survives_reconnect(self):
         member_id = self.member()
         entered, release = threading.Event(), threading.Event()

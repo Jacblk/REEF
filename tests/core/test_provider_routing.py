@@ -238,6 +238,24 @@ class ProviderRoutingTests(unittest.TestCase):
         return self.core.brain(member, "run", objective=objective,
                                operation_id=operation_id or uuid4().hex, wait_seconds=10)
 
+    def test_member_age_does_not_prevent_new_turns_or_workspace_access_after_reopen(self):
+        self.core.register_deepseek()
+        member = self.create("Long lived", connection="deepseek-flash")
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        self.start(member)
+        self.steps["DeepSeek"].append(self.final("First answer"))
+        self.assertEqual(self.run_member(member, "First turn")["result"]["operation_state"], "completed")
+        args = {"member_id": member}
+        created = self.core.execute("members", "read", args)["result"]["member"]
+        for days in (31, 365):
+            with self.subTest(days=days), patch("time.time_ns", return_value=created["created_at_ns"] + days * 86400 * 10**9):
+                self.core = self.reopen()
+                self.steps["DeepSeek"].append(self.final("Another answer"))
+                result = self.run_member(member, "Continue")
+                self.assertEqual(result["result"]["operation_state"], "completed", result)
+                self.assertEqual(self.core.workspace(member).context.principal, member)
+                self.assertIsNone(self.core.execute("members", "read", args)["result"]["member"]["retention_until_ns"])
+
     def test_existing_oauth_member_and_new_deepseek_member_keep_independent_routes(self):
         original = self.create("Original OAuth", legacy=True)
         self.start(original)
@@ -294,6 +312,29 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(self.requests, [])
         self.assertEqual(self.oauth_bindings, [])
         self.assertEqual(len(self.driver.launches), 1)
+
+    def test_subscription_refusal_holds_original_turn_until_fresh_evidence_and_resume(self):
+        from tests.core._resource_fixture import observe
+        member = self.create("Waiting")
+        self.start(member)
+        operation = uuid4().hex
+        self.steps["OpenAI"].append(b'data: {"type":"response.failed","response":{"error":'
+                                    b'{"code":"subscription_sharing_usage_limit_exceeded"}}}\n\n')
+        result = self.run_member(member, "Wait for renewed allowance", operation)
+        self.assertEqual(result["result"]["operation_state"], "held", result)
+        self.core = self.reopen()
+        evidence = self.core.resource_snapshot(member)
+        self.assertEqual(evidence["observations"][0]["availability"], "limited")
+        self.assertEqual(evidence["occupancy"]["workers"], 0)
+        refused = self.core.brain(member, "resume", operation_id=uuid4().hex)
+        self.assertEqual(refused["reason"], "no_allowance", refused)
+        self.assertEqual(observe(self.core)["status"], "known")
+        self.assertEqual(len(self.requests), 1)
+        self.steps["OpenAI"].append(self.final("Continued"))
+        resumed = self.core.brain(member, "resume", operation_id=uuid4().hex, target_operation_id=operation)
+        self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
+        self.assertEqual(self.core.resource_snapshot(member)["activities"][0]["state"], "ended")
+        self.assertEqual(len(self.requests), 2)
 
     def test_existing_brain_or_explicit_member_assignment_cannot_change_provider(self):
         original = self.create("Already bound", legacy=True)
@@ -400,6 +441,33 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertNotIn(operation, self.core.profile.get("creation_intents", {}))
         self.assertEqual(self.read(member), before)
         self.assertEqual(len(self.requests), 1)
+
+    def test_legacy_member_and_creation_intent_outlive_the_original_deadline(self):
+        from reef._foundation import digest
+        operation = uuid4().hex
+        self.core.register_deepseek()
+        legacy = {"name": "Old member", "initial_note": "Private note",
+                  "storage_bytes": 1048576, "retention_seconds": 2678400}
+        original = self.core.execute("members", "create", legacy, operation)["result"]["member"]
+        member = original["member_id"]
+        path = self.root / "core.json"
+        profile = json.loads(path.read_text(encoding="ascii"))
+        profile["creation_intents"] = {operation: {
+            "arguments_hash": digest(legacy), "connection_id": "deepseek-flash"}}
+        path.write_text(json.dumps(profile), encoding="ascii")
+        after = original["created_at_ns"] + 32 * 86400 * 10**9
+        with patch("time.time_ns", return_value=after):
+            self.core = self.reopen()
+            wrong = self.core.create_member("Old member", "Changed", operation, connection_id="deepseek-flash")
+            self.assertEqual(wrong["reason"], "operation_conflict")
+            self.assertEqual(self.create("Old member", connection="deepseek-flash", operation_id=operation), member)
+            self.assertIsNone(self.core.execute("members", "read", {"member_id": member})["result"]["member"]["retention_until_ns"])
+            self.assertEqual(self.core.rename_member(member, "Same person", uuid4().hex)["status"], "known")
+            self.start(member)
+            self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+            self.steps["DeepSeek"].append(self.final("Still here"))
+            self.assertEqual(self.run_member(member, "Continue")["result"]["operation_state"], "completed")
+            self.assertFalse(self.core.inspect_private_state(member)["result"]["loss_detected"])
 
     def test_capacity_growth_keeps_original_members_and_unknown_turn_without_replay(self):
         first, second = self.create("Original unknown", legacy=True), self.create("Original idle", legacy=True)
