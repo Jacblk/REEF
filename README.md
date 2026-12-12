@@ -6,6 +6,10 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Birth priority and retained storage](REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md)
+explains when routine work gives way to an approved birth, which requests
+a storage shortage affects and when Core must protect the host.
+
 [Member planning and Brain journal storage](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md)
 covers how members size their own work and how Core protects unfinished
 operations under storage pressure. D02/H7 records B108 and B109.
