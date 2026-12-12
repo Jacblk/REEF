@@ -467,11 +467,21 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             self.assertEqual(snap_sa["lifecycle"]["terminations"]["stage_a_member_ids"], [member_id])
 
             # Clock stop on Stage A uses fixed in_reef channel and never commits Stage B.
-            t_stop = client.request("termination_clock_stop", member_id=member_id, operation_id=self.op(),
+            clock_id = self.op()
+            t_stop = client.request("termination_clock_stop", member_id=member_id, operation_id=clock_id,
                                     stage_a_id=sa1["result"]["stage_a_id"])
             self.assertEqual(t_stop["status"], "known", t_stop)
             self.assertFalse(t_stop["result"]["committed"])
             self.assertEqual(t_stop["result"]["channel"], "in_reef")
+            self.now += 1000
+            self.assertEqual(client.request(
+                "termination_clock_stop", member_id=member_id, operation_id=clock_id,
+                stage_a_id=sa1["result"]["stage_a_id"],
+            ), t_stop)
+            self.assertEqual(client.request(
+                "termination_withdraw", member_id=member_id, operation_id=clock_id,
+                stage_a_id=sa1["result"]["stage_a_id"],
+            )["reason"], "operation_conflict")
 
             # Withdraw before Stage B reopens admission.
             withdrawn = client.request("termination_withdraw", member_id=member_id, operation_id=self.op(),

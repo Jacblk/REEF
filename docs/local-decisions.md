@@ -155,6 +155,17 @@ first-version stable-operation rules below.
   resubmission require a fresh review of the new intent. A late clock stop
   or Stage B confirmation after seven days triggers timeout withdrawal into
   `B55` suspension even before the next reminder sweep.
+- **Lifecycle retries (`B44`).** For non-birth decisions, Core binds the
+  `operation_id` to its inputs before consulting the model. Core instances
+  in the same process share the profile's queues. Reusing the ID for a different
+  target, actor, action, Stage A reference, or channel returns
+  `operation_conflict`. Core
+  commits the lifecycle change and its receipt in one SQLite transaction.
+  Identical retries replay the receipt even after the control expires or
+  Core reopens. A claim left without a completed decision returns `unknown`
+  (`decision_unresolved`). It does not authorize another execution.
+  An effective control records `activity_interrupt: not_confirmed` until
+  Core observes the interruption outcome. Replay never interrupts a later turn.
 - **Per-target precedence (`B63`):** Core automatic catalog containment and
   named-human direct containment use the priority commit path and do not wait
   for model evaluation, including a Stage B re-check. A stop that takes effect
@@ -223,7 +234,9 @@ first-version stable-operation rules below.
   sender must return successfully before the seven-day clock starts. With the
   default paused mailbox (`birth_reminder_sender=None`), no reminder or timeout
   clock starts. `Core.stop_termination_clock` and `Core.stop_birth_clock` accept
-  `in_reef` or `email_reply`; they only stop the clock and never commit. After
+  `in_reef` or `email_reply` and only stop the clock. With an operation ID,
+  a retry returns the original clock-stop receipt, including a rejection.
+  It cannot move the 24-hour deadline or stop a later reminder cycle. After
   24 unattended hours a fresh reminder may start a new seven-day cycle. Timeout
   withdrawal records `timeout`, reminder send time, and withdrawal time. A
   timed-out birth leaves uncommitted and wipes both private notes; a timed-out
