@@ -6,6 +6,7 @@ import math
 import sqlite3
 
 from reef._foundation import canonical, safe_directory
+from reef.brains._impl import operation_receipts
 
 
 MAX_AGE_SECONDS = 604800
@@ -123,7 +124,7 @@ def manager_expired(db, key):
 def manager_charge(db):
     total = 0
     by_operation = {}
-    for table in ("operations", "events", "permissions", "bindings", "transcript_retention"):
+    for table in ("operations", "events", "permissions", "bindings", "transcript_retention", "receipt_profiles"):
         for row in db.execute("SELECT * FROM " + table):
             size = len(canonical(dict(row)).encode("ascii"))
             total += size
@@ -168,7 +169,7 @@ def expire_manager(db, operations, now):
         # Existing result snapshots contain no body, but their state must not
         # advertise a resumable running turn after its transcript is removed.
         if row["result"] and row["state"] not in TERMINAL:
-            saved = json.loads(row["result"])
+            saved = operation_receipts.decode(db, row)
             saved["operation_state"] = "held"
             if isinstance(saved.get("brain"), dict):
                 saved["brain"].update(state="held", reason="transcript_expired")

@@ -6,7 +6,7 @@ import sqlite3
 from reef.brains._impl import transcripts
 
 
-def can_admit(db, root, key):
+def can_admit(db, root, key, *, continuing=False):
     """Check inside the manager's write transaction, counting this submit once."""
     try:
         free = shutil.disk_usage(root).free
@@ -33,6 +33,11 @@ def can_admit(db, root, key):
     # policy on an unmarked store. Reused pages still require journal space.
     needed = (others + 1) * transcripts.MANAGER_TURN_BYTES
     reserve = transcripts.MANAGER_RESERVE_BYTES
+    if continuing:
+        # An authorized reply or recovery can use one turn of the control
+        # margin. Still cover every live output, including this one, and
+        # leave the rest for interruption and durable settlement.
+        reserve = max(0, reserve - transcripts.MANAGER_TURN_BYTES)
     growth = max(0, needed - reusable * page_size)
     return (free >= growth + reserve
             and (maximum - pages + reusable) * page_size >= needed + reserve)

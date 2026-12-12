@@ -14,7 +14,7 @@ from reef.capabilities.contracts import Outcome, json_copy
 from reef._foundation import canonical, digest, safe_directory
 from reef.members import retention_allows_activity
 from reef.brains.contracts import BackendCall, BackendResult, BrainConnection, TERMINAL
-from reef.brains._impl import transcripts
+from reef.brains._impl import operation_receipts, transcripts
 from reef.brains._impl.event_capacity import can_admit
 
 
@@ -90,11 +90,13 @@ class BrainManager:
             if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise ValueError("Unknown brain store version")
             transcripts.manager_schema(db)
+            operation_receipts.install(db)
             db.execute("CREATE INDEX IF NOT EXISTS operation_events ON events(operation_key)")
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="reef-brain")
         # Permission replies and cancellation must not queue behind blocked prompts.
         self._controls = ThreadPoolExecutor(max_workers=4, thread_name_prefix="reef-brain-control")
-        self._lock, self._futures, self._closed = threading.Lock(), {}, False
+        self._lock, self._closed = threading.Lock(), False
+        self._workers, self._lost_workers = set(), set()
 
     def close(self, wait=True):
         with self._lock:
@@ -199,8 +201,7 @@ class BrainManager:
         # The worker may have lost its final write after an external effect.
         # Preserve the dispatch record and require original-turn recovery.
         with self._lock:
-            worker = self._futures.get(operation["operation_key"])
-        return worker is not None and worker.done() and worker.exception() is not None
+            return operation["operation_key"] in self._lost_workers
 
     def _view(self, db, binding):
         state = binding["state"]
@@ -215,9 +216,9 @@ class BrainManager:
                 "reason": binding["reason"]}
 
     def _observe(self, db, operation):
-        binding = self._binding(db, operation["member_id"])
         if operation["phase"] == "settled" and operation["result"]:
-            return Outcome("known", json.loads(operation["result"]))
+            return Outcome("known", operation_receipts.decode(db, operation))
+        binding = self._binding(db, operation["member_id"])
         state = operation["state"]
         if self._dispatch_lost(operation):
             state = "unknown"
@@ -293,9 +294,6 @@ class BrainManager:
                 if prior["action"] != action or prior["arguments_hash"] != digest(arguments):
                     return Outcome("rejected", reason="operation_conflict")
                 return self._observe(db, prior)
-            count = db.execute("SELECT count(*) FROM operations WHERE member_id=?", (member_id,)).fetchone()[0]
-            if count >= 1024:
-                return Outcome("rejected", reason="operation_capacity_unavailable")
             binding = self._binding(db, member_id)
             if action == "bind":
                 return self._bind(db, context, arguments, operation_id, key, binding)
@@ -345,6 +343,11 @@ class BrainManager:
             if target and db.execute("SELECT 1 FROM operations WHERE target_key=? AND "
                     "action=? AND phase!='settled'", (target, action)).fetchone():
                 return Outcome("rejected", reason="control_operation_pending")
+            if action == "submit":
+                # Let an old journal shrink before charging the next turn.
+                # Only advance legacy storage on a new submission attempt.
+                headroom = transcripts.MANAGER_RESERVE_BYTES + transcripts.MANAGER_TURN_BYTES
+                operation_receipts.compact_legacy(db, member_id, self.root, headroom)
             seconds = None
             if action == "submit" and self.transcript_retention_seconds is not None:
                 seconds = (self.transcript_retention_seconds(member_id)
@@ -400,7 +403,8 @@ class BrainManager:
         result = {"brain": self._view(db, self._binding(db, member_id)), "operation_state": "completed"}
         db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
             key, context.principal, context.scope, operation_id, "bind", digest(arguments), member_id,
-            generation + 1, "settled", "completed", self.instance, None, None, None, canonical(result)))
+            generation + 1, "settled", "completed", self.instance, None, None, None,
+            operation_receipts.encode(db, result)))
         return Outcome("known", result)
 
     def _rotate(self, db, context, arguments, operation_id, key, binding):
@@ -451,7 +455,7 @@ class BrainManager:
             return Outcome("rejected", reason="runtime_not_quiescent")
         if not guard("rotate", {}):
             return Outcome("rejected", reason="not_authorized")
-        previous = json.loads(active["result"])
+        previous = operation_receipts.decode(db, active)
         # Only the current binding changes. The original operation, its events,
         # context and unknown result remain exactly as observed before rotation.
         db.execute("INSERT OR REPLACE INTO bindings VALUES (?,?,?,?,?,?,NULL,NULL,'bound',NULL,NULL,NULL)",
@@ -464,7 +468,7 @@ class BrainManager:
         db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
             key, context.principal, context.scope, operation_id, "rotate", digest(arguments), member_id,
             binding["generation"] + 1, "settled", "completed", self.instance, active["operation_key"],
-            None, None, canonical(result)))
+            None, None, operation_receipts.encode(db, result)))
         return Outcome("known", result)
 
     def _repair(self, db, context, arguments, operation_id, key, binding):
@@ -529,17 +533,29 @@ class BrainManager:
         db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
             key, context.principal, context.scope, operation_id, "repair", digest(arguments), member_id,
             binding["generation"], "settled", "completed", self.instance, active["operation_key"],
-            None, None, canonical(result)))
+            None, None, operation_receipts.encode(db, result)))
         return Outcome("known", result)
 
     def _schedule(self, context, action, arguments, operation_id, key):
         with self._lock:
-            if self._closed:
+            if self._closed or key in self._workers:
                 return
-            previous = self._futures.get(key)
-            if previous is None or previous.done():
-                pool = self._controls if action in {"interrupt", "respond", "resume"} else self._pool
-                self._futures[key] = pool.submit(self._run, context, action, arguments, operation_id, key)
+            pool = self._controls if action in {"interrupt", "respond", "resume"} else self._pool
+            pool.submit(self._worker, context, action, arguments, operation_id, key)
+            self._workers.add(key)
+
+    def _worker(self, context, action, arguments, operation_id, key):
+        try:
+            self._run(context, action, arguments, operation_id, key)
+        except BaseException:
+            # Preserve the loss signal without retaining a Future, its
+            # traceback and the request body for the life of this manager.
+            with self._lock:
+                self._lost_workers.add(key)
+            raise
+        finally:
+            with self._lock:
+                self._workers.discard(key)
 
     def _guard(self, context, action, arguments, operation_id, generation, check_action, check_arguments):
         if not self._allowed(context, action, arguments, operation_id):
@@ -576,7 +592,7 @@ class BrainManager:
             return can_admit(db, self.root, key)
         if (action in {"respond", "resume"} and original and original["action"] == "submit"
                 and original["state"] not in TERMINAL):
-            return can_admit(db, self.root, original["operation_key"])
+            return can_admit(db, self.root, original["operation_key"], continuing=True)
         return True
 
     def _history(self, db, member_id, generation):
@@ -600,6 +616,10 @@ class BrainManager:
             operation = self._operation(db, key)
             if operation["phase"] != "queued":
                 return
+            # Only an actual queued retry can supersede a failed worker.
+            # A duplicate scheduled after a lost dispatch must leave it unknown.
+            with self._lock:
+                self._lost_workers.discard(key)
             binding = self._binding(db, operation["member_id"])
             generation = operation["generation"]
             if generation != binding["generation"]:
@@ -737,13 +757,18 @@ class BrainManager:
             if (original and target == binding["active_key"] and original["state"] not in TERMINAL
                     and result.confirms_turn):
                 apply = operation["action"] == "resume" or result.state in TERMINAL | {"held"}
+            # A ready session already has its own final receipt. A later
+            # recovery observes the session under its own operation ID.
+            reconcile = controls and apply and original["state"] != "ready"
             if apply:
                 db.execute("UPDATE bindings SET state=?,session_id=COALESCE(?,session_id),"
                     "turn_id=COALESCE(?,turn_id),usage=?,reason=? WHERE member_id=?", (result.state,
                     result.session_id, result.turn_id, canonical(result.usage) if result.usage is not None else None,
                     result.reason, operation["member_id"]))
-                if controls:
-                    phase = "settled" if result.state in TERMINAL else original["phase"]
+                if controls and not reconcile:
+                    db.execute("UPDATE bindings SET active_key=? WHERE member_id=?", (key, operation["member_id"]))
+                if reconcile:
+                    phase = "settled" if result.state in TERMINAL | {"ready"} else original["phase"]
                     db.execute("UPDATE operations SET state=?,phase=?,owner=? WHERE operation_key=?",
                                (result.state, phase, self.instance, target))
             # auth_required is an adapter guarantee that no task effect was sent.
@@ -755,9 +780,14 @@ class BrainManager:
                 db.execute("UPDATE permissions SET resolved=1 WHERE operation_key=?", (target or key,))
             snapshot = {"brain": self._view(db, self._binding(db, operation["member_id"])),
                         "operation_state": result.state}
-            db.execute("UPDATE operations SET result=? WHERE operation_key=?", (canonical(snapshot), key))
-            if controls and apply:
-                db.execute("UPDATE operations SET result=? WHERE operation_key=?", (canonical(snapshot), target))
+            saved = operation_receipts.encode(db, snapshot)
+            db.execute("UPDATE operations SET result=? WHERE operation_key=?", (saved, key))
+            if reconcile:
+                db.execute("UPDATE operations SET result=? WHERE operation_key=?", (saved, target))
+        if reconcile and transaction is None:
+            # Clear a lost-worker marker only after the confirmation commits.
+            with self._lock:
+                self._lost_workers.discard(target)
 
     @staticmethod
     def _answer(db, key):
