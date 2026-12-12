@@ -9,6 +9,8 @@ The repository contains design decisions, proposals, experimental fixtures and r
 For the first experiment, read [the member QEMU design](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md).
 It describes the Debian guest, member root access, network and snapshot rules,
 then compares them with the implementation on `main` after PR #56.
+[The implementation and offline checks](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H21.md)
+cover [PR #58](https://github.com/Jacblk/REEF/pull/58), including the member's recovery tools and the native checks still needed.
 [D10/H41](REEF_Design_Documents/Topic_Conclusions/D10_Validation_Feasibility_and_Initial_Scope_H41.md)
 records the separate lifecycle checks and the outstanding reminder timing issue.
 

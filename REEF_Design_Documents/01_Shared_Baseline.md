@@ -1,8 +1,8 @@
 # REEF | Shared Baseline
 
-> Current version H45 (2026-12-12). [D04/H20](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md) consolidates the agreed member QEMU profile. B16 governs the shared outer VM. B68–B72 and B74–B96 govern the member guest and related privacy and evidence rules. R06 cancelled the separate 10 GB allowance. There is no confirmed B73.
+> Current version H46 (2026-12-12). [D04/H20](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md) consolidates the agreed member QEMU profile. B16 governs the shared outer VM. B68–B72 and B74–B96 govern the member guest and related privacy and evidence rules. R06 cancelled the separate 10 GB allowance. There is no confirmed B73. See [D04/H21](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H21.md) for the choices tested in PR #58.
 >
-> Supersedes H44. The [previous shared documents](Historical_Archive/D04_H20_Previous_Shared_Documents.zip) preserve guide H114, baseline H44, register H114 and integrated design H98 with their source commit and checksums. This editorial revision adds no decisions.
+> Supersedes H45. The [previous shared documents](Historical_Archive/D04_H21_Previous_Shared_Documents.zip) preserve guide H115, baseline H45, register H115 and integrated design H99 with their source commit and checksums. This revision adds no decisions.
 
 <details>
 <summary>Earlier handoffs through H44 (2026-12-10)</summary>
@@ -129,7 +129,8 @@
 
 ## 4. Matters outside the confirmed baseline
 
-Later topics must treat the following implementation choices as open:
+[D04/H21](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H21.md) records how PR #58 handles disk sizing, network conflicts and restoration
+for the experiment. Those choices leave B92 and the longer-term questions below open.
 
 - The long-term production backend and proof of isolation under member root remain open. For the first experiment, [D04/H20](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md) specifies a QEMU guest with minimal Debian 13 (trixie) on amd64. B28 permits further investigation of nested KVM in the recorded configuration.
 
