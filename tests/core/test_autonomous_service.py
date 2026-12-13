@@ -37,7 +37,11 @@ class AutonomousServiceTests(unittest.TestCase):
 
     def test_default_rest_and_status_reads_never_create_model_activity(self):
         member = self.member()
+        self.steps.append(self.final("Keep resting"))
         with CoreService(self.core) as service:
+            service.poll_startup_wakes()
+            self.wait_for(lambda: self.core.startup_wake(member), lambda wake: wake["state"] == "completed")
+            self.assertEqual(len(self.model_requests), 1)
             for _ in range(2):
                 service.poll_autonomy()
                 snapshot = service.request("snapshot")
@@ -47,7 +51,7 @@ class AutonomousServiceTests(unittest.TestCase):
                 self.assertEqual(status["state"], "resting")
                 self.assertIsNone(status["next_at_ns"])
                 self.assertIsNone(status["operation_id"])
-        self.assertEqual(self.model_requests, [])
+        self.assertEqual(len(self.model_requests), 1)
 
     def test_member_timer_runs_once_without_a_desktop_and_does_not_replay_after_restart(self):
         member = self.member()

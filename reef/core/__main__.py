@@ -19,9 +19,18 @@ from reef.core import LocalDecisionAdapter, RecoveryView, ReminderMailbox
 
 
 _DISK_ACTIONS = {
-    "snapshot": "Stop a running QEMU and replace the member's sole saved disk with the current disk.",
-    "restore": "Stop a running QEMU and discard current disk changes by restoring the member's saved disk.",
+    "snapshot": "Stop a running QEMU and replace its saved boot disk with the current boot disk.",
+    "restore": "Stop a running QEMU and discard boot disk changes by restoring its saved boot disk.",
 }
+
+
+def _habitat_options(command, *, birth=False, configure=False):
+    command.add_argument("--memory-mb", type=int, help="Guest RAM in MiB")
+    command.add_argument("--vcpus", type=int, help="Number of virtual CPUs")
+    if birth:
+        command.add_argument("--disk-mb", type=int, help="First disk size in MiB, set only at allocation")
+    if configure:
+        command.add_argument("--append-disk-mb", type=int, help="Attach a new persistent data disk in MiB")
 
 
 def parser():
@@ -40,6 +49,12 @@ def parser():
     export.add_argument("--destination", type=Path, required=True)
     export.add_argument("--operation-id", required=True)
     serve = commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
+    serve.add_argument("--pressure-memory-mb", type=int, default=256,
+                       help="Minimum available host memory in MiB")
+    serve.add_argument("--pressure-storage-mb", type=int, default=256,
+                       help="Minimum free Core volume space in MiB")
+    serve.add_argument("--pressure-stop-member", action="append", default=[],
+                       help="Authorize stopping this member's activity and QEMU under sustained pressure. Repeat per member.")
     serve.add_argument("--decision-endpoint", default=os.environ.get("REEF_DECISION_ENDPOINT"),
                        help="Existing local Laya endpoint. Omission leaves allocation and birth checks on the "
                             "deterministic fallback and does not approve member stops or pass termination re-checks")
@@ -48,10 +63,11 @@ def parser():
                        help="Owner-private reminder mailbox JSON outside the checkout; omission keeps reminders paused")
     service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership",
         epilog="snapshot reads desktop metadata. habitat_snapshot and habitat_restore stop a running QEMU "
-               "and replace its saved disk or working disk respectively.")
+               "and replace its saved or working boot disk respectively. Data disks are unaffected.")
     service.add_argument("command", choices=(
         "snapshot", "events", "lookup", "read", "habitat",
         "run", "resume", "interrupt", "allocate", "start", "stop", "habitat_snapshot", "habitat_restore",
+        "habitat_configure", "habitat_suggest", "habitat_apply_suggestion",
         "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
         "login_start", "login_status", "login_cancel", "resources",
         "resource_events", "activity_stop", "conversation_open",
@@ -69,6 +85,7 @@ def parser():
         "governance_change",
         "private_state_inspect", "state_loss_disclosures", "state_loss_continue"))
     service.add_argument("--member", dest="member_id")
+    _habitat_options(service, birth=True, configure=True)
     service.add_argument("--destination", help="New private local recovery staging directory")
     service.add_argument("--operation-id")
     service.add_argument("--target-operation-id", help="Original active service request to interrupt")
@@ -122,7 +139,10 @@ def parser():
     service.add_argument("--value", help="JSON object value for governance_change")
     service.add_argument("--value-file", dest="value_file", type=Path,
                          help="UTF-8 JSON file containing the value object for governance_change")
-    measured = commands.add_parser("measure-resources", help="Record a finite worker envelope from host CPU supply")
+    check = commands.add_parser("check-resources", help="Report pre-deployment worker capacity without changing supply")
+    measured = commands.add_parser("measure-resources", help="Record worker supply from host capacity and peak demand")
+    for command in (check, measured):
+        command.add_argument("--peaks", type=Path, help="Trusted JSON file of peak CPU and memory requirements")
     measured.add_argument("--operation-id", required=True)
     evidence = commands.add_parser("observe-resources", help="Import verified operator route evidence from a private JSON file")
     evidence.add_argument("--account", required=True)
@@ -256,13 +276,15 @@ def parser():
     create.add_argument("--note", default="Work within the assigned QEMU and delegated tools.")
     create.add_argument("--operation-id", required=True)
     create.add_argument("--connection", help="Registered connection. Omit only when a fallback connection is configured")
-    for action in ("allocate", "start", "stop", *_DISK_ACTIONS, "run", "resume", "interrupt",
+    for action in ("allocate", "configure-habitat", "start", "stop", *_DISK_ACTIONS, "run", "resume", "interrupt",
                    "read", "events", "habitat", "lookup-brain"):
         if action in _DISK_ACTIONS:
             child = commands.add_parser(action, help=_DISK_ACTIONS[action], description=_DISK_ACTIONS[action])
         else:
             child = commands.add_parser(action)
         child.add_argument("--member", required=True)
+        if action in {"allocate", "configure-habitat"}:
+            _habitat_options(child, birth=action == "allocate", configure=action == "configure-habitat")
         if action not in {"read", "events", "habitat"}:
             child.add_argument("--operation-id", required=True)
         if action in {"run", "resume", "interrupt"}:
@@ -322,7 +344,7 @@ def run(options):
         return {"status": "known", "result": RecoveryView(options.root).status()}
     if options.action == "service":
         arguments = {name: getattr(options, name) for name in (
-            "destination",
+            "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb",
             "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
             "request_id", "stage_a_id", "intent", "display_name", "reason", "scope", "expires_at_ns",
@@ -371,6 +393,8 @@ def run(options):
                 arguments[field] = json.loads(_read_utf8_file(file_path, limit, label))
             elif inline is not None:
                 arguments[field] = json.loads(inline)
+        if options.command == "habitat_suggest":
+            return CoreServiceClient(options.root, timeout_seconds=30).request(options.command, **arguments)
         return CoreServiceClient(options.root).request(options.command, **arguments)
     if options.action == "serve":
         stop = threading.Event()
@@ -383,7 +407,10 @@ def run(options):
                 options.reminder_mailbox_config, state_root=options.root)
                 if options.reminder_mailbox_config else None)
             core = Core(options.root, decision_model=adapter, birth_reminder_sender=mailbox)
-            with CoreService(core, reminder_reply_poller=mailbox) as service:
+            with CoreService(core, reminder_reply_poller=mailbox,
+                             pressure_memory_mb=options.pressure_memory_mb,
+                             pressure_storage_mb=options.pressure_storage_mb,
+                             pressure_stop_members=options.pressure_stop_member) as service:
                 service.serve_forever(stop_event=stop)
             return {"status": "known", "result": {"service_stopped": True}}
         finally:
@@ -415,8 +442,15 @@ def run(options):
     if options.action in {"preview-resource-deletion", "delete-resource-history"}:
         return core.delete_resource_history(options.activity_id, actor={"kind": "human"},
             confirmation=getattr(options, "confirm", None))
-    if options.action == "measure-resources":
-        return core.measure_resources(options.operation_id)
+    if options.action in {"check-resources", "measure-resources"}:
+        peaks = None
+        if options.peaks is not None:
+            peaks = json.loads(_read_utf8_file(options.peaks, 16384, "Peak demand"))
+            if type(peaks) is not dict:
+                raise ValueError("Peak demand must be a JSON object")
+        if options.action == "check-resources":
+            return core.check_resources(peaks=peaks)
+        return core.measure_resources(options.operation_id, peaks=peaks)
     if options.action == "observe-resources":
         path = options.evidence.absolute()
         if path.is_symlink() or path.resolve() != path or path.stat().st_size > 16384:
@@ -548,9 +582,12 @@ def run(options):
         return {"status": "known", "result": access.catalog()}
     if options.action == "create":
         return core.create_member(options.name, options.note, options.operation_id, connection_id=options.connection)
-    if options.action in {"allocate", "start", "stop", "habitat", *_DISK_ACTIONS}:
-        return core.execute("habitats", "read" if options.action == "habitat" else options.action,
-            {"member_id": options.member}, getattr(options, "operation_id", None))
+    if options.action in {"allocate", "configure-habitat", "start", "stop", "habitat", *_DISK_ACTIONS}:
+        action = {"habitat": "read", "configure-habitat": "configure"}.get(options.action, options.action)
+        settings = {name: getattr(options, name) for name in ("memory_mb", "vcpus", "disk_mb", "append_disk_mb")
+                    if getattr(options, name, None) is not None}
+        return core.execute("habitats", action, {"member_id": options.member, **settings},
+                            getattr(options, "operation_id", None))
     if options.action == "lookup":
         return core.lookup({"principal": core.context.principal, "scope": core.context.scope,
             "capability": options.capability, "version": 1, "operation_id": options.operation_id})

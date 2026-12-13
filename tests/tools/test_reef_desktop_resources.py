@@ -24,6 +24,12 @@ def resources():
 
 
 class ResourceProjectionTests(unittest.TestCase):
+    def test_capacity_only_projects_recognized_limits(self):
+        view = desktop.resource_view({**resources(), "capacity": {"usable_slots": 1, "available_slots": 0,
+            "limiting_reasons": ["host_memory_capacity", "private detail"]}})
+        self.assertEqual(view["capacity"], {"usable_slots": 1, "available_slots": 0,
+                                           "limits": ["available memory"]})
+
     def test_new_activity_operations_use_the_current_ledger_prefix(self):
         reply = desktop_tests.response()
         reply["result"]["resources"] = {**resources(), "operation_prefix": "012345abcdef"}
@@ -90,6 +96,16 @@ class ResourceProjectionTests(unittest.TestCase):
 class ResourceWidgetTests(unittest.TestCase):
     setUp = desktop_tests.DesktopWidgetTests.setUp
     make_app = account_tests.AccountWidgetTests.make_app
+
+    def test_local_capacity_panel_explains_machine_headroom_and_occupied_permits(self):
+        app, actions, reply = self.make_app()
+        reply["result"]["resources"] = {**resources(), "capacity": {"usable_slots": 1, "available_slots": 0,
+            "limiting_reasons": ["host_memory_capacity", "local_capacity_busy", "private detail"]}}
+        app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
+        self.assertIn("Available workers: 0 of 1", app.resource_summary.get())
+        self.assertIn("available memory", app.resource_summary.get())
+        self.assertNotIn("private detail", app.resource_summary.get())
+        self.assertEqual(actions.calls, [])
 
     def test_stop_keeps_displayed_original_turn_when_later_snapshot_changes(self):
         app, actions, reply = self.make_app()

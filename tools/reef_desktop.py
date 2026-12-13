@@ -650,6 +650,16 @@ def _number(value):
     return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
 
 
+_CAPACITY_REASONS = {
+    "member_capacity": "member limit", "worker_supply": "authorized permits after reserve",
+    "host_cpu_capacity": "CPU headroom", "host_memory_capacity": "available memory",
+    "host_cpu_unknown": "CPU measurement unavailable", "host_memory_unknown": "memory measurement unavailable",
+    "qemu_capacity_unknown": "VM settings unavailable", "resource_supply_unconfigured": "no authorized supply",
+    "resource_ledger_capacity": "ledger storage", "host_exhaustion_admission_frozen": "host protection",
+    "local_capacity_busy": "all workers occupied",
+}
+
+
 def resource_view(value):
     """Project resource evidence without retaining prompts or provider secrets."""
     if type(value) is not dict:
@@ -665,6 +675,14 @@ def resource_view(value):
     else:
         supply = None
     occupancy = value.get("occupancy") or {}
+    capacity = value.get("capacity")
+    if type(capacity) is dict and type(capacity.get("limiting_reasons")) is list:
+        capacity = {"usable_slots": _number(capacity.get("usable_slots")),
+                    "available_slots": _number(capacity.get("available_slots")),
+                    "limits": [_CAPACITY_REASONS[key] for key in capacity["limiting_reasons"]
+                               if type(key) is str and key in _CAPACITY_REASONS]}
+    else:
+        capacity = None
     activities, observations = [], []
     for item in value.get("activities", []):
         if (type(item) is not dict or type(item.get("member_id")) is not str
@@ -701,7 +719,7 @@ def resource_view(value):
         "operation_prefix": prefix,
         "occupancy": {key: _number(occupancy.get(key)) for key in ("workers", "account_owners", "unresolved")},
         "activities": activities, "observations": observations,
-        "host_observation": host,
+        "host_observation": host, "capacity": capacity,
         "truncated": bool(value.get("snapshot_truncated") or value.get("activities_truncated")),
         "experiment_configuration": {"configured_fraction": _number(experiment.get("configured_fraction")),
             **{key: label(experiment.get(key)) for key in ("enforcement", "scope", "account_ref")}},
@@ -723,17 +741,39 @@ def elapsed_label(started_at_ns, now_ns=None):
     return (f"{hours}h " if hours else "") + f"{minutes}m {seconds}s elapsed"
 
 
+def _restart_view(value):
+    """Only public progress codes belong on the member card."""
+    if type(value) is not dict or value.get("state") not in (
+            "pending", "accepted", "blocked", "completed", "cancelled", "failed", "unknown",
+            "held", "auth_required", "waiting_permission", "rejected", "abstained", "declined", "submitted"):
+        return None
+    reason = value.get("reason")
+    return {"state": value["state"], "reason": reason if type(reason) is str
+            and re.fullmatch(r"[a-z0-9_]{1,100}", reason) else ""}
+
+
 def autonomy_view(value):
     """Keep scheduling observations separate from authority to stop a live turn."""
     value = value if type(value) is dict else {}
     state = value.get("state")
     reason = value.get("reason")
     operation = value.get("operation_id")
-    return {"state": state if type(state) is str and state in AUTONOMY_STATES else "unavailable",
+    view = {"state": state if type(state) is str and state in AUTONOMY_STATES else "unavailable",
             "reason": reason if type(reason) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,127}", reason) else "",
             "operation_id": operation if type(operation) is str and re.fullmatch(r"[0-9a-f]{32}", operation) else None,
             **{key: value[key] if type(value.get(key)) is int and 0 <= value[key] <= 2**63 - 1 else None
                for key in ("next_at_ns", "updated_at_ns")}}
+    for key, allowed in (
+        ("rest_reason", ("default_rest", "member_rest", "waiting_for_member_rule")),
+        ("habitat_reason", ("habitat_not_started", "habitat_stopped", "habitat_runtime_unverified",
+                            "habitat_unavailable")),
+    ):
+        if value.get(key) in allowed:
+            view[key] = value[key]
+    wake = _restart_view(value.get("startup_wake"))
+    if wake:
+        view["startup_wake"] = wake
+    return view
 
 
 OAUTH_SIGN_IN_BUTTON = "Sign in with OpenAI OAuth"
@@ -1116,6 +1156,20 @@ def _lifecycle_snapshot_view(value, *, fallback_mailbox_configured=False, fallba
     }
 
 
+def host_pressure_label(value):
+    if type(value) is not dict or value.get("state") not in (
+            "normal", "frozen", "stopping", "awaiting_release", "restored", "unavailable"):
+        return "Host pressure data unavailable"
+    parts = ["Host pressure: " + value["state"].replace("_", " ")]
+    reason = value.get("reason")
+    if type(reason) is str and _REASON_RE.fullmatch(reason):
+        parts.append(reason.replace("_", " "))
+    pending = _nonneg_int(value.get("pending_stops"))
+    if pending is not None:
+        parts.append(f"Pending stops: {pending}")
+    return "  ·  ".join(parts)
+
+
 def snapshot_view(response):
     """Keep only the public fields this desktop renders, never credential or note data."""
     if not isinstance(response, dict) or response.get("status") != "known":
@@ -1134,6 +1188,9 @@ def snapshot_view(response):
             "autonomy": autonomy_view(member.get("autonomy")),
             "lifecycle": _member_lifecycle_summary(member.get("lifecycle"))}
         connection = member_connection_view(member.get("connection"))
+        recovery = _restart_view(member.get("restart_recovery"))
+        if recovery:
+            viewed["restart_recovery"] = recovery
         if connection is not None:
             viewed["connection"] = connection
         reason = member.get("model_hold_reason")
@@ -1179,6 +1236,7 @@ def snapshot_view(response):
         "connections": connections,
         "default_connection": default_conn,
         "resources": resource_view(result.get("resources")),
+        "host_pressure": host_pressure_label(result.get("host_pressure")),
         "births": births,
         "lifecycle": lifecycle,
         "recovery": recovery_view(result.get("recovery")),
@@ -2647,6 +2705,7 @@ class ReefDesktop:
         self.mention_typed_at = False
         self.group_rendered = self.invitations_rendered = None
         self.birth_items_by_id = {}
+        self.hardware_consoles = {}
         self.connected = False
         self.attempts = {}
         self.login_operation = self.auto_open_operation = self.pending_lookup = None
@@ -3157,8 +3216,13 @@ class ReefDesktop:
         t = _THEME
         member_page = self.pages["Members"]
         self.member_summary = tk.StringVar(value="Waiting for Core...")
-        tk.Label(member_page, textvariable=self.member_summary, foreground=t["text_secondary"],
-                 background=t["canvas_bg"], font=(self._mono, 9, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
+        summary = tk.Frame(member_page, background=t["canvas_bg"])
+        summary.pack(fill="x", pady=(0, 6))
+        tk.Label(summary, textvariable=self.member_summary, foreground=t["text_secondary"],
+                 background=t["canvas_bg"], font=(self._mono, 9, "bold"), anchor="w").pack(side="left")
+        self.hardware_button = ttk.Button(summary, text="QEMU console", style="Reef.TButton",
+                                          command=self.open_hardware, state="disabled")
+        self.hardware_button.pack(side="right")
         table_frame = tk.Frame(member_page, background=t["surface"],
                                highlightbackground=t["ink"], highlightthickness=1)
         table_frame.pack(fill="x")
@@ -3533,9 +3597,13 @@ class ReefDesktop:
         bdet_lbl.pack(fill="x", pady=(0, 8))
         _bind_wraplength(bdet_lbl, pad=16, minimum=260)
 
+        self.birth_buttons = {}
+        self.birth_buttons["hardware"] = ttk.Button(
+            detail_card, text="QEMU console", style="Reef.TButton", state="disabled",
+            command=lambda: self.open_hardware(birth=True))
+        self.birth_buttons["hardware"].pack(anchor="w", pady=(0, 8))
         row_a = tk.Frame(detail_card, background=t["surface"])
         row_a.pack(fill="x", pady=(0, 6))
-        self.birth_buttons = {}
         for key, text, style, cmd in (
             ("precheck", "Precheck / Queue", "Reef.TButton", self.precheck_selected_birth),
             ("approve", "Final approve & commit", "Primary.TButton", self.approve_selected_birth),
@@ -4398,6 +4466,7 @@ class ReefDesktop:
         self.core_status.set(
             f"Service state: {service['state']}\nProcess ID: {service['pid']}\n"
             f"Service instance: {service['instance_id']}\n\n"
+            f"{snapshot.get('host_pressure', 'Host pressure data unavailable')}\n\n"
             f"Registered members: {len(members)}\nObserved operations: {snapshot['operation_count']}\n\n"
             f"Lifecycle summary (non-private):\n"
             f"  Pending births: {counts['pending_births']} (queued: {counts['queued_births']}, submitted: {counts['submitted_births']})\n"
@@ -4461,6 +4530,11 @@ class ReefDesktop:
             return
         supply, occupancy = resources["supply"], resources["occupancy"]
         lines = autonomy + ["Local execution", ""]
+        capacity = resources.get("capacity")
+        if capacity and capacity["usable_slots"] is not None and capacity["available_slots"] is not None:
+            lines.append(f"Available workers: {capacity['available_slots']} of {capacity['usable_slots']}")
+            if capacity["limits"]:
+                lines.append("Limited by: " + ", ".join(capacity["limits"]))
         if supply:
             lines.extend([f"Authorized permits: {supply['worker_slots']}",
                 f"Protected permits: {supply['reserve_slots']}", f"Supply source: {supply['source']}"])
@@ -4533,6 +4607,23 @@ class ReefDesktop:
                      if autonomy["next_at_ns"] is not None else "Not scheduled")]
         if autonomy["reason"]:
             lines.append("Reason: " + autonomy["reason"].replace("_", " "))
+        rest = {"member_rest": "The member chose to rest.",
+                "default_rest": "Resting by default.",
+                "waiting_for_member_rule": "Waiting for the member's wake rule."}
+        offline = {"habitat_not_started": "QEMU has not started.",
+                   "habitat_stopped": "QEMU is offline.",
+                   "habitat_runtime_unverified": "QEMU runtime could not be verified.",
+                   "habitat_unavailable": "No prepared QEMU is available."}
+        if autonomy.get("rest_reason") in rest:
+            lines.append(rest[autonomy["rest_reason"]])
+        if autonomy.get("habitat_reason") in offline:
+            lines.append(offline[autonomy["habitat_reason"]])
+        if self.connected:
+            for title, observation in (("Startup wake", autonomy.get("startup_wake")),
+                                       ("Recovery decision", member.get("restart_recovery"))):
+                if observation:
+                    detail = " · " + observation["reason"].replace("_", " ") if observation["reason"] else ""
+                    lines.append(title + " · " + observation["state"].replace("_", " ") + detail)
         if self.connected and member.get("model_hold_reason"):
             lines.append("Model paused · " + member["model_hold_reason"].replace("_", " "))
         self.autonomy_notice.set("\n".join(lines))
@@ -4713,6 +4804,7 @@ class ReefDesktop:
         in_progress = state in {"submitted", "queued"}
         terminal = state in {"committed", "withdrawn", "rejected"}
         states = {
+            "hardware": self.connected and state == "committed" and item["member_id"] is not None,
             "precheck": can_act and state == "submitted",
             "approve": can_act and state == "queued",
             "reorder": can_act and state == "queued" and queue_len >= 2,
@@ -4909,11 +5001,28 @@ class ReefDesktop:
         return next((item for item in (self.last_snapshot or {}).get("members", [])
                      if item["member_id"] == selection[0]), None)
 
+    def open_hardware(self, *, birth=False):
+        from reef.core import CoreServiceClient
+        from tools.reef_habitat_console import HabitatConsole
+
+        selected = self.birth_items_by_id.get(self._selected_birth_id()) if birth else self._selected_member_dict()
+        member_id = (selected or {}).get("member_id")
+        if not self.connected or not member_id:
+            return
+        console = self.hardware_consoles.get(member_id)
+        if console is not None and console.window.winfo_exists():
+            console.window.lift()
+            return
+        actions = AccountActions(self.poller.root, client_factory=lambda root: CoreServiceClient(root, timeout_seconds=30))
+        self.hardware_consoles[member_id] = HabitatConsole(
+            self.window, member_id, actions, theme=_THEME, font=self._font, mono=self._mono)
+
     def render_member_lifecycle(self):
         t = _THEME
         self._displayed_stage_a = None
         self.lifecycle_notice_var.set(self.lifecycle.lifecycle_notice)
         member = self._selected_member_dict()
+        self.hardware_button.configure(state="normal" if self.connected and member else "disabled")
         can_act = self.connected and self.lifecycle.actions is not None and not self.lifecycle.inflight
         if member is None:
             self.member_lifecycle_badge.set("Lifecycle: Select a member to inspect controls and B46 disclosures.")
@@ -5503,6 +5612,10 @@ class ReefDesktop:
             return
         self.closed = True
         self.close_reviewer_note_dialog()
+        for console in self.hardware_consoles.values():
+            if console.window.winfo_exists():
+                console.close()
+        self.hardware_consoles.clear()
         self.poller.close()
         self.chat.close()
         self.lifecycle.close()

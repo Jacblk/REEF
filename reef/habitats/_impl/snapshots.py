@@ -1,14 +1,32 @@
-"""Single-slot, offline disk snapshots for Core-owned QEMU habitats."""
+"""Private QEMU disks and single-slot, offline boot disk snapshots."""
 
 from contextlib import contextmanager
 import errno
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 
 from reef._foundation import safe_directory
+
+
+def data_volumes(profile):
+    """Decode only host-generated IDs and sizes, never a stored file path."""
+    volumes = profile.get("data_disks", [])
+    if type(volumes) is not list:
+        raise ValueError("Invalid habitat disk inventory")
+    seen = set()
+    for item in volumes:
+        if type(item) is not list or len(item) != 2:
+            raise ValueError("Invalid habitat disk")
+        identity, size = item
+        if (type(identity) is not str or not re.fullmatch("[0-9a-f]{32}", identity) or identity in seen
+                or type(size) is not int or not 32 * 1048576 <= size <= 1024**4 or size % 1048576):
+            raise ValueError("Invalid habitat disk binding")
+        seen.add(identity)
+        yield identity, size
 
 
 def checked_file(path, size, *, private=True):
@@ -19,6 +37,12 @@ def checked_file(path, size, *, private=True):
             or private and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
         raise ValueError("Invalid habitat file binding")
     return info
+
+
+def check_disks(allocation):
+    checked_file(allocation.disk_path, allocation.disk_bytes)
+    for path, size in allocation.data_disks:
+        checked_file(path, size)
 
 
 def _copy_sparse(source, target, size):
@@ -80,12 +104,15 @@ def pin_content(source, size, *, template=False):
     return content, before
 
 
-def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, authorize=None, source_pin=None):
+def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, authorize=None,
+              source_pin=None, birth_bytes=None):
     """Publish a complete private disk in one step, retaining the old one on copy failure."""
     parent = safe_directory(target.parent).stat()
     if (parent.st_uid != os.geteuid() or parent.st_mode & 0o077
             or source == target or type(disk_bytes) is not int or disk_bytes <= 0):
         raise ValueError("Invalid private disk destination")
+    if birth_bytes is not None and (replace or type(birth_bytes) is not int or birth_bytes < disk_bytes):
+        raise ValueError("Only a new birth disk may extend the template")
     original = checked_file(source, disk_bytes, private=replace)
     if source_pin is not None and not _unchanged(source_pin, original):
         raise ValueError("Disk no longer matches verified content")
@@ -101,6 +128,8 @@ def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, aut
             with os.fdopen(fd, "wb") as writer:
                 os.fchmod(fd, 0o600)
                 _copy_sparse(reader, writer, disk_bytes)
+                if birth_bytes is not None:
+                    writer.truncate(birth_bytes)
                 writer.flush()
                 os.fsync(fd)
                 staged = os.fstat(fd)
@@ -109,7 +138,7 @@ def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, aut
             current = checked_file(source, disk_bytes, private=replace)
             if not _unchanged(original, current):
                 raise ValueError("Disk changed during copy")
-            if not _unchanged(staged, checked_file(Path(name), disk_bytes)):
+            if not _unchanged(staged, checked_file(Path(name), birth_bytes or disk_bytes)):
                 raise ValueError("Staged disk changed before publication")
             if replace:
                 if not _unchanged(previous, checked_file(target, previous.st_size)):
@@ -119,7 +148,26 @@ def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, aut
                 os.link(name, target)
         finally:
             Path(name).unlink(missing_ok=True)
-    directory = os.open(target.parent, os.O_DIRECTORY | os.O_RDONLY)
+    _sync_directory(target.parent)
+
+
+def create_data_disk(path, size):
+    """Create a private sparse volume. Never reopen or truncate an existing file."""
+    parent = safe_directory(path.parent).stat()
+    if parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+        raise ValueError("Invalid private disk destination")
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.ftruncate(fd, size)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    _sync_directory(path.parent)
+
+
+def _sync_directory(path):
+    directory = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
     try:
         os.fsync(directory)
     finally:

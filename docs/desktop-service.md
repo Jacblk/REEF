@@ -70,20 +70,72 @@ does not accept Python expressions, arbitrary methods or caller-supplied user
 identities. GUI clients use the public `CoreServiceClient` import and do not read
 private databases, credentials or harness journals.
 
+## QEMU console
+
+Open **Birth queue → QEMU console** for a committed birth or select the
+member under **Members → QEMU console**. A birth approval creates the
+identity. The operator sets hardware at the separate first allocation,
+before the VM has a boot disk. Opening the console reads hardware only.
+Direct edits work without a decision model or a member model connection.
+
+The first allocation starts with the Core profile defaults (normally one
+vCPU, 1024 MiB RAM and a 20 GiB disk). Choose the boot size before pressing
+**Allocate QEMU**. It must fit the pinned template. Later, while the VM is
+ready or confirmed stopped, edit CPU or RAM and optionally enter the size of
+one permanent data disk. Leave **Append disk** blank for a CPU or RAM edit
+alone. Neither Core nor the operator can resize or detach existing volumes.
+See [per-member hardware and data disks](core-habitats.md#per-member-hardware-and-data-disks)
+for units, limits and guest storage management. Editing never powers a VM
+on or off.
+
+The equivalent service calls below assume a 20 GiB template. Use independent
+operation IDs, and wait for each receipt to settle successfully before the
+next change. A lost reply requires lookup of the displayed original ID.
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" service allocate \
+  --member "$MEMBER_ID" --operation-id "$ALLOCATE_ID" --vcpus 1 --memory-mb 1024 --disk-mb 20480
+python -B -m reef.core --root "$REEF_CORE_ROOT" service lookup --operation-id "$ALLOCATE_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service habitat_configure \
+  --member "$MEMBER_ID" --operation-id "$EDIT_ID" --vcpus 2 --memory-mb 2048 --append-disk-mb 4096
+python -B -m reef.core --root "$REEF_CORE_ROOT" service lookup --operation-id "$EDIT_ID"
+```
+
+When a [decision model](local-decisions.md) is configured, **Ask decision
+model** (`service habitat_suggest --member "$MEMBER_ID"`) previews suggested
+values in the form. Review or edit them before saving. The model sees
+hardware sizes, state, host capacity constraints and a fixed set of choices.
+It receives no member name, notes, credentials, paths or disk contents.
+
+For explicit delegation, `service habitat_apply_suggestion --member "$MEMBER_ID"
+--operation-id "$DELEGATE_ID"` requests a **new** decision and lets Core
+apply it immediately. This can allocate the initial VM, adjust CPU and
+memory, append a volume the size of the profile's boot template, or keep the
+current settings. Check the original receipt and reread hardware. Core
+rejects missing, abstaining or invalid decisions and rechecks authority
+and the observed hardware before a change. The service keeps the receipt
+for a delegated choice even when the model selects no change. Only a human
+can approve a birth.
+
+**Core status** shows the host pressure state, reason and pending stops.
+During an admission freeze the console still shows hardware. Core declines
+new hardware advice and edits, and discards a proposal if admissions are
+frozen when the model returns it.
+
 ## Member disks and network
 
 `service habitat --member "$MEMBER_ID"` returns the guest's current state,
-assigned memory, disk size, and inclusive host port range. The range forwards
+assigned CPU and memory, boot and data disk sizes, and inclusive host port range. The range forwards
 TCP and UDP connections to the same guest ports through QEMU user networking.
 Reachable services can accept inbound connections as soon as they listen.
 Members administer their own guests as root. Keep model credentials on the
 Core host.
 
 While the service owns the profile, use its detached operations to replace
-the member's sole disk snapshot or restore it. Both actions stop a running
+the member's boot disk snapshot or restore it. Both actions stop a running
 guest and leave it stopped. Save work first. A snapshot replaces the previous
 saved disk. A restore discards changes to the working disk since the save.
-Neither operation saves RAM or rolls back the Core journals.
+Neither operation saves RAM, changes additional volumes or rolls back the Core journals.
 
 ```sh
 python -B -m reef.core --root "$REEF_CORE_ROOT" service habitat_snapshot \
@@ -154,9 +206,10 @@ evidence. This is a control-record storage bound, not a model-call allowance or
 the separately enforced per-member 1 GiB chat-history budget.
 
 After an interrupted service process, accepted or running receipts become
-`unknown`. Startup does not replay them, start guests or resume member tasks.
-New mutation admission for an affected member remains blocked pending explicit
-reconciliation; this slice does not provide a general recovery resolution UI.
+`unknown`. Core reconciles provably unused or completed activities and asks
+Laya about [resuming an interrupted original turn](autonomous-activity.md#interrupted-activities-at-startup).
+The recovery path never boots guests or replays an uncertain request.
+Unresolved effects retain custody even if recovery is declined or unavailable.
 Existing Habitat observations distinguish a confirmed host reboot from missing
 runtime evidence, but do not prove that a previous model or guest effect ended.
 
@@ -343,6 +396,14 @@ wrapping:
 
 ## Boot startup
 
+Before deployment, preview [worker capacity](activity-admission.md#local-capacity-and-laya),
+calibrate [host pressure protection](activity-admission.md#host-pressure-and-the-b49-stop-path),
+and run the [isolated recovery drill](restricted-recovery.md#pre-deployment-recovery-drill).
+Every successful service start issues [one wake per member](autonomous-activity.md#one-wake-per-service-start),
+including resting members. Members decide whether to act or start their own QEMU.
+The activity panel distinguishes rest, offline guests, startup wake results and
+recovery decisions.
+
 [The system service example](../tools/reef-core.service.example) runs as the
 existing profile owner and starts before graphical login. Copying and enabling
 it is an explicit deployment step, not an effect of running the desktop.
@@ -372,7 +433,8 @@ their persisted state must subsequently be reconciled. See
 
 Keep [scheduled OAuth maintenance](core-habitats.md#scheduled-oauth-maintenance)
 under its existing separately authorized timer. Starting the Core service does
-not install that timer, start a browser or contact a provider.
+not install that timer or start a browser. Admitted startup invitations and
+recovered turns can contact the member's configured provider.
 
 ## Open Reef manually
 

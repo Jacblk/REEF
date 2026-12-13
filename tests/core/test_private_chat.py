@@ -183,7 +183,18 @@ class PrivateChatTests(unittest.TestCase):
 
     def test_agent_reply_is_scoped_and_does_not_claim_human_authorship(self):
         member, other = self.member(), self.member("Other")
+        self.steps.extend([self.final("Rest"), self.final("Rest")])
         with CoreService(self.core) as service:
+            # Let both members decide to rest before opening a separate chat.
+            for _ in range(2):
+                service.poll_startup_wakes()
+                for candidate in (member, other):
+                    wake = self.core.startup_wake(candidate)
+                    if wake["state"] == "accepted":
+                        self.completed(service, wake["operation_id"])
+            for candidate in (member, other):
+                self.assertEqual(self.core.startup_wake(candidate)["state"], "completed")
+            self.assertEqual(len(self.model_requests), 2)
             conversation = service.request("conversation_open", member_id=member,
                 operation_id=uuid4().hex)["result"]["conversation_id"]
             self.steps.extend((self.choose("tools.connect", {"capability": "conversations"}, "connect-chat"),
@@ -206,7 +217,7 @@ class PrivateChatTests(unittest.TestCase):
             forged = service.request("conversation_send", conversation_id=conversation,
                 body="Spoof", operation_id=uuid4().hex, author_id=member)
             self.assertEqual(forged["reason"], "invalid_service_request")
-        self.assertEqual(len(self.model_requests), 3)
+        self.assertEqual(len(self.model_requests), 5)
 
     def test_expired_agent_send_receipt_still_proves_original_completion(self):
         member = self.member()

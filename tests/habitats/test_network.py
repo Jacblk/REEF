@@ -178,3 +178,23 @@ class LaunchPreflightTests(unittest.TestCase):
         self.vm.disk_path.chmod(0o644)
         with self.assertRaisesRegex(ValueError, "habitat_disk_changed"):
             self.driver.check_launch(self.vm)
+
+    def test_missing_truncated_linked_or_exposed_data_disk_blocks_native_start(self):
+        path = self.vm.runtime_dir / "data.raw"
+        vm = replace(self.vm, data_disks=((path, 8),))
+        with self.assertRaisesRegex(ValueError, "habitat_disk_changed"):
+            self.driver.check_launch(vm)
+        path.symlink_to(vm.disk_path)
+        with self.assertRaisesRegex(ValueError, "habitat_disk_changed"):
+            self.driver.check_launch(vm)
+        path.unlink()
+        path.write_bytes(b"short")
+        path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "habitat_disk_changed"):
+            self.driver.check_launch(vm)
+        path.write_bytes(b"testdisk")
+        self.driver.check_launch(vm)
+        path.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "habitat_disk_changed"):
+            self.driver.check_launch(vm)
+        self.launch.assert_not_called()

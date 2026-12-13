@@ -6,7 +6,25 @@ import shutil
 import time
 
 
-def observe_host(root):
+def _cgroup_directories():
+    """Consider the visible cgroup v2 hierarchy, including parent quotas."""
+    root = Path("/sys/fs/cgroup")
+    try:
+        for line in Path("/proc/self/cgroup").read_text().splitlines():
+            if not line.startswith("0::/"):
+                continue
+            path = root / line[4:].lstrip("/")
+            if ".." not in path.parts:
+                while path != root:
+                    yield path
+                    path = path.parent
+            yield root
+            return
+    except (OSError, UnicodeError):
+        return
+
+
+def _cpu_memory():
     source = "cpu_affinity" if hasattr(os, "sched_getaffinity") else "os_cpu_count"
     try:
         cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
@@ -24,6 +42,35 @@ def observe_host(root):
                       "source": "proc_meminfo"}
     except (OSError, ValueError):
         pass
+    for directory in _cgroup_directories():
+        try:
+            quota, period = (directory / "cpu.max").read_text(encoding="ascii").split()
+            if cpus is not None and quota != "max" and int(quota) // int(period) < cpus:
+                cpus, source = int(quota) // int(period), "cgroup_v2"
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, ZeroDivisionError):
+            cpus, source = None, "unavailable"
+        try:
+            limit = (directory / "memory.max").read_text(encoding="ascii").strip()
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            limit = ""
+        if limit == "max" or memory["available_bytes"] is None:
+            continue
+        try:
+            used = int((directory / "memory.current").read_text(encoding="ascii"))
+            memory = {"total_bytes": min(memory["total_bytes"], int(limit)),
+                      "available_bytes": min(memory["available_bytes"], max(0, int(limit) - used)),
+                      "source": "proc_meminfo_and_cgroup_v2"}
+        except (OSError, ValueError):
+            memory = {"total_bytes": None, "available_bytes": None, "source": "unavailable"}
+    return cpus, source, memory
+
+
+def observe_host(root):
+    cpus, source, memory = _cpu_memory()
     try:
         usage = shutil.disk_usage(root)
         storage = {"total_bytes": usage.total, "available_bytes": usage.free, "source": "filesystem"}

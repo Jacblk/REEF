@@ -16,7 +16,7 @@ from uuid import UUID
 from reef._foundation import canonical
 from reef.habitats.contracts import PORTS_PER_MEMBER
 from .network import check_ports_free, validate_ports
-from .snapshots import checked_file
+from .snapshots import check_disks, checked_file
 
 
 _CHILDREN = {}
@@ -127,6 +127,17 @@ class LinuxQemuDriver:
         for path in (allocation.qmp_path, allocation.control_path, allocation.disk_path, binding):
             if path is None or "," in str(path):
                 raise ValueError("unsupported_qemu_path")
+        # One controller keeps the boot disk's bus and guest device unchanged
+        # and avoids consuming a new PCI slot for each additional volume.
+        volumes = []
+        if allocation.data_disks:
+            volumes.extend(["-boot", "strict=on", "-device", "virtio-scsi-pci,id=reefdata"])
+        for index, (path, _) in enumerate(allocation.data_disks):
+            if path.parent != allocation.runtime_dir or "," in str(path):
+                raise ValueError("unsupported_qemu_path")
+            volumes.extend(["-drive", f"file={path},format=raw,if=none,id=data{index},cache=none,discard=unmap",
+                            "-device", f"scsi-hd,drive=data{index},bus=reefdata.0,scsi-id=0,lun={index},"
+                            f"serial=reefdata{index}"])
         validate_ports(allocation.host_port_start)
         rules = (f"hostfwd={protocol}:0.0.0.0:{port}-:{port}"
                  for port in range(allocation.host_port_start, allocation.host_port_end + 1)
@@ -143,6 +154,7 @@ class LinuxQemuDriver:
                 "-qmp", "unix:" + str(allocation.qmp_path) + ",server=on,wait=off",
                 "-drive", "file=" + str(allocation.disk_path) + ",format=raw,if=none,id=state,cache=none",
                 "-device", "virtio-blk-pci,drive=state,bootindex=1",
+                *volumes,
                 "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
 
     def check_launch(self, allocation):
@@ -156,7 +168,7 @@ class LinuxQemuDriver:
         import resource
         soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
         # One TCP and one UDP socket per port, plus QEMU's non-network handles.
-        if soft != resource.RLIM_INFINITY and soft < 2 * PORTS_PER_MEMBER + 128:
+        if soft != resource.RLIM_INFINITY and soft < 2 * PORTS_PER_MEMBER + 128 + len(allocation.data_disks):
             raise ValueError("qemu_file_limit_too_low")
         command = self.command(allocation)
         for path in (allocation.qmp_path, allocation.control_path):
@@ -165,7 +177,7 @@ class LinuxQemuDriver:
             if os.path.lexists(path):
                 raise ValueError("runtime_socket_in_use")
         try:
-            checked_file(allocation.disk_path, allocation.disk_bytes)
+            check_disks(allocation)
         except (OSError, ValueError) as exc:
             raise ValueError("habitat_disk_changed") from exc
         try:

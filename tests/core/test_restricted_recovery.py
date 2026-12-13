@@ -208,6 +208,21 @@ class RestrictedRecoveryTests(unittest.TestCase):
         view.authorize = lambda *args: False
         self.assertEqual(view.memory(member, reference)["status"], "rejected")
 
+        scratch = self.folder / "drill"
+        scratch.mkdir(mode=0o700)
+        controls = RecoveryControls(self.folder / "controls", self.folder / "witness")
+        profile = view.status()["profile_id"]
+        controls.establish(profile, uuid4().hex)
+        identity = controls.grant(profile, member, "identity", uuid4().hex)
+        options = dict(scratch=scratch, controls=controls, member_id=member, memory=reference)
+        with self.assertRaises(PermissionError):
+            RecoveryView.drill([(bundle, digest)], acknowledged=identity["result"]["sequence"], **options)
+        allowed = controls.grant(profile, member, "memory", uuid4().hex, reference=reference)
+        report = RecoveryView.drill([(bundle, digest)], acknowledged=allowed["result"]["sequence"], **options)
+        self.assertEqual(report["memory_read"], "verified")
+        self.assertNotIn("SELECTED LASTING MEMORY", json.dumps(report))
+        self.assertNotIn(reference["record_id"], json.dumps(report))
+
     def test_capture_through_existing_service_owner_does_not_start_activity(self):
         self.member(start=False)
         with CoreService(self.core) as service:

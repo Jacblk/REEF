@@ -125,25 +125,79 @@ activities. A permit ledger is not a cgroup or hypervisor memory reservation.
 Machine measurements, their source and time must remain distinct from commitments;
 missing measurements are shown as unknown.
 
-`Core.measure_resources(operation_id)` reads the process CPU affinity (or the
-platform CPU-count fallback), available host memory where supported, and the
-Core filesystem's free space. It derives worker permits from the observed CPU
-count and configured member capacity, with one permit reserved for control and
-recovery. That reserve does not reserve a physical CPU or RAM. Memory and storage
-facts are dated observations, not permission to start more Habitats.
+Before deployment, use `check-resources` to preview a proposed worker supply.
+Compare it with the current `resources` report. The check grants no permits,
+starts no VM and calls no model. Use `measure-resources` to authorize a new
+supply after reviewing the preview. Use the same optional `--peaks` file for
+both commands. Omitting it previews or records the defaults.
 
-Commands run from the repository root. Provision the envelope and import actual
-route evidence through the trusted operator before starting the execution owner,
-or through that owner's trusted embedding integration:
+Run these commands from the repository root as the trusted operator before
+starting the execution owner. Supply actual route evidence separately.
 
 ```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" check-resources \
+  --peaks "$HOST_PEAKS"
 python -B -m reef.core --root "$REEF_CORE_ROOT" measure-resources \
-  --operation-id "$SUPPLY_OPERATION_ID"
+  --peaks "$HOST_PEAKS" --operation-id "$SUPPLY_OPERATION_ID"
 python -B -m reef.core --root "$REEF_CORE_ROOT" observe-resources \
   --account "$ACCOUNT_ID" --evidence "$RESOURCE_EVIDENCE" \
   --operation-id "$OBSERVATION_OPERATION_ID"
 python -B -m reef.core --root "$REEF_CORE_ROOT" resources
 ```
+
+`HOST_PEAKS` is an operator-controlled JSON object. All fields are optional
+positive integers, with zero also allowed for Laya and model demand.
+Use observed peak demand on the target host. For example, a host
+with a local decision service and a per-worker local model could use the
+following estimates, in whole CPU cores and MiB.
+
+```json
+{
+  "host_cpus": 1, "host_memory_mb": 1024,
+  "laya_cpus": 1, "laya_memory_mb": 2048,
+  "model_cpus": 1, "model_memory_mb": 1024,
+  "vm_cpus": 1, "vm_memory_mb": 1536,
+  "worker_slots": 5, "reserve_slots": 1
+}
+```
+
+Core subtracts the shared host and Laya peaks from visible CPU and available
+RAM, then divides each remainder by the combined model and VM peak per worker.
+It rounds down and takes the smallest of these counts, member capacity and
+authorized permits minus protected permits. With eight CPUs and 8 GiB
+available in this example, CPU fits three workers, memory fits two and the
+permit ceiling fits four. A profile with eight member slots can use two
+workers. One occupied worker leaves one available.
+
+By default the host keeps one CPU and 256 MiB for control and recovery.
+Laya and model estimates default to zero. Set them explicitly when running
+these services locally. VM estimates cover at least the profile defaults and
+largest configured RAM and vCPU values. The default permit ceiling is 128
+including one protected permit. A single visible CPU therefore yields zero
+workers. Legacy operator supplies with no protected ledger permit still keep
+the host allowance.
+
+The preflight `result`, measurement receipt's `capacity` and operator
+`resources` view's `capacity` show `usable_slots`, `occupied_slots`,
+`available_slots`, `limiting_reasons` and each individual limit. The desktop
+shows live availability and reasons under **Accounts and resources**.
+A missing supply, host freeze or exhausted ledger space closes new admissions.
+Unknown CPU, available RAM or VM inventory also prevents new grants. Supply
+authorization persists across restarts. An operator can lower the ceiling
+without disturbing current commitments and must measure again to increase
+a previously measured ceiling.
+
+Core samples process affinity (or platform CPU count), Linux `MemAvailable`
+and filesystem space. Visible cgroup v2 CPU and RAM ceilings also apply.
+The live worker check repeats before allocation, at commit and on worker
+reacquisition. Standalone foreground API-key and local experiments check
+headroom before new work. They continue to use the brain journal without
+claiming a service worker. Starting a VM separately checks its CPU and RAM against
+current headroom. Neither path reserves hardware. Accounting for entire
+peaks against current availability can underestimate capacity when memory is
+already resident. Test real concurrent loads, including VM disk growth,
+before choosing deployment values. See [Core Habitats](core-habitats.md) for
+disk allocation and snapshot requirements.
 
 `RESOURCE_EVIDENCE` is a private JSON file containing supported, independently
 verified facts in the observation schema, not credentials or a generated proof.
@@ -207,6 +261,58 @@ decision projection reports the observed model selection, deterministic
 fallback, or blocked path; merely loading the model is not evidence that an
 allocation was committed.
 
+## Host pressure and the B49 stop path
+
+`CoreService` checks available memory and free space on the Core volume before
+starting the scheduler, then samples on a separate thread at one-second
+intervals. Each default floor is 256 MiB. Set both to measured operating
+margins for the target host. These are emergency thresholds, separate from
+the deployment's estimates for worker and VM peaks.
+
+The service freezes new work at either floor. By default it has no targets
+for automatic stops. An operator can grant permission to interrupt a
+particular member's activity and quit its running QEMU. Repeat
+`--pressure-stop-member` in the desired order. QEMU quit loses guest RAM and
+unsaved work. The following example authorizes one member for this service run.
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" serve \
+    --pressure-memory-mb 512 --pressure-storage-mb 1024 \
+    --pressure-stop-member "$MEMBER_ID"
+```
+
+1. The first low reading freezes new worker grants, births, dispatches and
+   QEMU allocation, configuration, start and disk operations. Reads,
+   original-operation lookup, settlement and stop remain available.
+2. Two consecutive fresh readings below or at the same floor permit one
+   authorized target per poll. Core records intent before requesting a
+   60-second `host_collapse_resource_use` emergency control. QEMU quit
+   requires an effective control and verification of the original VM. A
+   restart never retries an unresolved stop.
+3. A later measurement must exceed both floors. After a restart, the original
+   floors still apply to release. Only current thresholds and current
+   permissions can authorize another stop. For each attempted stop Core
+   also checks local worker quiescence and the original VM's stopped state.
+   An interrupt receipt, an unknown QEMU state or a failed or stale probe
+   cannot establish release. An operator's safe-headroom assertion cannot
+   override pending checks. Independent freezes remain in effect. Uncertain
+   provider calls and retained disk bytes stay charged under their normal
+   rules. Core does not start stopped VMs when pressure clears.
+
+Inspect `service snapshot` for `host_pressure`, the last measurements,
+the number of pending stops and the first unresolved target. Inspect
+`resources.admission_frozen` for the effective admission state. During
+`awaiting_release`, check the target member and original VM before deciding
+on manual containment. During `unavailable`, check the host metrics and
+ledger storage. Polling cannot guarantee containment of an abrupt outage
+or a full filesystem that no longer accepts control writes.
+
+Run the offline drill with `python -B -m unittest tests.core.test_host_pressure`.
+It injects memory and disk pressure, holds a model reply, loses a QEMU quit
+acknowledgement, reopens the service and checks release against the original
+VM. This exercises real Core journals and a substitute QEMU driver. Native
+limits and response times still require measurement on the deployment host.
+
 ## Reads, events and stop
 
 Trusted embedding applications use the public `reef.core` package:
@@ -214,7 +320,8 @@ Trusted embedding applications use the public `reef.core` package:
 | Interface | Meaning |
 | --- | --- |
 | `Core.configure_resources(supply, operation_id)` | Record a finite authorized worker envelope with source/time; retain existing commitments |
-| `Core.measure_resources(operation_id)` | Derive the initial worker envelope from dated CPU supply, separately reporting memory/storage facts |
+| `Core.check_resources(peaks=None)` | Preview a proposed worker supply, its effective limits and headroom |
+| `Core.measure_resources(operation_id, peaks=None)` | Record a worker envelope based on available CPU, RAM, calibrated peaks and reserves |
 | `Core.observe_resources(account_id, observation, operation_id)` | Import independently trusted route evidence for a saved registration |
 | `Core.resource_snapshot(member_id=None)` | Read current accounting; a member projection excludes other members' private activity |
 | `Core.resource_events(cursor, member_id=None)` | Read bounded versioned changes without inference; an expired cursor requires a new snapshot |

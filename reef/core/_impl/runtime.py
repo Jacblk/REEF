@@ -254,14 +254,16 @@ class Core:
             timeout_seconds=self.profile["budgets"]["timeout_seconds"])
         self.habitats = habitat_factory(self.root / "h", members=self.members, authorize=self._operator_authority,
             image=self.profile.get("image"), image_sha256=self.profile.get("image_sha256"),
-            memory_mb=self.profile["memory_mb"],
+            memory_mb=self.profile["memory_mb"], launch_check=self._check_launch_capacity,
             vcpus=self.profile["vcpus"], disk_mb=self.profile["disk_mb"], max_habitats=self.profile["max_members"])
         self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
             HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
         from .resources import CoreResources
-        self._resources = CoreResources(self.root, decision_model=decision_model, clock=self._decision_clock)
+        self._resources = CoreResources(self.root, decision_model=decision_model, clock=self._decision_clock,
+                                        capacity=self._capacity)
         from .autonomy import AutonomyStore
         self._autonomy = AutonomyStore(self.root, fresh_id=self._resources.fresh_id)
+        self._startup_wakes = {}
         from .decision_execution import DecisionExecutor
         self._decisions = DecisionExecutor(
             self.root, decision_model, clock=self._decision_clock,
@@ -480,6 +482,14 @@ class Core:
     def _freeze_host_admissions(self, operation_id):
         return self._resources.freeze_admissions("host_collapse_resource_use", operation_id)
 
+    def _stop_pressure_habitat(self, member_id, start_id, operation_id, expires_at_ns):
+        """Bind an authorized pressure stop to the observed original VM."""
+        with _configuration_lock(self.root):
+            current = self.habitats.allocation(self.context, member_id)
+            if current.start_id == start_id and current.state == "running" and self.habitats.verify(current):
+                return self.habitats.execute(self.context, "stop", {"member_id": member_id}, operation_id,
+                    stop_guard=lambda original: original == start_id and self._decision_clock() < expires_at_ns)
+
     @owned_mutation
     def restore_resource_admissions(self, measurement, operation_id):
         """Reopen admissions only after trusted safe-headroom observation."""
@@ -553,9 +563,13 @@ class Core:
             result["observations"] = [item for item in self._resources.snapshot()["observations"]
                 if item["account_ref"] == own_reference and item.get("route_id") == binding["account_id"]]
             result["account_binding"] = binding
+            if result["supply"]:
+                result["supply"].pop("peaks", None)
         else:
-            from .measurements import observe_host
-            result["host_observation"] = observe_host(self.root)
+            blocked = ("host_exhaustion_admission_frozen" if result["admission_frozen"] else
+                       "resource_ledger_capacity" if result["ledger_storage"]["admission_closed"] else None)
+            result["capacity"], result["host_observation"] = self._capacity(
+                result["supply"], result["occupancy"]["workers"], blocked=blocked)
         result["history"] = {"per_member_bytes": 1073741824, "maximum_age_seconds": 604800,
                              "used_bytes": None, "state": "not_implemented"}
         result["lasting_memory"] = {"used_bytes": None, "member_ceiling_bytes": None,
@@ -604,22 +618,39 @@ class Core:
                 routes = ((binding["account_ref"], binding["account_id"]),)
         return self._resources.events(cursor, member_id=member_id, authorized_routes=routes)
 
-    @owned_mutation
-    def measure_resources(self, operation_id):
-        """Derive a bounded worker envelope from the current process CPU supply.
-
-        One worker position remains reserved for control/recovery. These are
-        admission permits, not an operating-system CPU or memory reservation.
-        """
+    def _capacity(self, supply, occupied, *, blocked=None, peaks=None):
         from .measurements import observe_host
+        from .worker_capacity import assess
+        try:
+            memory, cpus = self.habitats.configured_peaks(self.context)
+            vm = (max(memory, self.profile["memory_mb"]), max(cpus, self.profile["vcpus"]))
+        except (OSError, ValueError, TypeError, sqlite3.Error):
+            vm = None
         measured = observe_host(self.root)
-        count = measured["cpu_count"]
-        if count is None:
-            return account_reply("rejected", reason="host_capacity_unknown")
-        result = self.configure_resources({"worker_slots": min(count, self.profile["max_members"] + 1),
-            "reserve_slots": 1, "source": measured["cpu_source"],
-            "observed_at_ns": measured["observed_at_ns"]}, operation_id)
-        return {**result, "measurement": measured}
+        return assess(measured, self.profile, vm, supply=supply, occupied=occupied,
+                      blocked=blocked, peaks=peaks), measured
+
+    def _check_launch_capacity(self, allocation):
+        """Check the requested VM even when the worker ledger is unconfigured."""
+        from .measurements import observe_host
+        from .worker_capacity import assess
+        peaks = self._resources.launch_peaks()
+        report = assess(observe_host(self.root), self.profile, (allocation.memory_mb, allocation.vcpus),
+                        peaks=peaks)
+        if not report["available_slots"]:
+            raise ValueError(report["limiting_reasons"][0])
+
+    def check_resources(self, *, peaks=None):
+        """Preview a proposed deployment envelope without changing the supply."""
+        self._current()
+        return self._resources.measure({} if peaks is None else peaks)
+
+    @owned_mutation
+    def measure_resources(self, operation_id, *, peaks=None):
+        """Authorize a dated CPU and memory envelope while preserving control capacity."""
+        self._current()
+        identifier(operation_id)
+        return self._resources.measure({} if peaks is None else peaks, operation_id)
 
     @owned_mutation
     def allocate_activities(self, requests, operation_id):
@@ -733,7 +764,7 @@ class Core:
         grant = allocated["result"]["grant"]
         return allocated, by_id[grant["operation_id"]]
 
-    def autonomous_snapshot(self, member_id):
+    def autonomous_snapshot(self, member_id, *, habitat_state=None):
         """Expose the member's durable rules and original autonomous activity."""
         if not self._member_available(member_id):
             return {"state": "blocked", "next_at_ns": None, "reason": "member_unavailable",
@@ -746,8 +777,33 @@ class Core:
             grant = self._resources.lookup(value["operation_id"]).get("result") or {}
             if not (grant.get("execution_id") or grant.get("turn_id")):
                 state = "eligible"
-        return {"state": state, **{key: value[key]
+        if habitat_state is None:
+            observed = self.execute("habitats", "read", {"member_id": member_id})
+            habitat_state = ((observed.get("result") or {}).get("habitat") or {}).get("state")
+        rest = None
+        if state == "resting":
+            if not value["version"]:
+                rest = "default_rest"
+            elif value["next_at_ns"] or value["policy"]["wake_on"]:
+                rest = "waiting_for_member_rule"
+            else:
+                rest = "member_rest"
+        return {"state": state, "rest_reason": rest,
+            "habitat_reason": self._habitat_block(habitat_state),
+            "startup_wake": self.startup_wake(member_id), **{key: value[key]
             for key in ("next_at_ns", "reason", "operation_id", "updated_at_ns")}}
+
+    @staticmethod
+    def _habitat_block(state):
+        if state == "running":
+            return None
+        return {"ready": "habitat_not_started", "stopped": "habitat_stopped",
+                "unknown": "habitat_runtime_unverified"}.get(state, "habitat_unavailable")
+
+    def startup_wake(self, member_id):
+        """Read the current service's single invitation without requesting work."""
+        wake = self._startup_wakes.get(member_id)
+        return dict(wake) if wake is not None else None
 
     @owned_mutation
     def recover_autonomy(self):
@@ -782,7 +838,7 @@ class Core:
         return store(self).autonomous_source_valid(member_id, source)
 
     def _resume_autonomous(self, member_id, operation_id):
-        """Permit explicit original-turn recovery after resource reacquisition.
+        """Permit approved original-turn recovery after resource reacquisition.
 
         Expired sources still permit original receipt lookup and stopping, but
         this method cannot restore permission for new dispatch from that source.
@@ -836,7 +892,6 @@ class Core:
         result = []
         for candidate in current["result"]["candidates"]:
             member = candidate["member_id"]
-            reason = None
             if self._decisions.blocks_admission(member):
                 self._autonomy.block(member, "member_execution_held")
                 continue
@@ -844,48 +899,53 @@ class Core:
                 self._autonomy.reconcile(member, candidate["operation_id"], "refused",
                                          reason="autonomous_source_unavailable")
                 continue
-            brain = self._read_brain(member)
-            connection = None
-            api_key = False
-            if brain["status"] != "known":
-                reason = "member_observation_unavailable"
-            else:
-                connection = self._route(member, brain["result"]["brain"])
-                if connection is None:
-                    reason = "model_not_configured"
-                elif direct_route(connection):
-                    from .activity import api_key_ready
-                    api_key = True
-                    if not api_key_ready(self, connection):
-                        reason = "auth_required"
-                elif not subscription_route(connection):
-                    reason = "subscription_route_required"
-            if reason is None and self.habitats.allocation(self.context, member).state != "running":
-                reason = "running_habitat_required"
-            account = self.member_account(member)
-            if reason is None and not api_key and (account["state"] != "bound" or not account["account_ref"]):
-                reason = "account_identity_unverified"
-            if reason is None:
-                if api_key:
-                    request = {"member_id": member, "operation_id": candidate["operation_id"],
-                               "connection_id": connection["connection_id"], "admission": "api_key"}
-                else:
-                    request = {"member_id": member, "operation_id": candidate["operation_id"],
-                               "account_ref": account["account_ref"], "binding_version": account["version"],
-                               "route_id": account["account_id"]}
-                preview = self._resources.preview([request], pending=True)
-                if not preview["eligible"]:
-                    reason = preview["excluded"][0]["reason"]
+            reason = self._wake_block(member, candidate["operation_id"], require_guest=True)
             self._autonomy.block(member, reason)
             if reason is None:
                 result.append(candidate)
         result.sort(key=lambda item: (item["created_at_ns"], item["member_id"]))
         return account_reply("known", {"candidates": result[:128]})
 
+    def _wake_block(self, member, operation_id, *, require_guest):
+        """Check member access and current supply without making a reservation."""
+        from .activity import api_key_ready
+        brain = self._read_brain(member)
+        if brain["status"] != "known":
+            return "member_observation_unavailable"
+        connection = self._route(member, brain["result"]["brain"])
+        if connection is None:
+            return "model_not_configured"
+        request = {"member_id": member, "operation_id": operation_id}
+        if direct_route(connection):
+            if not api_key_ready(self, connection):
+                return "auth_required"
+            request.update(connection_id=connection["connection_id"], admission="api_key")
+        elif subscription_route(connection):
+            account = self.member_account(member)
+            if account["state"] != "bound" or not account["account_ref"]:
+                return "account_identity_unverified"
+            request.update(account_ref=account["account_ref"], binding_version=account["version"],
+                           route_id=account["account_id"])
+        else:
+            return "subscription_route_required"
+        if require_guest:
+            try:
+                habitat = self.habitats.allocation(self.context, member, allow_unallocated=True)
+            except (ValueError, TypeError, KeyError, OSError, sqlite3.Error):
+                return "habitat_runtime_unverified"
+            reason = self._habitat_block(habitat.state if habitat else None)
+            if reason:
+                return reason
+        preview = self._resources.preview([request], pending=require_guest)
+        return None if preview["eligible"] else preview["excluded"][0]["reason"]
+
     @staticmethod
     def _autonomous_objective(candidate):
         source = candidate["source"]
-        return ("Consider your own autonomous opportunity within current permissions and resources. "
+        notice = ("Core has started. This is also your one-time wake notice. "
+                  "You decide whether to keep resting or change your QEMU power state. "
+                  if candidate.get("startup") else "")
+        return (notice + "Consider your own autonomous opportunity within current permissions and resources. "
             "You may remain silent, rest, read permitted conversations, continue a discussion, "
             "or manage your groups. No reply or task acceptance is required. "
             "Use autonomy.configure for your future wake rules or a one-time wake time. "
@@ -963,6 +1023,51 @@ class Core:
         with self._execution.hold(owner=True):
             self._current(exact=True)
             yield self
+
+    def habitat_suggestion(self, member_id):
+        """Ask the decision model for a hardware proposal without changing a VM."""
+        from .habitat_console import suggest
+
+        self._current(exact=True)
+        if self._resources.host_frozen():
+            return account_reply("rejected", reason="host_exhaustion_admission_frozen")
+        proposed = suggest(self, member_id)
+        self._current(exact=True)
+        if self._resources.host_frozen():
+            return account_reply("rejected", reason="host_exhaustion_admission_frozen")
+        return proposed
+
+    @owned_mutation
+    def _apply_habitat_suggestion(self, member_id, operation_id):
+        """The service owns the receipt, including decisions to leave hardware alone."""
+        from .habitat_console import hardware
+
+        identifier(member_id)
+        identifier(operation_id)
+        if self._decision_model is None:
+            return account_reply("rejected", reason="decision_model_not_configured")
+        if self._decisions.blocks_admission(member_id):
+            return account_reply("rejected", reason="member_execution_held")
+        previous = self.lookup({"principal": self.context.principal, "scope": self.context.scope,
+            "capability": "habitats", "version": 1, "operation_id": operation_id})
+        if previous.get("reason") != "operation_not_found":
+            if previous["status"] == "known":
+                return account_reply("rejected", reason="operation_conflict")
+            return previous
+        proposal = self.habitat_suggestion(member_id)
+        if proposal["status"] != "known":
+            return proposal
+        selected = proposal["result"]
+        if not selected["settings"]:
+            return account_reply("known", {"operation_state": "unchanged"})
+        with _configuration_lock(self.root):
+            self._current(exact=True)
+            current = hardware(self, member_id)
+            if current is None or digest([member_id, current]) != selected["snapshot_revision"]:
+                return account_reply("rejected", reason="habitat_configuration_changed")
+            return self._operator.execute("habitats", {
+                "version": 1, "action": selected["action"], "operation_id": operation_id,
+                "arguments": {"member_id": member_id, **selected["settings"]}})
 
     def evaluate_decision(self, projection, candidates, *, purpose, snapshot_revision, policy_revision):
         """Preview an operator-supplied projection without executing it.
@@ -1579,7 +1684,7 @@ class Core:
         if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
             return False
         watched = (capability == "members" and action == "activate"
-                   or capability == "habitats" and action in {"allocate", "start", "snapshot", "restore"})
+                   or capability == "habitats" and action in {"allocate", "configure", "start", "snapshot", "restore"})
         return watched and self._decisions.blocks_admission(member_id)
 
     def _current(self, *, exact=False):
@@ -1595,17 +1700,24 @@ class Core:
             raise PermissionError("Core delegation changed")
         return current
 
+    def _habitat_frozen(self, capability, action):
+        return (capability == "habitats" and action in {"allocate", "configure", "start", "snapshot", "restore"}
+                and self._resources.host_frozen())
+
     def _operator_authority(self, context, capability, action, arguments, operation_id):
         self._current()
+        if self._habitat_frozen(capability, action):
+            return False
         if self._lifecycle_closed(capability, action, arguments):
             return False
-        if (capability == "habitats" and action in {"snapshot", "restore"} and arguments
+        if (capability == "habitats" and action in {"configure", "snapshot", "restore"} and arguments
                 and not disk_request_allowed(self, arguments["member_id"], operation_id)):
             return False
         return context == self.context and (
             capability in {"members", "brains", "habitats"} and action == "recovery_snapshot"
             or capability == "members" and action in {"create", "read", "list", "rename", "remove", "lookup", "expand_capacity", "capacity"}
-            or capability == "habitats" and action in {"allocate", "start", "snapshot", "restore", "read", "stop", "lookup"})
+            or capability == "habitats" and action in {"allocate", "configure", "start", "snapshot", "restore",
+                                                      "read", "stop", "lookup"})
 
     def export_recovery(self, destination, operation_id, *, members, authorize):
         """Stage scoped critical data under explicit current memory-export rights."""
@@ -2437,6 +2549,9 @@ class Core:
             except (ValueError, TypeError):
                 return {"status": "rejected", "reason": "invalid_arguments", "operation": None, "result": None}
             return self.remove_member(arguments["member_id"], operation_id)
+        if self._habitat_frozen(capability, action):
+            return {"status": "rejected", "reason": "host_exhaustion_admission_frozen",
+                    "operation": None, "result": None}
         if self._lifecycle_closed(capability, action, arguments):
             return {"status": "rejected", "reason": "member_execution_held", "operation": None, "result": None}
         if (type(arguments) is dict and (
@@ -2446,7 +2561,7 @@ class Core:
         command = {"version": 1, "action": action, "arguments": arguments}
         if operation_id is not None:
             command["operation_id"] = operation_id
-        if capability == "habitats" and action in {"allocate", "start", "snapshot", "restore", "stop"}:
+        if capability == "habitats" and action in {"allocate", "configure", "start", "snapshot", "restore", "stop"}:
             with _configuration_lock(self.root):
                 self._current()
                 return self._operator.execute(capability, command)
@@ -2460,12 +2575,12 @@ class Core:
         if not self._member_available(member_id):
             raise PermissionError("Member unavailable")
         self._ensure_private_state_for_continuation(member_id)
-        allocation = self.habitats.allocation(self.context, member_id)
+        allocation = self.habitats.allocation(self.context, member_id, allow_unallocated=True)
         # Core's tools, including a request to restore a broken guest, do not
         # depend on a healthy dispatcher. Never substitute host file execution.
         channel = None
         bound = Context(member_id, self.context.scope, self.context.guest_boot)
-        if allocation.state == "running":
+        if allocation is not None and allocation.state == "running":
             try:
                 channel = self._channel_factory(allocation.control_path, principal=member_id, scope=self.context.scope,
                     peer_pid=allocation.pid, verify=lambda: self.habitats.verify(allocation))
@@ -2932,8 +3047,7 @@ class Core:
                     return observed
                 if action in {"resume", "interrupt"}:
                     return wait(command(action, {"generation": active_generation,
-                        **({"expected_turn_id": target_operation_id} if action == "interrupt"
-                            and target_operation_id else {})}, operation_id))
+                        **({"expected_turn_id": target_operation_id} if target_operation_id else {})}, operation_id))
                 original = lookup(operation_id)
                 if original["status"] == "known":
                     original_generation = original["result"]["brain"]["generation"]

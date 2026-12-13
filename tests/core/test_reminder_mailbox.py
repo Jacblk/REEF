@@ -768,6 +768,8 @@ class ReminderMailboxCliTests(unittest.TestCase):
         parser = cli["parser"]()
         options = parser.parse_args([
             "--root", "/tmp/core", "serve", "--reminder-mailbox-config", "/tmp/mailbox.json",
+            "--pressure-memory-mb", "512", "--pressure-storage-mb", "1024",
+            "--pressure-stop-member", "a" * 32, "--pressure-stop-member", "b" * 32,
         ])
         mailbox = object()
         with patch("reef.core.ReminderMailbox.from_config_file", return_value=mailbox) as load, \
@@ -779,7 +781,8 @@ class ReminderMailboxCliTests(unittest.TestCase):
             load.assert_called_once()
             self.assertEqual(load.call_args.kwargs["state_root"], options.root)
             self.assertEqual(core_type.call_args.kwargs["birth_reminder_sender"], mailbox)
-            service_type.assert_called_once_with(core_type.return_value, reminder_reply_poller=mailbox)
+            service_type.assert_called_once_with(core_type.return_value, reminder_reply_poller=mailbox,
+                pressure_memory_mb=512, pressure_storage_mb=1024, pressure_stop_members=["a" * 32, "b" * 32])
             service.serve_forever.assert_called_once()
 
         bad = parser.parse_args([

@@ -54,6 +54,8 @@ class QemuIO:
 
 class ProviderRoutingTests(unittest.TestCase):
     def setUp(self):
+        from tests.core._resource_fixture import offline_host
+        self.enterContext(offline_host())
         temporary = tempfile.TemporaryDirectory(prefix="reef-provider-routing-")
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)

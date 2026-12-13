@@ -1,7 +1,16 @@
 """Explicit offline evidence, never inferred from a mock model's existence."""
 
 import time
+from unittest.mock import patch
 from uuid import uuid4
+
+
+def offline_host():
+    """Keep mock VM and model workloads independent of the test runner's hardware."""
+    def cpu_memory():
+        return 4, "fixture", {"total_bytes": 16 * 1024**3, "available_bytes": 8 * 1024**3, "source": "fixture"}
+
+    return patch("reef.core._impl.measurements._cpu_memory", cpu_memory)
 
 
 def default_account_id(core):

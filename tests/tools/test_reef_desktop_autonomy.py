@@ -18,6 +18,20 @@ def autonomous(state="blocked", **changes):
 
 
 class AutonomyProjectionTests(unittest.TestCase):
+    def test_member_rest_and_offline_guest_are_separate_from_restart_decisions(self):
+        reply = desktop_tests.response()
+        member = reply["result"]["members"][0]
+        member["autonomy"] = autonomous("resting", rest_reason="member_rest", habitat_reason="habitat_stopped",
+            startup_wake={"state": "completed", "private": "hidden text"})
+        member["restart_recovery"] = {"state": "abstained", "reason": "decision_model_not_configured",
+                                      "raw": "hidden text"}
+        row = desktop.snapshot_view(reply)["members"][0]
+        self.assertEqual(row["autonomy"]["rest_reason"], "member_rest")
+        self.assertEqual(row["autonomy"]["habitat_reason"], "habitat_stopped")
+        self.assertEqual(row["autonomy"]["startup_wake"]["state"], "completed")
+        self.assertEqual(row["restart_recovery"]["reason"], "decision_model_not_configured")
+        self.assertNotIn("hidden text", repr(row))
+
     def test_model_pause_is_distinct_from_an_identity_change(self):
         reply = desktop_tests.response()
         member = reply["result"]["members"][0]
