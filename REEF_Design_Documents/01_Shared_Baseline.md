@@ -1,8 +1,8 @@
 # REEF | Shared Baseline
 
-> Current version H52 (2026-12-12). [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md) clarifies B64 and B62 with B110 and B111.
+> Current version H53 (2026-12-13). [D09/H7](Topic_Conclusions/D09_Core_Control_Storage_H7.md), [D07/H4](Topic_Conclusions/D07_Communication_and_Collaboration_H4.md), [D06/H15](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H15.md) and [D07/H5](Topic_Conclusions/D07_Communication_and_Collaboration_H5.md) record B112–B119 on control storage, communication, chat access and recovery.
 >
-> Supersedes H51. The [previous shared documents](Historical_Archive/D01_H10_Previous_Shared_Documents.zip) preserve guide H121, baseline H51, register H121 and integrated design H105 with their source commit and checksums.
+> Supersedes H52. The [previous shared documents](Historical_Archive/D09_H7_D07_H4_Previous_Shared_Documents.zip) preserve guide H122, baseline H52, register H122 and integrated design H106 with their source commit and checksums.
 
 <details>
 <summary>Earlier handoffs through H44 (2026-12-10)</summary>
@@ -132,6 +132,14 @@
 | B109 | Each member decides how to fit its next steps in available space. Core can report observations and must protect existing commitments and its records. | [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md), D02-008. No automatic future allocation, required declaration or new deletion authority. |
 | B110 | Give a finally approved birth priority only when competing for the same remaining capacity. Preserve the request and approval during a deferral. Admit unrelated work and recheck at commit without preempting existing allocations. | [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md), D01-034, refining B64. |
 | B111 | Warn the human and let Laya coordinate feasible work. When storage runs short, restrict new births and additional storage without freezing unrelated activity. Core contains a real threat to the host under B49. | [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md), D01-035, refining B62. No automatic deletion or release on authorization alone. |
+| B112 | Prioritize stop, suspension, isolation, settlement and needed recovery. Base routine service, lifecycle and autonomy growth on available space. Warn early and keep Laya within its existing authority. | [D09/H7](Topic_Conclusions/D09_Core_Control_Storage_H7.md). Items 07, 08 and 15. No fixed cumulative database size or activity count. B47 and B49 remain in force. |
+| B113 | Compact settled and definitively refused service details after 30 days. Preserve original identities, unresolved work, formal lifecycle evidence and replay protection. Aggregate repeated reminder failures and increase retry intervals. | [D09/H7](Topic_Conclusions/D09_Core_Control_Storage_H7.md). Keep existing reminder and timeout clocks. Compact finished autonomous records without replaying consumed sources. |
+| B114 | A private message or structured group mention from a human or a member requires one immediate attempt to wake the addressed member, even at rest. Preserve the saved message if blocked. Never retry that wake automatically. | [D07/H4](Topic_Conclusions/D07_Communication_and_Collaboration_H4.md). D07-027. Refines B29. Rules still govern ordinary opportunities. Authorization, suspension, isolation and resource checks remain binding. |
+| B115 | Members may open private chats and groups. Human access to a member pair requires both consents and is read-only for subsequent messages. Either participant can withdraw. Groups use accepted membership. Formal collaboration invitations are independent of chat. | [D07/H4](Topic_Conclusions/D07_Communication_and_Collaboration_H4.md). D07-028 and D07-029. B30–B32 continue to govern terms, decisions, contact and custody. No implicit acceptance. |
+| B116 | Retire both lifetime limits on chat control records. Account by category and compact settled details in batches. Keep unresolved and anti-replay evidence. Protect exit, decline, revocation, closure and settlement. | [D06/H15](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H15.md). D06-010, item 16. Per-member history, receipt minimums and agreed evidence deadlines continue to apply. |
+| B117 | Retire the fixed chat database ceiling and whole-file free-space rule. Check the proposed transaction and rollback, host reserve, obligations and recovery needs. Warn early and pause affected growth when safe supply is unknown or insufficient. | [D06/H15](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H15.md). D06-011, item 17. Preserve prior access, original evidence and urgent controls. |
+| B118 | Capture necessary chat metadata in parts from one consistent recovery point. Verify all parts before publication. Warn on failure and preserve the last verified point. | [D06/H15](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H15.md). D06-012, chat portion of item 32 only. Existing custody boundaries and other domain limits remain separate. |
+| B119 | Make ordinary chat available at registration without a profile-wide idle requirement. Preserve authorized independent working context, current chat permissions and outstanding operations. | [D07/H5](Topic_Conclusions/D07_Communication_and_Collaboration_H5.md). D07-030, item 18. B114 and B115 still govern directed wakes, visibility and formal invitations. |
 
 ## 3. Design and archiving practices
 
@@ -143,6 +151,15 @@
 | B28 | The current Windows host persistently prevents the hypervisor from starting with Windows. Continue testing the VMware → Ubuntu → KVM Habitat approach in that configuration. | The user said they had “permanently disabled the feature it relies on (preventing the hypervisor from starting with Windows).” Here “persistently” means the current boot configuration remains in effect. It is reversible. Consequently, VBS/Memory Integrity cannot serve as a current runtime security boundary. B28 supersedes B27's requirement to prioritize retaining VBS/HVCI. It does not change B07/B16/B19/B25/B26 or automatically authorize production KVM, software installation or adjustments to other host security features. |
 
 ## 4. Matters outside the confirmed baseline
+
+[D06/H15](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H15.md) leaves journal estimates, pressure thresholds, part sizes and
+spooling details to engineering. [D07/H5](Topic_Conclusions/D07_Communication_and_Collaboration_H5.md) leaves lazy store creation and
+the proof of matching working context to implementation. Other capture
+budgets remain open for discussion.
+
+[D09/H7](Topic_Conclusions/D09_Core_Control_Storage_H7.md) leaves the free-space margin, warning threshold, batch sizes and
+retry intervals to engineering. [D07/H4](Topic_Conclusions/D07_Communication_and_Collaboration_H4.md) leaves command names, interface
+layout and the representation of the parties' agreement to implementation.
 
 [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md) leaves numeric warning margins, registration sizes and how the
 operator sees an alert to implementation and deployment.
