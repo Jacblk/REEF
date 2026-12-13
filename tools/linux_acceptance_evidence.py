@@ -47,9 +47,10 @@ USE_PERCENT = re.compile(r"[0-9]+%\Z")
 # so a captured file can be read without the source tree. They are not measurements.
 HISTORY_LOGICAL_BYTES = 1073741824
 HISTORY_MAX_AGE_SECONDS = 604800
-CONVERSATION_PHYSICAL_BYTES = 17179869184
-CONVERSATION_HEADROOM_BYTES = 134217728
+CONVERSATION_DEFAULT_HOST_RESERVE_BYTES = 268435456
+CONVERSATION_CLOSEOUT_RESERVE_BYTES = 8388608
 RECOVERY_PAYLOAD_LIMIT_BYTES = 67108864
+RECOVERY_CHAT_PART_LIMIT_BYTES = 1048576
 RECOVERY_FREE_HEADROOM_BYTES = 8388608
 EXTERNAL_CHECKPOINT_CAP = 1024
 CUSTODY_WINDOW_SECONDS = 2592000
@@ -599,7 +600,8 @@ def resource_headroom(memory, core_properties, laya_properties, filesystems, *, 
         "laya_cpu_quota_per_sec_usec": _systemd_usec(laya_properties, "CPUQuotaPerSecUSec"),
         "laya_unit_load_state": laya_unit_load_state,
         "filesystem_available_bytes": available,
-        "filesystem_available_minus_maximum_staging_bytes": None if available is None else available - staging,
+        "filesystem_available_minus_maximum_staging_bytes": None,
+        "filesystem_available_minus_base_staging_bytes": None if available is None else available - staging,
     }
 
 
@@ -607,12 +609,18 @@ def published_contract():
     return {
         "history_logical_bytes_per_member": HISTORY_LOGICAL_BYTES,
         "history_maximum_age_seconds": HISTORY_MAX_AGE_SECONDS,
-        "conversation_physical_ceiling_bytes": CONVERSATION_PHYSICAL_BYTES,
-        "conversation_filesystem_headroom_bytes": CONVERSATION_HEADROOM_BYTES,
-        "recovery_plaintext_payload_limit_bytes": RECOVERY_PAYLOAD_LIMIT_BYTES,
+        # Keep the old report fields explicitly unset for existing v1 readers.
+        "conversation_physical_ceiling_bytes": None,
+        "conversation_filesystem_headroom_bytes": None,
+        "conversation_admission": "transaction_and_host_reserves",
+        "conversation_default_host_reserve_bytes": CONVERSATION_DEFAULT_HOST_RESERVE_BYTES,
+        "conversation_closeout_reserve_bytes": CONVERSATION_CLOSEOUT_RESERVE_BYTES,
+        "recovery_plaintext_payload_limit_bytes": None,
+        "recovery_critical_payload_limit_bytes": RECOVERY_PAYLOAD_LIMIT_BYTES,
+        "recovery_chat_part_limit_bytes": RECOVERY_CHAT_PART_LIMIT_BYTES,
         "recovery_free_headroom_bytes": RECOVERY_FREE_HEADROOM_BYTES,
-        "recovery_staging_free_for_maximum_plaintext_bytes": (
-            RECOVERY_PAYLOAD_LIMIT_BYTES + RECOVERY_FREE_HEADROOM_BYTES),
+        "recovery_staging_free_for_maximum_plaintext_bytes": None,
+        "recovery_staging_base_bytes": RECOVERY_PAYLOAD_LIMIT_BYTES + RECOVERY_FREE_HEADROOM_BYTES,
         "external_checkpoint_cap": EXTERNAL_CHECKPOINT_CAP,
         "external_coverage_points": {"hourly": 24, "daily": 7, "weekly": 4},
         "custody_window_seconds": CUSTODY_WINDOW_SECONDS,

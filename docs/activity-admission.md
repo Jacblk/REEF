@@ -161,9 +161,10 @@ following estimates, in whole CPU cores and MiB.
 }
 ```
 
-Core subtracts the shared host and Laya peaks from visible CPU and available
-RAM, then divides each remainder by the combined model and VM peak per worker.
-It rounds down and takes the smallest of these counts, member capacity and
+For deployment planning, `check-resources` subtracts the shared host and
+Laya peaks from visible CPU and available RAM, then divides each remainder
+by the combined model and VM peak per worker. It rounds down and takes
+the smallest of these counts, an explicit enrollment ceiling if set and
 authorized permits minus protected permits. With eight CPUs and 8 GiB
 available in this example, CPU fits three workers, memory fits two and the
 permit ceiling fits four. A profile with eight member slots can use two
@@ -171,13 +172,27 @@ workers. One occupied worker leaves one available.
 
 By default the host keeps one CPU and 256 MiB for control and recovery.
 Laya and model estimates default to zero. Set them explicitly when running
-these services locally. VM estimates cover at least the profile defaults and
-largest configured RAM and vCPU values. The default permit ceiling is 128
+these services locally. The deployment preview covers at least the profile
+defaults and the largest restartable RAM and vCPU values. The default
+permit ceiling is 128
 including one protected permit. A single visible CPU therefore yields zero
 workers. Legacy operator supplies with no protected ledger permit still keep
 the host allowance.
 
-The preflight `result`, measurement receipt's `capacity` and operator
+An authorized `measure-resources` uses live capacity to set the worker
+ceiling. It preserves explicit cost estimates. Live checks count each
+running or unresolved guest once at its configured peak or the explicit
+VM floor, whichever is higher. Charging that peak against currently
+available memory can be conservative for resident pages. Enrollment
+limits apply to the deployment preview. A pending allocation, ready
+guest or verified stop
+adds no live CPU or RAM charge. A new worker requires its model peak
+with a minimum scheduling allowance of one CPU and 128 MiB. A VM start
+includes the proposed guest peak and existing workers. VM start intents
+and worker admissions share the profile's serialized admission gate.
+These checks apply to all model routes.
+
+The preflight `result`, measurement receipt's `capacity` and live operator
 `resources` view's `capacity` show `usable_slots`, `occupied_slots`,
 `available_slots`, `limiting_reasons` and each individual limit. The desktop
 shows live availability and reasons under **Accounts and resources**.
@@ -185,7 +200,8 @@ A missing supply, host freeze or exhausted ledger space closes new admissions.
 Unknown CPU, available RAM or VM inventory also prevents new grants. Supply
 authorization persists across restarts. An operator can lower the ceiling
 without disturbing current commitments and must measure again to increase
-a previously measured ceiling.
+a previously measured ceiling. An earlier low measurement remains in
+force after upgrade until an operator authorizes a fresh measurement.
 
 Core samples process affinity (or platform CPU count), Linux `MemAvailable`
 and filesystem space. Visible cgroup v2 CPU and RAM ceilings also apply.
@@ -227,7 +243,8 @@ time. Independently eligible human requests retain immediate refusal semantics.
 Final birth admission, direct and model-assisted worker grants, worker
 reacquisition, and observed capacity release share one serialized Core admission
 gate. A finally approved birth gets priority when a direct registration
-would take the last member slots or registry bytes it needs. A deferred
+would use required enrollment places, registry capacity or the same
+retained-storage headroom. A deferred
 re-check leaves workers and model accounts available. Existing grants and
 original-operation recovery keep their identities.
 

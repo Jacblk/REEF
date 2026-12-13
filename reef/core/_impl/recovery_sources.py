@@ -67,11 +67,13 @@ class _Budget:
         return value
 
     def rows(self, db, query, project=None):
-        result = []
-        for row in db.execute(query):
-            item = dict(row)
-            result.append(self.add(_pick(item, tuple(item)) if project is None else project(item)))
-        return result
+        return [self.add(row) for row in _projected(db, query, project)]
+
+
+def _projected(db, query, project):
+    for row in db.execute(query):
+        item = dict(row)
+        yield _pick(item, tuple(item)) if project is None else project(item)
 
 
 def _accounts(core, budget):
@@ -129,7 +131,12 @@ def _chat_result(value):
     return result
 
 
-def _conversations(db, budget):
+def _conversations(db, budget, chat=None):
+    def collect(section, query, project=None):
+        if chat is None:
+            return budget.rows(db, query, project)
+        return chat.rows(section, _projected(db, query, project))
+
     settings = db.execute("SELECT value FROM settings WHERE singleton=1").fetchone()
     if settings is None:
         raise ValueError("Conversation recovery settings unavailable")
@@ -143,21 +150,37 @@ def _conversations(db, budget):
         if row["target_id"] is not None:
             result["member_id"] = identifier(row["target_id"])
         return result
-    return {"state": "captured",
-        "settings": budget.add(_pick(_json(settings[0]), ("version", "human_id", "history_bytes",
-            "physical_bytes", "headroom_bytes", "control_bytes", "max_receipts"))),
-        "private": budget.rows(db, "SELECT conversation_id,human_id,member_id,created_ns "
+    social = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='offers'").fetchone():
+        social["peer_chats"] = collect("peer_chats", "SELECT conversation_id,first_id,second_id,created_ns,"
+            "first_allows,second_allows FROM peer_chats ORDER BY conversation_id")
+        social["offers"] = collect("offers", "SELECT sequence,invitation_id,inviter_id,recipient_id,terms_hash,"
+            "created_ns,expires_ns,evidence_until_ns,withdrawal_seconds,state,decision_ns FROM offers ORDER BY sequence")
+        social["offer_receipts"] = collect("offer_receipts", "SELECT operation_id,actor_id,fingerprint FROM offer_receipts "
+            "ORDER BY operation_id")
+        social["closed_contacts"] = collect("closed_contacts", "SELECT actor_id,peer_id FROM closed_contacts ORDER BY actor_id,peer_id")
+        social["published_contacts"] = collect("published_contacts", "SELECT member_id FROM published_contacts ORDER BY member_id")
+    custody = budget.add(_pick(_json(settings[0]), ("version", "human_id", "history_bytes",
+        "physical_bytes", "headroom_bytes", "control_bytes", "max_receipts")))
+    sections = {**social,
+        "private": collect("private", "SELECT conversation_id,human_id,member_id,created_ns "
                                "FROM conversations ORDER BY conversation_id"),
-        "groups": budget.rows(db, "SELECT conversation_id,owner_id,created_ns,state,version "
+        "groups": collect("groups", "SELECT conversation_id,owner_id,created_ns,state,version "
                               "FROM groups ORDER BY conversation_id"),
-        "memberships": budget.rows(db, "SELECT conversation_id,member_id,generation,membership_id,role,"
+        "memberships": collect("memberships", "SELECT conversation_id,member_id,generation,membership_id,role,"
             "joined_ns,joined_sequence,left_ns FROM group_members ORDER BY conversation_id,member_id,generation"),
-        "invitations": budget.rows(db, "SELECT invitation_id,conversation_id,inviter_id,recipient_id,"
+        "invitations": collect("invitations", "SELECT invitation_id,conversation_id,inviter_id,recipient_id,"
             "created_ns,expires_ns,state,decision_ns FROM group_invitations ORDER BY invitation_id"),
-        "operations": budget.rows(db, "SELECT operation_id,actor,kind,fingerprint,response,created_ns "
+        "operations": collect("operations", "SELECT operation_id,actor,kind,fingerprint,response,created_ns "
                                   "FROM receipts ORDER BY operation_id", operation),
-        "wakes": budget.rows(db, "SELECT message_id,send_operation_id,target_id,operation_id,state,reason,"
+        "wakes": collect("wakes", "SELECT message_id,send_operation_id,target_id,operation_id,state,reason,"
                              "updated_ns FROM wakes ORDER BY message_id,target_id", wake)}
+    if chat is None:
+        return {"state": "captured", "settings": custody, **sections}
+    chat.flush()
+    if not chat.inventory.count:
+        return {"state": "captured", "settings": custody, **dict.fromkeys(sections, [])}
+    return {"state": "partitioned", "settings": custody, "rows": sections}
 
 
 def _policy(value):
@@ -176,6 +199,8 @@ def _source(value):
 
 
 def _autonomy(db, budget):
+    from .autonomy import attempt_source, configuration_response
+
     def policy(row):
         return {**_pick(row, ("member_id", "version", "adopted_ns", "updated_ns", "reason")),
                 "policy": _policy(_json(row["policy"]))}
@@ -187,8 +212,8 @@ def _autonomy(db, budget):
     def operation(row):
         result = _pick(row, ("operation_id", "member_id", "kind", "fingerprint", "policy_version",
                             "state", "reason", "created_ns", "updated_ns"))
-        result["source"] = None if row["source"] is None else _source(_json(row["source"]))
-        result["response"] = None if row["response"] is None else _response(_json(row["response"]), response)
+        result["source"] = None if row["source"] is None else _source(attempt_source(row))
+        result["response"] = None if row["response"] is None else _response(configuration_response(row), response)
         return result
     def stream(row):
         return {**_pick(row, ("member_id", "kind", "watermark", "last_version")),
@@ -245,10 +270,12 @@ def _resources(db, budget):
 
 
 def _service(db, budget):
+    from .control_storage import receipt_outcome
+
     def operation(row):
-        value = _json(row["outcome"])
+        value = receipt_outcome(_json(row["outcome"]))
         outcome = _pick(value, ("status", "reason", "operation_state", "brain_state", "generation",
-            "turn_id", "identity_state", "habitat_state", "target_operation_id"))
+            "turn_id", "identity_state", "habitat_state", "target_operation_id", "details_expired"))
         if "account_binding" in value:
             outcome["account_binding"] = _pick(value["account_binding"], _BINDING)
         return {**_pick(row, ("operation_id", "request_hash", "action", "member_id", "state",
@@ -259,7 +286,7 @@ def _service(db, budget):
 
 
 @contextmanager
-def capture_sources(core):
+def capture_sources(core, *, chat=None):
     """Hold every enabled Core store until the caller finishes its whole cut.
 
     No lazy store constructor, pruning read, provider operation or scheduler is
@@ -284,7 +311,7 @@ def capture_sources(core):
             db = databases.get(name)
             result[name] = {"state": "not_enabled"} if db is None else {"state": "captured"}
         if "conversations" in databases:
-            result["conversations"] = _conversations(databases["conversations"], budget)
+            result["conversations"] = _conversations(databases["conversations"], budget, chat)
         if "autonomy" in databases:
             result["autonomy"] = _autonomy(databases["autonomy"], budget)
         if "resources" in databases:

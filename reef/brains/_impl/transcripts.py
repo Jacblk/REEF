@@ -5,7 +5,7 @@ import json
 import math
 import sqlite3
 
-from reef._foundation import canonical, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, safe_directory
 from reef.brains._impl import operation_receipts
 
 
@@ -35,16 +35,13 @@ def private_uri(root, name):
     if path.parent != root or path.resolve() != path:
         raise ValueError("Transcript store is missing or redirected")
     private(path)
-    for suffix in ("-journal", "-wal", "-shm"):
-        sidecar = path.with_name(path.name + suffix)
-        if sidecar.exists() or sidecar.is_symlink():
-            private(sidecar)
+    check_sqlite_sidecars(path, exact_mode=0o600)
     return path.as_uri() + "?mode=rw"
 
 
 @contextmanager
-def database(root, name):
-    db = sqlite3.connect(private_uri(root, name), uri=True, timeout=5, isolation_level=None)
+def database(root, name, *, timeout=5):
+    db = sqlite3.connect(private_uri(root, name), uri=True, timeout=timeout, isolation_level=None)
     db.row_factory = sqlite3.Row
     try:
         db.execute("PRAGMA trusted_schema=OFF")

@@ -7,7 +7,6 @@ This module never calls a model, selects resources, or reads conversation bodies
 from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import sqlite3
@@ -15,8 +14,9 @@ import stat
 import threading
 import time
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 from reef.capabilities.contracts import CommandSpec, Field, Outcome
+from .control_storage import RESERVE, headroom
 
 
 _ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -59,29 +59,56 @@ def _operation(member, version, source):
     return digest({"member": member, "policy": version, "source": source})[:32]
 
 
+def configuration_response(row):
+    """Rebuild a compact receipt from immutable columns, never the current policy."""
+    value = json.loads(row["response"])
+    if "status" in value:
+        return value
+    if "reason" in value:
+        return _reply("rejected", reason=value["reason"])
+    return _reply("known", {"member_id": row["member_id"], "operation_id": row["operation_id"],
+        "version": row["policy_version"] + 1, "policy": value["policy"], "adopted_at_ns": row["created_ns"]})
+
+
+def _compact_configuration(response):
+    if response["status"] == "rejected":
+        return canonical({"reason": response["reason"]})
+    return canonical({"policy": response["result"]["policy"]})
+
+
+_SOURCE_KEYS = ("kind", "source_id", "version", "sequence", "expires_ns", "conversation_id", "membership_id")
+
+
+def attempt_source(row):
+    source = json.loads(row["source"])
+    if type(source) is list:
+        source = {key: value for key, value in zip(_SOURCE_KEYS, source, strict=True)
+                  if value is not None or key == "expires_ns"}
+        if digest(source) != row["fingerprint"]:
+            raise ValueError("Autonomy source fingerprint mismatch")
+    return source
+
+
 class AutonomyStore:
     """One transaction orders rules, coalescing, original claims and fences.
 
     Three source watermarks per member survive expiry and consumption. Original
-    operations are never forgotten: bounded control saturation rejects new work
-    instead of making an old ID reusable. Reads do not schedule model activity.
+    operations survive compaction. Reads do not schedule model activity.
     """
 
     def __init__(self, root, *, clock=time.time_ns, max_members=4096,
-                 max_receipts=65536, physical_bytes=32 * 1024**2,
-                 headroom_bytes=8 * 1024**2, disk_free=None, fresh_id=None):
+                 headroom_bytes=RESERVE, disk_free=None, fresh_id=None):
         self.root = safe_directory(root)
         if not callable(clock):
             raise ValueError("An autonomy clock is required")
         if fresh_id is not None and not callable(fresh_id):
             raise ValueError("Invalid autonomous operation ID issuer")
         self._fresh_id = fresh_id
-        for value, minimum in ((max_members, 1), (max_receipts, 1),
-                               (physical_bytes, 262144), (headroom_bytes, 0)):
+        for value, minimum in ((max_members, 1), (headroom_bytes, 0)):
             if not _integer(value, minimum):
                 raise ValueError("Invalid autonomy capacity")
-        self.clock, self.max_members, self.max_receipts = clock, max_members, max_receipts
-        self.physical_bytes, self.headroom_bytes = physical_bytes, headroom_bytes
+        self.clock, self.max_members = clock, max_members
+        self.headroom_bytes = headroom_bytes
         self.disk_free = disk_free or (lambda: shutil.disk_usage(self.root).free)
         self._local = threading.local()
         folder = self.root / "autonomy"
@@ -97,12 +124,14 @@ class AutonomyStore:
             os.close(descriptor)
         with self._database() as db:
             db.execute("CREATE TABLE IF NOT EXISTS settings (value TEXT NOT NULL)")
-            settings = canonical({"version": 1, "max_members": max_members,
-                "max_receipts": max_receipts, "physical_bytes": physical_bytes,
-                "headroom_bytes": headroom_bytes})
+            settings = canonical({"version": 2, "max_members": max_members, "headroom_bytes": headroom_bytes})
+            legacy = canonical({"version": 1, "max_members": max_members, "max_receipts": 65536,
+                                "physical_bytes": 32 * 1024**2, "headroom_bytes": headroom_bytes})
             old = db.execute("SELECT value FROM settings").fetchone()
             if old is None:
                 db.execute("INSERT INTO settings VALUES (?)", (settings,))
+            elif old[0] == legacy:
+                db.execute("UPDATE settings SET value=?", (settings,))
             elif old[0] != settings:
                 raise ValueError("Autonomy custody settings differ from their original store")
             db.execute("""CREATE TABLE IF NOT EXISTS policies (
@@ -118,6 +147,13 @@ class AutonomyStore:
                 source TEXT, response TEXT, state TEXT NOT NULL, reason TEXT,
                 created_ns INTEGER NOT NULL, updated_ns INTEGER NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS member_operations ON operations(member_id,kind,state)")
+            db.execute("CREATE INDEX IF NOT EXISTS attempt_identity ON operations(member_id,policy_version,fingerprint) "
+                       "WHERE kind='attempt'")
+            db.execute("CREATE INDEX IF NOT EXISTS open_attempts ON operations(member_id,created_ns) "
+                       "WHERE kind='attempt' AND state NOT IN ('ended','refused')")
+            db.execute("""CREATE INDEX IF NOT EXISTS detailed_operations ON operations(updated_ns)
+                WHERE state IN ('ended','refused') AND
+                (substr(source,1,1)='{' OR instr(response,'"status":')>0)""")
 
     @contextmanager
     def _database(self):
@@ -126,19 +162,13 @@ class AutonomyStore:
             yield current
             return
         _private(self.path)
-        for suffix in ("-journal", "-wal", "-shm"):
-            try:
-                _private(Path(str(self.path) + suffix))
-            except FileNotFoundError:
-                pass
+        check_sqlite_sidecars(self.path)
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA auto_vacuum=FULL")
             db.execute("PRAGMA secure_delete=ON")
             db.execute("PRAGMA synchronous=FULL")
-            page = db.execute("PRAGMA page_size").fetchone()[0]
-            db.execute("PRAGMA max_page_count=" + str(self.physical_bytes // page))
             db.execute("BEGIN IMMEDIATE")
             self._local.database = db
             yield db
@@ -161,16 +191,28 @@ class AutonomyStore:
         with self._database():
             yield
 
-    def _capacity(self, db):
-        if db.execute("SELECT count(*) FROM operations").fetchone()[0] >= self.max_receipts:
-            return "control_capacity"
-        page = db.execute("PRAGMA page_size").fetchone()[0]
-        used = db.execute("PRAGMA page_count").fetchone()[0] * page
-        if used + 65536 > self.physical_bytes:
-            return "storage_capacity"
-        if self.disk_free() < self.headroom_bytes + 65536:
+    def _capacity(self, db, member):
+        if headroom(self.path, disk_free=self.disk_free, reserve=self.headroom_bytes)["admission_closed"]:
             return "storage_headroom"
+        db.execute("UPDATE policies SET reason=NULL,updated_ns=? WHERE member_id=? "
+                   "AND reason IN ('storage_headroom','storage_capacity','control_capacity')", (self.clock(), member))
         return None
+
+    def compact(self):
+        """Migrate old configurations and pack only final source records in small batches."""
+        if headroom(self.path, disk_free=self.disk_free, reserve=self.headroom_bytes)["admission_closed"]:
+            return
+        with self._database() as db:
+            rows = db.execute("""SELECT * FROM operations WHERE state IN ('ended','refused')
+                AND (substr(source,1,1)='{' OR instr(response,'"status":')>0) ORDER BY updated_ns LIMIT 128""").fetchall()
+            for row in rows:
+                if row["kind"] == "configure":
+                    db.execute("UPDATE operations SET response=? WHERE operation_id=?",
+                               (_compact_configuration(configuration_response(row)), row["operation_id"]))
+                else:
+                    source = attempt_source(row)
+                    db.execute("UPDATE operations SET source=? WHERE operation_id=?",
+                               (canonical([source.get(key) for key in _SOURCE_KEYS]), row["operation_id"]))
 
     def _ensure_member(self, db, member_id):
         row = db.execute("SELECT * FROM policies WHERE member_id=?", (member_id,)).fetchone()
@@ -257,8 +299,8 @@ class AutonomyStore:
             if old is not None:
                 if old["member_id"] != member_id or old["kind"] != "configure" or old["fingerprint"] != fingerprint:
                     return _reply("rejected", reason="operation_conflict")
-                return json.loads(old["response"])
-            reason = self._capacity(db)
+                return configuration_response(old)
+            reason = self._capacity(db, member_id)
             if reason:
                 self.block(member_id, reason)
                 return _reply("rejected", reason=reason)
@@ -278,7 +320,7 @@ class AutonomyStore:
                 result = _reply("known", {"member_id": member_id, "operation_id": operation_id,
                     "policy": policy, "version": version, "adopted_at_ns": now})
             db.execute("INSERT INTO operations VALUES (?,?, 'configure',?,?,NULL,?,'ended',NULL,?,?)",
-                       (operation_id, member_id, fingerprint, expected_version, canonical(result), now, now))
+                       (operation_id, member_id, fingerprint, expected_version, _compact_configuration(result), now, now))
             return result
 
     def _event(self, value):
@@ -301,7 +343,7 @@ class AutonomyStore:
             raise ValueError("A bounded source batch is required")
         events = [self._event(event) for event in events]
         with self._database() as db:
-            reason = self._capacity(db)
+            reason = self._capacity(db, member_id)
             if reason:
                 self.block(member_id, reason)
                 return _reply("rejected", reason=reason)
@@ -328,7 +370,7 @@ class AutonomyStore:
     def _attempt(self, row, *, claimed=False):
         return {"member_id": row["member_id"], "candidate_id": row["operation_id"],
                 "operation_id": row["operation_id"], "policy_version": row["policy_version"],
-                "source": json.loads(row["source"]), "state": row["state"],
+                "source": attempt_source(row), "state": row["state"],
                 "reason": row["reason"], "claimed": claimed,
                 "created_at_ns": row["created_ns"], "updated_at_ns": row["updated_ns"]}
 
@@ -337,6 +379,10 @@ class AutonomyStore:
             candidates = []
             for row in db.execute("SELECT * FROM policies WHERE version>0 ORDER BY member_id").fetchall():
                 member = row["member_id"]
+                reason = self._capacity(db, member)
+                if reason:
+                    self.block(member, reason)
+                    continue
                 self._refresh_pending(db, member)
                 active = db.execute("SELECT * FROM operations WHERE member_id=? AND kind='attempt' "
                     "AND state NOT IN ('ended','refused') ORDER BY created_ns LIMIT 1", (member,)).fetchone()
@@ -356,10 +402,6 @@ class AutonomyStore:
                 for source in sources:
                     if self._prior_attempt(db, member, row["version"], source) is not None:
                         continue
-                    reason = self._capacity(db)
-                    if reason:
-                        self.block(member, reason)
-                        break
                     operation = _operation(member, row["version"], source)
                     if self._fresh_id is not None:
                         operation = _identifier(self._fresh_id(operation))
@@ -381,7 +423,7 @@ class AutonomyStore:
             if row is None:
                 return _reply("unknown", reason="operation_not_found")
             if row["kind"] == "configure":
-                result = json.loads(row["response"])
+                result = configuration_response(row)
                 if result["status"] == "rejected":
                     return _reply("known", {"member_id": member_id, "operation_id": operation_id,
                         "state": "refused", "reason": result["reason"]})
@@ -436,6 +478,9 @@ class AutonomyStore:
                              (candidate_id, member_id)).fetchone()
             if row is None:
                 return _reply("unknown", reason="operation_not_found")
+            if row["state"] == "pending" and self._capacity(db, member_id):
+                self.block(member_id, "storage_headroom")
+                return _reply("known", self._attempt(row))
             claimed = row["state"] == "pending" and self._valid(db, row)
             if row["state"] == "pending":
                 state, reason = ("claimed", None) if claimed else ("refused", "candidate_invalid")
@@ -514,7 +559,7 @@ class AutonomyAdapter:
             "not_before_ns (Unix nanoseconds, zero for no delay), and wake_at_ns "
             "(one-shot Unix nanoseconds or null). Empty wake_on and null wake_at_ns "
             "mean indefinite rest. New rules do not replay old events or stop this activity. "
-            "Human private messages and explicit group mentions retain their direct-wake exception.",
+            "Private messages and explicit group mentions from humans or members wake directly.",
             {"policy": Field(dict, max_length=3),
              "expected_version": Field(int, minimum=0, maximum=_MAX_NS - 1)},
             mutating=True, effects=("wake_policy",)),

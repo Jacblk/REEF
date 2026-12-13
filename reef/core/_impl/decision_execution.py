@@ -10,7 +10,6 @@ are never approved by fallback. No fallback creates, deletes, or copies.
 from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import re
 import sqlite3
 import stat
@@ -18,15 +17,16 @@ import threading
 import unicodedata
 from weakref import WeakValueDictionary
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 
 from .birth_requests import BirthRequestStore
+from . import reminder_retry
+from .control_storage import headroom
 from .decision import EXCLUDED_DECISIONS, consult
 
 
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _SCOPE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
-_BYTES = 8 * 1024 * 1024
 _LOCK_GUARD = threading.Lock()
 _LIFECYCLE_LOCKS = WeakValueDictionary()
 _CONTROLS = frozenset({"emergency_stop", "suspend", "isolate"})
@@ -138,6 +138,8 @@ class DecisionExecutor:
                 prior = self._prior(db, operation_id, fingerprint)
                 if prior is not None:
                     return prior
+                if headroom(self.path)["admission_closed"]:
+                    return _reply("rejected", reason="lifecycle_storage_pressure")
                 if normalized["kind"] != "human":
                     result = _reply("rejected", {"state": "waiting_for_owner"},
                                     "governance_owner_required")
@@ -159,6 +161,15 @@ class DecisionExecutor:
     def member_lock(self, member_id):
         """Return the per-member lifecycle lock used to serialize operations."""
         return self._member_lock("member:" + self._identifier(member_id, "member"))
+
+    def sealed_identities(self):
+        """Return only durable Stage B decisions, never temporary holds or requests."""
+        if not self.path.exists():
+            return set()
+        with self._database() as db:
+            if not self._has_table(db, "terminations"):
+                return set()
+            return {row[0] for row in db.execute("SELECT member_id FROM terminations WHERE stage='sealed'")}
 
     def is_terminated_sealed(self, member_id):
         """True when formal termination Stage B has permanently sealed this member."""
@@ -312,7 +323,8 @@ class DecisionExecutor:
         key = self._lock_key(action, member_id, operation_id)
         # Direct containment must never queue behind a model recheck. The stop
         # commits a new member revision, invalidating any pending Stage B review.
-        if action in _CONTROLS and normalized["kind"] in {"human", "core"}:
+        direct = action in _CONTROLS and normalized["kind"] in {"human", "core"}
+        if direct:
             key = "containment:" + key
         elif action == "termination_stage_b":
             key = "review:" + key
@@ -334,19 +346,32 @@ class DecisionExecutor:
                 prior = self._prior(db, operation_id, fingerprint)
                 if prior is not None:
                     return prior
+                if (action not in _CONTROLS and action != "withdraw_termination"
+                        and headroom(self.path)["admission_closed"]):
+                    return _reply("rejected", reason="lifecycle_storage_pressure")
                 pending = canonical(_reply("unknown", reason="decision_unresolved"))
-                db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, pending))
+                if not direct:
+                    db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, pending))
             try:
                 prepared = self._prepare(action, operation_id, normalized, member_id,
                                          reason, scope, expires_at_ns, intent, stage_a_id)
             except ValueError:
                 # Input validation failed before any lifecycle effect.
+                if direct:
+                    raise
                 with self._database(write=True) as db:
                     db.execute("DELETE FROM operations WHERE operation_id=? AND response=?",
                                (operation_id, pending))
                 raise
 
             with self._database(write=True) as db:
+                if direct:
+                    # Direct preparation has no side effects. Bind the ID and
+                    # control together so a failed write leaves no orphan intent.
+                    prior = self._prior(db, operation_id, fingerprint)
+                    if prior is not None:
+                        return prior
+                    db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, pending))
                 result = prepared(db) if callable(prepared) else prepared
                 self._finish(db, operation_id, result)
 
@@ -627,6 +652,7 @@ class DecisionExecutor:
             self._ensure()
             now = self._clock()
             ready, sent, timed_out = {}, [], []
+            retries = reminder_retry.RetrySummary()
             with self._database(write=True) as db:
                 rows = db.execute("SELECT * FROM terminations WHERE stage='stage_a'").fetchall()
                 for row in rows:
@@ -641,11 +667,14 @@ class DecisionExecutor:
                         ready[row["member_id"]] = (self._stage_a_id(db, row["member_id"]), ready_since)
             if self._reminder_sender is not None:
                 for member_id, (stage_a_id, ready_since) in ready.items():
+                    episode = ("termination", stage_a_id, ready_since)
                     with self._database() as db:
                         row = db.execute("SELECT * FROM terminations WHERE member_id=?", (member_id,)).fetchone()
                         if (row is None or row["stage"] != "stage_a" or row["reminder_sent_at_ns"] is not None
                                 or row["ready_since_ns"] != ready_since or stage_a_id is None
-                                or self._stage_a_id(db, member_id) != stage_a_id):
+                                or self._stage_a_id(db, member_id) != stage_a_id
+                                or retries.waiting(db, episode, now)
+                                or headroom(self.path)["admission_closed"]):
                             continue
                     payload = {
                         "template_id": TERMINATION_REMINDER_TEMPLATE_ID,
@@ -659,6 +688,13 @@ class DecisionExecutor:
                         self._reminder_sender(payload)
                     except Exception:
                         with self._database(write=True) as db:
+                            if (self._stage_a_id(db, member_id) != stage_a_id or not db.execute(
+                                    "SELECT 1 FROM terminations WHERE member_id=? AND stage='stage_a' "
+                                    "AND reminder_sent_at_ns IS NULL AND ready_since_ns=?",
+                                    (member_id, ready_since)).fetchone()):
+                                continue
+                            if not retries.first_failure(db, episode, self._clock()):
+                                continue
                             self._lifecycle_event(db, member_id, None, "termination_reminder_failed",
                                 "waiting", reason="reminder_delivery_failed", stage_a_id=stage_a_id)
                         continue
@@ -681,6 +717,7 @@ class DecisionExecutor:
                 "ready_member_ids": list(ready),
                 "sent_member_ids": sent,
                 "timed_out_member_ids": timed_out,
+                **retries.view(),
             })
 
     def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel="in_reef", stage_a_id=None):
@@ -1125,12 +1162,7 @@ class DecisionExecutor:
     def _database(self, *, write=False):
         _private(self.root, directory=True)
         _private(self.path)
-        for suffix in ("-journal", "-wal", "-shm"):
-            sidecar = Path(str(self.path) + suffix)
-            try:
-                _private(sidecar)
-            except FileNotFoundError:
-                pass
+        check_sqlite_sidecars(self.path)
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
@@ -1138,8 +1170,6 @@ class DecisionExecutor:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA secure_delete=ON")
             db.execute("PRAGMA foreign_keys=ON")
-            page_size = db.execute("PRAGMA page_size").fetchone()[0]
-            db.execute("PRAGMA max_page_count=" + str(_BYTES // page_size))
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()

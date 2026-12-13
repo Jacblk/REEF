@@ -22,10 +22,12 @@ from reef.brains import BrainManager
 from reef.capabilities import Context
 from reef.memories import RevisionKeys
 from .accounts import identifier, reply
+from . import recovery_parts
 
 
 FORMAT = "reef-critical-recovery-v1"
 MAX_BYTES = 64 * 1024 ** 2
+CHAT_PART_BYTES = recovery_parts.MAX_PART_BYTES
 MAX_RECEIPTS = 4096
 # Up to 128 registered members with 32 exact selections plus one current record.
 MAX_RECEIPT_BYTES = 512 * 1024
@@ -109,14 +111,26 @@ def _destination(value, source=None):
     return path
 
 
-def verify_bundle(root, *, expected_digest=None):
+def _verify_chat(root, manifest, payload, visit=None, read=None):
+    projection = payload["core"].get("conversations")
+    if type(projection) is not dict:
+        raise ValueError("Missing conversation recovery projection")
+    recovery_parts.verify(manifest, projection,
+        read or (lambda index: _read(root / recovery_parts.name(index), recovery_parts.MAX_PART_BYTES)),
+        _json, visit=visit)
+
+
+def verify_bundle(root, *, expected_digest=None, staged=False, visit_chat=None, read_chat=None):
     root = safe_directory(root)
     _private(root, directory=True)
     manifest_bytes = _read(root / "manifest.json", 65536)
     manifest = _json(manifest_bytes)
     fields = {"format", "operation_id", "request_hash", "profile_id", "scope", "captured_at_ns",
               "authorized_members", "payload_bytes", "payload_sha256", "sections", "excluded", "uncovered"}
-    if (type(manifest) is not dict or set(manifest) != fields or manifest["format"] != FORMAT
+    split = type(manifest) is dict and manifest.get("format") == recovery_parts.FORMAT
+    if split:
+        fields.add("chat_parts")
+    if (type(manifest) is not dict or set(manifest) != fields or not split and manifest["format"] != FORMAT
             or type(manifest["captured_at_ns"]) is not int or manifest["captured_at_ns"] <= 0
             or manifest["excluded"] != EXCLUDED or manifest["uncovered"] != UNCOVERED
             or type(manifest["sections"]) is not dict or set(manifest["sections"]) != SECTIONS
@@ -132,6 +146,13 @@ def verify_bundle(root, *, expected_digest=None):
     observed = digest(manifest)
     if expected_digest is not None and observed != expected_digest:
         raise ValueError("Recovery manifest differs from trusted digest")
+    if split:
+        recovery_parts.validate(manifest["chat_parts"])
+    fixed = {"manifest.json", "critical.json"}
+    if staged:
+        fixed.add("restore.json")
+    recovery_parts.check_members(root, fixed, 0 if read_chat else manifest.get("chat_parts", {}).get("count", 0),
+                                 staged=staged)
     payload_bytes = _read(root / "critical.json")
     if (len(payload_bytes) != manifest["payload_bytes"]
             or hashlib.sha256(payload_bytes).hexdigest() != manifest["payload_sha256"]):
@@ -141,9 +162,15 @@ def verify_bundle(root, *, expected_digest=None):
         raise ValueError("Invalid recovery sections")
     if any(digest(payload[key]) != manifest["sections"][key] for key in SECTIONS):
         raise ValueError("Recovery dependency digest differs")
-    if (payload["configuration"]["profile_id"] != manifest["profile_id"]
-            or payload["configuration"]["scope"] != manifest["scope"]):
+    if (type(payload["core"]) is not dict or type(payload["configuration"]) is not dict
+            or payload["configuration"].get("profile_id") != manifest["profile_id"]
+            or payload["configuration"].get("scope") != manifest["scope"]):
         raise ValueError("Recovery identity differs")
+    chat = payload["core"].get("conversations")
+    if split:
+        _verify_chat(root, manifest, payload, visit_chat, read_chat)
+    elif isinstance(chat, dict) and chat.get("state") == "partitioned":
+        raise ValueError("Missing chat recovery manifest")
     return manifest, payload, observed
 
 
@@ -194,6 +221,17 @@ def _connection_manifest(core):
     return rows
 
 
+def _staging_margin(core, parent):
+    """The chat spool can grow beyond the base payload on a shared device."""
+    from .chat import host_floor
+
+    margin = 8 * 1024**2
+    folder = core.root / "conversations"
+    if folder.is_dir() and parent.stat().st_dev in (core.root.stat().st_dev, folder.stat().st_dev):
+        margin += host_floor(core)
+    return margin
+
+
 def export_recovery(core, destination, operation_id, *, members, authorize):
     from .runtime import _configuration_lock
     from .recovery_sources import capture_sources
@@ -217,13 +255,20 @@ def export_recovery(core, destination, operation_id, *, members, authorize):
             if not core._member_available(member) or authorize(member) is not True:
                 return reply("rejected", reason="recovery_export_not_authorized")
         destination = _destination(destination, core.root)
-        if shutil.disk_usage(destination.parent).free < MAX_BYTES + 8 * 1024 ** 2:
+        try:
+            margin = _staging_margin(core, destination.parent)
+            free = shutil.disk_usage(destination.parent).free
+        except OSError:
+            free = None
+        if type(free) is not int or free < MAX_BYTES + margin:
+            core._recovery_export_blocked = "recovery_staging_capacity"
             return reply("rejected", reason="recovery_staging_capacity")
         folder = core.root / "recovery"
         folder.mkdir(mode=0o700, exist_ok=True)
         safe_directory(folder)
         _private(folder, directory=True)
         if len(list(folder.iterdir())) >= MAX_RECEIPTS:
+            core._recovery_export_blocked = "recovery_receipt_capacity"
             return reply("rejected", reason="recovery_receipt_capacity")
         path = folder / (operation_id + ".json")
         receipt = {"operation_id": operation_id, "request_hash": request_hash,
@@ -231,62 +276,79 @@ def export_recovery(core, destination, operation_id, *, members, authorize):
                    "reason": "capture_unconfirmed"}
         _write(path, (canonical(receipt) + "\n").encode("ascii"))
         _sync(folder)
+        core._recovery_export_blocked = None
         try:
-            with ExitStack() as capture:
-                # These public domain barriers never wait for worker completion.
-                identities = capture.enter_context(core.members.recovery_snapshot(core.context))
-                brains = capture.enter_context(BrainManager.recovery_snapshot(
-                    core.root / "brains", core.context, members=core.members,
-                    authorize=core._operator_authority))
-                habitats = capture.enter_context(core.habitats.recovery_snapshot(core.context))
-                memory = {"state": "not_enabled", "members": []}
-                if core.memories is not None and members:
-                    # Export rights are explicit and separate from ordinary
-                    # administrator access to member memory.
-                    contexts = [Context(member, core.context.scope, core.context.guest_boot) for member in members]
-                    memory = capture.enter_context(core.memories.recovery_snapshot(contexts,
-                        export_authorize=lambda context: context.principal in members
-                        and authorize(context.principal) is True))
-                elif core.memories is not None:
-                    memory = {"state": "not_selected", "members": []}
-                elif members:
-                    raise ValueError("Selected memory custody is not enabled")
-                sources = capture.enter_context(capture_sources(core))
-                for member in members:
-                    if authorize(member) is not True:
-                        raise PermissionError("Recovery export authority changed")
-                configuration = {key: core.profile[key] for key in (
-                    "profile_id", "max_members", "memory_mb", "vcpus", "disk_mb", "budgets")}
-                configuration["scope"] = core.context.scope
-                configuration["connection_manifest"] = _connection_manifest(core)
-                configuration["default_connection"] = core._default_connection_id()
-                payload = {"configuration": configuration, "members": identities, "brains": brains,
-                           "habitats": habitats, "memories": memory, "core": sources}
-                encoded = (canonical(payload) + "\n").encode("ascii")
-                if len(encoded) > MAX_BYTES:
-                    raise ValueError("Recovery projection exceeds its finite budget")
-                captured_at = time.time_ns()
-                # Record the exact affected revisions while the memory writer
-                # barrier is held. Do not store bodies, topics or key material.
-                if members:
-                    receipt["memory_references"] = [digest([entry["member_id"], item["reference"]])
-                        for entry in memory["members"] for item in entry["records"] if "record" in item]
-                    if len(canonical(receipt)) + 256 > MAX_RECEIPT_BYTES:
-                        raise ValueError("Recovery receipt exceeds its verification budget")
-                    _replace(path, receipt)
-            # No writer barrier is held during filesystem staging or transfer.
-            manifest = {"format": FORMAT, "operation_id": operation_id, "request_hash": request_hash,
-                "profile_id": core.profile["profile_id"], "scope": core.context.scope,
-                "captured_at_ns": captured_at, "authorized_members": members,
-                "payload_bytes": len(encoded), "payload_sha256": hashlib.sha256(encoded).hexdigest(),
-                "sections": {key: digest(value) for key, value in payload.items()},
-                "excluded": EXCLUDED, "uncovered": UNCOVERED}
-            destination.mkdir(mode=0o700)
-            _write(destination / "critical.json", encoded)
-            _write(destination / "manifest.json", (canonical(manifest) + "\n").encode("ascii"))
-            _sync(destination)
-            _sync(destination.parent)
-            _, _, bundle_digest = verify_bundle(destination)
+            # Spool metadata only. Publication and verification run after the
+            # capture barriers release. The private scratch file never becomes a checkpoint.
+            with tempfile.TemporaryFile(dir=destination.parent) as spool:
+                chat = recovery_parts.Capture(spool, destination.parent, operation_id, CHAT_PART_BYTES,
+                                              MAX_BYTES + margin)
+                with ExitStack() as capture:
+                    # These public domain barriers never wait for worker completion.
+                    identities = capture.enter_context(core.members.recovery_snapshot(core.context))
+                    brains = capture.enter_context(BrainManager.recovery_snapshot(
+                        core.root / "brains", core.context, members=core.members,
+                        authorize=core._operator_authority))
+                    habitats = capture.enter_context(core.habitats.recovery_snapshot(core.context))
+                    memory = {"state": "not_enabled", "members": []}
+                    if core.memories is not None and members:
+                        # Export rights are explicit and separate from ordinary
+                        # administrator access to member memory.
+                        contexts = [Context(member, core.context.scope, core.context.guest_boot) for member in members]
+                        memory = capture.enter_context(core.memories.recovery_snapshot(contexts,
+                            export_authorize=lambda context: context.principal in members
+                            and authorize(context.principal) is True))
+                    elif core.memories is not None:
+                        memory = {"state": "not_selected", "members": []}
+                    elif members:
+                        raise ValueError("Selected memory custody is not enabled")
+                    sources = capture.enter_context(capture_sources(core, chat=chat))
+                    for member in members:
+                        if authorize(member) is not True:
+                            raise PermissionError("Recovery export authority changed")
+                    configuration = {key: core.profile[key] for key in (
+                        "profile_id", "max_members", "memory_mb", "vcpus", "disk_mb", "budgets")}
+                    configuration["scope"] = core.context.scope
+                    configuration["connection_manifest"] = _connection_manifest(core)
+                    configuration["default_connection"] = core._default_connection_id()
+                    payload = {"configuration": configuration, "members": identities, "brains": brains,
+                               "habitats": habitats, "memories": memory, "core": sources}
+                    encoded = (canonical(payload) + "\n").encode("ascii")
+                    if len(encoded) > MAX_BYTES:
+                        raise ValueError("Recovery projection exceeds its finite budget")
+                    captured_at = time.time_ns()
+                    # Record the exact affected revisions while the memory writer
+                    # barrier is held. Do not store bodies, topics or key material.
+                    if members:
+                        receipt["memory_references"] = [digest([entry["member_id"], item["reference"]])
+                            for entry in memory["members"] for item in entry["records"] if "record" in item]
+                        if len(canonical(receipt)) + 256 > MAX_RECEIPT_BYTES:
+                            raise ValueError("Recovery receipt exceeds its verification budget")
+                        _replace(path, receipt)
+                # No writer barrier is held during filesystem staging or transfer.
+                manifest = {"format": FORMAT, "operation_id": operation_id, "request_hash": request_hash,
+                    "profile_id": core.profile["profile_id"], "scope": core.context.scope,
+                    "captured_at_ns": captured_at, "authorized_members": members,
+                    "payload_bytes": len(encoded), "payload_sha256": hashlib.sha256(encoded).hexdigest(),
+                    "sections": {key: digest(value) for key, value in payload.items()},
+                    "excluded": EXCLUDED, "uncovered": UNCOVERED}
+                if chat.inventory.count:
+                    manifest.update(format=recovery_parts.FORMAT, chat_parts=chat.inventory.summary())
+                    if shutil.disk_usage(destination.parent).free < len(encoded) + chat.inventory.size + margin:
+                        raise ValueError("Insufficient chat publication space")
+                destination.mkdir(mode=0o700)
+                _write(destination / "critical.json", encoded)
+                if _read(destination / "critical.json") != encoded:
+                    raise ValueError("Incomplete critical recovery payload")
+                if chat.inventory.count:
+                    chat.publish(destination, _write)
+                    recovery_parts.check_members(destination, {"critical.json"}, chat.inventory.count)
+                    _verify_chat(destination, manifest, payload)
+                _write(destination / "manifest.json", (canonical(manifest) + "\n").encode("ascii"))
+                _sync(destination)
+                _sync(destination.parent)
+                _, _, bundle_digest = verify_bundle(destination, expected_digest=digest(manifest))
+
             receipt.update(state="complete", captured_at_ns=captured_at,
                            bundle_digest=bundle_digest, reason=None)
             _replace(path, receipt)
@@ -301,19 +363,26 @@ def recovery_status(core):
     core._current()
     folder = core.root / "recovery"
     latest = None
+    unconfirmed = 0
+    blocked = getattr(core, "_recovery_export_blocked", None)
     if folder.exists():
         safe_directory(folder)
         _private(folder, directory=True)
         paths = list(folder.iterdir())
         if len(paths) > MAX_RECEIPTS:
             raise ValueError("Recovery receipt budget exceeded")
+        if len(paths) == MAX_RECEIPTS:
+            blocked = "recovery_receipt_capacity"
         for path in paths:
             if re.fullmatch(r"[0-9a-f]{32}\.json", path.name):
                 row = _json(_read(path, MAX_RECEIPT_BYTES))
+                if row["state"] != "complete":
+                    unconfirmed += 1
                 if row["state"] == "complete" and (latest is None or row["captured_at_ns"] > latest):
                     latest = row["captured_at_ns"]
     state = "local_staging_only" if latest else "not_configured"
     return {"state": state, "local_export": state, "external_coverage": "not_attached",
+            "unconfirmed_exports": unconfirmed, "export_blocked": blocked,
             "recovery_readiness": "not_established", "last_local_capture_ns": latest,
             "backup_operational": False, "external_checkpoint_age_ns": None,
             "checkpoint_age_target": "not_claimed", "restore_target": "not_claimed",
@@ -326,8 +395,6 @@ def _latest_drill_point(bundles, profile_id, protected, now):
         root = safe_directory(source)
         if any(root == other or root in other.parents or other in root.parents for other in protected):
             raise ValueError("Recovery drill inputs must be separate")
-        if {entry.name for entry in root.iterdir()} != {"critical.json", "manifest.json"}:
-            raise ValueError("Unexpected recovery bundle contents")
         if type(trusted) is not str or not re.fullmatch(r"[0-9a-f]{64}", trusted):
             raise ValueError("Each drill point requires an independent digest")
         manifest = verify_bundle(root, expected_digest=trusted)[0]
@@ -456,13 +523,17 @@ class RecoveryView:
             old = _json(_read(destination / "restore.json", 4096))
             if old != receipt:
                 raise ValueError("Restore operation conflicts with original staging")
-            verify_bundle(destination, expected_digest=expected_digest)
+            verify_bundle(destination, expected_digest=expected_digest, staged=True)
             return receipt
         manifest, _, actual = verify_bundle(bundle, expected_digest=expected_digest)
         destination = _destination(destination)
-        if shutil.disk_usage(destination.parent).free < manifest["payload_bytes"] + 8 * 1024 ** 2:
+        chat = manifest.get("chat_parts", {})
+        if shutil.disk_usage(destination.parent).free < manifest["payload_bytes"] + chat.get("bytes", 0) + 8 * 1024 ** 2:
             raise ValueError("Insufficient restricted restore staging capacity")
         destination.mkdir(mode=0o700)
+        for index in range(chat.get("count", 0)):
+            name = recovery_parts.name(index)
+            _write(destination / name, _read(Path(bundle).absolute() / name, recovery_parts.MAX_PART_BYTES))
         for name in ("critical.json", "manifest.json"):
             _write(destination / name, _read(Path(bundle).absolute() / name))
         verify_bundle(destination, expected_digest=actual)
@@ -492,7 +563,7 @@ class RecoveryView:
             raise ValueError("Invalid restricted restore marker")
         identifier(self.receipt["operation_id"])
         self._manifest, self._payload, _ = verify_bundle(self.root,
-            expected_digest=self.receipt["bundle_digest"])
+            expected_digest=self.receipt["bundle_digest"], staged=True)
 
     def status(self):
         age = max(0, self.clock() - self._manifest["captured_at_ns"])
@@ -573,7 +644,31 @@ class RecoveryView:
             elif isinstance(value, list):
                 for item in value:
                     collect(item, section, owner)
-        for section in ("members", "brains", "habitats", "memories", "core"):
+        for section in ("members", "brains", "habitats", "memories"):
             collect(self._payload[section], section)
+        for name, domain in self._payload["core"].items():
+            if name != "conversations":
+                collect(domain, "core")
+
+        # A recipient nested inside another actor's response never owns that
+        # operation. Apply the same top-level identity checks to v1 and v2.
+        owners = {"operations": "actor", "wakes": "target_id", "offer_receipts": "actor_id"}
+
+        def chat_operation(section, row):
+            if (section in owners and row.get("operation_id") == operation_id
+                    and row.get(owners[section]) == member_id):
+                matches.append({"section": "core", "evidence": _json(canonical(row))})
+
+        if "chat_parts" in self._manifest:
+            recovery_parts.check_members(self.root, {"critical.json", "manifest.json", "restore.json"},
+                                         self._manifest["chat_parts"]["count"], staged=True)
+            _verify_chat(self.root, self._manifest, self._payload, chat_operation)
+        else:
+            chat = self._payload["core"].get("conversations", {})
+            for section in owners:
+                for row in chat.get(section, ()):
+                    chat_operation(section, row)
+        if not self._allowed(member_id, "original_operation", {"operation_id": operation_id}):
+            return reply("rejected", reason="current_recovery_authority_required")
         return (reply("known", {"checkpoint_evidence": matches, "dispatch_enabled": False}) if matches
                 else reply("unknown", reason="not_in_checkpoint_not_proof_of_nonexecution"))

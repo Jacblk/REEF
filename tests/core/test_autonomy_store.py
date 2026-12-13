@@ -3,9 +3,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
+import stat
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from reef.core._impl.autonomy import AutonomyAdapter, AutonomyStore
 
@@ -69,6 +71,10 @@ class AutonomyStoreTests(unittest.TestCase):
         self.assertFalse(self.store.valid(self.member, operation))
         self.assertEqual([], self.store.candidates()["result"]["candidates"])
         self.store.reconcile(self.member, operation, "ended")
+        previous = self.store.lookup(self.member, operation)
+        self.store.compact()
+        self.store = self.open_store()
+        self.assertEqual(previous, self.store.lookup(self.member, operation))
         self.store.observe(self.member, [self.event()])
         self.assertEqual([], self.store.candidates()["result"]["candidates"])
         self.store.configure(self.member, self.policy(), 1, ident(3))
@@ -160,22 +166,34 @@ class AutonomyStoreTests(unittest.TestCase):
             self.assertEqual(original, prefix + issued[-1][len(prefix):])
             self.assertEqual(len(issued), version)
 
-    def test_control_saturation_is_visible_and_never_forgets_unknown_claims(self):
+    def test_space_pressure_preserves_claims_and_rechecks_sources_after_recovery(self):
         self.root = self.root / "small"
         self.root.mkdir(mode=0o700)
-        self.store = self.open_store(max_receipts=2)
+        free = 1024**3
+        self.store = self.open_store(disk_free=lambda: free)
         self.store.configure(self.member, self.policy(), 0, ident(2))
         self.store.observe(self.member, [self.event()])
         original = self.store.candidates()["result"]["candidates"][0]["operation_id"]
         self.store.claim(self.member, original)
         self.store.recover()
         self.now += 31 * 86400 * 1_000_000_000
-        self.assertEqual("control_capacity", self.store.configure(self.member, self.policy(), 1, ident(3))["reason"])
+        free = 1
+        self.assertEqual("storage_headroom", self.store.configure(self.member, self.policy(), 1, ident(3))["reason"])
         self.assertEqual("unknown", self.store.lookup(self.member, original)["result"]["state"])
         self.store.reconcile(self.member, original, "ended")
-        self.assertEqual("control_capacity", self.store.observe(self.member, [self.event(2)])["reason"])
+        self.assertEqual("storage_headroom", self.store.observe(self.member, [self.event(2)])["reason"])
         self.assertEqual("blocked", self.store.read(self.member)["result"]["state"])
         self.assertFalse(self.store.claim(self.member, original)["result"]["claimed"])
+        free = 1024**3
+        self.store.observe(self.member, [self.event(2)])
+        pending = self.store.candidates()["result"]["candidates"][0]
+        self.assertEqual("ready", self.store.read(self.member)["result"]["state"])
+        free = 0
+        self.assertFalse(self.store.claim(self.member, pending["operation_id"])["result"]["claimed"])
+        free = 1024**3
+        self.now += 1000
+        self.assertEqual([], self.store.candidates()["result"]["candidates"])
+        self.assertEqual("known", self.store.configure(ident(99), self.policy(), 0, ident(101))["status"])
 
     def test_admitted_activity_keeps_grant_when_member_sets_future_rest(self):
         self.store.configure(self.member, self.policy(), 0, ident(2))
@@ -254,6 +272,28 @@ class AutonomyStoreTests(unittest.TestCase):
         self.assertEqual("storage_headroom", self.store.observe(self.member, [self.event()])["reason"])
         self.assertEqual("blocked", self.store.read(self.member)["result"]["state"])
         self.assertEqual("known", self.store.lookup(self.member, ident(2))["status"])
+
+    def test_recheck_a_deleted_journal_without_trusting_its_replacement(self):
+        journal = Path(str(self.store.path) + "-journal")
+        fields = list(self.store.path.lstat())
+        fields[stat.ST_NLINK] = 0
+        removed = os.stat_result(fields)
+        original = Path.lstat
+
+        def during_unlink(path):
+            # lstat can see an unlinked inode while another connection commits.
+            if path == journal and sample:
+                return sample.pop()
+            return original(path)
+
+        with patch.object(Path, "lstat", during_unlink):
+            sample = [removed]
+            self.assertEqual(self.store.read(self.member)["result"]["state"], "resting")
+            self.assertFalse(sample)
+            journal.mkdir(mode=0o700)
+            sample = [removed]
+            with self.assertRaises(PermissionError):
+                self.store.read(self.member)
 
     def test_required_database_and_existing_unsafe_sidecars_fail_closed(self):
         journal = Path(str(self.store.path) + "-journal")

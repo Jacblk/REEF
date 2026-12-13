@@ -46,8 +46,12 @@ receipt for the outcome of an admitted consultation.
 
 ## Rules and opportunities
 
-There is no default periodic inference. Between direct or startup invitations,
-a member with no wake rules rests. The member's `autonomy` capability provides `read`, `configure`, and
+There is no default periodic inference. A member without wake rules rests
+between startup notices and directed messages.
+A private message or a structured group mention from a human or another member
+requires one immediate wake attempt even during rest. Admission still requires
+current access, a usable model route, an available worker and lifecycle clearance.
+The member's `autonomy` capability provides `read`, `configure`, and
 original-operation `lookup`. Configuration uses an expected policy version and
 a fresh operation ID; identical retries return the original receipt and
 conflicting reuse is refused.
@@ -68,7 +72,7 @@ separate original-turn semantics and is not a permanent pause.
 
 Ordinary messages and invitations can produce opportunities only under the
 recipient's rules. Core excludes self-authored messages, inaccessible history,
-expired sources, and the direct-wake target of a human private message or
+expired sources, and the direct-wake target of a private message or
 structured mention. A refused direct wake is never converted into an autonomous
 retry. A human group message without a mention can be an ordinary opportunity;
 it does not directly wake every group member.
@@ -85,12 +89,16 @@ expiry remain subject to the original stores. Ordinary memory retains its
 existing per-member and global limits; this scheduler does not create another
 history store or extend the seven-day source lifetime.
 
-The autonomy ledger has a 32 MiB page budget, at most 65,536 original receipts
-and 4,096 member policy records, and an 8 MiB filesystem headroom check. Three
-per-member event streams coalesce to the latest applicable facts. Original
-identities and unresolved claims are not pruned to make room: saturation visibly
-blocks new custody. These control-storage bounds are separate from each member's
-1 GiB chat history and are not provider-use quotas or physical VM reservations.
+The autonomous store upgrades the original settings in place. The cumulative
+32 MiB and 65,536 receipt limits are retired. The separate 4,096 policy
+record limit remains. Completed configuration receipts omit duplicate fields
+and terminal attempts pack their source fields losslessly. Original lookup,
+policy versions, source fingerprints, one-shot timers and unresolved claims
+survive restart. Older software cannot manage the upgraded store.
+Three event streams per member coalesce to the latest applicable facts.
+Group and [collaboration invitations](collaboration.md) share the invitation
+stream. Under [disk pressure](desktop-service.md), new claims wait. On recovery
+Core rechecks the source, policy and expiry before considering any pending work.
 
 ## Admission, execution and recovery
 

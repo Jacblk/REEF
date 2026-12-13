@@ -220,8 +220,12 @@ first-version stable-operation rules below.
   trace (`trace/<member_id>`, the sibling trace for `sessions/<member_id>`)
   or the default workspace-snapshot store (`sessions/<member_id>/snapshots.git`
   and `snapshots.json`), Stage-B adds those bytes to the same `sealed_member`
-  obligation and leaves the files in place. A missing store is not created and
-  does not fail the seal. `Core.configure_retained_storage` accepts an
+  obligation and leaves the files in place. Existing guest files, including
+  the working disk, saved slot and attached volumes, contribute allocated
+  filesystem blocks (`st_blocks × 512`). A logical removal uses a separate
+  `removed_member` charge for an identity without a final seal. Releasing
+  ports leaves that charge intact. A missing optional store is never
+  created during sealing. `Core.configure_retained_storage` accepts an
   operator-supplied authorized envelope and alert margin; the implementation
   selects no numeric default. At the alert margin, Core raises a non-private
   event and displays the warning in the operator snapshot. The scheduler

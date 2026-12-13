@@ -111,6 +111,10 @@ Evidence directory:
   for the existing profile owner, with its real checkout, Python, and private
   Core root. It is wanted by `multi-user.target` and has no graphical-session
   or Laya start dependency.
+- Complete [host port preparation and legacy import](habitat-operations.md#prepare-the-host-and-upgrade-existing-profiles)
+  before any allocation or launch. Record the effective private catalog
+  owner, directory mode, descriptor limit and `habitat-capacity` counts
+  on the target network. Resolve conflicting reservations first.
 - The desktop account is `reef-admin`. Remove the old console login hook and
   any Reef autostart entries. Set up Python Tk, the desktop, the menu entry
   and SSH forwarding as described in [manual launch](desktop-service.md#open-reef-manually).
@@ -363,9 +367,10 @@ Not run
 ### Preconditions
 
 Use the acceptance profile only with separate authorization for any command
-that stores a message, creates a group, or can wake a member. Opening the first
-private chat or creating the first group enables conversation storage. Ordinary
-memory is already available. Use a dedicated acceptance profile. If included-only and
+that stores a message, creates a group, or can wake a member. Ordinary members
+have chat and memory access from registration. The first chat operation can
+create local storage without a profile-wide pause. Use a dedicated acceptance
+profile. If included-only and
 experiment evidence is absent, do not import invented evidence to force a
 model call. A human send may still store a message while the wake is refused.
 See [saving and waking](private-chat.md#saving-and-waking-are-different-effects)
@@ -608,10 +613,10 @@ The report shows, separately:
 - Laya: current, peak, max, headroom, swap, and `laya_cpu_quota_per_sec_usec`.
   `laya_unit_load_state` is `loaded`, `not-found`, or `unavailable`. RSS in
   `processes` is not substituted for these cgroup figures.
-- Recovery filesystem: `filesystem_available_bytes` for `/`, minus the 64 MiB
-  plaintext cap plus 8 MiB staging headroom, as
-  `filesystem_available_minus_maximum_staging_bytes`. Sealed publication size
-  is not predicted here.
+- For recovery, `filesystem_available_minus_base_staging_bytes` subtracts
+  64 MiB for `critical.json` and 8 MiB of headroom from the available space
+  on `/`. Measure the actual staging filesystem, chat spool, published parts
+  and sealed files separately. The old maximum-staging field stays null.
 
 Missing measurements stay unknown. This item records the numbers. It does not
 by itself pass contention, history, or recovery.
@@ -739,13 +744,19 @@ and [custody handoff](restricted-recovery.md#custody-handoff-and-copy-disposal).
 
 ### Expected result
 
-Local staging of a maximum plaintext bundle needs filesystem free of at least
-64 MiB plus 8 MiB (75,497,472 bytes) before capture. Publication needs free
-space of at least the actual sealed manifest and sealed payload plus 8 MiB.
-`contract.conversation_physical_ceiling_bytes` (17,179,869,184) and
-`contract.conversation_filesystem_headroom_bytes` (134,217,728) are the current
-conversation-store defaults, not a second logical history quota.
-The report does not invent the sealed size. The external directory holds at
+Local staging starts with a base check of 75,497,472 bytes. When a chat store
+exists, add the host floor on a shared Core or chat filesystem. For chat
+metadata, allow for a private spool and a second copy of the parts during
+publication. Each plaintext part can occupy up to 1 MiB. External publication
+also accounts for sealing overhead per part. Record the peak at each location.
+
+The old fixed conversation ceiling and headroom fields stay null. Compare
+`resources.history.physical` with measured supply, the service's host storage
+reserve (default 256 MiB), outstanding commitments, an 8 MiB closeout margin
+and the estimated write and rollback space. Check that an ordinary write
+refused for pressure leaves the previous message visible. Exercise an actual
+exit or revocation while the disk still has space for a transaction.
+The external directory holds at
 most 1,024 checkpoints and refuses another publish rather than forgetting one.
 Coverage of 24 hourly, 7 daily, and 4 weekly points does not delete the copies
 outside that set. Guest disks are not part of the critical bundle; their `du`

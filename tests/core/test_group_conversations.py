@@ -187,7 +187,7 @@ class GroupConversationTests(unittest.TestCase):
         self.assertTrue(duplicate["result"]["expired"])
         self.assertEqual([], self.store.invitations(self.alice)["result"]["invitations"])
 
-    def test_invalid_mention_stays_refused_after_target_joins_and_plain_or_agent_text_never_wakes(self):
+    def test_invalid_mention_stays_refused_after_target_joins_and_plain_text_and_self_mentions_never_wake(self):
         group = self.create()
         sent = self.send(group, "@Alice is only text", mentions=[self.alice])["result"]
         self.assertEqual("mention_not_member", sent["wakes"][0]["reason"])
@@ -359,14 +359,54 @@ class GroupConversationTests(unittest.TestCase):
         self.assertEqual("message_frame_too_large", crowded["reason"])
         self.assertEqual(1, len(self.store.history(self.human, group)["result"]["messages"]))
 
-    def test_group_control_exhaustion_cannot_join_without_a_durable_receipt(self):
-        self.small_store(max_receipts=2)
+    def test_expired_original_does_not_expose_title_behind_a_cleanup_backlog(self):
+        for i in range(64):
+            group = self.create(operation=700 + i)
+        self.now += 168 * 3600 * 10**9
+        for answer in (self.store.lookup(self.human, ident(763)),
+                       self.store.create_group(self.human, "Research group", ident(763))):
+            self.assertNotIn("title", answer["result"])
+            self.assertTrue(answer["result"]["expired"])
+            self.assertEqual(answer["result"]["conversation_id"], group)
+
+    def test_invalid_exit_requests_cannot_consume_closeout_space(self):
         group = self.create()
+        self.join(group, self.alice)
+        self.store.disk_free = lambda: 0
+        def count():
+            return self.store.snapshot_usage(self.human)["result"]["physical"]["receipt_count"]
+        initial = count()
+        for i in range(4):
+            self.assertEqual(self.store.respond_invitation(
+                self.bob, ident(404), "decline", ident(300 + i))["status"], "rejected")
+            self.assertEqual(self.store.manage_group(
+                self.bob, group, "leave", ident(400 + i))["status"], "rejected")
+            self.assertEqual(self.store.manage_group(
+                self.human, group, "demote", ident(500 + i), member_id=self.alice)["status"], "rejected")
+        self.assertEqual(count(), initial)
+        self.assertEqual(self.store.manage_group(self.alice, group, "leave", ident(678))["status"], "known")
+        self.assertEqual(count(), initial + 1)
+
+    def test_storage_pressure_protects_departure_decline_removal_and_closure(self):
+        group = self.create()
+        self.join(group, self.bob, operation=301)
+        second = self.create(operation=410)
+        self.join(second, self.bob, operation=411)
         invitation = self.invite(group, self.alice)
+        self.store.disk_free = lambda: 260 << 20
         response = self.store.respond_invitation(self.alice, invitation, "accept", ident(201))
-        self.assertEqual("unknown", response["status"])
+        self.assertEqual("rejected", response["status"])
+        self.assertEqual("history_physical_capacity_unavailable", response["reason"])
         self.assertEqual("rejected", self.store.group(self.alice, group)["status"])
         self.assertEqual(1, len(self.store.invitations(self.alice)["result"]["invitations"]))
+        self.assertEqual("declined", self.store.respond_invitation(
+            self.alice, invitation, "decline", ident(202))["result"]["state"])
+        self.assertEqual("known", self.store.manage_group(self.bob, group, "leave", ident(203))["status"])
+        self.assertEqual("known", self.store.manage_group(
+            self.human, second, "remove", ident(204), member_id=self.bob)["status"])
+        self.assertEqual("known", self.store.manage_group(self.human, group, "close", ident(205))["status"])
+        self.assertEqual("rejected", self.store.group(self.bob, second)["status"])
+        self.assertEqual("closed", self.store.group(self.human, group)["result"]["state"])
 
 
 if __name__ == "__main__":

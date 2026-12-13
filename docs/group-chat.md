@@ -105,7 +105,8 @@ Repeat `--mention` for multiple targets; omitting it creates no group wake.
 
 ## Mentions and activity
 
-A human group message wakes only its structured mention targets. Typing `@`
+A group message from a human or a member directly wakes only its structured
+mention targets. Self-mentions and human recipients trigger no inference. Typing `@`
 opens the current-member picker; selecting a target records its stable identity.
 Quoted text, a displayed name, a draft selection and a literal `@` string are not
 wake authority. The picker supports filtering and keyboard selection, distinguishes
@@ -120,8 +121,9 @@ Core checks each target's membership and retained copy before admitting its wake
 then rechecks the original trigger at final dispatch. Each target receives its
 own original wake operation and outcome. A saved message is distinct from
 recipient retention, admitted activity and a reply. No mention means no direct
-human wake. Agent-authored messages do not become human wake requests, and a
-completed activity summary is not automatically sent to the group.
+wake. The original author remains identified. A completed activity summary
+stays outside the group. A [formal collaboration invitation](collaboration.md)
+has separate terms, recipient and decision.
 
 Unavailable allowance, a busy member, or an account already held by another
 member immediately refuses that target's wake. It does not queue the target or
@@ -173,7 +175,13 @@ membership change cannot race a final source check into an unauthorized grant.
 Opening an existing Stage 4 conversation store upgrades its message and wake
 schema in one transaction while preserving prior private-message identities,
 timestamps and original operation records. New group control tables use the
-same private custody. This does not convert a synthetic memory profile. There
+same private custody. [Chat storage admission](private-chat.md#short-term-history-custody)
+also covers invitations, receipts and membership changes. Valid departures,
+removals, demotions, revocations, declines and closure can use the closeout
+margin. Rejected attempts cannot fill it with new receipts. Expiry takes effect
+on reads even if physical cleanup has a backlog.
+
+This does not convert a synthetic memory profile. There
 is no supported downgrade migration; an older checkout must not be used to
 manage an upgraded store. History expiry and membership cleanup can irreversibly
 remove bodies, independently of this schema change.

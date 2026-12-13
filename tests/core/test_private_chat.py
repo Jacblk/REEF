@@ -1,5 +1,8 @@
 """Private messages cross the same authenticated service seam as the desktop."""
 
+from contextlib import closing
+import json
+import sqlite3
 import threading
 import time
 import unittest
@@ -40,22 +43,97 @@ class PrivateChatTests(unittest.TestCase):
             self.assertEqual(history["result"]["messages"], [])
             self.assertEqual(self.model_requests, [])
 
-    def test_interrupted_first_chat_keeps_a_recoverable_custody_intent(self):
+    def test_first_chat_on_a_legacy_profile_never_rewrites_the_delegation(self):
         member = self.member(start=False)
-        save = self.core._save_profile
-
-        def fail_ready(updated):
-            if updated.get("ordinary_memory") and not updated.get("ordinary_memory_pending"):
-                raise OSError("Fixture lost final custody acknowledgement")
-            return save(updated)
-
-        with patch.object(self.core, "_save_profile", side_effect=fail_ready):
-            with self.assertRaises(OSError):
-                self.core.open_private(member, uuid4().hex)
+        path = self.root / "core.json"
+        profile = json.loads(path.read_text("ascii"))
+        profile["chat_enabled"] = False
+        path.write_text(json.dumps(profile), encoding="ascii")
+        before = path.read_bytes()
         reopened = self.reopen()
+        session = reopened.workspace(member, discover=False)
+        page = session.execute("conversations", {"version": 1, "action": "list", "arguments": {}})
+        self.assertEqual(page["result"]["conversations"], [], page)
         result = reopened.open_private(member, uuid4().hex)
         self.assertEqual(result["status"], "known", result)
+        self.assertEqual(path.read_bytes(), before)
+        page = session.execute("conversations", {"version": 1, "action": "list", "arguments": {}})
+        self.assertEqual(page["result"]["conversations"][0]["conversation_id"], result["result"]["conversation_id"])
         self.assertNotIn("ordinary_memory_pending", reopened.profile)
+
+    def test_service_storage_floor_prevents_new_chat_without_disabling_existing_lookups(self):
+        member = self.member(start=False)
+        original = uuid4().hex
+        with CoreService(self.core, pressure_storage_mb=320) as service:
+            first = service.request("conversation_open", member_id=member, operation_id=original)
+            self.assertEqual(first["status"], "known", first)
+            with patch("shutil.disk_usage") as usage:
+                usage.return_value.total = 4096 << 20
+                usage.return_value.free = 300 << 20
+                refused = service.request("group_create", title="Later", operation_id=uuid4().hex)
+                self.assertEqual(refused["status"], "rejected", refused)
+                self.assertEqual(refused["reason"], "history_physical_capacity_unavailable")
+                status = service.request("resources")["result"]["history"]["physical"]
+                self.assertEqual(status["host_reserve_bytes"], 320 << 20)
+                self.assertGreater(status["other_control_bytes"], 0)
+                self.assertTrue(status["alert"] and status["admission_closed"])
+                old = service.request("conversation_open", member_id=member, operation_id=original)
+                self.assertEqual(old["result"]["conversation_id"], first["result"]["conversation_id"])
+            resumed = service.request("group_create", title="Later", operation_id=uuid4().hex)
+            self.assertEqual(resumed["status"], "known", resumed)
+        self.assertFalse(self.model_requests)
+
+    def test_chat_measures_its_own_filesystem_and_pauses_if_journal_supply_is_unknown(self):
+        member = self.member(start=False)
+        with CoreService(self.core) as service:
+            opened = service.request("conversation_open", member_id=member, operation_id=uuid4().hex)
+            self.assertEqual(opened["status"], "known", opened)
+            from reef.core._impl.chat import store
+            conversations = store(self.core)
+            with patch("shutil.disk_usage") as usage:
+                usage.return_value.free = 300 << 20
+                self.assertEqual(conversations.disk_free(), 300 << 20)
+                usage.assert_any_call(conversations.path.parent)
+            with patch("reef.brains.ReefAgentBackend.journal_commitments", return_value=None):
+                refused = service.request("group_create", title="New group", operation_id=uuid4().hex)
+                self.assertEqual(refused["reason"], "conversation_storage_unmeasured")
+                self.assertEqual(conversations.lookup(conversations.human_id,
+                    opened["result"]["operation_id"])["status"], "known")
+
+    def test_chat_checks_briefly_busy_journals_and_refuses_unmeasured_storage(self):
+        with CoreService(self.core) as service:
+            for path in (self.root / "harness" / "harness.sqlite", self.root / "brains" / "brains.sqlite"):
+                with self.subTest(journal=path.name), closing(sqlite3.connect(
+                        path.as_uri() + "?mode=rw", uri=True, check_same_thread=False)) as writer:
+                    writer.execute("BEGIN EXCLUSIVE")
+                    blocked = service.request("group_create", title="Blocked", operation_id=uuid4().hex)
+                    self.assertEqual(blocked["status"], "rejected", blocked)
+                    self.assertEqual(blocked["reason"], "conversation_storage_unmeasured")
+
+                    # A short exclusive commit may finish while Core measures supply.
+                    operation = uuid4().hex
+                    release = threading.Timer(.01, writer.rollback)
+                    release.start()
+                    try:
+                        saved = service.request("group_create", title="Available", operation_id=operation)
+                    finally:
+                        release.join()
+                    self.assertEqual(saved["status"], "known", saved)
+                    original = service.request("conversation_lookup", operation_id=operation)
+                    self.assertEqual(original["result"]["conversation_id"], saved["result"]["conversation_id"])
+        self.assertFalse(self.model_requests)
+
+    def test_backlog_ticks_and_chat_requests_do_not_rescan_all_transcripts(self):
+        member = self.member(start=False)
+        self.core.open_private(member, uuid4().hex)
+        with CoreService(self.core) as service, patch.object(self.core, "maintain_conversations",
+                wraps=self.core.maintain_conversations) as sweep:
+            for _ in range(3):
+                self.assertEqual(service.request("conversations", cursor="")["status"], "known")
+                service._maintain_chat(transcripts=False)
+            self.assertEqual(sweep.call_count, 0)
+            service._maintain_chat(transcripts=True)
+            self.assertEqual(sweep.call_count, 1)
 
     def test_message_is_saved_once_and_busy_wakes_never_reactivate(self):
         member = self.member()
@@ -86,6 +164,7 @@ class PrivateChatTests(unittest.TestCase):
                 blocked_op = uuid4().hex
                 blocked = service.request("conversation_send", conversation_id=conversation,
                     body="a later question", operation_id=blocked_op)
+                self.assertEqual(blocked["status"], "known", blocked)
                 self.assertTrue(blocked["result"]["saved"], blocked)
                 self.assertEqual(blocked["result"]["wake"]["reason"], "member_busy", blocked)
             finally:
@@ -129,6 +208,39 @@ class PrivateChatTests(unittest.TestCase):
             self.assertEqual(len(service.request("conversation_history", conversation_id=conversation,
                 before=0, limit=32)["result"]["messages"]), 1)
         self.assertEqual(self.model_requests, [])
+
+    def test_first_chat_and_direct_wakes_are_independent_of_an_unrelated_subscription(self):
+        from tests.core._resource_fixture import default_account_id
+
+        local = self.member("Local", start=False, bind_account=False)
+        remote = self.member("Remote", start=False, bind_account=False)
+        self.core.register_local("loopback", model="local-model")
+        self.core.register_deepseek("api-route")
+        self.core.model_access("api-route").set_key("reef-test-api-key-value")
+        self.core.bind_model(local, "loopback")
+        self.core.bind_model(remote, "api-route")
+        self.core.observe_resources(default_account_id(self.core), {"source": "authorized_offline_fixture",
+            "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
+            "authorization": "authorized", "availability": "limited", "included_only": "verified",
+            "experiment": {"configured_fraction": .15, "enforcement": "verified", "measured_fraction": .01}}, uuid4().hex)
+        with CoreService(self.core) as service, \
+                patch("reef.brains._impl.chat_tools_model.ChatToolsModel.step",
+                      return_value=self.final("Local response")) as local_step, \
+                patch("reef.brains._impl.deepseek_responses.DeepSeekResponsesModel.step",
+                      return_value=self.final("API response")) as remote_step:
+            for member, step in ((local, local_step), (remote, remote_step)):
+                opened = service.request("conversation_open", member_id=member, operation_id=uuid4().hex)
+                self.assertEqual(opened["status"], "known", opened)
+                arguments = dict(conversation_id=opened["result"]["conversation_id"],
+                                 body="A private question", operation_id=uuid4().hex)
+                sent = service.request("conversation_send", **arguments)
+                self.assertTrue(sent["result"]["saved"], sent)
+                original = self.completed(service, sent["result"]["wake"]["operation_id"])
+                self.assertEqual(original["result"]["outcome"]["operation_state"], "completed", original)
+                service.request("conversation_send", **arguments)
+                step.assert_called_once()
+        self.assertFalse(self.model_requests)
+        self.assertFalse(self.driver.launches)
 
     def test_shared_account_busy_refuses_other_member_without_replaying(self):
         first, second = self.member(), self.member("Second")

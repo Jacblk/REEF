@@ -6,6 +6,7 @@ observe existing state. All callers are authenticated by the embedding program.
 """
 
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
@@ -14,12 +15,20 @@ import time
 from uuid import uuid4
 
 from reef.capabilities.contracts import Outcome, json_copy
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import allocated_storage, canonical, digest, safe_directory
 from .runtime import LEGACY_MANAGED_SECONDS, LocalRuntime, retention_deadline
 
 
 FORMAT = "reef-members-v1"
 PROFILE = "local-bootstrap-v1"
+
+
+@dataclass(frozen=True)
+class _Occupancy:
+    members: int
+    reserved_bytes: int
+    historical: int
+    preparing: int
 
 
 def retention_allows_activity(member, now_ns, *, legacy_managed=False):
@@ -33,10 +42,14 @@ def retention_allows_activity(member, now_ns, *, legacy_managed=False):
 class MemberRegistry:
     @classmethod
     def provision(cls, root, *, max_members=8, capacity_bytes=8 * 1048576,
-                  max_active=1, max_retention_seconds=86400):
+                  max_active=1, max_retention_seconds=86400, managed=False):
         """Explicitly create an empty local registry; never overwrite an old one."""
         limits = {"max_members": max_members, "capacity_bytes": capacity_bytes, "max_active": max_active}
-        if (any(type(value) is not int or value <= 0 for value in limits.values())
+        if managed:
+            if (max_retention_seconds is not None or capacity_bytes is not None or max_active != max_members
+                    or max_members is not None and (type(max_members) is not int or max_members < 1)):
+                raise ValueError("Invalid managed enrollment limit")
+        elif (any(type(value) is not int or value <= 0 for value in limits.values())
                 or max_members > 1000 or max_active > max_members
                 or capacity_bytes < 1048576 or capacity_bytes > 2**50
                 or max_retention_seconds is not None and (
@@ -74,7 +87,7 @@ class MemberRegistry:
         return root
 
     def __init__(self, root, *, authorize, runtime=None, clock=time.time_ns, checkpoint=None,
-                 legacy_managed=False):
+                 legacy_managed=False, closed_enrollments=None):
         if not callable(authorize):
             raise ValueError("An explicit current-authority check is required")
         self.root = safe_directory(root)
@@ -82,6 +95,7 @@ class MemberRegistry:
         self.authorize, self.clock = authorize, clock
         self.checkpoint = checkpoint or (lambda event: None)
         self.legacy_managed = legacy_managed is True
+        self.closed_enrollments = closed_enrollments
         self.runtime = runtime or LocalRuntime(self.root / "private", legacy_managed=self.legacy_managed)
         with self._connect() as database:
             if database.execute("PRAGMA user_version").fetchone()[0] != 1:
@@ -122,6 +136,11 @@ class MemberRegistry:
 
     def _configuration(self, database):
         configuration = json.loads(database.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
+        # Old Core registries derived this figure from seats. It was never
+        # evidence of either disk use or the operator's retained-data ceiling.
+        if (self.closed_enrollments is not None and configuration["max_members"] is not None
+                and configuration["capacity_bytes"] == configuration["max_members"] * 1048576):
+            configuration["capacity_bytes"] = None
         if self.legacy_managed and configuration["max_retention_seconds"] == LEGACY_MANAGED_SECONDS:
             configuration["max_retention_seconds"] = None
         return configuration
@@ -167,6 +186,47 @@ class MemberRegistry:
         maximum = configuration["max_retention_seconds"]
         return maximum is None or (seconds is not None and seconds <= maximum)
 
+    def enrollment_closed(self, context, member_id):
+        """Verify exit under registry read authority, including a durable Core seal."""
+        observed = self.execute(context, "read", {"member_id": member_id}, None)
+        if observed.status != "known" or context.principal == member_id:
+            raise PermissionError("Enrollment is not visible")
+        return (observed.result["member"]["identity_state"] == "removed" or
+                self.closed_enrollments is not None and member_id in self.closed_enrollments())
+
+    def removed_identities(self, context):
+        """Only the trusted registry operator can inventory logical exits."""
+        with self._connect() as db:
+            if (not self._capacity_operator(db, context, self._configuration(db))
+                    or not self._allowed(context, "capacity", {}, None)):
+                raise PermissionError("Enrollment inventory is not visible")
+            return {row[0] for row in db.execute(
+                "SELECT member_id FROM members WHERE scope=? AND identity_state='removed'", (context.scope,))}
+
+    def _occupancy(self, database, configuration):
+        """Count a pending reservation once. Historical evidence owns no live place."""
+        closed = self.closed_enrollments() if self.closed_enrollments else ()
+        count = occupied = historical = preparing = 0
+        # A managed profile without a reservation ceiling uses measured
+        # storage. Its immutable definitions need not be parsed to count seats.
+        reserve = configuration["capacity_bytes"] is not None
+        fields = "member_id,identity_state" + (",definition" if reserve else "")
+        for row in database.execute(f"SELECT {fields} FROM members"):
+            if self.closed_enrollments is not None and (row["identity_state"] == "removed" or row["member_id"] in closed):
+                historical += 1
+                continue
+            count += 1
+            preparing += row["identity_state"] == "preparing"
+            if reserve:
+                occupied += json.loads(row["definition"])["storage_bytes"]
+        return _Occupancy(count, occupied, historical, preparing)
+
+    @staticmethod
+    def _full(configuration, used, requested):
+        seats, storage = configuration["max_members"], configuration["capacity_bytes"]
+        return ((seats is not None and used.members >= seats)
+                or (storage is not None and used.reserved_bytes + requested > storage))
+
     def inspect_admission(self, context, *, storage_bytes=1048576, retention_seconds=None):
         """Check current registry headroom without mutating configuration or state."""
         if (type(storage_bytes) is not int or storage_bytes <= 0
@@ -179,21 +239,21 @@ class MemberRegistry:
             if (not self._capacity_operator(database, context, configuration)
                     or not self._allowed(context, "capacity", {}, None)):
                 return Outcome("rejected", reason="not_authorized")
-            definitions = [json.loads(item[0]) for item in database.execute("SELECT definition FROM members")]
-            occupied_members = len(definitions)
-            occupied_bytes = sum(item["storage_bytes"] for item in definitions)
+            used = self._occupancy(database, configuration)
             reason = None
-            if (occupied_members >= configuration["max_members"]
-                    or occupied_bytes + storage_bytes > configuration["capacity_bytes"]):
+            if self._full(configuration, used, storage_bytes):
                 reason = "capacity_unavailable"
             elif not self._retention_admitted(configuration, retention_seconds):
                 reason = "retention_not_admitted"
             return Outcome("known", {
                 "admissible": reason is None,
                 "reason": reason,
-                "occupied_members": occupied_members,
+                "occupied_members": used.members,
+                "historical_members": used.historical,
+                "preparing_members": used.preparing,
                 "max_members": configuration["max_members"],
-                "occupied_bytes": occupied_bytes,
+                "occupied_bytes": (allocated_storage(self.root) if configuration["capacity_bytes"] is None
+                                   else used.reserved_bytes),
                 "capacity_bytes": configuration["capacity_bytes"],
                 "max_retention_seconds": configuration["max_retention_seconds"],
             })
@@ -248,6 +308,15 @@ class MemberRegistry:
             **result,
         })
 
+    def set_enrollment(self, context, max_members, operation_id, *, replace=False):
+        """Change only the managed enrollment policy, with a durable operator receipt."""
+        if (self.closed_enrollments is None or type(replace) is not bool
+                or max_members is not None and (type(max_members) is not int or max_members < 1)):
+            return Outcome("rejected", reason="invalid_capacity_limits")
+        limits = {"max_members": max_members, "max_active": max_members,
+                  "capacity_bytes": self.config["capacity_bytes"]}
+        return self._change_limits(context, limits, operation_id, replace=replace)
+
     def expand_capacity(self, context, *, max_members, capacity_bytes, max_active, operation_id):
         """Atomically grow admission limits and retain an operator audit receipt.
 
@@ -260,11 +329,15 @@ class MemberRegistry:
                 or max_members > 1000 or max_active > max_members
                 or not 1048576 <= capacity_bytes <= 2**50):
             return Outcome("rejected", reason="invalid_capacity_limits")
+        return self._change_limits(context, limits, operation_id, replace=False)
+
+    def _change_limits(self, context, limits, operation_id, *, replace):
         if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
             return Outcome("rejected", reason="invalid_operation_id")
         if not self._allowed(context, "expand_capacity", limits, operation_id):
             return Outcome("rejected", reason="not_authorized")
-        key, request_hash = self._key(context, operation_id), digest(limits)
+        key = self._key(context, operation_id)
+        request_hash = digest({"set_enrollment": limits} if replace else limits)
         with self._connect(write=True) as database:
             configuration = self._configuration(database)
             if (not self._capacity_operator(database, context, configuration)
@@ -274,10 +347,17 @@ class MemberRegistry:
                 return Outcome("rejected", reason="operation_conflict")
             original = self._capacity_operation(database, key)
             if original is not None:
-                if original["arguments_hash"] != request_hash:
+                hashes = {request_hash}
+                if self.legacy_managed and not replace and limits["max_members"] is not None:
+                    hashes.add(digest({**limits, "capacity_bytes": limits["max_members"] * 1048576}))
+                if original["arguments_hash"] not in hashes:
                     return Outcome("rejected", reason="operation_conflict")
                 return Outcome("known", {"capacity": self._limits(configuration), "operation_state": "completed"})
-            if any(value < configuration[name] for name, value in limits.items()):
+            if (replace and limits["max_members"] is not None
+                    and self._occupancy(database, configuration).members > limits["max_members"]):
+                return Outcome("rejected", reason="enrollment_in_use")
+            if not replace and any(value is not None and (configuration[name] is None or value < configuration[name])
+                                   for name, value in limits.items()):
                 return Outcome("rejected", reason="capacity_decrease_not_allowed")
             updated = {**configuration, **limits}
             self.checkpoint("capacity_prepared")
@@ -414,11 +494,11 @@ class MemberRegistry:
                 if row["identity_state"] in {"registered", "removed"}:
                     return self._observation(database, row, operation)
             else:
-                definitions = [json.loads(item[0]) for item in database.execute("SELECT definition FROM members")]
-                if (len(definitions) >= configuration["max_members"] or
-                        sum(item["storage_bytes"] for item in definitions) + arguments["storage_bytes"]
-                        > configuration["capacity_bytes"]):
-                    return Outcome("rejected", reason="capacity_unavailable")
+                bounded = configuration["max_members"] is not None or configuration["capacity_bytes"] is not None
+                if bounded:
+                    used = self._occupancy(database, configuration)
+                    if self._full(configuration, used, arguments["storage_bytes"]):
+                        return Outcome("rejected", reason="capacity_unavailable")
                 seconds = arguments.get("retention_seconds")
                 if not self._retention_admitted(configuration, seconds):
                     return Outcome("rejected", reason="retention_not_admitted")
@@ -485,7 +565,7 @@ class MemberRegistry:
             self.checkpoint("remove_prepared")
             if not self._allowed(context, "remove", arguments, operation_id):
                 return Outcome("rejected", reason="not_authorized")
-            # Retain the definition, private material and every reservation.
+            # Retain the definition, private material and prior receipts.
             # Expired identities can still be retired by their operator.
             database.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,'completed',NULL)",
                 (key, context.principal, context.scope, operation_id, "remove", request_hash, row["member_id"]))
@@ -571,7 +651,7 @@ class MemberRegistry:
                     return Outcome("rejected", reason="retention_expired")
                 active = sum(self._view(database, item)["activity_state"] != "completed" for item in
                     database.execute("SELECT * FROM members WHERE activation_key IS NOT NULL").fetchall())
-                if active >= configuration["max_active"]:
+                if configuration["max_active"] is not None and active >= configuration["max_active"]:
                     return Outcome("rejected", reason="activity_capacity_unavailable")
                 activation_id = uuid4().hex
                 database.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",

@@ -2478,6 +2478,62 @@
       "git_blob": "5a3d0d7d4b319567eb64600f9cca5ac0c16c3375",
       "bytes": 26896,
       "sha256": "84b3aad23537d63d779a24b4b2192bd619fd00fcdc306fcb3a476e05802544eb"
+    },
+    {
+      "source_commit": "c71ef308bac23c0970c087535b34bf61ce662474",
+      "source_path": "REEF_Design_Documents/02_Decision_Register.md",
+      "git_blob": "dcee2993ccc2d9e8bfc2b092e60db3ebee395fbf",
+      "bytes": 497531,
+      "sha256": "763d809d09a8f7cb2831a8e125ee5979d34b2b6b413398e41355a49881d70a83"
+    },
+    {
+      "source_commit": "c71ef308bac23c0970c087535b34bf61ce662474",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D09_Core_Control_Storage_H7.md",
+      "git_blob": "d0dc67a3e3760cf86f1f692926e0741bb7ed9be5",
+      "bytes": 2828,
+      "sha256": "0e449e0c0db010ef4c49e8d4ac8f947fded5533da5949c360e39c90956016e71"
+    },
+    {
+      "source_commit": "c71ef308bac23c0970c087535b34bf61ce662474",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H4.md",
+      "git_blob": "cf511d8274dcb11406a8fec3577cd000c161762c",
+      "bytes": 3041,
+      "sha256": "e64b317f02a5a64992fafdbe53a087be45bde0133ae7c87e48f62ebbdad4793e"
+    },
+    {
+      "source_commit": "c71ef308bac23c0970c087535b34bf61ce662474",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H15.md",
+      "git_blob": "798011749e191e436ad76cb015e01764aa4cc115",
+      "bytes": 5428,
+      "sha256": "e5dce08e4b5069dd070e40beccfa8bff7ce1155f5e8fbaddb3cb2e55f8749008"
+    },
+    {
+      "source_commit": "c71ef308bac23c0970c087535b34bf61ce662474",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H5.md",
+      "git_blob": "d005a4aa7421b2002c58464bc6be98044dbbec48",
+      "bytes": 2626,
+      "sha256": "4d447d05b04dc5f25584899124bb268ed445a269c88e4fa7688c188a9513570c"
+    },
+    {
+      "source_commit": "c71ef308bac23c0970c087535b34bf61ce662474",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H11.md",
+      "git_blob": "a7ecb02fdd8d77c857f72060c49e5a8b0fa99e7b",
+      "bytes": 3360,
+      "sha256": "1cbf6b351a243f915a0aa0a00578754d53821726fc4b88fcfd3b004e385c5eb3"
+    },
+    {
+      "source_commit": "c71ef308bac23c0970c087535b34bf61ce662474",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H22.md",
+      "git_blob": "564d1d929a0b04a3cfb2aa3165e47aa9895bcba9",
+      "bytes": 4850,
+      "sha256": "ff1594914474e47e7c6015278ae54c86af006bc09cc8b7cdc3cba4861d3d9386"
+    },
+    {
+      "source_commit": "c71ef308bac23c0970c087535b34bf61ce662474",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H16.md",
+      "git_blob": "41154c067a98c8da058368917a7d07d60695b921",
+      "bytes": 3187,
+      "sha256": "6050bfa3f0406c6fa8c0a0be827f8a6913b26fbda34fb01835d73ea0e7305933"
     }
   ]
 }

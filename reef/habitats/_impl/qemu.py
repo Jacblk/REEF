@@ -15,7 +15,8 @@ from uuid import UUID
 
 from reef._foundation import canonical
 from reef.habitats.contracts import PORTS_PER_MEMBER
-from .network import check_ports_free, validate_ports
+from .deployments import binary_digest
+from .network import check_descriptors, check_ports_free, validate_ports
 from .snapshots import check_disks, checked_file
 
 
@@ -142,7 +143,12 @@ class LinuxQemuDriver:
         rules = (f"hostfwd={protocol}:0.0.0.0:{port}-:{port}"
                  for port in range(allocation.host_port_start, allocation.host_port_end + 1)
                  for protocol in ("tcp", "udp"))
-        return [self._binary(self.qemu_binary), "-no-user-config", "-nodefaults", "-display", "none",
+        binary = self._binary(allocation.qemu_binary or self.qemu_binary)
+        if allocation.deployment_version is not None and allocation.qemu_sha256 is None:
+            raise ValueError("qemu_binary_unverified")
+        if allocation.qemu_sha256 is not None and binary_digest(binary) != allocation.qemu_sha256:
+            raise ValueError("qemu_binary_changed")
+        return [binary, "-no-user-config", "-nodefaults", "-display", "none",
                 "-machine", "q35,accel=kvm,dump-guest-core=off,mem-merge=off", "-cpu", "host",
                 "-m", str(allocation.memory_mb), "-smp", str(allocation.vcpus),
                 "-name", "reef-" + allocation.member_id, "-uuid", allocation.vm_uuid,
@@ -165,11 +171,8 @@ class LinuxQemuDriver:
         if (not sys.platform.startswith("linux") or os.geteuid() == 0
                 or not os.access("/dev/kvm", os.R_OK | os.W_OK)):
             raise ValueError("non_root_linux_kvm_required")
-        import resource
-        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
-        # One TCP and one UDP socket per port, plus QEMU's non-network handles.
-        if soft != resource.RLIM_INFINITY and soft < 2 * PORTS_PER_MEMBER + 128 + len(allocation.data_disks):
-            raise ValueError("qemu_file_limit_too_low")
+        check_descriptors(len(allocation.data_disks))
+
         command = self.command(allocation)
         for path in (allocation.qmp_path, allocation.control_path):
             if len(os.fsencode(path)) > self.socket_path_limit:

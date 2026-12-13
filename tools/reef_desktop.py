@@ -156,7 +156,14 @@ def conversation_entry(item):
         raise ValueError("Invalid conversation")
     kind = item.get("kind", "private")
     result = {"conversation_id": item["conversation_id"], "kind": kind}
-    if kind == "private" and type(item.get("member_id")) is str:
+    if kind == "private" and item.get("read_only") is True:
+        parties = item.get("participant_ids")
+        if (type(parties) is not list or len(parties) != 2
+                or any(type(p) is not str or not re.fullmatch("[0-9a-f]{32}", p) for p in parties)):
+            raise ValueError("Invalid shared chat")
+        result.update(member_id=None, read_only=True, participant_ids=parties,
+                      name="Read only · " + " / ".join(p[:8] for p in parties))
+    elif kind == "private" and type(item.get("member_id")) is str:
         result.update(member_id=item["member_id"], name=label(item.get("name"), item["member_id"][:12]))
     elif (kind == "group" and item.get("state") in {"open", "closed"}
           and type(item.get("version")) is int and item["version"] > 0
@@ -262,6 +269,7 @@ class ConversationController:
         self.list_cursor = self.next_list_cursor = ""
         self.selected = self.selected_member = None
         self.selected_kind = "private"
+        self.read_only = False
         self.group = None
         self.group_min_version = 0
         self.membership = None
@@ -307,6 +315,7 @@ class ConversationController:
         self.selected = conversation_id
         entry = next((item for item in self.conversations if item["conversation_id"] == conversation_id), {})
         self.selected_member = entry.get("member_id")
+        self.read_only = entry.get("read_only", False)
         self.selected_kind = entry.get("kind", "private")
         self.membership = ((entry.get("membership_id"), entry.get("membership_generation"))
                            if self.selected_kind == "group" else None)
@@ -332,6 +341,9 @@ class ConversationController:
         return True
 
     def send(self, body, mentions=()):
+        if self.read_only:
+            self.notice = "The participants shared this conversation for reading only."
+            return False
         if not self.connected or not self.selected or self.pending or self.actions is None or self.closed:
             return False
         try:
@@ -589,6 +601,13 @@ class ConversationController:
             try:
                 view = conversation_history_view(reply, self.selected)
             except (ValueError, TypeError, UnicodeError, AttributeError):
+                if self.read_only:
+                    self.conversations = [item for item in self.conversations if item["conversation_id"] != self.selected]
+                    self.selected = None
+                    self.messages, self.usage = [], {}
+                    self.want_list = True
+                    self.notice = "Shared conversation access is unavailable."
+                    return
                 if self.selected_kind == "group":
                     self.lose_group_access()
                     return
@@ -600,6 +619,7 @@ class ConversationController:
                 self.messages = []
                 self.want_group = True
                 return
+            self.read_only = result.get("read_only") is True
             self.messages, self.usage = view["messages"], view["usage"]
             self.human_id, self.next_cursor = view["human_id"], view["next_cursor"]
             self.want_group = self.selected_kind == "group"
@@ -1230,6 +1250,8 @@ def snapshot_view(response):
     return {
         "service": {"state": label(service.get("state")),
                     "instance_id": label(service.get("instance_id")),
+                    **{key: {flag: service[key].get(flag) is True for flag in ("alert", "admission_closed")}
+                       for key in ("chat_storage", "control_storage") if type(service.get(key)) is dict},
                     "pid": str(service["pid"]) if type(service.get("pid")) is int else "Unknown"},
         "members": members,
         "accounts": accounts, "account_bindings": bindings, "login_attempts": attempts,
@@ -1261,14 +1283,23 @@ def recovery_view(value):
                         "expired", "unavailable"}:
         external = "not_attached"
     stamp = value.get("last_local_capture_ns")
+    count = value.get("unconfirmed_exports")
+    count = count if type(count) is int and count > 0 else 0
+    blocked = value.get("export_blocked")
+    if blocked not in ("recovery_receipt_capacity", "recovery_staging_capacity"):
+        blocked = None
     return {"state": state if state in {"not_configured", "local_staging_only"} else "unknown",
             "local_export": state,
             "external_coverage": external,
             "recovery_readiness": "not_established",
             "last_local_capture_ns": stamp if type(stamp) is int and stamp > 0 else None,
+            "unconfirmed_exports": count, "export_blocked": blocked,
             "backup_operational": False,
             "summary": "\n".join((
                 f"Local export: {state}",
+                *(("Check recovery receipt capacity." if blocked == "recovery_receipt_capacity"
+                   else "Check recovery staging capacity.",) if blocked else ()),
+                *((f"{count} local exports unconfirmed. Check the original receipts.",) if count else ()),
                 f"External coverage: {external}",
                 "Recovery readiness: not established",
                 "External encrypted backup: not operational. Guest disks: uncovered.",
@@ -1768,6 +1799,38 @@ def system_alerts_view(snapshot):
     }
 
     alerts = []
+    service = snap.get("service")
+    storage = service.get("control_storage") if type(service) is dict else None
+    chat = service.get("chat_storage") if type(service) is dict else None
+    if type(chat) is dict and chat.get("alert") is True:
+        closed = chat.get("admission_closed") is True
+        alerts.append({
+            "code": "chat_storage_pressure",
+            "severity": "danger" if closed else "warning",
+            "title": "Chat storage needs attention",
+            "detail": ("New messages are paused. Check disk space and host status. Withdrawal and exit have priority."
+                       if closed else "Free disk space is approaching the reserve for chat and recovery."),
+        })
+    recovery = snap.get("recovery")
+    incomplete = recovery.get("unconfirmed_exports") if type(recovery) is dict else None
+    if type(recovery) is dict and recovery.get("export_blocked") in (
+            "recovery_receipt_capacity", "recovery_staging_capacity"):
+        alerts.append({"code": "recovery_export_blocked", "severity": "warning",
+                       "title": "Recovery export was blocked",
+                       "detail": "Check staging disk space and recovery receipt capacity."})
+    if type(incomplete) is int and incomplete > 0:
+        alerts.append({"code": "recovery_export_unconfirmed", "severity": "warning",
+                       "title": "Recovery export needs verification",
+                       "detail": f"Unconfirmed exports: {incomplete}. Check the original receipts before relying on them."})
+    if type(storage) is dict and storage.get("alert"):
+        closed = storage.get("admission_closed")
+        alerts.append({
+            "code": "control_storage_pressure",
+            "severity": "danger" if closed else "warning",
+            "title": "Core control storage needs attention",
+            "detail": ("Routine admissions paused. Check available disk space. Stops and settlement have priority."
+                       if closed else "Disk space is low. Free space before routine admissions pause."),
+        })
     if retained["admission_frozen"]:
         reason = retained["admission_freeze_reason"].replace("_", " ") or "host resource safety"
         alerts.append({
@@ -4362,7 +4425,7 @@ class ReefDesktop:
             self.chat_transcript.configure(state="disabled")
             self.chat_transcript.see("end")
         enabled = chat.connected and chat.actions is not None and not chat.pending
-        can_send = enabled and chat.selected and (chat.selected_kind != "group" or
+        can_send = enabled and chat.selected and not chat.read_only and (chat.selected_kind != "group" or
                     (chat.group is not None and chat.group["state"] == "open"))
         self.chat_open_button.configure(state="normal" if enabled and self.member_choices else "disabled")
         self.chat_create_button.configure(state="normal" if enabled else "disabled")

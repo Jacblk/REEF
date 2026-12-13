@@ -29,6 +29,23 @@ class HabitatsAdapter:
         {**_HARDWARE, "append_disk_mb": _DISK_MB}, mutating=True,
         effects=("hardware_configuration", "storage_reservation"))
 
+    _block = Field(int, minimum=1024, maximum=64512)
+    commands["migrate_ports"] = CommandSpec(
+        "Move a confirmed offline guest from an expected assignment to another whole block.",
+        {**_MEMBER, "expected_first": _block, "target_first": _block},
+        mutating=True, effects=("port_reassignment",))
+    commands["release_ports"] = CommandSpec(
+        "Release a confirmed offline port block after permanent exit, preserving the disks.",
+        {**_MEMBER, "expected_first": _block}, mutating=True, effects=("port_release",))
+
+    for _action in ("migrate_deployment", "rollback_deployment"):
+        commands[_action] = CommandSpec(
+            "Switch one offline guest to the reviewed deployment or its prior version, retaining all disks.",
+            {**_MEMBER, "expected_version": Field(str, pattern="[0-9a-f]{64}"),
+             "target_version": Field(str, pattern="[0-9a-f]{64}"),
+             "verified_runtime": Field(str, required=False, pattern="[0-9a-f]{64}")},
+            mutating=True, effects=("deployment_binding",))
+
     def __init__(self, context, manager):
         self.context, self.manager = context, manager
 

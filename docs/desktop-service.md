@@ -101,6 +101,15 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" service habitat_configure \
 python -B -m reef.core --root "$REEF_CORE_ROOT" service lookup --operation-id "$EDIT_ID"
 ```
 
+The operator service also offers `habitat_capacity`, `resume_allocation`,
+`migrate_ports`, `release_ports`, `preview_deployment`, `migrate_deployment`
+and `rollback_deployment`. Use the original allocation ID for recovery.
+For a version change through the service, pass the source version with
+`--deployment-version` and the destination with `--target-version`.
+The service preview compares existing guests with the current defaults.
+Set new defaults and enrollment policy separately through the exclusive
+[operator commands](habitat-operations.md).
+
 When a [decision model](local-decisions.md) is configured, **Ask decision
 model** (`service habitat_suggest --member "$MEMBER_ID"`) previews suggested
 values in the form. Review or edit them before saving. The model sees
@@ -196,14 +205,29 @@ Held-task repair and resume cannot bypass an effective stop. The desktop's
 Members page offers this control for the displayed original activity and recovers
 uncertain acknowledgements through `lookup`, without resending the mutation.
 
-Receipts contain identifiers, request hashes and bounded state summaries, not
-prompts, model responses, private memory or credentials. The service receipt
-store has a finite 16 MiB engineering budget with space reserved for completion
-records. Confirmed terminal receipts and transport events are eligible for
-cleanup after 30 days; unresolved receipts remain accounted for. Storage
-exhaustion refuses new admission and never authorizes deleting unresolved
-evidence. This is a control-record storage bound, not a model-call allowance or
-the separately enforced per-member 1 GiB chat-history budget.
+Receipts hold identifiers, request hashes and bounded state summaries.
+After 30 days Core compacts settled and refused receipts in batches and
+expires old transport events. The original ID, arguments hash, owner, action,
+timestamps, status, reason and applicable target and operation state survive.
+Lookup reports `details_expired` and cannot repeat the action. A new request
+refused at the disk admission gate has no durable receipt or side effect.
+Pending, running and unknown evidence stays intact.
+
+Service receipts, lifecycle data and autonomous operations have no cumulative
+page or receipt budget. Core measures available space before routine growth.
+`snapshot.service.control_storage` reports free bytes, the control reserve,
+the write margin, an early alert and the routine admission gate. The desktop
+shows the alert. Laya receives just the two flags when choosing among feasible
+grants. Core always rechecks eligibility before dispatch.
+
+The current engineering margin leaves 8 MiB for controls and 256 KiB for
+the next write, with warning at twice their sum. Unknown space also closes
+routine admission. Stops, pause, isolation, settlement and original recovery
+retain priority. These measurements do not reserve filesystem blocks.
+Exhaustion by another writer, a failed device or an interrupted handoff can
+still leave an unknown result. Check the original operation before taking
+further action. The [mailbox](reminder-mailbox.md) preserves formal events
+and backs off repeated delivery failures.
 
 After an interrupted service process, accepted or running receipts become
 `unknown`. Core reconciles provably unused or completed activities and asks
@@ -220,9 +244,11 @@ accepts an optional member filter. An old instance or expired cursor requires a
 fresh snapshot. Neither the read path nor reconnect initiates model requests or
 credential refresh. Accounts and resources separates provider accounts from local
 resource evidence; unknown allowance and unverified experiment enforcement remain
-visible. The panel does not claim hardware reservation or implemented chat/memory
-quotas on profiles that have not enabled ordinary conversations. Enabled profiles
-show charged chat history and ordinary memory custody separately.
+visible. Ordinary members have chat and memory access from registration.
+The panel shows separate custody figures and warns about low chat storage,
+blocked local exports and unconfirmed export receipts. These warnings contain
+no message text. An unused chat store need not exist. Estimated headroom
+does not reserve hardware.
 
 ## First-version lifecycle and state-loss control
 
@@ -411,7 +437,9 @@ it is an explicit deployment step, not an effect of running the desktop.
 Before installation, replace the labeled paths and account fields. Verify that
 the existing checkout, Python executable, private Core root, Debian disk image and
 credentials are accessible before interactive login. Verify the owner's KVM
-permissions and required mounts. Each QEMU needs 2048 forwarding sockets plus
+permissions and required mounts. Provision the [shared port catalog](habitat-operations.md#prepare-the-host-and-upgrade-existing-profiles)
+on persistent storage for the service account and inspect every existing
+profile before making a new assignment. Each QEMU needs 2048 forwarding sockets plus
 descriptors for storage, control channels and client connections. The example
 sets a soft open-file limit of 4096. For a foreground launch, check `ulimit -Sn`
 and raise it to at least 4096 with `ulimit -Sn 4096` if needed. Choose a higher

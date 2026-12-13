@@ -655,6 +655,68 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             self.assertTrue(denied["result"]["b17_enforced"])
             self.assertFalse((root / "members" / "private" / sealed_id).exists())
 
+    def test_repeated_delivery_failures_back_off_across_restart_without_starting_clocks(self):
+        attempts = []
+
+        def sender(message):
+            attempts.append(message["template_id"])
+            if len(attempts) <= 4:
+                raise OSError("private transport failure")
+
+        _, core = self.make_core(reminder_sender=sender)
+        first, waiting = self.op(), self.op()
+        minute = 60 * 10**9
+        with CoreService(core) as service:
+            service.request("birth_submit", request_id=first, intent="create_member", display_name="First")
+            member = service.request("birth_approve", request_id=first, operation_id=self.op())["result"]["member_id"]
+            service.request("termination_stage_a", member_id=member, operation_id=self.op(), intent="terminate")
+            service.request("birth_submit", request_id=waiting, intent="create_member", display_name="Waiting")
+            self.now += BIRTH_REMINDER_WAIT_NS
+            service.poll_reminders()
+            self.assertEqual(len(attempts), 2)
+        _, reopened = self.make_core(reminder_sender=sender)
+        with CoreService(reopened) as service:
+            self.now += minute
+            status = service.poll_reminders()["result"]["status"]
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(status["retry_pending_count"], 2)
+            self.now += minute
+            service.poll_reminders()
+            self.assertEqual(len(attempts), 4)
+            self.now += 3 * minute
+            status = service.poll_reminders()["result"]["status"]
+            self.assertEqual(len(attempts), 4)
+            self.assertEqual(status["delivery_failure_count"], 4)
+            birth = service.request("birth_status", request_id=waiting)["result"]
+            self.assertFalse(birth["request"]["reminder"]["clock_active"])
+            self.assertEqual(sum(event["stage"] == "reminder_failed" for event in birth["events"]), 1)
+            self.assertNotIn("private transport failure", str(birth))
+            self.now += minute
+            status = service.poll_reminders()["result"]["status"]
+            self.assertEqual(status["retry_pending_count"], 0)
+            self.assertEqual((status["birth_sent_count"], status["termination_sent_count"]), (1, 1))
+            self.assertTrue(service.request("lifecycle_status", member_id=member)["result"]
+                            ["termination"]["reminder"]["clock_active"])
+
+    def test_low_disk_keeps_human_containment_available_and_refuses_routine_growth(self):
+        _, core = self.make_core()
+        with CoreService(core) as service:
+            rid = self.op()
+            service.request("birth_submit", request_id=rid, intent="create_member", display_name="Existing")
+            member = service.request("birth_approve", request_id=rid, operation_id=self.op())["result"]["member_id"]
+            with patch("shutil.disk_usage", side_effect=OSError("unknown")):
+                blocked = service.request("birth_submit", request_id=self.op(), intent="create_member",
+                                          display_name="Blocked")
+                self.assertEqual(blocked["reason"], "lifecycle_storage_pressure")
+                for action in ("emergency_stop", "suspend", "isolate"):
+                    args = dict(member_id=member, operation_id=self.op(), action=action, reason="Stop",
+                                scope="member_execution", expires_at_ns=self.now + 60 * 10**9)
+                    control = service.request("lifecycle_control", **args)
+                    self.assertEqual(control["status"], "known", control)
+                    self.assertTrue(control["result"]["effective"])
+                    self.assertEqual(control, service.request("lifecycle_control", **args))
+            self.assertTrue(service.request("lifecycle_status", member_id=member)["result"]["admissions_closed"])
+
     def test_background_reminder_hook_paused_mailbox_and_exception_resilience(self):
         root, core = self.make_core("reminders-paused", decision_model=None, reminder_sender=None)
         with CoreService(core) as service:

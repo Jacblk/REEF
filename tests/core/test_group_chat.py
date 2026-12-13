@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from uuid import uuid4
+from unittest.mock import patch
 
 from reef.core import CoreService
 from tests.core import test_runtime as fixtures
@@ -116,7 +117,7 @@ class GroupChatTests(unittest.TestCase):
             self.assertEqual(denied["status"], "rejected", denied)
         self.assertEqual(self.model_requests, [])
 
-    def test_plain_text_and_agent_mentions_do_not_dispatch(self):
+    def test_only_structured_mentions_dispatch_including_member_authors(self):
         member, other = self.member(), self.member("Moss")
         with CoreService(self.core) as service:
             group = self.create(service)
@@ -125,14 +126,193 @@ class GroupChatTests(unittest.TestCase):
             plain = self.send(service, group,
                 body="@Fern and @Moss are plain text", operation_id=uuid4().hex)
             self.assertEqual(plain["result"]["wakes"], [])
+            self.steps.append(self.final("No reply required"))
             agent = self.capability(member, "send", {"conversation_id": group,
                 "body": "A member chooses to contribute", "mentions": [other],
                 "membership_id": self.capability(member, "group_read", {"conversation_id": group})["result"]["membership_id"]}, mutate=True)
             self.assertEqual(agent["status"], "known", agent)
-            self.assertFalse(any(wake["state"] == "pending" for wake in agent["result"]["wakes"]))
+            self.assertEqual([wake["member_id"] for wake in agent["result"]["wakes"]], [other])
+            self.completed(service, agent["result"]["wakes"][0]["operation_id"])
             history = service.request("conversation_history", conversation_id=group, before=0, limit=32)
             self.assertEqual(history["result"]["messages"][-1]["author_id"], member)
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_peer_chat_is_bilateral_forward_only_read_only_and_revocable(self):
+        with CoreService(self.core) as service:
+            # A startup invitation is independent of the two sends below.
+            first, second = self.member(), self.member("Moss")
+            self.create(service)
+            opened = self.capability(first, "open_private", {"member_id": second}, mutate=True)
+            self.assertEqual(opened["status"], "known", opened)
+            chat = opened["result"]["conversation_id"]
+            self.assertEqual(chat, self.capability(second, "open_private",
+                {"member_id": first}, mutate=True)["result"]["conversation_id"])
+
+            def share(who, decision):
+                outcome = self.capability(who, "human_visibility",
+                    {"conversation_id": chat, "decision": decision}, mutate=True)
+                self.assertEqual(outcome["status"], "known", outcome)
+                return outcome["result"]["human_visible"]
+
+            def history():
+                return service.request("conversation_history", conversation_id=chat, before=0, limit=32)
+
+            def send(text):
+                self.steps.append(self.final("Read privately"))
+                op = uuid4().hex
+                args = {"conversation_id": chat, "body": text}
+                saved = self.capability(first, "send", args, mutate=True, operation_id=op)
+                wake = saved["result"]["wake"]
+                self.assertEqual(wake["member_id"], second)
+                self.assertEqual(wake["state"], "admitted", saved)
+                self.completed(service, wake["operation_id"])
+                duplicate = self.capability(first, "send", args, mutate=True, operation_id=op)
+                self.assertEqual(wake["operation_id"], duplicate["result"]["wake"]["operation_id"])
+                self.assertEqual(service.request("conversation_lookup", operation_id=op)["status"], "unknown")
+
+            self.assertFalse(share(first, "allow"))
+            send("Private")
+            self.assertEqual(history()["status"], "rejected")
+            self.assertNotIn(chat, str(service.request("conversations", cursor="")))
+            self.assertTrue(share(second, "allow"))
+            send("Shared")
+            self.assertEqual([item["body"] for item in history()["result"]["messages"]], ["Shared"])
+            self.assertTrue(history()["result"]["read_only"])
+            denied = service.request("conversation_send", conversation_id=chat, body="Forged", operation_id=uuid4().hex)
+            self.assertEqual(denied["status"], "rejected")
+            self.assertFalse(share(first, "withdraw"))
+            noop = self.capability(first, "human_visibility",
+                {"conversation_id": chat, "decision": "withdraw"}, mutate=True)
+            self.assertEqual(noop["status"], "rejected")
+            self.assertEqual(history()["status"], "rejected")
+            self.assertFalse(share(second, "allow"))
+            self.assertTrue(share(first, "allow"))
+            self.assertEqual(history()["result"]["messages"], [])
+            retained = self.capability(second, "history", {"conversation_id": chat})
+            self.assertEqual([item["body"] for item in retained["result"]["messages"]], ["Private", "Shared"])
+        self.assertEqual(len(self.model_requests), 2)
+
+    def test_private_direct_wake_obeys_suspension(self):
+        first, second = self.member(), self.member("Moss")
+        self.core.enable_conversations()
+        with CoreService(self.core) as service:
+            chat = self.capability(first, "open_private", {"member_id": second}, mutate=True)["result"]["conversation_id"]
+            for actor in (first, second):
+                self.capability(actor, "human_visibility",
+                                {"conversation_id": chat, "decision": "allow"}, mutate=True)
+            control = service.request("lifecycle_control", action="suspend", member_id=second, reason="Hold",
+                                      scope="member_execution", operation_id=uuid4().hex,
+                                      expires_at_ns=time.time_ns() + 60 * 10**9)
+            self.assertEqual(control["status"], "known", control)
+            args = {"conversation_id": chat, "body": "Read later"}
+            op = uuid4().hex
+            self.assertTrue(self.core._decisions.blocks_admission(second))
+            saved = self.capability(first, "send", args, mutate=True, operation_id=op)
+            self.assertIsNone(self.core._resources.owner(second))
+            self.assertEqual(saved["result"]["wake"]["state"], "refused", saved)
+            self.assertEqual(self.capability(second, "history", {"conversation_id": chat})
+                             ["result"]["messages"][0]["body"], args["body"])
+            self.assertEqual(self.capability(first, "send", args, mutate=True,
+                             operation_id=op)["result"]["wake"], saved["result"]["wake"])
         self.assertEqual(self.model_requests, [])
+
+    def collaborate(self, member, action, *, operation_id=None, **arguments):
+        session = self.core.workspace(member, discover=False)
+        request = {"version": 1, "action": action, "arguments": arguments}
+        if operation_id:
+            request["operation_id"] = operation_id
+        result = session.execute("collaboration", request)
+        if operation_id and result["status"] == "known":
+            self.assertTrue(session.operation_complete(result["operation"], result))
+        return result
+
+    def test_collaboration_is_independent_of_chat_and_accepts_original_terms_only(self):
+        first, second = self.member(), self.member("Moss")
+        self.core.enable_conversations()
+        with CoreService(self.core) as service:
+            op = uuid4().hex
+            expiry = time.time_ns() + 3600 * 10**9
+            terms = dict(member_id=second, terms="Check the tidal chart", expires_at_ns=expiry,
+                         evidence_until_ns=expiry + 10**12, withdrawal_seconds=1800)
+            unlisted = self.collaborate(first, "invite", operation_id=uuid4().hex, **terms)
+            self.assertEqual(unlisted["reason"], "contact_unavailable")
+            self.assertEqual(self.collaborate(second, "publish", decision="publish",
+                                             operation_id=uuid4().hex)["status"], "known")
+            issued = self.collaborate(first, "invite", operation_id=op, **terms)
+            self.assertEqual(issued["status"], "known", issued)
+            invitation = issued["result"]["invitation_id"]
+            self.assertEqual(self.collaborate(first, "invite", operation_id=op, **terms)["result"], issued["result"])
+            self.assertEqual(self.collaborate(first, "invite", operation_id=op,
+                             **{**terms, "terms": "Changed"})["reason"], "operation_conflict")
+            self.assertEqual(self.capability(second, "list", {})["result"]["conversations"], [])
+            self.assertEqual(self.capability(second, "invitations", {})["result"]["invitations"], [])
+            self.assertEqual(service.request("collaboration_status", invitation_id=invitation)["status"], "rejected")
+            inbox = self.collaborate(second, "inbox")["result"]["invitations"]
+            self.assertEqual([item["terms"] for item in inbox], [terms["terms"]])
+            self.assertEqual(inbox[0]["state"], "pending")
+            args = {"invitation_id": invitation, "terms_hash": inbox[0]["terms_hash"], "decision": "accept"}
+            for actor, options in ((first, args), (second, {**args, "terms_hash": "0" * 64})):
+                self.assertEqual(self.collaborate(actor, "decide", operation_id=uuid4().hex, **options)["status"], "rejected")
+            accepted = self.collaborate(second, "decide", operation_id=uuid4().hex, **args)
+            self.assertEqual(accepted["result"]["state"], "accepted")
+            late = self.collaborate(first, "decide", operation_id=uuid4().hex, **{**args, "decision": "revoke"})
+            self.assertEqual(late["status"], "rejected")
+            self.assertEqual(self.collaborate(first, "status", invitation_id=invitation)["result"]["state"], "accepted")
+            self.assertEqual(self.collaborate(second, "inbox")["result"]["invitations"], [])
+            from reef.core._impl.recovery_sources import capture_sources
+            with capture_sources(self.core) as sources:
+                self.assertNotIn(terms["terms"], str(sources))
+                self.assertEqual(sources["conversations"]["offers"][0]["state"], "accepted")
+        self.assertEqual(self.model_requests, [])
+
+    def test_service_offer_without_chat_can_be_declined_and_contact_closed(self):
+        member = self.member()
+        self.core.enable_conversations()
+        with CoreService(self.core) as service:
+            self.collaborate(member, "publish", operation_id=uuid4().hex, decision="publish")
+            expiry = time.time_ns() + 3600 * 10**9
+            terms = dict(member_id=member, terms="Read the chart", expires_at_ns=expiry,
+                         evidence_until_ns=expiry, withdrawal_seconds=3600)
+            sent = service.request("collaboration_invite", operation_id=uuid4().hex, **terms)
+            self.assertEqual(sent["status"], "known", sent)
+            item, = self.collaborate(member, "inbox")["result"]["invitations"]
+            invitation = item["invitation_id"]
+            self.assertEqual(service.request("conversations", cursor="")["result"]["conversations"], [])
+            self.assertEqual(service.request("collaboration_inbox")["result"]["invitations"], [])
+            self.assertEqual(self.collaborate(member, "decide", operation_id=uuid4().hex,
+                decision="decline", terms_hash=item["terms_hash"], invitation_id=invitation)["status"], "known")
+            status = service.request("collaboration_status", invitation_id=invitation)
+            self.assertEqual(status["result"]["state"], "declined")
+            with patch("shutil.disk_usage") as usage:
+                usage.return_value.free = 1
+                closed = self.collaborate(member, "contact", member_id=item["inviter_id"], decision="close",
+                                          operation_id=uuid4().hex)
+                self.assertEqual(closed["status"], "known", closed)
+            refused = service.request("collaboration_invite", operation_id=uuid4().hex, **terms)
+            self.assertEqual(refused["reason"], "contact_unavailable")
+        self.assertEqual(self.model_requests, [])
+
+    def test_member_tool_send_to_busy_account_is_retained_and_never_retried(self):
+        self.core.enable_conversations()
+        with CoreService(self.core) as service:
+            # The sender and recipient must not have independent startup notices.
+            first, second = self.member(), self.member("Moss")
+            chat = self.capability(first, "open_private", {"member_id": second}, mutate=True)["result"]["conversation_id"]
+            self.steps.extend((self.choose("tools.connect", {"capability": "conversations"}, "connect-chat"),
+                self.choose("conversations.send", {"conversation_id": chat, "body": "Hold this"}, "peer-send"),
+                self.final("Stored")))
+            op = uuid4().hex
+            service.request("run", member_id=first, operation_id=op, objective="Send one private message")
+            completed = self.completed(service, op)
+            self.assertEqual(completed["result"]["outcome"]["operation_state"], "completed", completed)
+            item, = self.capability(second, "history", {"conversation_id": chat})["result"]["messages"]
+            self.assertEqual(item["wake"]["reason"], "account_busy")
+            self.assertEqual(item["body"], "Hold this")
+            service.poll_autonomy()
+            service.poll_startup_wakes()
+            retained = self.capability(second, "history", {"conversation_id": chat})
+            self.assertEqual(retained["result"]["messages"], [item])
+        self.assertEqual(len(self.model_requests), 3)
 
     def test_shared_account_has_independent_per_target_wake_receipts(self):
         member, other = self.member(), self.member("Moss")

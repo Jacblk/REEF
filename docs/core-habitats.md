@@ -95,25 +95,25 @@ after creating a file but before that commit, the file may remain unbound.
 Look up the original operation. An unknown result never triggers another
 append. Logical member removal retains all volumes.
 
-The host budgets for every restartable allocation, including stopped VMs.
-A permanently removed member leaves this calculation only after Core verifies
-that its last VM has stopped or never started. If identity or release cannot
-be verified, the host reports capacity as unknown and withholds new grants.
+[Deployment sizing](activity-admission.md) includes the largest restartable
+allocation. New work pays for live and unresolved commitments. Starting a VM
+adds its own CPU and memory peak. A large idle guest has no live processor
+or memory charge after a confirmed stop or before its first launch.
 
 ### Network and ports
 
 QEMU user-mode NAT shares the outer host network without a REEF firewall,
-bandwidth cap or destination filter. Core reserves consecutive 1024-port blocks
-under the allocation journal lock, starting at 1024. On a typical Linux host the
-first three are 1024–2047, 2048–3071 and 3072–4095. Reservations include pending
-allocations and survive stop, restart, restore and logical removal.
+bandwidth cap or destination filter. Each allocation requires a whole
+1,024-port block, aligned from 1,024. With an inclusive Linux ephemeral
+range of 32,768–60,999 at most 35 blocks qualify. Subtract other reservations
+and blocks containing local bindings. Even one busy port excludes its block.
+Core checks descriptors, range and occupancy at allocation and launch.
 
-For the open implementation choices in H20, Core skips an entire block if it
-intersects the inclusive Linux `ip_local_port_range`. It refuses an unreadable
-range or exhaustion. A later overlap or an existing local listener prevents
-startup and leaves the assigned block unchanged. Release conflicting listeners
-through the appropriate service owner before starting the guest. Use one Core
-profile as the allocator on the host. Independent profiles do not coordinate.
+Profiles in one host network share a private reservation catalog. Include
+every existing profile in the [upgrade and capacity check](habitat-operations.md)
+before allocating. A conflict requires an authorized offline move or release.
+Pending guests keep their block across interruptions. Stop, restart,
+restore, suspension and logical removal all preserve the assignment.
 
 **Network exposure begins at startup.** Each port forwards both TCP and UDP
 from all host IPv4 interfaces to the same guest port, using QEMU `hostfwd`.
@@ -234,6 +234,8 @@ seccomp, and sufficient file descriptors. Allow at least 4096 open files per
 QEMU. The systemd example sets this limit. For a foreground shell check
 `ulimit -Sn` and use `ulimit -Sn 4096` if necessary and permitted.
 Choose a root short enough to fit the 107-byte Unix socket path limit.
+Provision the [shared port catalog directory](habitat-operations.md#prepare-the-host-and-upgrade-existing-profiles)
+before allocating or starting a guest.
 
 `Core.provision(root, image=...)` and `init --image` replace kernel-only
 provisioning. Existing kernel-only profiles retain the original VM observation
@@ -247,9 +249,13 @@ and selected (or passed with `--connection`), and `create` without `--connection
 returns the same reason until a fallback connection is chosen.
 
 ```sh
-python -m reef.core --root "$CORE_ROOT" init --image "$DEBIAN_IMAGE" --max-members 3
+python -m reef.core --root "$CORE_ROOT" init --image "$DEBIAN_IMAGE"
 python -m reef.core --root "$CORE_ROOT" connections
 ```
+
+To set a population policy at provisioning time, add `--max-members 3` for
+a three-person experiment. Omit it for no enrollment ceiling. Physical
+capacity remains finite. See [enrollment, ports and upgrades](habitat-operations.md).
 
 Then configure one or more explicit provider connections — an API-key preset, a
 local loopback endpoint (`auth_method=none`), or an optional OpenAI OAuth route
@@ -463,13 +469,11 @@ image and workspace. Host environment variables are read on the Core host only
 when a connection explicitly opts in with `--allow-env`.
 
 Run from the project root on the core host, using a fresh original operation ID
-for each mutation. `MEMBER_LIMIT` is the desired total capacity, including existing
-members. Expansion preserves the registry identity, allocation pins and existing
-brain operations. Configuration changes revoke stale core facades, so perform
-operator configuration changes between active turns.
+for each mutation. Configuration changes revoke stale Core facades, so
+perform operator configuration changes between active turns.
 
 ```sh
-python -m reef.core --root "$CORE_ROOT" expand-capacity --max-members "$MEMBER_LIMIT" --operation-id "$CAPACITY_OP"
+python -m reef.core --root "$CORE_ROOT" habitat-capacity
 python -m reef.core --root "$CORE_ROOT" register-deepseek --connection deepseek-flash --reasoning-effort max
 python -m reef.core --root "$CORE_ROOT" register-api-key --provider DeepSeek --connection deepseek-reasoner --model deepseek-reasoner --reasoning-effort high
 python -m reef.core --root "$CORE_ROOT" create --name "DeepSeek Flash" --connection deepseek-flash --operation-id "$CREATE_OP"
@@ -675,7 +679,9 @@ not consume another member slot, boot another VM or change model configuration.
 
 ## Remove a member
 
-Stop the member's original QEMU before permanently removing its identity:
+Stop a running guest before permanent removal. Omit the first command
+when Core can confirm that there is no allocation, that the guest never
+started or that its original runtime has already stopped.
 
 ```sh
 python -m reef.core --root "$CORE_ROOT" stop --member "$MEMBER_ID" --operation-id "$STOP_OP"
@@ -689,7 +695,8 @@ guest tools, activate, rotate or accept a new name. Original creation and remova
 replays cannot restore it. Authorized brain reads, historical events and original
 operation lookup remain available without creating model or guest bindings.
 
-This command is logical removal, not storage erasure. It retains the private disk,
-initial materials, original journals and resource reservations for audit. It does
-not change shared core credentials or other members. Storage reclamation requires
-a separate lifecycle operation and is not implied by a successful removal.
+Logical removal returns the enrollment. It preserves the private disk,
+initial materials, original journals and port reservation. Shared Core
+credentials and other members remain unchanged. A separate
+[port release](habitat-operations.md) requires explicit authority and
+evidence of an offline guest. Neither operation authorizes erasure.

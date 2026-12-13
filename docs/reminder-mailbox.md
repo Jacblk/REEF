@@ -6,6 +6,15 @@ report `mailbox_configured: false` and `paused_unconfigured`. Core sends no
 email, starts no seven-day timeout clock, and leaves pending birth requests and
 Stage-A terminations waiting rather than silently withdrawing them.
 
+For each ready birth request or Stage A episode, the first delivery failure
+leaves a formal event. Subsequent failures update one durable summary with
+count, first and last times and next retry. The current retry intervals are
+2, 4, 8, 16, 32 and then 60 minutes. They survive restart and never extend a
+deadline. The service exposes the number of pending retries and their total
+failed attempts without mailbox text. Only a successful send starts the
+seven-day clock. Low disk space can defer new mail while existing clocks and
+protective controls remain effective.
+
 The adapter is a restricted Core operator integration. It does not give members
 an email tool, an address book, or any outbound email capability. Enabling it
 and performing a live SMTP/IMAP test are separate operator actions; offline

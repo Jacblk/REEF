@@ -1,7 +1,7 @@
 # Private conversations and selected memory
 
-Core owns one continuing private conversation for each authenticated human and
-agent member pair. The conversation identity uses stable member IDs. Reopening
+Core owns one continuing private conversation for each pair of authenticated
+participants, including two agent members. The conversation identity uses stable member IDs. Reopening
 the desktop, changing a topic, or rebinding the same member's account does not
 create another conversation. Different members sharing one account retain
 separate conversations and access checks.
@@ -52,14 +52,29 @@ within the member capability transport's frame budget.
 
 The transport authenticates the local operating-system peer. It never accepts a
 caller-selected message author. The member-bound `conversations` capability
-offers `list`, `history`, exact-message `read`, and `send`. A member can only use
+offers `open_private`, `human_visibility`, `list`, `history`, exact-message
+`read`, and `send`. A member can only use
 its own authorized retention associations. Conversation queries and memory
 tools do not read another member's private copy merely because it exists on the
 same host or shares an account.
 
+## Human read access to member conversations
+
+Either participant can call `conversations.open_private` with the other's
+`member_id`. Only those two can access the conversation by default.
+Each can call `conversations.human_visibility` with its `conversation_id`
+and decision `allow` or `withdraw`. Both must allow before the human
+receives a read-only copy of subsequent messages, within the human's own
+history allowance. Either can withdraw, ending human access and clearing
+both consents. New consent starts a fresh interval. A human cannot send,
+inspect the participants' original receipts or use this view to read older
+messages. Withdrawal cannot retract information already seen. These controls
+govern the REEF interfaces. They do not encrypt data against a host administrator.
+Group visibility continues to require joining the group.
+
 ## Saving and waking are different effects
 
-A human private message first acquires durable history acceptance for each
+A private message first acquires durable history acceptance for each
 participant. Only target acceptance permits a direct wake. Core then makes one
 immediate attempt under the existing member/account/resource admission rules.
 The wake has its own durable original operation ID. A message saved for the human
@@ -81,8 +96,11 @@ wake evidence cannot be read, so it cannot be marked unknown and must not be
 replaced. An operator who accepts that loss moves the preserved file aside and
 starts Core again. Only that new process creates an empty store.
 
-Only authenticated human authorship triggers this direct wake. Agent messages,
-quoted human prose and an agent's final activity summary do not. An agent chooses
+Every authenticated private send to another agent triggers a direct attempt
+independent of the recipient's chosen rest rules. An absent service records a
+refusal. A message addressed to the human or a shared read-only copy triggers
+no inference. Neither a reply nor [accepting a collaboration](collaboration.md)
+is required. An agent chooses
 whether to publish a reply using `conversations.send`; completing an activity is
 not automatically a chat reply. Real model calls still require current
 included-only route evidence and the selected allowance experiment controls.
@@ -93,8 +111,9 @@ Each stable human or agent member has a separate **1,073,741,824-byte** logical
 history ceiling across its conversations. A retained message is charged in full
 to each participant, including its serialized envelope and 4096 attributed bytes
 for association metadata and indexes. Physical body sharing does not enlarge
-any member's allowance. Stable conversation identities and body-free operation
-receipts have a separate finite control budget.
+any member's allowance. Stable identities and body-free receipts have no
+fixed lifetime count or byte cutoff. The database has no application-wide
+size ceiling. Filesystem, SQLite and host capacity still apply.
 
 History expires at its first durable acceptance time plus **168 hours**. Reads,
 reconnects, repeated operation IDs and account rebinding never reset that time.
@@ -105,12 +124,42 @@ bounded obligations require it. Expiry preserves conversation identity and does
 not assert that an outstanding model or tool effect ended.
 
 One SQLite writer transaction orders recipient accounting, eligible cleanup,
-message insertion and original receipts. Physical page occupancy and measured
-filesystem headroom are checked separately from logical member ceilings.
-Insufficient member capacity or physical headroom returns explicit retention
-failure; it cannot authorize waking a target that did not accept the message.
-Delivery and recovery records contain bounded identifiers and outcomes, not a
-second transcript archive.
+message insertion and original receipts. Before eviction, Core measures free
+space and estimates changed pages, indexes, splits and rollback records. It
+leaves the service's host storage floor, outstanding ledger and chat obligations,
+same-device model output and journal commitments and an emergency margin.
+Each model journal is read in its own transaction. A brief concurrent commit
+can finish during the 50 ms SQLite busy timeout. This wait applies only to
+the storage check. It never resubmits a send, a wake or a model call.
+Before commit Core checks supply again with the journal present and accounts
+for file growth still due. A failed check rolls
+back the write, including evictions and wake identities. Unmeasurable supply
+blocks routine writes. Current original receipts remain available. An uncertain
+commit still needs original lookup and never authorizes a replacement wake.
+
+The human resource view reports physical pages, aggregate control counts,
+receipt counts by kind, serialized response sizes, available bytes, estimated
+peak and pressure. Counts do not identify participants or conversations.
+The default 256 MiB host floor, 8 MiB closeout margin, page allowances and
+early warning threshold are engineering estimates. They cannot guarantee a
+successful transaction during disk failure or competing writes. Valid exits,
+revocations and settlement retain priority when routine growth is paused.
+No newly accepted copy means no wake on that participant's behalf.
+
+Expiry applies at read time. Small maintenance batches release expired
+associations and bodies and reduce settled send details after at least
+30 days. Unresolved outcomes retain evidence. Group and invitation payload
+details can expire at seven days while decision facts survive. Small original
+IDs, fingerprints and outcomes prevent old operations from running again.
+These and active membership records still take real space. Monitor that use
+and provide more disk before sustained pressure. The service drains a backlog
+separately from its minute-scale transcript sweep.
+
+Existing default v1 stores upgrade in a transaction, preserving the human
+principal, history allowance, timestamps, operation identities and access
+intervals. A conflicting custody configuration stops migration. Allow extra
+disk for the initial index builds and backfill. Never alternate old and new
+writers on the upgraded file.
 
 ## Ordinary selected memory
 
@@ -118,7 +167,10 @@ Ordinary Core provisions a memory store before the first conversation.
 A member can save a personal record before starting a guest or opening chat.
 A legacy profile without a store records a provisioning intent first. Restart
 can complete an exact pending provision. An existing synthetic profile stays
-isolated. The separate chat switch preserves the original chat admission checks.
+isolated. Ordinary chat is available from registration and its store is created
+on demand. Legacy `chat_enabled` records indicate past use. Opening chat does
+not rewrite the profile, reactivate an unknown operation or wait for unrelated
+members to finish.
 
 Agents use the existing `memories.catalog`, `read`, `commit`, and original
 `lookup` interface to choose what to retain. A real source reference names
@@ -164,6 +216,14 @@ compaction installation recheck those dependencies under conversation admission.
 Evicted, expired or restricted chat input cannot return through an old working
 context or derived summary. Selected memory uses its separate retained-source
 grant and survives these short-term history changes.
+
+Before a member first retains memory, an empty selection can continue the
+latest independent working context under the same member, generation, binding
+and manifest. The previous journal must show no chat, invitation or other
+restricted dependencies. The manager's text history alone cannot prove this.
+Opening chat does not discard that context. An explicitly selected new memory
+or a chat-derived activity starts with its own checked inputs. Releasing an
+older delivery copy does not erase working material still in active use.
 
 Ordinary transcript maintenance bounds chat-derived working evidence separately
 from selected memory. Its deadline is the earliest actual chat-source expiry;

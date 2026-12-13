@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from reef._foundation import canonical, safe_directory
 from .accounts import identifier, reply
+from . import recovery_parts
 from .external_backup import MAX_AGE_NS, ExternalBackup, _contains, _json, _private, _read, _sync, _write
 
 
@@ -344,7 +345,7 @@ class CustodyDisposal:
         try:
             record = self.backup._record(marker, checkpoint_id)
             payload = self._payload(record)
-            self._files(checkpoint_id)
+            self._files(record)
         except (OSError, ValueError):
             return None
         return record, payload
@@ -354,16 +355,16 @@ class CustodyDisposal:
             record["operation_id"], record["bundle_digest"])
         return payload
 
-    def _files(self, checkpoint_id):
-        folder = self.repository / "checkpoints" / checkpoint_id
-        entries = list(folder.iterdir())
-        if ({path.name for path in entries} != set(CHECKPOINT_FILES)
-                or any(path.is_symlink() or not path.is_file() for path in entries)):
-            raise ValueError("Unexpected checkpoint member")
-        return folder, [folder / name for name in CHECKPOINT_FILES]
+    def _files(self, record):
+        folder = self.repository / "checkpoints" / record["operation_id"]
+        count = record.get("sealed_parts", {}).get("count", 0)
+        recovery_parts.check_members(folder, CHECKPOINT_FILES, count, sealed=True)
+        paths = [folder / name for name in CHECKPOINT_FILES]
+        paths.extend(folder / recovery_parts.name(index, sealed=True) for index in range(count))
+        return folder, paths
 
     def _reclaim(self, record):
-        folder, paths = self._files(record["operation_id"])
+        folder, paths = self._files(record)
         total = 0
         for path in paths:
             _private(path)

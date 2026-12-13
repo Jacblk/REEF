@@ -95,6 +95,15 @@ class OutputCleanupTests(unittest.TestCase):
         self.assertEqual(self.events(member)[:len(original)], original)
         self.assertEqual(len(writes), 1)
 
+    def select_context(self, member):
+        # A member-chosen memory replaces the active empty-memory working
+        # context. Merely opening a conversation no longer drops that context.
+        result = self.core.workspace(member, discover=False).execute("memories", {
+            "version": 1, "action": "commit", "operation_id": uuid4().hex, "arguments": {
+                "expected_head": 0, "record": {"record_id": uuid4().hex, "kind": "experience",
+                    "body": "Work from my chosen record."}, "adopt": True, "initial": "required"}})
+        self.assertEqual(result["status"], "known", result)
+
     def test_independent_output_is_released_without_altering_guest_files_or_chat_custody(self):
         member = self.member()
         self.assertEqual(self.core.open_private(member, uuid4().hex)["status"], "known")
@@ -102,7 +111,11 @@ class OutputCleanupTests(unittest.TestCase):
             self.choose("tools.connect", {"capability": "workspace"}, "connect"),
             self.choose("workspace.write", {"path": "keep.txt", "content": "Guest product"}, "write")))
         original, receipt = self.complete(member, "Write a guest file.", "Transient independent result.")
+        self.select_context(member)
         self.complete(member, "Start fresh.", "Independent successor.")
+        inputs = str(self.model_requests[-1]["input_items"])
+        self.assertNotIn("Transient independent result.", inputs)
+        self.assertIn("Work from my chosen record.", inputs)
         self.assertTrue(self.events(member)[0]["output_reclaimed"])
         self.assertEqual((self.services[member].workspace / "keep.txt").read_text(), "Guest product")
         for name in ("harness/harness.sqlite", "brains/brains.sqlite"):
@@ -116,6 +129,7 @@ class OutputCleanupTests(unittest.TestCase):
         member = self.member()
         self.core.open_private(member, uuid4().hex)
         self.complete(member, "First activity.", "Original temporary result.")
+        self.select_context(member)
         with closing(sqlite3.connect(self.root / "brains" / "brains.sqlite")) as db:
             db.execute("""CREATE TRIGGER deny_output_reclamation BEFORE UPDATE ON events
                        BEGIN SELECT RAISE(ABORT, 'cleanup unavailable'); END""")

@@ -122,10 +122,10 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
         return {**page, "records": [{"record_id": key, "revision": revision}
                                       for key, revision in sorted(selected)]}
 
-    def continue_empty_history(self, prepared):
-        """Keep normal session continuity before chat or the first retention."""
-        return (getattr(self.core, "conversations_enabled", True) is False
-                and not prepared["items"] and prepared["manifest"]["head"] == 0)
+    @staticmethod
+    def continue_empty_history(prepared):
+        """The harness also checks member, binding, manifest and dependencies."""
+        return not prepared["items"] and prepared["manifest"]["head"] == 0
 
     def prepare(self, call, session):
         return self.prepare_for_context(call, session, [])
@@ -259,6 +259,18 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             json_copy(payload, MODEL_REQUEST_MAX_BYTES), json_copy(manifest, 262144)) is True
 
     def dependencies(self, call, session, binding, arguments, outcome):
+        if (binding.get("capability") == "collaboration" and binding.get("action") in {"status", "inbox", "invite"}
+                and outcome.get("status") == "known"):
+            result = outcome["result"]
+            items = result["invitations"] if binding["action"] == "inbox" else [result]
+            tokens = set()
+            for item in items:
+                if call.member_id not in (item["recipient_id"], item["inviter_id"]):
+                    raise ValueError("Offer belongs to different parties")
+                if binding["action"] == "invite" or item["terms"] is not None:
+                    tokens.add(self.invitation_dependency({"recipient_id": call.member_id,
+                        "invitation_id": item["invitation_id"], "expires_ns": item["evidence_until_ns"]}, call.member_id))
+            return sorted(tokens)
         if binding.get("capability") == "conversations" and binding.get("action") == "invitations":
             if outcome.get("status") != "known":
                 return []

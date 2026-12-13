@@ -1,0 +1,201 @@
+# Enrollment, guest capacity and deployment changes
+
+Use the trusted Linux Core account. Keep every guest under its original
+profile and use one catalog for each host network. Run configuration
+commands between turns with the exclusive owner available. For commands
+that accept a new operation ID, use 32 fresh lowercase hexadecimal digits.
+Use the original operation ID for a lookup, a retry of the identical
+request or `resume-allocation`.
+
+## What can fit
+
+```sh
+python -m reef.core --root "$CORE_ROOT" habitat-capacity
+```
+
+| Field | How to use it |
+| --- | --- |
+| `enrollment` | Compare `occupied_members` (including registrations in preparation) with `max_members`. A null limit leaves enrollment open subject to authority and resource checks. `historical_members` counts exited identities. |
+| `habitats` | Check pending installations and retained volumes. `reserved_disk_bytes` includes the full logical boot disk, saved slot and attached volumes, even when sparse or retired. |
+| `storage` | Check allocated filesystem blocks under this registry and Habitat root. The figures include retained files. Unknown measurements are null. They exclude other stores, backups and future copy space. |
+| `ports` | Check `reason`, `available_blocks` and `next_block`. The count describes whole ranges. A descriptor shortage can prevent use of even a free range. A null count means the inventory could not be verified. |
+
+Check current CPU, RAM, Laya and worker supply separately in
+[activity admission](activity-admission.md). No inventory read holds a
+place, promises future host capacity or authorizes a guest launch.
+
+### Enrollment policy
+
+New profiles default to no enrollment ceiling. An existing profile
+retains its saved number. Old profiles cannot distinguish an explicit
+eight from the previous default. Choose one command to set or clear it.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" set-enrollment --max-members "$LIMIT" --operation-id "$LIMIT_OP"
+python -m reef.core --root "$CORE_ROOT" set-enrollment --no-limit --operation-id "$CLEAR_OP"
+```
+
+`expand-capacity` can grow an explicit limit. Lowering a limit below
+current occupancy fails. Changes leave earlier memory budgets, guest
+assignments and worker grants intact. The initial 1 MiB registration
+estimate applies during admission. Stored material continues to consume
+space after exit. Paid and local model routes use the same enrollment rules.
+
+Rest, suspended authority, depleted credit, a stopped guest and the first
+termination decision retain a place. [Logical removal](core-habitats.md#remove-a-member)
+or a final seal returns it. The old identity stays closed. Port release
+and erasure each require separate authority.
+
+## Prepare the host and upgrade existing profiles
+
+1. Before the first allocation, have the host administrator provision
+   `/var/lib/reef-qemu-ports` on persistent local storage with mode 0700,
+   owned by the non-root Core account. All participating profiles on a
+   host network need that same account, mount and network namespace.
+   Core creates a private catalog per Linux network namespace inode.
+   Keep the catalog across shutdowns and exclude it from temporary cleanup.
+   If the directory is unavailable, enrollment can continue. Port checks
+   report `habitat_port_catalog_unavailable` and new claims and starts
+   are blocked.
+
+   On first installation only, the host administrator can use the following
+   command with `CORE_ACCOUNT` set to the existing Core owner. Check for a
+   missing mount or lost catalog before creating anything on an upgrade.
+
+   ```sh
+   install -d -m 0700 -o "$CORE_ACCOUNT" /var/lib/reef-qemu-ports
+   ```
+
+2. Pause allocation by older versions. Open **every** existing profile
+   under its original deployment settings and run `habitat-capacity` for
+   each. Core imports the journal's assignments. Unopened legacy profiles
+   remain undiscoverable. Recheck all profiles before further allocation.
+   Legacy versions can be pinned only when the old configuration digest
+   matches. Restore the original settings if they differ. The first pin
+   records the available program, without proving its historical contents.
+3. Check `conflicting_blocks`. Multiple legacy owners of a block prevent
+   launch on that block. Identify the affected members from each profile's
+   `habitat-capacity --member` result. Move a remaining guest offline
+   or obtain separate release authority for an exited owner. Preserve the
+   entire catalog root, including the hidden namespace identity file,
+   together with the journals. A missing catalog, changed identity or
+   reservation checksum mismatch prevents new claims and starts. A
+   checksum cannot distinguish a coherent old backup from current state.
+   Resolve the storage or namespace issue before retrying. Never rebuild
+   the shared inventory from just one profile.
+
+Each guest needs **1,024 consecutive port numbers**, starting on a multiple
+of 1,024 from 1,024 through 64,512. QEMU forwards both TCP and UDP on all
+IPv4 interfaces. See [network exposure](core-habitats.md#network-and-ports).
+There are 63 aligned blocks before exclusions. If the inclusive Linux
+ephemeral range is 32,768–60,999, 31 blocks remain below it and four above
+it, starting at 61,440. Local bindings at 1,234 and 3,389 exclude two more.
+Core checks local TCP and UDP sockets across IPv4 and IPv6. To find
+TCP sockets that are bound but absent from the kernel's connection
+tables, it also briefly tries wildcard TCP binds on candidate ports.
+It never listens, connects or keeps the test sockets. A block already
+reserved and busy counts only once.
+
+Check the descriptor soft limit against 2,176 plus the number of attached
+data disks. Allocation and launch both check the host. A competing process
+may still bind a port after inspection. QEMU's actual bind is decisive.
+Exhaustion refuses a new allocation without a partial claim. Existing
+assignments stay fixed even after a change to the ephemeral range.
+
+### Move or release a block
+
+Read the original assignment, including after permanent exit.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" habitat-capacity --member "$MEMBER_ID"
+```
+
+Use `ports.assignment.host_port_start` from a held or conflicting
+assignment. A released or unassigned identity returns no port numbers.
+An unverified inventory cannot authorize a change. The aggregate view
+omits individual assignments. The equivalent service command is
+`service habitat_capacity --member "$MEMBER_ID"`.
+
+Use the expected first port and the exact proposed first port. A move
+requires a verified stop or proof that no launch ever occurred. An
+interrupted installation keeps its original allocation ID. The move
+does not complete the installation. A failed switch leaves the original
+assignment in place. Inspect the original receipt after a lost reply.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" migrate-ports --member "$MEMBER_ID" \
+  --expected-first "$OLD_FIRST" --target-first "$NEW_FIRST" --operation-id "$MOVE_OP"
+```
+
+After permanent exit and confirmation that the original guest is
+offline, a human may separately authorize release. The disks, saved slot
+and original receipts remain. A later guest can claim the returned range.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" release-ports --member "$MEMBER_ID" \
+  --expected-first "$CURRENT_FIRST" --operation-id "$RELEASE_OP"
+```
+
+## Reconcile an interrupted allocation
+
+A lookup or repeat request only observes the original outcome. The
+service reconciles committed port and deployment changes against matching
+request digests on startup. It checks incomplete original installations
+in a background worker, including requests made through a delegated
+hardware suggestion. It never asks the decision model to choose again.
+An operator can also request a check under the **same** allocation ID.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" resume-allocation --member "$MEMBER_ID" --operation-id "$ALLOCATE_OP"
+```
+
+Core verifies the original principal, scope, arguments, current authority,
+port ownership, absence of a previous launch, guest binding and disk
+evidence. It copies only missing steps. A committed result answers a lost
+reply. Unexpected files, missing published data or an unconfirmed origin
+leave the reservation and evidence in place for investigation. Completion
+neither boots the guest nor repeats work inside it.
+
+## Preview and change deployment defaults
+
+Preview the proposed template, birth disk size, RAM, vCPUs or trusted
+QEMU executable. Inspect `affected`, compatibility and space before
+publishing. Keep the version values from that exact preview.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" preview-deployment --memory-mb 2048
+python -m reef.core --root "$CORE_ROOT" set-habitat-defaults --memory-mb 2048 \
+  --expected-version "$CURRENT_DEFAULTS" --target-version "$REVIEWED_DEFAULTS"
+```
+
+New allocations inherit the defaults. Existing allocations retain their
+effective settings and runtime versions. A metadata transition requires
+zero extra guest bytes in this format. Journal writes still need host
+space. No transition reinstalls the OS, resizes disks, replaces the chosen
+snapshot or changes ports. Use [hardware configuration](core-habitats.md#per-member-hardware-and-data-disks)
+to adjust an individual guest.
+
+### Move one offline guest or roll back
+
+Use its own source version. Review the affected member before each move.
+Check the `rollback` entry in a fresh preview before requesting reversal.
+The latest successful change keeps the previous deployment binding.
+Rollback preserves later authorized hardware edits and all current
+authority checks.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" migrate-deployment --member "$MEMBER_ID" \
+  --expected-version "$GUEST_VERSION" --target-version "$REVIEWED_DEFAULTS" --operation-id "$UPGRADE_OP"
+python -m reef.core --root "$CORE_ROOT" rollback-deployment --member "$MEMBER_ID" \
+  --expected-version "$REVIEWED_DEFAULTS" --target-version "$GUEST_VERSION" --operation-id "$ROLLBACK_OP"
+```
+
+Preserve the trusted executable at its original path. A digest cannot
+recreate it. Use an absolute path with `--qemu-binary` to change programs.
+For a runtime change, verify target compatibility independently first.
+Supply that program's verified SHA-256 with `--verified-runtime` on the
+individual migration or rollback. Native launch with a missing executable
+pin fails with `qemu_binary_unverified`. A changed executable produces
+`qemu_binary_changed`. Restore the original verified program or review and
+authorize a compatible migration. Leave an uncertain move unapplied.
+Check a known original outcome before scheduling any further changes.

@@ -6,6 +6,29 @@ These are contracts of the current implementation, derived from the pinned
 and the historical module references linked below. They do not convert open
 B/P/Q/R questions into confirmations or confer operating authority.
 
+## Design decisions for long-running profiles
+
+The [decision register at H124](https://github.com/Jacblk/REEF/blob/c71ef308bac23c0970c087535b34bf61ce662474/REEF_Design_Documents/02_Decision_Register.md)
+records B112–B123. Each source below uses that same revision. The earlier
+source pins remain available for historical comparisons.
+
+| Decisions | Source | Current rule |
+| --- | --- | --- |
+| B112–B113 | [D09/H7](https://github.com/Jacblk/REEF/blob/c71ef308bac23c0970c087535b34bf61ce662474/REEF_Design_Documents/Topic_Conclusions/D09_Core_Control_Storage_H7.md) | Reserve space for urgent controls and preserve original receipts when compacting completed work. |
+| B114–B115 | [D07/H4](https://github.com/Jacblk/REEF/blob/c71ef308bac23c0970c087535b34bf61ce662474/REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H4.md) | Give directed messages one immediate wake attempt. Require mutual consent for read-only human access to later private messages between members and separate decisions on offers. |
+| B116–B118 | [D06/H15](https://github.com/Jacblk/REEF/blob/c71ef308bac23c0970c087535b34bf61ce662474/REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H15.md) | Check the space for each chat write and verify all parts of one recovery capture. |
+| B119 | [D07/H5](https://github.com/Jacblk/REEF/blob/c71ef308bac23c0970c087535b34bf61ce662474/REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H5.md) | Allow ordinary chat from registration without stopping unrelated work. |
+| B120 | [D01/H11](https://github.com/Jacblk/REEF/blob/c71ef308bac23c0970c087535b34bf61ce662474/REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H11.md) | Count registered and preparing members separately from retained assets. Suspension keeps the enrollment. |
+| B121, B123 | [D04/H22](https://github.com/Jacblk/REEF/blob/c71ef308bac23c0970c087535b34bf61ce662474/REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H22.md) | Reserve whole port blocks and change each guest's deployment binding only with offline evidence and authority. |
+| B122 | [D06/H16](https://github.com/Jacblk/REEF/blob/c71ef308bac23c0970c087535b34bf61ce662474/REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H16.md) | Complete only verified outstanding installation steps and account for live or uncertain runtime demand. |
+
+**Verification scope for B112–B119.** Offline tests cover control storage
+pressure, receipt replay, consent withdrawal, busy recipients and recovery
+across multiple parts. Model responses and low-space observations use
+fixtures. The new partitioning applies only to chat metadata. These checks
+do not establish that writes will succeed on a full disk or that a profile
+can recover after complete host loss.
+
 ## Capability sessions
 
 Import `Context` and `Session` from `reef.capabilities`. A trusted embedding
@@ -40,10 +63,10 @@ guest outcome and continue without claiming completion or retrying the call.
 Import `MemberRegistry`, `MembersAdapter` and `LocalRuntime` from `reef.members`.
 The version 1 capability supports `create`, `read`, `rename`, `remove` and `activate`:
 
-- `create` reserves finite capacity, initializes immutable private material (including explicit non-binding creator provenance `creator_initial_note` when an optional `initial_note` is present, with zero implicit inheritance) and commits one identity under the original operation. An empty display name (`""`) leaves only the assigned `member_id`.
+- `create` checks enrollment and storage, initializes immutable private material (including explicit non-binding creator provenance `creator_initial_note` when an optional `initial_note` is present, with zero implicit inheritance) and commits one identity under the original operation. An empty display name (`""`) leaves only the assigned `member_id`.
 - `read` observes permitted metadata without launching work or returning private notes.
 - `rename` changes operator-managed display metadata under an original operation. The member ID, immutable initialization, its digests and runtime bindings stay unchanged. Replaying an older rename does not restore an obsolete name.
-- `remove` permanently tombstones an identity. New activity is refused, including replays that could otherwise finish preparing the member. Definitions, original operations, private material and reservations remain for audit; removal does not itself stop an already running external process. Core requires a confirmed stopped habitat before removal.
+- `remove` permanently tombstones an identity. New activity is refused, including replays that could otherwise finish preparing the member. Definitions, original operations and private material remain for audit. Core requires evidence of no allocation, no previous start or a confirmed stop. Removal never stops external processes.
 - `activate` records and runs one fixed local first activity. Exact replay retains the original activation; an uncertain dispatch cannot become a replacement worker.
 
 Core creation, approved births and the standalone agent have no member age
@@ -59,6 +82,12 @@ the corresponding original creation digest only with matching inputs and route.
 Private bindings, initial material and original receipts remain intact. Recovery
 exports preserve the historical definition. Standalone bounded registries still
 enforce their configured terms and require an explicit `retention_seconds`.
+
+A new Core profile has no enrollment ceiling unless the operator sets one.
+Preparing and registered members count once until permanent exit. Suspension
+retains a place. Enrollment, fixed port blocks, physical storage and live
+work are [separate constraints](habitat-operations.md). A standalone registry
+keeps its configured limits.
 
 Private initialization precedes registration. Current authority is rechecked at
 admission, registration and process dispatch. Pending creation and unknown
@@ -190,11 +219,22 @@ Core's authenticated local interface exposes `conversation_open`,
 `conversations`, `conversation_history`, `conversation_send` and
 `conversation_lookup`. It maps the one human to a stable local principal and
 does not accept a caller-selected author. The agent capability `conversations`
-offers member-bound `list`, `history`, `read` and `send`. Stable human-agent IDs
+offers member-bound `open_private`, `human_visibility`, `list`, `history`,
+`read` and `send`. Stable participant IDs
 uniquely identify a continuing private chat. Account/model changes do not change
 that identity or authorize a different member to read the records.
 
-A message is stored before a direct human wake is attempted. Each participant's
+Ordinary access is available at registration. A first conversation does not
+require unrelated activities to stop or change any binding. A matching
+independent working context can continue when the memory collection is empty.
+Prior chat, stripped transcripts and unverified adapter history confer no
+context rights. [History custody](private-chat.md#short-term-history-custody)
+keeps the per-member byte and time rules while admitting new control records
+against measured supply and the individual transaction's estimated peak.
+Recovery exports [partition conversation metadata](restricted-recovery.md#publication-and-original-receipts)
+at the same capture point as the other domains.
+
+A message is stored before a directed wake is attempted. Each participant's
 retention and the target's wake outcome are independent. Busy or unavailable
 admission is terminal for that original wake, even when conditions later improve.
 Unknown handoffs remain unknown; lookup and reconnect do not resubmit. Agent
@@ -230,10 +270,11 @@ Already retained personal judgments retain their separately acquired custody.
 Closing a group prevents new messages, joins and wakes without erasing retained
 history or resolving unknown external effects.
 
-Human group messages wake only structured current-member mention targets. Each
+Human and member messages directly wake only structured current-member mention targets in groups. Each
 target's retained copy and original wake are recorded independently; busy or
 unavailable targets receive terminal refusals without a queue. Plain mention
-text and agent-authored messages do not create human wakes. Final dispatch
+text has no wake authority. [Collaboration offers](collaboration.md) require
+independent acceptance of the recorded terms. Final dispatch
 rechecks the original trigger's current membership and source authority. See
 [group scope, interfaces and verification](group-chat.md).
 
@@ -496,7 +537,17 @@ one saved disk starts at the birth image. Successful save and restore leave
 the VM offline. They exclude RAM, Core journals and separate private memory.
 These controls do not establish immunity to a hypervisor vulnerability,
 host-account compromise, or arbitrary host loss.
-See [core ownership and habitat limits](core-habitats.md).
+Core operators can inspect `habitat_capacity`, reconcile an original
+`resume_allocation`, and request `migrate_ports`, `release_ports`,
+`migrate_deployment` or `rollback_deployment`. These actions are outside the
+member capability. See [Core ownership](core-habitats.md) and
+[Habitat operations](habitat-operations.md).
+
+**Verification scope for B120–B123.** Core uses a private Linux
+network-namespace catalog and per-guest version bindings. Offline tests
+exercise ownership, admission, interrupted installation and rollback
+through a substitute driver. These checks do not establish native KVM
+compatibility, production network availability or sustained host capacity.
 
 ## Core desktop execution service
 

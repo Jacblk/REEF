@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 import sqlite3
+import time
 import unittest
 from uuid import uuid4
 
@@ -40,6 +41,25 @@ class GroupInvitationRetentionTests(unittest.TestCase):
         outcome = self.core.brain(member, "run", operation_id=operation,
             objective="Consider your current group invitations.", wait_seconds=10)
         return operation, outcome
+
+    def test_formal_offer_expires_from_sending_turn_without_a_status_read(self):
+        first, second = self.member(), self.member("Second")
+        self.core.enable_conversations()
+        receiver = self.core.workspace(second, discover=False)
+        published = receiver.execute("collaboration", {"version": 1, "action": "publish",
+            "arguments": {"decision": "publish"}, "operation_id": uuid4().hex})
+        self.assertEqual(published["status"], "known", published)
+        expiry = time.time_ns() + 3600 * 10**9
+        args = {"member_id": second, "terms": "Confidential original task",
+                "expires_at_ns": expiry, "evidence_until_ns": expiry, "withdrawal_seconds": 1800}
+        self.steps.extend((self.choose("tools.connect", {"capability": "collaboration"}, "connect-offers"),
+                           self.choose("collaboration.invite", args, "offer"), self.final("Offer sent")))
+        result = self.core.brain(first, "run", operation_id=uuid4().hex, objective="Send an offer", wait_seconds=10)
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        self.assertEqual(self.document()["transcript_expires"], expiry / 10**9)
+        store(self.core).clock = lambda: expiry
+        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 1)
+        self.assertNotIn(args["terms"], json.dumps(self.document()))
 
     def test_completed_invitation_work_expires_but_original_operation_does_not_repeat(self):
         member = self.member()

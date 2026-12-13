@@ -1,9 +1,11 @@
 """Private conversations expose independent retention and wake outcomes."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -34,6 +36,21 @@ class ConversationTests(unittest.TestCase):
         result = self.store.open_private(self.human, member or self.alice, ident(operation))
         self.assertEqual("known", result["status"], result)
         return result["result"]["conversation_id"]
+
+    def test_sharing_with_the_human_never_grants_an_outsider_access(self):
+        outsider = ident(4)
+        self.available.add(outsider)
+        chat = self.store.open_private(self.alice, self.bob, ident(90))["result"]["conversation_id"]
+        self.store.human_visibility(self.alice, chat, "allow", ident(91))
+        self.store.human_visibility(self.bob, chat, "allow", ident(92))
+        message = self.send(chat, actor=self.alice)["result"]["message_id"]
+        self.assertEqual(self.store.history(self.human, chat)["status"], "known")
+        self.assertEqual(self.store.history(outsider, chat)["status"], "rejected")
+        self.assertEqual(self.store.source(outsider, message)["status"], "rejected")
+        self.assertEqual(self.send(chat, operation=201, actor=outsider)["status"], "rejected")
+        self.assertEqual(self.store.human_visibility(outsider, chat, "withdraw", ident(93))["status"], "rejected")
+        self.assertEqual(self.store.human_visibility(self.bob, chat, "withdraw", ident(94))["status"], "known")
+        self.assertEqual(self.store.source(self.human, message)["status"], "rejected")
 
     def send(self, conversation, body="A private message", operation=200, actor=None):
         return self.store.send(actor or self.human, conversation, body, ident(operation))
@@ -224,16 +241,66 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(set(ids), set(found))
         self.assertEqual(len(ids), len(found))
 
+    def test_deteriorating_disk_supply_rolls_back_eviction_receipt_and_wake(self):
+        self.small_store(history_bytes=7000)
+        conversation = self.conversation()
+        old = self.send(conversation)
+        self.refuse(old)
+        free = iter((512 << 20, 256 << 20))
+        self.store.disk_free = lambda: next(free)
+        response = self.send(conversation, "Never delivered", operation=201)
+        self.assertEqual(response["reason"], "history_physical_capacity_unavailable")
+        self.store.disk_free = lambda: 512 << 20
+        self.assertEqual(self.store.lookup(self.human, ident(201))["status"], "unknown")
+        for actor in self.human, self.alice:
+            remaining, = self.store.history(actor, conversation)["result"]["messages"]
+            self.assertEqual(remaining["message_id"], old["result"]["message_id"])
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM wakes").fetchone()[0], 1)
+
     def test_real_disk_headroom_rejection_does_not_create_a_wake_or_evict_history(self):
         conversation = self.conversation()
         first = self.send(conversation)
         self.refuse(first)
         self.store.disk_free = lambda: 0
         failed = self.send(conversation, operation=201)
-        self.assertEqual(["history_physical_capacity_unavailable"] * 2,
-                         [item["reason"] for item in failed["result"]["recipients"]])
-        self.assertFalse(self.store.claim_wake(failed["result"]["message_id"])["result"]["claimed"])
+        self.assertEqual("rejected", failed["status"])
+        self.assertEqual("history_physical_capacity_unavailable", failed["reason"])
+        self.assertEqual("operation_not_found", self.store.lookup(self.human, ident(201))["reason"])
         self.assertEqual(1, len(self.store.history(self.human, conversation)["result"]["messages"]))
+        self.assertEqual("refused", self.send(conversation)["result"]["wake"]["state"])
+
+    def test_unknown_supply_prevents_growth_but_cannot_prevent_visibility_withdrawal(self):
+        chat = self.store.open_private(self.alice, self.bob, ident(90))["result"]["conversation_id"]
+        self.store.human_visibility(self.alice, chat, "allow", ident(91))
+        self.store.human_visibility(self.bob, chat, "allow", ident(92))
+        first = self.send(chat, actor=self.alice)
+
+        def unavailable():
+            raise OSError("No filesystem observation")
+
+        self.store.disk_free = unavailable
+        pressure = self.store.snapshot_usage(self.human)["result"]["physical"]
+        self.assertIsNone(pressure["free_bytes"])
+        self.assertTrue(pressure["alert"] and pressure["admission_closed"])
+        self.assertEqual("conversation_storage_unmeasured", self.send(chat, actor=self.alice, operation=201)["reason"])
+        self.assertEqual("known", self.store.human_visibility(self.bob, chat, "withdraw", ident(93))["status"])
+        self.assertEqual("rejected", self.store.source(self.human, first["result"]["message_id"])["status"])
+        self.assertEqual("known", self.refuse(first)["status"])
+        self.assertEqual("known", self.store.source(self.bob, first["result"]["message_id"])["status"])
+
+    def test_unavailable_ledger_measurement_preserves_prior_receipts(self):
+        chat = self.conversation()
+
+        def locked():
+            raise sqlite3.OperationalError("resource ledger unavailable")
+
+        self.store = self.open_store(external_reserve=locked)
+        self.assertEqual(self.send(chat)["reason"], "conversation_storage_unmeasured")
+        self.assertEqual(self.store.lookup(self.human, ident(100))["status"], "known")
+        status = self.store.snapshot_usage(self.human)["result"]["physical"]
+        self.assertTrue(status["admission_closed"] and status["alert"])
+        self.assertIsNone(status["headroom_bytes"])
 
     def test_history_body_is_reclaimed_but_original_operation_is_not_forgotten(self):
         conversation = self.conversation()
@@ -249,15 +316,32 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual("refused", self.send(conversation, secret)["result"]["wake"]["state"])
         self.assertEqual([], self.store.history(self.alice, conversation)["result"]["messages"])
 
-    def test_control_capacity_does_not_report_a_durable_refusal_it_cannot_save(self):
-        self.small_store(max_receipts=2)
+    def test_default_legacy_limits_retire_without_changing_custody_or_replaying_old_sends(self):
         conversation = self.conversation()
         first = self.send(conversation)
+        self.refuse(first)
+        settings = {"version": 1, "human_id": self.human, "history_bytes": 1 << 30,
+                    "headroom_bytes": 128 << 20, "physical_bytes": 16 << 30,
+                    "control_bytes": 128 << 20, "max_receipts": 262144}
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("UPDATE settings SET value=?", (json.dumps(settings, sort_keys=True,
+                       separators=(",", ":")),))
+        self.store = self.open_store()
+        usage = self.store.snapshot_usage(self.human)["result"]
+        self.assertEqual(usage["limit_bytes"], 1 << 30)
+        self.assertEqual(usage["retention_seconds"], 604800)
+        self.assertNotIn("max_receipts", usage["physical"])
+        self.assertNotIn("control_limit_bytes", usage["physical"])
+        self.assertNotIn("limit_bytes", usage["physical"])
+        self.assertEqual(usage["physical"]["receipt_count"], 2)
         later = self.send(conversation, operation=201)
-        self.assertEqual("unknown", later["status"])
-        self.assertEqual("conversation_control_capacity_unavailable", later["reason"])
+        self.assertEqual("known", later["status"])
         self.assertEqual("known", self.store.lookup(self.human, ident(200))["status"])
         self.assertEqual(first["result"]["message_id"], self.send(conversation)["result"]["message_id"])
+        self.assertEqual("refused", self.send(conversation)["result"]["wake"]["state"])
+        with self.assertRaisesRegex(ValueError, "custody settings"):
+            self.open_store(history_bytes=2 << 30)
+        self.assertEqual(len(self.open_store().history(self.human, conversation)["result"]["messages"]), 2)
 
     def test_partial_acceptance_reports_the_human_copy_separately_from_target_wake(self):
         self.small_store(history_bytes=10000)
@@ -351,6 +435,82 @@ class ConversationTests(unittest.TestCase):
         self.store.observe_activity(self.alice, wake_id, "completed")
         result = self.store.mark_wake(message_id, "admitted", operation_id=wake_id)
         self.assertEqual("ended", result["result"]["wake"]["state"])
+
+    def test_expiry_hides_a_backlog_immediately_and_maintenance_keeps_unknown_effects(self):
+        conversation = self.conversation()
+        old = self.send(conversation)
+        wake = old["result"]["wake"]["operation_id"]
+        self.store.mark_wake(old["result"]["message_id"], "unknown", operation_id=wake)
+        for operation in range(301, 410):
+            last = self.send(conversation, "A short-lived body", operation=operation, actor=self.alice)
+        self.now += 31 * 86400 * 10**9
+        batch = self.store.maintenance()["result"]
+        self.assertLess(batch["reclaimed_messages"], 110)
+        self.assertGreater(batch["reclaimed_messages"], 0)
+        self.assertTrue(batch["more"])
+        self.assertEqual("rejected", self.store.source(self.human, last["result"]["message_id"])["status"])
+        self.assertEqual([], self.store.history(self.alice, conversation)["result"]["messages"])
+        self.assertEqual(0, self.store.snapshot_usage(self.alice)["result"]["used_bytes"])
+        for _ in range(20):
+            if not self.store.maintenance()["result"]["more"]:
+                break
+        else:
+            self.fail("An unresolved wake stalled other receipt cleanup")
+        self.store = self.open_store()
+        original = self.store.lookup(self.human, ident(200))["result"]
+        self.assertEqual("unknown", original["wake"]["state"])
+        self.assertIn("recipients", original)
+        replay = self.send(conversation, "A short-lived body", operation=409, actor=self.alice)
+        self.assertTrue(replay["result"]["expired"])
+        self.assertFalse(replay["result"]["created"])
+        self.assertEqual("operation_conflict", self.send(conversation, "new", operation=409, actor=self.alice)["reason"])
+
+    def test_control_counters_survive_upgrade_and_new_commitments_do_not_use_the_reserve(self):
+        from reef.core._impl.collaboration import execute
+
+        chat = self.conversation()
+        sent = self.send(chat)
+        self.refuse(sent)
+        execute(self.store, self.alice, "publish", {"decision": "publish"}, ident(501))
+        args = {"member_id": self.alice, "terms": "Private terms", "expires_at_ns": self.now + 1,
+                "evidence_until_ns": self.now + 1, "withdrawal_seconds": 60}
+        item = execute(self.store, self.human, "invite", args, ident(502))["result"]
+        selected = dict(invitation_id=item["invitation_id"], terms_hash=item["terms_hash"])
+        self.store.disk_free = lambda: 1
+        refused = execute(self.store, self.alice, "decide", dict(selected, decision="accept"), ident(503))
+        self.assertEqual(refused["status"], "rejected", refused)
+        decline = execute(self.store, self.alice, "decide", dict(selected, decision="decline"), ident(504))
+        self.assertEqual(decline["result"]["state"], "declined")
+        self.store = self.open_store()
+        metrics = self.store.snapshot_usage(self.human)["result"]["physical"]
+        rows = metrics["control_rows"]
+        self.assertEqual({name: rows[name] for name in ("conversations", "wakes", "offers", "offer_receipts")},
+            {"conversations": 1, "wakes": 1, "offers": 1, "offer_receipts": 3})
+        self.assertNotIn("physical", self.store.snapshot_usage(self.alice)["result"])
+        self.assertNotIn("Private terms", str(metrics))
+
+    def test_expired_offers_are_inaccessible_even_before_the_last_cleanup_batch(self):
+        from reef.core._impl.collaboration import execute
+
+        self.assertEqual(execute(self.store, self.alice, "publish", {"decision": "publish"},
+                                 ident(501))["status"], "known")
+        args = {"member_id": self.alice, "terms": "Private terms", "expires_at_ns": self.now + 1,
+                "evidence_until_ns": self.now + 1, "withdrawal_seconds": 60}
+        for i in range(75):
+            item = execute(self.store, self.human, "invite", args, ident(i + 700))["result"]
+        self.now += 2
+        self.assertEqual(execute(self.store, self.alice, "inbox", {})["result"]["invitations"], [])
+        last = execute(self.store, self.human, "status", {"invitation_id": item["invitation_id"]})["result"]
+        self.assertEqual(last["state"], "expired")
+        self.assertIsNone(last["terms"])
+        self.assertTrue(self.store.maintenance()["result"]["more"])
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertGreater(db.execute("SELECT count(*) FROM offers WHERE terms IS NOT NULL").fetchone()[0], 0)
+            for _ in range(10):
+                if not self.store.maintenance()["result"]["more"]:
+                    break
+            remaining = db.execute("SELECT count(*) FROM offers WHERE state='pending' OR terms IS NOT NULL")
+            self.assertEqual(remaining.fetchone()[0], 0)
 
     def test_terminal_receipt_compacts_to_a_nonreplayable_tombstone(self):
         conversation = self.conversation()

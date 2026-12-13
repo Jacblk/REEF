@@ -51,6 +51,20 @@ class Actions:
 
 
 class ConversationControllerTests(unittest.TestCase):
+    def test_shared_member_chat_disables_send_and_clears_on_withdrawal(self):
+        controller = desktop.ConversationController(Actions())
+        controller.set_connected(True)
+        entry = {"conversation_id": CONVERSATION, "kind": "private", "read_only": True,
+                 "participant_ids": [MEMBER, "d" * 32]}
+        controller.apply_result({"action": "conversations", "arguments": {"cursor": ""},
+            "reply": {"status": "known", "result": {"conversations": [entry]}}})
+        self.assertEqual(controller.selected, CONVERSATION)
+        self.assertFalse(controller.send("I cannot write here"))
+        controller.apply_result({"action": "conversation_history", "arguments": {"conversation_id": CONVERSATION},
+            "reply": {"status": "rejected", "reason": "conversation_access_unavailable"}})
+        self.assertIsNone(controller.selected)
+        self.assertEqual(controller.conversations, [])
+
     def test_lost_send_ack_uses_original_lookup_and_separates_saved_from_wake_failure(self):
         actions = Actions()
         controller = desktop.ConversationController(actions)

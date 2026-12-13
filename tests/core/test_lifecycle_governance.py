@@ -665,6 +665,10 @@ class LifecycleGovernanceTests(unittest.TestCase):
         def direct(op, size):
             return core.execute("members", "create", dict(args, storage_bytes=size), op)
 
+        # Storage contention requires an actual operator envelope. A four-seat
+        # enrollment policy by itself does not imply four MiB of storage.
+        retained = other.snapshot()["retained_storage"]["occupied_bytes"]
+        core.configure_retained_storage(retained + 4 * 1048576, 0, self.op())
         self.assertEqual(direct(request_id, 1048576)["reason"], "birth_admission_priority")
         self.assertEqual(direct(self.op(), 4 * 1048576)["reason"], "birth_admission_priority")
         original = self.op()
