@@ -27,6 +27,9 @@ class QemuAllocation:
     host_boot: str | None = None
     host_port_start: int | None = None
     data_disks: tuple[tuple[Path, int], ...] = ()
+    deployment_version: str | None = None
+    qemu_binary: str | None = None
+    qemu_sha256: str | None = None
 
     @property
     def data_disk_bytes(self):
@@ -39,7 +42,7 @@ class QemuAllocation:
     def public(self):
         return {"member_id": self.member_id, "scope": self.scope, "state": self.state,
                 "memory_mb": self.memory_mb, "vcpus": self.vcpus, "disk_bytes": self.disk_bytes,
-                "data_disk_bytes": list(self.data_disk_bytes),
+                "data_disk_bytes": list(self.data_disk_bytes), "deployment_version": self.deployment_version,
                 "start_id": self.start_id, "vm_uuid": self.vm_uuid, "pid": self.pid,
                 "host_port_start": self.host_port_start, "host_port_end": self.host_port_end,
                 "external_network": self.host_port_start is not None, "host_filesystem_shared": False}

@@ -91,7 +91,7 @@ class _AdmissionGate:
 class CoreResources:
     """Private Core accounting; caller authorization remains Core's responsibility."""
 
-    def __init__(self, root, *, decision_model=None, clock=time.time_ns, capacity=None):
+    def __init__(self, root, *, decision_model=None, clock=time.time_ns, capacity=None, retained_members=None):
         self.root = safe_directory(root) / "resources"
         self.root.mkdir(mode=0o700, exist_ok=True)
         safe_directory(self.root)
@@ -99,6 +99,7 @@ class CoreResources:
         self.path = self.root / "ledger.sqlite3"
         self._clock, self._decision_model = clock, decision_model
         self._capacity = capacity
+        self._retained_members = retained_members
         self._admission_gate = _AdmissionGate()
         try:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -328,13 +329,15 @@ class CoreResources:
             (grant["operation_id"], grant["member_id"], grant["account_ref"],
              grant["state"], int(grant["worker"]), canonical(grant)))
 
-    def launch_peaks(self):
-        """Use the deployment's peak estimates independently of activity permits."""
-        with self._database() as db:
+    @contextmanager
+    def launch_budget(self):
+        """Serialize a VM start intent with final activity admission on this profile."""
+        with self._admission_gate.hold(), self._database(write=True) as db:
             blocked = self._admission_block(db)
             if blocked:
                 raise ValueError(blocked)
-            return (self._setting(db, "supply") or {}).get("peaks", {})
+            workers = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
+            yield (self._setting(db, "supply") or {}).get("peaks", {}), workers
 
     def measure(self, peaks, operation_id=None):
         from .worker_capacity import validate_peaks
@@ -346,7 +349,10 @@ class CoreResources:
                 if prior is not None:
                     return prior
             occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
-            report, measured = self._capacity(None, occupied, peaks=peaks, blocked=self._admission_block(db))
+            # Preview a new deployment separately from calibrating the live
+            # worker supply on the currently occupied host.
+            report, measured = self._capacity(None, occupied, peaks=peaks, deployment=operation_id is None,
+                                              blocked=self._admission_block(db))
             if operation_id is None:
                 return {**_reply("known", report), "measurement": measured}
             refused = self._admission_refusal(db, operation_id, request)
@@ -358,7 +364,7 @@ class CoreResources:
                 reserve = report["reserve_slots"]
                 supply = {"worker_slots": report["usable_slots"] + reserve, "reserve_slots": reserve,
                           "source": measured["cpu_source"], "observed_at_ns": measured["observed_at_ns"],
-                          "peaks": report["peaks"]}
+                          "peaks": {name: value for name, value in peaks.items() if not name.endswith("_slots")}}
                 response = self._save_supply(db, supply, operation_id)
             response.update(capacity=report, measurement=measured)
             return self._record(db, operation_id, request, response)
@@ -548,6 +554,19 @@ class CoreResources:
                 self._event(db, "birth_admission_requested", operation_id=request_id)
 
     @contextmanager
+    def enrollment_change(self):
+        """Share the final admission gate with births and ordinary registration."""
+        with self._admission_gate.hold(), self._database(write=True) as db:
+            # Once removal commits, the live inventory already includes the
+            # guest. Compare pressure with the view before that transition.
+            before = self._retained_capacity(db) if self._setting(db, "retained_capacity") else None
+
+            def record_exit(member, occupied):
+                self._charge(db, "removed_member", member, occupied, previous=before)
+
+            yield record_exit
+
+    @contextmanager
     def direct_registration(self, operation_id, storage_bytes, *, identity_state, competing):
         """Hold the ledger gate through the direct registry reservation and commit."""
         with self._admission_gate.hold(), self._database(write=True) as db:
@@ -684,22 +703,42 @@ class CoreResources:
             self._event(db, "host_admission_restored", operation_id=operation_id)
             return _reply("known", {"admission_frozen": False})
 
-    def _retained_capacity(self, db, occupied=None):
+    def _retained_inventory(self, db):
+        """Fold current physical custody into the durable charge exactly once.
+
+        An exit on an older profile, or a crash between journals, may have
+        left no charge. A live sealed guest may also have grown since sealing.
+        Honor reductions only through the separate release protocol.
+        """
+        rows = {(row["kind"], row["reference"]): dict(row) for row in db.execute(
+            "SELECT kind,reference,occupied_bytes,state,updated_at_ns FROM retained_obligations")}
+        complete = True
+        if self._retained_members is not None:
+            try:
+                for kind, identity, used in self._retained_members():
+                    item = rows.setdefault((kind, identity), {"kind": kind, "reference": identity,
+                        "state": "charged", "occupied_bytes": 0, "updated_at_ns": None})
+                    if used is None and item["state"] != "released":
+                        complete = False
+                    elif item["state"] == "charged":
+                        item["occupied_bytes"] = max(item["occupied_bytes"], used)
+            except (OSError, ValueError, sqlite3.Error):
+                complete = False
+        return [rows[key] for key in sorted(rows) if rows[key]["state"] != "released"], complete
+
+    def _retained_capacity(self, db, inventory=None):
         capacity = self._setting(db, "retained_capacity")
         margin = self._setting(db, "retained_alert_remaining", 0)
-        if occupied is None:
-            occupied = sum(row[0] for row in db.execute(
-                "SELECT occupied_bytes FROM retained_obligations WHERE state!='released'"))
+        obligations, complete = self._retained_inventory(db) if inventory is None else inventory
+        occupied = sum(item["occupied_bytes"] for item in obligations)
         return {"capacity_bytes": capacity, "alert_remaining_bytes": margin,
-                "occupied_bytes": occupied, "pressure": capacity is not None and occupied >= capacity,
-                "alert": capacity is not None and occupied + margin >= capacity}
+                "occupied_bytes": occupied, "inventory_complete": complete,
+                "pressure": capacity is not None and (not complete or occupied >= capacity),
+                "alert": capacity is not None and (not complete or occupied + margin >= capacity)}
 
     def _retained_view(self, db):
-        obligations = [dict(row) for row in db.execute(
-            "SELECT kind,reference,occupied_bytes,state,updated_at_ns FROM retained_obligations "
-            "WHERE state!='released' ORDER BY kind,reference")]
-        occupied = sum(item["occupied_bytes"] for item in obligations)
-        return {**self._retained_capacity(db, occupied), "obligations": obligations}
+        inventory = self._retained_inventory(db)
+        return {**self._retained_capacity(db, inventory), "obligations": inventory[0]}
 
     def _retained_alert(self, db, view, previous):
         if view["pressure"] and not previous["pressure"]:
@@ -720,9 +759,13 @@ class CoreResources:
         blocked = self._admission_block(db)
         if blocked is not None:
             return blocked
+        capacity = self._setting(db, "retained_capacity")
+        if capacity is None:
+            return None
         view = self._retained_capacity(db)
-        capacity = view["capacity_bytes"]
-        if capacity is not None and view["occupied_bytes"] + new_storage > capacity:
+        if not view["inventory_complete"]:
+            return "retained_storage_unknown"
+        if view["occupied_bytes"] + new_storage > capacity:
             return "retained_storage_pressure"
         return None
 
@@ -753,32 +796,37 @@ class CoreResources:
         if not _integer(occupied_bytes):
             raise ValueError("Invalid retained-storage occupancy")
         with self._database(write=True) as db:
-            row = db.execute("SELECT * FROM retained_obligations WHERE kind=? AND reference=?",
-                             (kind, reference)).fetchone()
-            # A smaller measurement cannot stand in for authorized, observed release.
-            if row is not None and row["occupied_bytes"] >= occupied_bytes:
-                return self._retained_view(db)
+            self._charge(db, kind, reference, occupied_bytes)
+            return self._retained_view(db)
+
+    def _charge(self, db, kind, reference, occupied, *, previous=None):
+        row = db.execute("SELECT * FROM retained_obligations WHERE kind=? AND reference=?",
+                         (kind, reference)).fetchone()
+        if row is not None and row["occupied_bytes"] >= occupied:
+            return
+        if previous is None:
             previous = self._retained_capacity(db)
-            state = "releasing" if row is not None and row["state"] == "releasing" else "charged"
-            db.execute("INSERT OR REPLACE INTO retained_obligations VALUES (?,?,?,?,?)", (
-                kind, reference, occupied_bytes, state, self._clock(),
-            ))
-            self._event(db, "retained_storage_charged", operation_id=reference)
-            view = self._retained_view(db)
-            self._retained_alert(db, view, previous)
-            return view
+        state = "releasing" if row is not None and row["state"] == "releasing" else "charged"
+        db.execute("INSERT OR REPLACE INTO retained_obligations VALUES (?,?,?,?,?)",
+                   (kind, reference, occupied, state, self._clock()))
+        self._event(db, "retained_storage_charged", operation_id=reference)
+        self._retained_alert(db, self._retained_capacity(db), previous)
 
     def release_retained(self, kind, reference):
         """Keep all bytes charged until an independent observed release arrives."""
         _identifier(reference)
         with self._database(write=True) as db:
-            row = db.execute("SELECT * FROM retained_obligations WHERE kind=? AND reference=?",
-                             (kind, reference)).fetchone()
-            if row is not None and row["state"] != "released":
-                db.execute("UPDATE retained_obligations SET state='releasing',updated_at_ns=? "
-                           "WHERE kind=? AND reference=?", (self._clock(), kind, reference))
-                self._event(db, "retained_storage_release_authorized", operation_id=reference)
-            return self._retained_view(db)
+            # Capture any growth since sealing at this transition. Once
+            # releasing, a repeat must respect earlier partial observations.
+            view = self._retained_view(db)
+            for item in view["obligations"]:
+                if (item["kind"], item["reference"], item["state"]) == (kind, reference, "charged"):
+                    item.update(state="releasing", updated_at_ns=self._clock())
+                    db.execute("INSERT OR REPLACE INTO retained_obligations VALUES (?,?,?,?,?)",
+                               (kind, reference, item["occupied_bytes"], item["state"], item["updated_at_ns"]))
+                    self._event(db, "retained_storage_release_authorized", operation_id=reference)
+                    break
+            return view
 
     def observe_retained_release(self, kind, reference, released_bytes, operation_id):
         _identifier(reference)

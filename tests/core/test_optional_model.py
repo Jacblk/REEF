@@ -236,7 +236,8 @@ class OptionalModelCommandTests(unittest.TestCase):
         self.image = raw_image(self.folder)
 
     def invoke(self, root, *arguments, code=0):
-        process = subprocess.run([sys.executable, "-B", "-m", "reef.core", "--root", str(root), *arguments],
+        module = getattr(self, "module", "reef.core")
+        process = subprocess.run([sys.executable, "-B", "-m", module, "--root", str(root), *arguments],
             cwd=ROOT, text=True, capture_output=True, timeout=20,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.assertEqual(process.returncode, code, process.stdout + process.stderr)

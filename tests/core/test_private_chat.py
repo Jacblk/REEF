@@ -139,6 +139,7 @@ class PrivateChatTests(unittest.TestCase):
                 blocked_op = uuid4().hex
                 blocked = service.request("conversation_send", conversation_id=conversation,
                     body="a later question", operation_id=blocked_op)
+                self.assertEqual(blocked["status"], "known", blocked)
                 self.assertTrue(blocked["result"]["saved"], blocked)
                 self.assertEqual(blocked["result"]["wake"]["reason"], "member_busy", blocked)
             finally:

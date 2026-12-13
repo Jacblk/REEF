@@ -138,8 +138,9 @@ class GroupChatTests(unittest.TestCase):
         self.assertEqual(len(self.model_requests), 1)
 
     def test_peer_chat_is_bilateral_forward_only_read_only_and_revocable(self):
-        first, second = self.member(), self.member("Moss")
         with CoreService(self.core) as service:
+            # A startup invitation is independent of the two sends below.
+            first, second = self.member(), self.member("Moss")
             self.create(service)
             opened = self.capability(first, "open_private", {"member_id": second}, mutate=True)
             self.assertEqual(opened["status"], "known", opened)
@@ -148,8 +149,10 @@ class GroupChatTests(unittest.TestCase):
                 {"member_id": first}, mutate=True)["result"]["conversation_id"])
 
             def share(who, decision):
-                return self.capability(who, "human_visibility",
-                    {"conversation_id": chat, "decision": decision}, mutate=True)["result"]["human_visible"]
+                outcome = self.capability(who, "human_visibility",
+                    {"conversation_id": chat, "decision": decision}, mutate=True)
+                self.assertEqual(outcome["status"], "known", outcome)
+                return outcome["result"]["human_visible"]
 
             def history():
                 return service.request("conversation_history", conversation_id=chat, before=0, limit=32)

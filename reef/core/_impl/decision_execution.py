@@ -163,6 +163,15 @@ class DecisionExecutor:
         """Return the per-member lifecycle lock used to serialize operations."""
         return self._member_lock("member:" + self._identifier(member_id, "member"))
 
+    def sealed_identities(self):
+        """Return only durable Stage B decisions, never temporary holds or requests."""
+        if not self.path.exists():
+            return set()
+        with self._database() as db:
+            if not self._has_table(db, "terminations"):
+                return set()
+            return {row[0] for row in db.execute("SELECT member_id FROM terminations WHERE stage='sealed'")}
+
     def is_terminated_sealed(self, member_id):
         """True when formal termination Stage B has permanently sealed this member."""
         return self.termination_stage(member_id) == "sealed"

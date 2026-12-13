@@ -1,6 +1,7 @@
 """Core-to-habitat lifecycle behavior, without launching a native hypervisor."""
 
 from contextlib import contextmanager
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from reef.members import MemberRegistry, MembersAdapter
 from reef.habitats import HabitatsAdapter, QemuManager
 from reef.habitats._impl.qemu import LinuxQemuDriver
 from tests.habitats._image import raw_image
+from tests.habitats._network import isolated_network
 
 
 class Driver:
@@ -47,12 +49,15 @@ class Driver:
 
 class HabitatFixture(unittest.TestCase):
     def setUp(self):
-        network = patch("reef.habitats._impl.network._ephemeral_range", return_value=(32768, 60999))
-        network.start()
-        self.addCleanup(network.stop)
         self.temporary = tempfile.TemporaryDirectory(prefix="reef-habitats-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        self.program = self.root / "bin" / "qemu-system-x86_64"
+        self.program.parent.mkdir()
+        self.program.write_bytes(b"inert test program")
+        self.program.chmod(0o700)
+        self.enterContext(patch.dict(os.environ, PATH=str(self.program.parent) + os.pathsep + os.environ["PATH"]))
+        self.enterContext(isolated_network(self.root))
         self.image = raw_image(self.root)
         MemberRegistry.provision(self.root / "members")
         QemuManager.provision(self.root / "habitats")
@@ -411,8 +416,7 @@ class HabitatTests(HabitatFixture):
         self.allocate()
         self.start()
         allocation = self.manager.allocation(self.context, self.member)
-        with patch.object(LinuxQemuDriver, "_binary", return_value="qemu-system-x86_64"):
-            command = LinuxQemuDriver().command(allocation)
+        command = LinuxQemuDriver().command(allocation)
         self.assertIn("q35,accel=kvm,dump-guest-core=off,mem-merge=off", command)
         self.assertTrue(command[command.index("-netdev") + 1].startswith("user,"))
         self.assertNotIn("-kernel", command)

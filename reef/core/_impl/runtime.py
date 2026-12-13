@@ -15,7 +15,7 @@ import threading
 import time
 from uuid import uuid4
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import allocated_storage, canonical, digest, safe_directory
 from reef.brains import (BrainConnection, BrainManager, BrainsAdapter,
                         ContextCompactionPolicy, InputBudgetPolicy, ProtocolRegistry, ReefAgentBackend,
                         opt_in_member_stores)
@@ -39,6 +39,9 @@ from .routes import api_key_route, direct_route, subscription_route
 
 
 FORMAT = "reef-core-v1"
+_HABITAT_OFFLINE = {"configure", "snapshot", "restore", "migrate_ports", "migrate_deployment", "rollback_deployment"}
+_HABITAT_ADMISSIONS = _HABITAT_OFFLINE | {"allocate", "start"}
+_HABITAT_MUTATIONS = _HABITAT_ADMISSIONS | {"stop", "release_ports"}
 _BIRTH_BYTES = 1048576
 _AUTO_COMPACTION = object()
 _MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
@@ -125,7 +128,7 @@ class Core:
     """
 
     @classmethod
-    def provision(cls, root, *, image, max_members=8, memory_mb=1024,
+    def provision(cls, root, *, image, max_members=None, memory_mb=1024,
                   vcpus=1, disk_mb=20480, timeout_seconds=90, max_elapsed_seconds=None,
                   max_model_steps=None, max_tool_calls=32, max_total_tokens=32768,
                   principal=None, oauth_profile=None, memory_profile=None):
@@ -134,7 +137,7 @@ class Core:
         if principal is None:
             principal, _ = linux_identity()
         Context(principal, "core-provision", str(uuid4()))
-        if type(max_members) is not int or not 1 <= max_members <= 128:
+        if max_members is not None and (type(max_members) is not int or max_members < 1):
             raise ValueError("Invalid core member limit")
         for value, low, high in ((memory_mb, 128, 16384), (vcpus, 1, 16), (disk_mb, 32, 1048576),
                 (max_tool_calls, 1, 10000), (max_total_tokens, 1, 10000000)):
@@ -156,16 +159,17 @@ class Core:
         profile = {"format": FORMAT, "principal": principal, "enabled": True,
             "profile_id": uuid4().hex, "image": str(image), "image_sha256": image_sha256,
             "oauth_profile": str(oauth_root),
-            "max_members": max_members, "memory_mb": memory_mb, "vcpus": vcpus, "disk_mb": disk_mb,
+            "max_members": max_members, "memory_slots": min(8, max_members or 8),
+            "memory_mb": memory_mb, "vcpus": vcpus, "disk_mb": disk_mb,
             "budgets": {"timeout_seconds": timeout_seconds, "max_elapsed_seconds": max_elapsed_seconds,
                 "max_model_steps": max_model_steps, "max_tool_calls": max_tool_calls,
                 "max_total_tokens": max_total_tokens}}
         MemberRegistry.provision(root / "members", max_members=max_members, max_active=max_members,
-                                 capacity_bytes=max_members * 1048576, max_retention_seconds=None)
+                                 capacity_bytes=None, max_retention_seconds=None, managed=True)
         member_profile = MemberRegistry(root / "members", authorize=lambda *args: False).config
         if memory_profile is None:
             from .ordinary_memory import derive_ordinary_memory_profile
-            memory_profile = derive_ordinary_memory_profile(root, max_members)
+            memory_profile = derive_ordinary_memory_profile(root, profile["memory_slots"])
             profile["ordinary_memory"] = {"version": 1, **asdict(memory_profile)}
         else:
             profile["synthetic_memory"] = {"version": 1, **asdict(memory_profile)}
@@ -228,7 +232,8 @@ class Core:
             api_model_access_factory = CoreApiKeyAccess
         self._api_model_access_factory = api_model_access_factory
         self._model_access_factory = model_access_factory
-        self.members = MemberRegistry(self.root / "members", authorize=self._operator_authority, legacy_managed=True)
+        self.members = MemberRegistry(self.root / "members", authorize=self._operator_authority,
+            legacy_managed=True, closed_enrollments=lambda: self._decisions.sealed_identities())
         self.context = Context(principal, "members:" + self.members.config["registry_id"], host_boot)
         self._memory_disclosure = memory_disclosure
         self._memory_store_loss = None
@@ -260,22 +265,19 @@ class Core:
             # Legacy ordinary profiles may have never opened a conversation.
             from .ordinary_memory import derive_ordinary_memory_profile
             with _configuration_lock(self.root):
-                profile = derive_ordinary_memory_profile(self.root, self.profile["max_members"])
+                profile = derive_ordinary_memory_profile(self.root, self._memory_slots())
                 self._save_profile({**self.profile, "ordinary_memory": {"version": 1, **asdict(profile)},
                                     "ordinary_memory_pending": True})
                 self._open_ordinary_memory()
         self.models = model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
             members=self.members, context=self.context, models=(),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"])
-        self.habitats = habitat_factory(self.root / "h", members=self.members, authorize=self._operator_authority,
-            image=self.profile.get("image"), image_sha256=self.profile.get("image_sha256"),
-            memory_mb=self.profile["memory_mb"], launch_check=self._check_launch_capacity,
-            vcpus=self.profile["vcpus"], disk_mb=self.profile["disk_mb"], max_habitats=self.profile["max_members"])
-        self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
-            HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
+        self._habitat_factory = habitat_factory
+        self._install_habitat_manager(self._new_habitat_manager(self.profile))
+
         from .resources import CoreResources
         self._resources = CoreResources(self.root, decision_model=decision_model, clock=self._decision_clock,
-                                        capacity=self._capacity)
+                                        capacity=self._capacity, retained_members=self._retained_members)
         from .autonomy import AutonomyStore
         self._autonomy = AutonomyStore(self.root, fresh_id=self._resources.fresh_id)
         self._startup_wakes = {}
@@ -307,6 +309,10 @@ class Core:
         self.enable_conversations()
         conversations = store(self)
         return conversations.open_private(conversations.human_id, member_id, operation_id)
+
+    def _memory_slots(self):
+        """Keep the original memory plan independent from future enrollment changes."""
+        return self.profile.get("memory_slots", self.profile["max_members"]) or 8
 
     def _ordinary_source_authority(self, context, reference):
         if not self.conversations_enabled:
@@ -411,7 +417,7 @@ class Core:
         elif kind == "ordinary":
             self.memories = MemoryStore(self.memory_root, authorize=self._memory_authority,
                                        keys=self.memory_keys, growth_guard=self._memory_growth_guard,
-                                       member_slots=lambda: self.profile["max_members"],
+                                       member_slots=self._memory_slots,
                                        source_authority=self._ordinary_source_authority,
                                        source_admission=lambda ctx: self.conversation_admission(ctx.principal))
             if (asdict(self.memories.profile) != asdict(profile)
@@ -438,7 +444,7 @@ class Core:
             return
         self.memories = MemoryStore(self.memory_root, authorize=self._memory_authority,
                                    keys=self.memory_keys, growth_guard=self._memory_growth_guard,
-                                   member_slots=lambda: self.profile["max_members"],
+                                   member_slots=self._memory_slots,
                                    source_authority=self._ordinary_source_authority,
                                    source_admission=lambda ctx: self.conversation_admission(ctx.principal))
         if (asdict(self.memories.profile) != asdict(profile)
@@ -689,27 +695,32 @@ class Core:
                 routes = ((binding["account_ref"], binding["account_id"]),)
         return self._resources.events(cursor, member_id=member_id, authorized_routes=routes)
 
-    def _capacity(self, supply, occupied, *, blocked=None, peaks=None):
+    def _capacity(self, supply, occupied, *, blocked=None, peaks=None, deployment=False, launching=None):
         from .measurements import observe_host
         from .worker_capacity import assess
+        vm, commitments = launching, ()
         try:
-            memory, cpus = self.habitats.configured_peaks(self.context)
-            vm = (max(memory, self.profile["memory_mb"]), max(cpus, self.profile["vcpus"]))
-        except (OSError, ValueError, TypeError, sqlite3.Error):
-            vm = None
+            if deployment:
+                memory, cpus = self.habitats.configured_peaks(self.context)
+                vm = (max(memory, self.profile["memory_mb"]), max(cpus, self.profile["vcpus"]))
+            else:
+                commitments = self.habitats.runtime_commitments(self.context)
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            commitments = None
         measured = observe_host(self.root)
         return assess(measured, self.profile, vm, supply=supply, occupied=occupied,
-                      blocked=blocked, peaks=peaks), measured
+                      blocked=blocked, peaks=peaks, commitments=commitments,
+                      launching=launching is not None), measured
 
+    @contextmanager
     def _check_launch_capacity(self, allocation):
-        """Check the requested VM even when the worker ledger is unconfigured."""
-        from .measurements import observe_host
-        from .worker_capacity import assess
-        peaks = self._resources.launch_peaks()
-        report = assess(observe_host(self.root), self.profile, (allocation.memory_mb, allocation.vcpus),
-                        peaks=peaks)
-        if not report["available_slots"]:
-            raise ValueError(report["limiting_reasons"][0])
+        """Keep the grant barrier until this VM has a durable start identity."""
+        with self._resources.launch_budget() as (peaks, workers):
+            report, _ = self._capacity(None, workers, peaks=peaks,
+                                       launching=(allocation.memory_mb, allocation.vcpus))
+            if not report["available_slots"]:
+                raise ValueError(report["limiting_reasons"][0])
+            yield
 
     def check_resources(self, *, peaks=None):
         """Preview a proposed deployment envelope without changing the supply."""
@@ -1094,6 +1105,73 @@ class Core:
         with self._execution.hold(owner=True):
             self._current(exact=True)
             yield self
+
+    def _new_habitat_manager(self, profile):
+        return self._habitat_factory(self.root / "h", members=self.members, authorize=self._operator_authority,
+            image=profile.get("image"), image_sha256=profile.get("image_sha256"),
+            qemu_binary=profile.get("qemu_binary", "qemu-system-x86_64"),
+            memory_mb=profile["memory_mb"], launch_check=self._check_launch_capacity,
+            vcpus=profile["vcpus"], disk_mb=profile["disk_mb"])
+
+    def _install_habitat_manager(self, manager):
+        self.habitats = manager
+        self._operator = Session(self.context, [MembersAdapter(self.context, self.members),
+            HabitatsAdapter(self.context, self.habitats)], authorize=self._operator_authority)
+
+    def _deployment_plan(self, *, image=None, memory_mb=None, vcpus=None, disk_mb=None, qemu_binary=None):
+        self._current(exact=True)
+        settings = {key: value for key, value in {"memory_mb": memory_mb, "vcpus": vcpus,
+                    "disk_mb": disk_mb, "qemu_binary": qemu_binary}.items() if value is not None}
+        if image is not None or disk_mb is not None:
+            path, pin = QemuManager.pin_image(image or self.profile["image"], settings.get("disk_mb", self.profile["disk_mb"]))
+            settings.update(image_sha256=pin)
+        plan = self.habitats.preview_deployment(self.context, **settings)
+        if qemu_binary is not None and (not Path(qemu_binary).is_absolute()
+                or not Path(qemu_binary).name.startswith("qemu-system-x86_64")
+                or plan["target_runtime_sha256"] is None):
+            raise ValueError("Expected a verifiable absolute QEMU program path")
+        if image is not None:
+            settings["image"] = str(path)
+        return plan, {**self.profile, **settings}
+
+    def preview_deployment(self, **changes):
+        """List the guests pinned to different settings before changing defaults."""
+        return self._deployment_plan(**changes)[0]
+
+    def set_habitat_defaults(self, expected_version, target_version, **changes):
+        """Publish only the reviewed defaults. Each guest migration has its own command."""
+        with self.execution_owner(), _configuration_lock(self.root):
+            plan, updated = self._deployment_plan(**changes)
+            if (plan["current_version"] != expected_version or plan["target_version"] != target_version):
+                raise ValueError("Deployment version changed since preview")
+            manager = self._new_habitat_manager(updated)
+            if manager.configuration != target_version:
+                raise ValueError("Deployment runtime changed since preview")
+            self._save_profile(updated)
+            self._install_habitat_manager(manager)
+            return {"version": manager.configuration, "affected": len(plan["affected"]), "migrated": 0}
+
+    @owned_mutation
+    def resume_allocation(self, member_id, operation_id, *, service_hash=None):
+        """Finish a proven original allocation under current operator authority."""
+        identifier(member_id)
+        identifier(operation_id)
+        self._current(exact=True)
+        outcome = self.habitats.resume_allocation(self.context, member_id, operation_id,
+            service_hash=service_hash, guard=lambda: _configuration_lock(self.root))
+        return account_reply(outcome.status, outcome.result, outcome.reason)
+
+    def habitat_capacity(self, member_id=None):
+        """Operator totals with an optional assignment for one local identity."""
+        self._current()
+        observed = self.members.inspect_admission(self.context)
+        if observed.status != "known":
+            raise PermissionError("Registration inventory unavailable")
+        enrollment = {key: observed.result[key] for key in (
+            "max_members", "occupied_members", "preparing_members", "historical_members")}
+        return {**self.habitats.capacity(self.context, member_id), "enrollment": enrollment,
+                "storage": {"registry_allocated_bytes": observed.result["occupied_bytes"],
+                            "habitats_allocated_bytes": allocated_storage(self.habitats.root)}}
 
     def habitat_suggestion(self, member_id):
         """Ask the decision model for a hardware proposal without changing a VM."""
@@ -1645,15 +1723,29 @@ class Core:
         self._current(exact=True)
         return result
 
-    def _retain_sealed_member(self, member_id):
+    def _exit_storage(self, member_id):
+        """Measure existing private records and actual sparse guest blocks."""
+        identifier(member_id)
         private = self.root / "members" / "private" / member_id
-        occupied = sum(path.stat().st_size for path in private.rglob("*") if path.is_file()) if private.exists() else 0
-        # B42/B50: seal an existing call trace and workspace-snapshot store with
-        # the member. Do not create either store, and do not delete its files.
+        occupied = _opt_in_store_bytes(private)
         stores = opt_in_member_stores(self.root, member_id)
         occupied += _opt_in_store_bytes(stores["call_trace"])
         occupied += sum(_opt_in_store_bytes(path) for path in stores["workspace_snapshots"])
-        self._resources.track_retained("sealed_member", member_id, occupied)
+        guest = self.habitats.root / member_id
+        usage = allocated_storage(guest) if os.path.lexists(guest) else 0
+        return None if usage is None else occupied + usage
+
+    def _retained_members(self):
+        sealed = self._decisions.sealed_identities()
+        for member in sealed:
+            yield "sealed_member", member, self._exit_storage(member)
+        for member in self.members.removed_identities(self.context) - sealed:
+            yield "removed_member", member, self._exit_storage(member)
+
+    def _retain_sealed_member(self, member_id):
+        # A failure to measure a disk cannot grant continued access. The live
+        # inventory refuses new retained growth against an unknown balance.
+        self._resources.track_retained("sealed_member", member_id, self._exit_storage(member_id) or 0)
 
     def _release_sealed_member(self, member_id):
         self._resources.release_retained("sealed_member", member_id)
@@ -1707,8 +1799,11 @@ class Core:
         if available.status != "known":
             return available.reason or "capacity_unavailable"
         view = available.result
-        if (view["max_members"] - view["occupied_members"] <= waiting
-                or view["capacity_bytes"] - view["occupied_bytes"] < storage_bytes + waiting * _BIRTH_BYTES):
+        if self._resources.retained_admission_reason(new_storage=storage_bytes + waiting * _BIRTH_BYTES):
+            return "birth_admission_priority"
+        if (view["max_members"] is not None and view["max_members"] - view["occupied_members"] <= waiting
+                or view["capacity_bytes"] is not None and
+                view["capacity_bytes"] - view["occupied_bytes"] < storage_bytes + waiting * _BIRTH_BYTES):
             return "birth_admission_priority"
         return None
 
@@ -1755,7 +1850,7 @@ class Core:
         if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
             return False
         watched = (capability == "members" and action == "activate"
-                   or capability == "habitats" and action in {"allocate", "configure", "start", "snapshot", "restore"})
+                   or capability == "habitats" and action in _HABITAT_ADMISSIONS)
         return watched and self._decisions.blocks_admission(member_id)
 
     def _current(self, *, exact=False):
@@ -1772,7 +1867,7 @@ class Core:
         return current
 
     def _habitat_frozen(self, capability, action):
-        return (capability == "habitats" and action in {"allocate", "configure", "start", "snapshot", "restore"}
+        return (capability == "habitats" and action in _HABITAT_ADMISSIONS
                 and self._resources.host_frozen())
 
     def _operator_authority(self, context, capability, action, arguments, operation_id):
@@ -1781,14 +1876,13 @@ class Core:
             return False
         if self._lifecycle_closed(capability, action, arguments):
             return False
-        if (capability == "habitats" and action in {"configure", "snapshot", "restore"} and arguments
+        if (capability == "habitats" and action in _HABITAT_OFFLINE | {"release_ports"} and arguments
                 and not disk_request_allowed(self, arguments["member_id"], operation_id)):
             return False
         return context == self.context and (
             capability in {"members", "brains", "habitats"} and action == "recovery_snapshot"
             or capability == "members" and action in {"create", "read", "list", "rename", "remove", "lookup", "expand_capacity", "capacity"}
-            or capability == "habitats" and action in {"allocate", "configure", "start", "snapshot", "restore",
-                                                      "read", "stop", "lookup"})
+            or capability == "habitats" and action in _HABITAT_MUTATIONS | {"read", "lookup", "preview_deployment"})
 
     def export_recovery(self, destination, operation_id, *, members, authorize):
         """Stage scoped critical data under explicit current memory-export rights."""
@@ -1952,26 +2046,26 @@ class Core:
 
     @owned_mutation
     def expand_capacity(self, max_members, operation_id):
-        """Increase the existing registry and QEMU quota without replacing state."""
-        if type(max_members) is not int or not 1 <= max_members <= 128:
+        """Grow an explicit enrollment policy without changing resource supply."""
+        if type(max_members) is not int or max_members < 1:
             raise ValueError("Invalid core capacity")
-        with _configuration_lock(self.root):
-            # The registry expands durably before the profile is saved. Reject a
-            # stale writer, including a policy-only change, before that effect.
+        return self._set_enrollment(max_members, operation_id, replace=False)
+
+    @owned_mutation
+    def set_enrollment_limit(self, max_members, operation_id):
+        """Set or clear an operator ceiling. Never evict an existing member."""
+        return self._set_enrollment(max_members, operation_id, replace=True)
+
+    def _set_enrollment(self, max_members, operation_id, *, replace):
+        with self._resources.enrollment_change(), _configuration_lock(self.root):
             self._current(exact=True)
-            observed = self.members.inspect_capacity(self.context)
-            if observed.status != "known":
-                return {"status": observed.status, "reason": observed.reason, "result": observed.result}
-            outcome = self.members.expand_capacity(self.context, max_members=max_members,
-                capacity_bytes=max_members * 1048576, max_active=max_members, operation_id=operation_id)
+            outcome = self.members.set_enrollment(self.context, max_members, operation_id, replace=replace)
             if outcome.status == "known":
                 current = self.members.inspect_capacity(self.context)
                 if current.status != "known":
-                    return {"status": "unknown", "reason": "capacity_reconciliation_required", "result": None}
-                updated = {**self.profile, "max_members": max(self.profile["max_members"],
-                    current.result["capacity"]["max_members"])}
-                self._save_profile(updated)
-                self.habitats.max_habitats = updated["max_members"]
+                    return account_reply("unknown", reason="capacity_reconciliation_required")
+                self._save_profile({**self.profile, "memory_slots": self._memory_slots(),
+                                    "max_members": current.result["capacity"]["max_members"]})
             return {"status": outcome.status, "reason": outcome.reason, "result": outcome.result}
 
     def register_deepseek(self, connection_id="deepseek-flash", *, model=None, reasoning_effort="max"):
@@ -2492,8 +2586,8 @@ class Core:
 
     @owned_mutation
     def remove_member(self, member_id, operation_id):
-        """Permanently remove a stopped member while retaining its audit records."""
-        with _configuration_lock(self.root):
+        """Retire an identity only when no earlier VM can still be active."""
+        with self._resources.enrollment_change() as record_exit, _configuration_lock(self.root):
             self._current()
             observed = self.execute("members", "read", {"member_id": member_id})
             if observed["status"] != "known":
@@ -2501,12 +2595,17 @@ class Core:
             if observed["result"]["member"]["identity_state"] != "removed":
                 if observed["result"]["member"]["activity_state"] not in {"not_started", "completed"}:
                     return {"status": "rejected", "reason": "member_activity_unresolved", "operation": None, "result": None}
-                habitat = self.execute("habitats", "read", {"member_id": member_id})
-                if (habitat["status"] != "known"
-                        or habitat["result"]["habitat"]["state"] != "stopped"):
+                try:
+                    offline = self.habitats.release_confirmed(self.context, member_id, None, allow_pending=True)
+                except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, PermissionError):
+                    offline = False
+                if not offline:
                     return {"status": "rejected", "reason": "member_habitat_not_stopped", "operation": None, "result": None}
-            return self._operator.execute("members", {"version": 1, "action": "remove",
+            outcome = self._operator.execute("members", {"version": 1, "action": "remove",
                 "arguments": {"member_id": member_id}, "operation_id": operation_id})
+            if outcome["status"] == "known" and not self._decisions.is_terminated_sealed(member_id):
+                record_exit(member_id, self._exit_storage(member_id) or 0)
+            return outcome
 
     def _creation_connection(self, member_id):
         # Resolve through the original registry receipt, so a crash after
@@ -2632,7 +2731,7 @@ class Core:
         command = {"version": 1, "action": action, "arguments": arguments}
         if operation_id is not None:
             command["operation_id"] = operation_id
-        if capability == "habitats" and action in {"allocate", "configure", "start", "snapshot", "restore", "stop"}:
+        if capability == "habitats" and action in _HABITAT_MUTATIONS:
             with _configuration_lock(self.root):
                 self._current()
                 return self._operator.execute(capability, command)
@@ -2708,7 +2807,7 @@ class Core:
                 store = MemoryStore(self.memory_root, authorize=memory_authority,
                                     checkpoint=self.memories.checkpoint, memory_uses=self._memory_uses,
                                     keys=self.memory_keys, growth_guard=self._memory_growth_guard,
-                                    member_slots=lambda: self.profile["max_members"],
+                                    member_slots=self._memory_slots,
                                     source_authority=self._ordinary_source_authority,
                                     source_admission=lambda ctx: self.conversation_admission(ctx.principal))
                 adapters.append(MemoriesAdapter(bound, store))
@@ -2798,7 +2897,7 @@ class Core:
 
         store = MemoryStore(self.memory_root, authorize=authority, checkpoint=self.memories.checkpoint,
                             keys=self.memory_keys, growth_guard=self._memory_growth_guard,
-                            member_slots=lambda: self.profile["max_members"],
+                            member_slots=self._memory_slots,
                             source_authority=self._ordinary_source_authority,
                             source_admission=lambda ctx: self.conversation_admission(ctx.principal))
         return OwnedSession(context, [MemoriesAdapter(context, store)], authorize=authority,

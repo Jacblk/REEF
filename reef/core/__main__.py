@@ -18,6 +18,8 @@ from reef.core._impl.service import CoreService, CoreServiceClient
 from reef.core import LocalDecisionAdapter, RecoveryView, ReminderMailbox
 
 
+_PORT_CHANGES = ("migrate-ports", "release-ports")
+_DEPLOYMENT_CHANGES = ("migrate-deployment", "rollback-deployment")
 _DISK_ACTIONS = {
     "snapshot": "Stop a running QEMU and replace its saved boot disk with the current boot disk.",
     "restore": "Stop a running QEMU and discard boot disk changes by restoring its saved boot disk.",
@@ -68,6 +70,8 @@ def parser():
         "snapshot", "events", "lookup", "read", "habitat",
         "run", "resume", "interrupt", "allocate", "start", "stop", "habitat_snapshot", "habitat_restore",
         "habitat_configure", "habitat_suggest", "habitat_apply_suggestion",
+        "habitat_capacity", "migrate_ports", "release_ports", "resume_allocation",
+        "preview_deployment", "migrate_deployment", "rollback_deployment",
         "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
         "login_start", "login_status", "login_cancel", "resources",
         "resource_events", "activity_stop", "conversation_open",
@@ -88,6 +92,8 @@ def parser():
         "private_state_inspect", "state_loss_disclosures", "state_loss_continue"))
     service.add_argument("--member", dest="member_id")
     _habitat_options(service, birth=True, configure=True)
+    service.add_argument("--expected-first", type=int)
+    service.add_argument("--target-first", type=int)
     service.add_argument("--destination", help="New private local recovery staging directory")
     service.add_argument("--operation-id")
     service.add_argument("--target-operation-id", help="Original active service request to interrupt")
@@ -95,6 +101,9 @@ def parser():
     service.add_argument("--account", dest="account_id")
     service.add_argument("--alias")
     service.add_argument("--expected-version", type=int)
+    service.add_argument("--deployment-version", help="Expected current Habitat version")
+    service.add_argument("--target-version")
+    service.add_argument("--verified-runtime", help="SHA-256 of an independently validated runtime")
     service.add_argument("--cursor", help="JSON event cursor from a service snapshot or event response")
     service.add_argument("--conversation", dest="conversation_id")
     service.add_argument("--body-file", type=Path, help="UTF-8 message file, at most 8192 bytes")
@@ -169,7 +178,7 @@ def parser():
     init.add_argument("--image", type=Path, required=True,
                       help="Trusted bootable minimal Debian 13 amd64 raw disk matching --disk-mb")
     init.add_argument("--oauth-profile", type=Path, help="Reuse a private Reef OAuth profile on the same core host")
-    init.add_argument("--max-members", type=int, default=8)
+    init.add_argument("--max-members", type=int, help="Optional live enrollment ceiling")
     init.add_argument("--memory-mb", type=int, default=1024, help="Guest RAM in MiB (default 1024)")
     init.add_argument("--vcpus", type=int, default=1)
     init.add_argument("--disk-mb", type=int, default=20480, help="Guest disk size in MiB (default 20480)")
@@ -265,6 +274,11 @@ def parser():
     remove = commands.add_parser("remove", help="Permanently remove a stopped member; retain audit records and storage")
     remove.add_argument("--member", required=True)
     remove.add_argument("--operation-id", required=True)
+    policy = commands.add_parser("set-enrollment", help="Set or clear the live enrollment ceiling")
+    ceiling = policy.add_mutually_exclusive_group(required=True)
+    ceiling.add_argument("--max-members", type=int)
+    ceiling.add_argument("--no-limit", action="store_true")
+    policy.add_argument("--operation-id", required=True)
     expand = commands.add_parser("expand-capacity")
     expand.add_argument("--max-members", type=int, required=True)
     expand.add_argument("--operation-id", required=True)
@@ -282,13 +296,32 @@ def parser():
     create.add_argument("--note", default="Work within the assigned QEMU and delegated tools.")
     create.add_argument("--operation-id", required=True)
     create.add_argument("--connection", help="Registered connection. Omit only when a fallback connection is configured")
+    capacity = commands.add_parser("habitat-capacity", help="Show enrollment, reserved port blocks and disk usage")
+    capacity.add_argument("--member", help="Include the current port assignment even after permanent exit")
+    for action in ("preview-deployment", "set-habitat-defaults"):
+        child = commands.add_parser(action)
+        child.add_argument("--image", type=Path, help="Installed birth template for new guests only")
+        child.add_argument("--qemu-binary", help="Absolute path to a trusted QEMU program")
+        _habitat_options(child, birth=True)
+        if action == "set-habitat-defaults":
+            child.add_argument("--expected-version", required=True)
+            child.add_argument("--target-version", required=True)
     for action in ("allocate", "configure-habitat", "start", "stop", *_DISK_ACTIONS, "run", "resume", "interrupt",
+                   *_PORT_CHANGES, "resume-allocation", *_DEPLOYMENT_CHANGES,
                    "read", "events", "habitat", "lookup-brain"):
         if action in _DISK_ACTIONS:
             child = commands.add_parser(action, help=_DISK_ACTIONS[action], description=_DISK_ACTIONS[action])
         else:
             child = commands.add_parser(action)
         child.add_argument("--member", required=True)
+        if action in _DEPLOYMENT_CHANGES:
+            child.add_argument("--expected-version", required=True)
+            child.add_argument("--target-version", required=True)
+            child.add_argument("--verified-runtime", help="SHA-256 of an independently validated runtime")
+        if action in _PORT_CHANGES:
+            child.add_argument("--expected-first", required=True, type=int)
+            if action == "migrate-ports":
+                child.add_argument("--target-first", required=True, type=int)
         if action in {"allocate", "configure-habitat"}:
             _habitat_options(child, birth=action == "allocate", configure=action == "configure-habitat")
         if action not in {"read", "events", "habitat"}:
@@ -350,13 +383,18 @@ def run(options):
         return {"status": "known", "result": RecoveryView(options.root).status()}
     if options.action == "service":
         arguments = {name: getattr(options, name) for name in (
-            "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb",
+            "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb", "expected_first", "target_first",
+            "target_version", "verified_runtime",
             "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
             "request_id", "stage_a_id", "intent", "display_name", "reason", "scope", "expires_at_ns",
             "terms_hash", "withdrawal_seconds", "evidence_until_ns",
             "capacity_bytes", "alert_remaining_bytes", "kind", "reference", "released_bytes")
             if getattr(options, name, None) is not None}
+        if options.deployment_version is not None:
+            if "expected_version" in arguments:
+                raise ValueError("Conflicting version fields")
+            arguments["expected_version"] = options.deployment_version
         if options.cursor is not None:
             arguments["cursor"] = options.cursor if options.command in {
                 "accounts", "conversations", "invitations", "collaboration_inbox"} else json.loads(options.cursor)
@@ -477,6 +515,8 @@ def run(options):
         configured = (core.configure_compaction(policy=None) if options.disable else
                       core.configure_compaction(context_window_overrides=overrides))
         return {"status": "known", "result": configured}
+    if options.action == "set-enrollment":
+        return core.set_enrollment_limit(options.max_members, options.operation_id)
     if options.action == "expand-capacity":
         return core.expand_capacity(options.max_members, options.operation_id)
     if options.action == "register-deepseek":
@@ -592,6 +632,28 @@ def run(options):
         return {"status": "known", "result": access.catalog()}
     if options.action == "create":
         return core.create_member(options.name, options.note, options.operation_id, connection_id=options.connection)
+    if options.action in {"preview-deployment", "set-habitat-defaults"}:
+        changes = {name: getattr(options, name) for name in ("memory_mb", "vcpus", "disk_mb", "image", "qemu_binary")
+                   if getattr(options, name) is not None}
+        if options.action == "preview-deployment":
+            return {"status": "known", "result": core.preview_deployment(**changes)}
+        updated = core.set_habitat_defaults(options.expected_version, options.target_version, **changes)
+        return {"status": "known", "result": updated}
+    if options.action in _DEPLOYMENT_CHANGES:
+        command = {"member_id": options.member, "expected_version": options.expected_version,
+                   "target_version": options.target_version}
+        if options.verified_runtime is not None:
+            command["verified_runtime"] = options.verified_runtime
+        return core.execute("habitats", options.action.replace("-", "_"), command, options.operation_id)
+    if options.action == "resume-allocation":
+        return core.resume_allocation(options.member, options.operation_id)
+    if options.action == "habitat-capacity":
+        return {"status": "known", "result": core.habitat_capacity(options.member)}
+    if options.action in _PORT_CHANGES:
+        command = {"member_id": options.member, "expected_first": options.expected_first}
+        if options.action == "migrate-ports":
+            command["target_first"] = options.target_first
+        return core.execute("habitats", options.action.replace("-", "_"), command, options.operation_id)
     if options.action in {"allocate", "configure-habitat", "start", "stop", "habitat", *_DISK_ACTIONS}:
         action = {"habitat": "read", "configure-habitat": "configure"}.get(options.action, options.action)
         settings = {name: getattr(options, name) for name in ("memory_mb", "vcpus", "disk_mb", "append_disk_mb")

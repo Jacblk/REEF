@@ -111,6 +111,10 @@ Evidence directory:
   for the existing profile owner, with its real checkout, Python, and private
   Core root. It is wanted by `multi-user.target` and has no graphical-session
   or Laya start dependency.
+- Complete [host port preparation and legacy import](habitat-operations.md#prepare-the-host-and-upgrade-existing-profiles)
+  before any allocation or launch. Record the effective private catalog
+  owner, directory mode, descriptor limit and `habitat-capacity` counts
+  on the target network. Resolve conflicting reservations first.
 - The desktop account is `reef-admin`. Remove the old console login hook and
   any Reef autostart entries. Set up Python Tk, the desktop, the menu entry
   and SSH forwarding as described in [manual launch](desktop-service.md#open-reef-manually).

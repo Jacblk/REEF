@@ -1,11 +1,20 @@
 """Core's fixed Linux host-port reservations for QEMU user networking."""
 
+import errno
+import os
 from pathlib import Path
+import socket
 
+from reef._foundation import safe_directory
 from reef.habitats.contracts import PORTS_PER_MEMBER
 
 
 _BLOCKS = range(1024, 65536, PORTS_PER_MEMBER)
+_BASE_DESCRIPTORS = 2 * PORTS_PER_MEMBER + 128
+
+
+class Exhausted(ValueError):
+    """A complete host observation found no usable whole block."""
 
 
 def _ephemeral_range():
@@ -24,7 +33,7 @@ def _overlaps(first, low, high):
     return first <= high and first + PORTS_PER_MEMBER > low
 
 
-def allocate_ports(occupied):
+def allocate_ports(occupied, *, busy=(), probe=False):
     """Choose a whole aligned block under the caller's allocation transaction."""
     reservations = set()
     for first in occupied:
@@ -32,10 +41,12 @@ def allocate_ports(occupied):
             raise ValueError("habitat_ports_unavailable")
         reservations.add(first)
     ephemeral = _ephemeral_range()
+    unavailable = reservations | busy_blocks(busy)
     for first in _BLOCKS:
-        if first not in reservations and not _overlaps(first, *ephemeral):
-            return first
-    raise ValueError("habitat_ports_unavailable")
+        if first not in unavailable and not _overlaps(first, *ephemeral):
+            if not probe or block_bindable(first):
+                return first
+    raise Exhausted("habitat_ports_unavailable")
 
 
 def validate_ports(first):
@@ -49,19 +60,102 @@ def _local_port(line):
     return int(address.split(":")[1], 16)
 
 
-def check_ports_free(first):
-    """Catch local conflicts before intent. Only QEMU's binds can settle the race."""
-    block = range(first, first + PORTS_PER_MEMBER)
+def bound_ports():
+    """Include local TCP and UDP bindings, regardless of address or connection phase."""
+    occupied = set()
     for name in ("tcp", "udp", "tcp6", "udp6"):
         try:
             with (Path("/proc/net") / name).open(encoding="ascii") as table:
                 next(table)  # Column names
-                busy = any(_local_port(line) in block for line in table)
+                for line in table:
+                    port = _local_port(line)
+                    if not 0 <= port <= 65535:
+                        raise ValueError("Invalid local port")
+                    occupied.add(port)
         except FileNotFoundError:
             if name.endswith("6"):  # IPv6 support is optional on the host.
                 continue
             raise ValueError("habitat_ports_unavailable") from None
         except (OSError, ValueError, StopIteration, IndexError) as exc:
             raise ValueError("habitat_ports_unavailable") from exc
-        if busy:
-            raise ValueError("habitat_ports_in_use")
+    return occupied
+
+
+def busy_blocks(ports):
+    return {port - port % PORTS_PER_MEMBER for port in ports if port >= 1024}
+
+
+def block_bindable(first):
+    """TCP sockets bound before listen can be absent from both Linux tables.
+
+    Never listen, connect or retain these probes. Kernel UDP bindings are
+    already visible in the UDP tables. A later QEMU bind is still decisive.
+    """
+    families = [(socket.AF_INET, "0.0.0.0")]
+    if socket.has_ipv6 and Path("/proc/net/tcp6").exists():
+        families.append((socket.AF_INET6, "::"))
+    try:
+        for port in range(first, first + PORTS_PER_MEMBER):
+            for family, address in families:
+                with socket.socket(family, socket.SOCK_STREAM) as candidate:
+                    candidate.bind((address, port))
+        return True
+    except OSError as exc:
+        if exc.errno in {errno.EADDRINUSE, errno.EACCES}:
+            return False
+        raise ValueError("habitat_ports_unavailable") from exc
+
+
+def check_ports_free(first):
+    if first in busy_blocks(bound_ports()) or not block_bindable(first):
+        raise ValueError("habitat_ports_in_use")
+
+
+def preflight(first, data_disks=0):
+    validate_ports(first)
+    check_descriptors(data_disks)
+    check_ports_free(first)
+
+
+def descriptor_limit():
+    import resource
+    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    return None if soft == resource.RLIM_INFINITY else soft
+
+
+def check_descriptors(data_disks=0):
+    required = _BASE_DESCRIPTORS + data_disks
+    limit = descriptor_limit()
+    if limit is not None and limit < required:
+        raise ValueError("qemu_file_limit_too_low")
+    return required
+
+
+def host_directory():
+    """One owner-private catalog for profiles in the same Linux network namespace."""
+    # A temporary directory can disappear during a long shutdown. A private
+    # directory per service can hide another profile's stopped reservations.
+    root = safe_directory(Path("/var/lib/reef-qemu-ports"))
+    info = root.stat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("habitat_port_catalog_unavailable")
+    return root / str(os.stat("/proc/self/ns/net").st_ino)
+
+
+def capacity(assigned):
+    ephemeral = _ephemeral_range()
+    eligible = {first for first in _BLOCKS if not _overlaps(first, *ephemeral)}
+    claimed = set(assigned)
+    busy = busy_blocks(bound_ports())
+    busy.update(first for first in eligible - claimed - busy if not block_bindable(first))
+    available = eligible - claimed - busy
+    required = _BASE_DESCRIPTORS
+    limit = descriptor_limit()
+    reason = ("qemu_file_limit_too_low" if limit is not None and limit < required
+              else None if available else "habitat_ports_exhausted")
+    return {"ports_per_member": PORTS_PER_MEMBER, "eligible_blocks": len(eligible),
+            "ephemeral_range": list(ephemeral), "assigned_blocks": len(claimed),
+            "assigned_in_ephemeral": len(claimed - eligible),
+            "busy_unassigned_blocks": len(eligible & busy - claimed),
+            "available_blocks": len(available), "next_block": min(available, default=None),
+            "required_descriptors": required, "descriptor_limit": limit, "reason": reason}

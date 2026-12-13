@@ -15,6 +15,18 @@ from reef.habitats._impl.network import allocate_ports, validate_ports
 
 
 class PortRangeTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux bind semantics")
+    def test_exclusive_tcp_bind_before_listen_is_detected_even_when_the_table_misses_it(self):
+        import socket
+        from reef.habitats._impl import network
+
+        with socket.socket() as reserved, patch.object(network, "bound_ports", return_value=set()):
+            reserved.bind(("127.0.0.1", 0))
+            port = reserved.getsockname()[1]
+            first = port - port % 1024
+            with self.assertRaisesRegex(ValueError, "^habitat_ports_in_use$"):
+                network.check_ports_free(first)
+
     def test_allocation_skips_ephemeral_blocks_and_keeps_all_1024_ports(self):
         with patch.object(Path, "read_text", return_value="32768\t60999\n"):
             self.assertEqual(allocate_ports([]), 1024)
@@ -119,6 +131,7 @@ class LaunchPreflightTests(unittest.TestCase):
         self.driver = LinuxQemuDriver()
         self.enterContext(patch("shutil.which", return_value="/usr/bin/qemu-system-x86_64"))
         self.enterContext(patch("os.access", return_value=True))
+        self.enterContext(patch("reef.habitats._impl.network.block_bindable", return_value=True))
         self.fd_limit = self.enterContext(patch("resource.getrlimit", return_value=(4096, 4096)))
         self.launch = self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("No VM")))
         self.sockets = {}

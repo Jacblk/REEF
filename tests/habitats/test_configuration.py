@@ -71,8 +71,7 @@ class HardwareTests(HabitatFixture):
         self.assertEqual(started["data_disk_bytes"], [64 * MIB, 32 * MIB])
         self.assertEqual(started["disk_bytes"], 32 * MIB)
         vm = self.driver.launches[0]
-        with patch.object(LinuxQemuDriver, "_binary", return_value="qemu-system-x86_64"):
-            command = LinuxQemuDriver().command(vm)
+        command = LinuxQemuDriver().command(vm)
         self.assertEqual(command[command.index("-m") + 1], "768")
         self.assertEqual(command[command.index("-smp") + 1], "3")
         drives = [command[i + 1] for i, flag in enumerate(command) if flag == "-drive"]
@@ -288,5 +287,6 @@ class HardwareTests(HabitatFixture):
         self.assertEqual(state(), "unavailable")
         interrupted = self.make_session(self.make_manager(checkpoint=interrupt))
         self.assertEqual(interrupted.execute("habitats", self.command("allocate"))["status"], "unknown")
-        self.assertEqual(state(), "unknown")
+        self.assertEqual(state(), "preparing")
         self.assertFalse(self.manager.release_confirmed(self.context, self.member, None))
+        self.assertEqual(self.manager.port_capacity(self.context)["assigned_blocks"], 1)

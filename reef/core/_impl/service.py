@@ -47,7 +47,9 @@ _DETAILED = """state IN ('settled','refused') AND instr(outcome,'"details_expire
     AND instr(outcome,'"operation_state":"waiting_permission"')=0
     AND instr(outcome,'"operation_state":"auth_required"')=0"""
 _HABITAT_ACTIONS = {"allocate": "allocate", "start": "start", "stop": "stop",
-                    "habitat_configure": "configure",
+                    "habitat_configure": "configure", "migrate_ports": "migrate_ports",
+                    "release_ports": "release_ports", "migrate_deployment": "migrate_deployment",
+                    "rollback_deployment": "rollback_deployment",
                     "habitat_snapshot": "snapshot", "habitat_restore": "restore"}
 _MUTATIONS = {"run", "resume", "interrupt", "activity_stop", "habitat_apply_suggestion", *_HABITAT_ACTIONS}
 _CONTROLS = {"interrupt", "activity_stop"}
@@ -139,6 +141,7 @@ class CoreService:
         self._inflight_condition = threading.Condition(self._lock)
         self._inflight = 0
         self._workers = {}
+        self._recovery_worker = None
         self._active = {}
         self._controls = set()
         self._opened = False
@@ -245,6 +248,7 @@ class CoreService:
                 self._report_conversations_fault(error)
                 self._retention = {"state": "unavailable", "reason": error.reason}
             self._pressure.start()
+            pending = self._recover_habitat_operations()
             self._recover_activity_workers()
             self.core.recover_autonomy()
             # Wake notices belong to this service epoch. Only a submitted
@@ -265,6 +269,10 @@ class CoreService:
             self._autonomy_worker = threading.Thread(target=self._autonomy_loop,
                 name="reef-autonomy", daemon=False)
             self._autonomy_worker.start()
+            if pending:
+                self._recovery_worker = threading.Thread(target=self._recover_allocations, args=(pending,),
+                                                         name="reef-installations", daemon=False)
+                self._recovery_worker.start()
             return self
         except BaseException:
             failure = sys.exc_info()
@@ -296,6 +304,9 @@ class CoreService:
             self._autonomy_stop.set()
             self._reminder_stop.set()
         self._pressure.close()
+        if self._recovery_worker is not None:
+            self._recovery_worker.join()
+            self._recovery_worker = None
         if self._reminder_worker is not None:
             self._reminder_worker.join()
         if self._autonomy_worker is not None:
@@ -380,7 +391,8 @@ class CoreService:
             "recovery_status": set(), "recovery_lookup": {"operation_id"},
             "recovery_export_metadata": {"destination", "operation_id"},
             "snapshot": set(), "events": {"cursor"}, "lookup": {"operation_id"},
-            "read": {"member_id"}, "habitat": {"member_id"},
+            "read": {"member_id"}, "habitat": {"member_id"}, "habitat_capacity": set(),
+            "resume_allocation": {"member_id", "operation_id"}, "preview_deployment": set(),
             "run": {"member_id", "operation_id", "objective"},
             "resume": {"member_id", "operation_id"},
             "interrupt": {"member_id", "operation_id", "target_operation_id"},
@@ -436,6 +448,7 @@ class CoreService:
             "state_loss_disclosures": {"member_id"},
             "state_loss_continue": {"member_id", "operation_id"}}
         optional_fields = {
+            "habitat_capacity": {"member_id"},
             "account_logout": {"account_id"},
             "connection_register": {"model", "reasoning_effort", "endpoint", "protocol", "auth_method", "allow_env"},
             "birth_approve": {"intent"},
@@ -449,7 +462,8 @@ class CoreService:
             if set(arguments) - allowed or action == "resource_events" and (
                     type(arguments.get("cursor")) is not int or arguments["cursor"] < 0):
                 raise ValueError("Invalid resource read")
-        elif action in {"allocate", "habitat_configure"}:
+        elif action in {"allocate", "habitat_configure", "migrate_ports", "release_ports",
+                        "migrate_deployment", "rollback_deployment"}:
             settings = {key: value for key, value in arguments.items() if key != "operation_id"}
             if "operation_id" not in arguments or action == "habitat_configure" and len(settings) < 2:
                 raise ValueError("Hardware settings and an operation ID are required")
@@ -521,8 +535,8 @@ class CoreService:
                 or not 1 <= len(arguments["alias"]) <= 80 or not arguments["alias"].strip()
                 or not arguments["alias"].isprintable()):
             raise ValueError("Invalid account alias")
-        if "expected_version" in arguments and (type(arguments["expected_version"]) is not int
-                or arguments["expected_version"] < 0):
+        if (action not in {"migrate_deployment", "rollback_deployment"} and "expected_version" in arguments
+                and (type(arguments["expected_version"]) is not int or arguments["expected_version"] < 0)):
             raise ValueError("Invalid binding version")
         if action == "run" and (type(arguments["objective"]) is not str
                                 or not arguments["objective"].strip()):
@@ -583,6 +597,15 @@ class CoreService:
                 return self._submit(action, arguments)
             if action in _LIFECYCLE_ACTIONS:
                 return self._lifecycle_request(action, arguments)
+            if action == "resume_allocation":
+                with self._track_lifecycle(mutating=True) as active:
+                    if not active:
+                        return _reply("rejected", reason="service_stopping")
+                    return self._resume_allocation(arguments["member_id"], arguments["operation_id"])
+            if action in {"preview_deployment", "habitat_capacity"}:
+                with self._track_lifecycle(mutating=False):
+                    read = self.core.preview_deployment if action == "preview_deployment" else self.core.habitat_capacity
+                    return _reply("known", read(**arguments))
             if action == "habitat_suggest":
                 with self._track_lifecycle(mutating=False):
                     return self.core.habitat_suggestion(arguments["member_id"])
@@ -1320,8 +1343,7 @@ class CoreService:
                         return refuse("member_busy")
                 elif member in self._active or member in self._controls:
                     return refuse("member_busy")
-                elif action != "resume" and db.execute("SELECT 1 FROM receipts WHERE member_id=? AND state IN ('unknown','accepted','running') LIMIT 1",
-                                (member,)).fetchone():
+                elif self._pending_blocks(db, member, action):
                     return refuse("original_operation_unresolved")
                 if action in {"run", "resume"}:
                     if self.core._decisions.blocks_admission(member):
@@ -1673,6 +1695,82 @@ class CoreService:
                                     "status": status})
         finally:
             self._reminder_gate.release()
+
+    def _recover_habitat_operations(self):
+        """Match atomic commits now. Leave any long disk copies to a worker."""
+        pending = set(self.core.habitats.pending_allocations(self.core.context))
+        with self._database() as db:
+            receipts = db.execute("SELECT * FROM receipts WHERE state='unknown' AND action IN "
+                                  "('allocate','habitat_apply_suggestion','migrate_ports','release_ports',"
+                                  "'migrate_deployment','rollback_deployment')").fetchall()
+        for receipt in receipts:
+            member, operation = receipt["member_id"], receipt["operation_id"]
+            if receipt["action"] in {"allocate", "habitat_apply_suggestion"}:
+                pending.add((member, operation))
+                continue
+            try:
+                result = self.core.habitats.lookup(self.core.context, operation)
+                if (result.status != "known" or result.result.get("action") != receipt["action"]
+                        or result.result.get("request_digest") != receipt["request_hash"]):
+                    continue
+                outcome = _summary(_reply("known", result.result))
+            except (OSError, ValueError, sqlite3.Error, TypeError, AttributeError, KeyError):
+                # Preserve an unverifiable request without blocking other guests.
+                continue
+            with self._database() as db:
+                self._update(db, operation, member, "settled", outcome)
+        return pending
+
+    def _recover_allocations(self, pending):
+        for member, operation in sorted(pending):
+            if self._closing:
+                return
+            try:
+                self._resume_allocation(member, operation)
+            except (ValueError, OSError, sqlite3.Error):
+                # A later authorized recovery must prove the same original
+                # request. A failure here cannot strand other installations.
+                continue
+
+    def _pending_blocks(self, db, member, action):
+        rows = db.execute("SELECT action,state,operation_id FROM receipts WHERE member_id=? "
+                          "AND state IN ('unknown','accepted','running') LIMIT 2", (member,)).fetchall()
+        if not rows or action == "resume":
+            return False
+        # A port conflict can itself be holding up this exact installation.
+        if (action in {"migrate_ports", "release_ports"} and len(rows) == 1 and rows[0]["state"] == "unknown"
+                and rows[0]["action"] in {"allocate", "habitat_apply_suggestion"}):
+            return (member, rows[0]["operation_id"]) not in self.core.habitats.pending_allocations(self.core.context)
+        return True
+
+    def _resume_allocation(self, member, operation):
+        with self._lock:
+            if member in self._active or member in self._controls:
+                return _reply("rejected", reason="member_busy")
+            with self._database() as db:
+                receipt = db.execute("SELECT * FROM receipts WHERE operation_id=?", (operation,)).fetchone()
+            service_hash = None
+            if receipt:
+                if receipt["member_id"] != member or receipt["state"] not in {"unknown", "settled"}:
+                    return _reply("rejected", reason="operation_conflict")
+                if receipt["action"] == "allocate":
+                    service_hash = receipt["request_hash"]
+                elif (receipt["action"] != "habitat_apply_suggestion"
+                      or receipt["request_hash"] != digest(["habitat_apply_suggestion",
+                                                           {"member_id": member, "operation_id": operation}])):
+                    return _reply("rejected", reason="operation_conflict")
+                # A delegation authorizes a single decision. Its selected
+                # settings are bound to the original Habitat allocation.
+            self._active[member] = operation
+        try:
+            result = self.core.resume_allocation(member, operation, service_hash=service_hash)
+            if receipt and receipt["state"] == "unknown" and result["status"] == "known":
+                with self._lock, self._database() as db:
+                    self._update(db, operation, member, "settled", _summary(result))
+            return result
+        finally:
+            with self._lock:
+                self._active.pop(member, None)
 
     def _recover_activity_workers(self):
         """Use exclusive startup ownership, never a quiet UI, as quiescence proof.

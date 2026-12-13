@@ -16,6 +16,7 @@ from tests.habitats._image import raw_image
 
 
 class HabitatCommandTests(unittest.TestCase):
+    module = "tests.habitats._network"
     invoke = test_optional_model.OptionalModelCommandTests.invoke
 
     def test_provision_rejects_a_size_matched_blank_disk_before_creating_a_profile(self):
@@ -70,6 +71,23 @@ class HabitatCommandTests(unittest.TestCase):
             self.assertEqual((vm["state"], vm["vcpus"], vm["memory_mb"]), ("ready", 1, 512))
             self.assertEqual(vm["disk_bytes"], 48 * 1048576)
             self.assertEqual(vm["data_disk_bytes"], [32 * 1048576])
+            reply = self.invoke(root, "habitat-capacity")["result"]
+            self.assertEqual(reply["ports"]["available_blocks"], 34)
+            self.assertEqual(reply["habitats"]["reserved_disk_bytes"], (48 * 2 + 32) * 1048576)
+            self.assertGreater(reply["storage"]["habitats_allocated_bytes"], 0)
+            self.assertNotIn(member, str(reply))
+            change = self.invoke(root, "migrate-ports", "--member", member, "--operation-id", uuid4().hex,
+                                 "--expected-first", "1024", "--target-first", "2048")
+            self.assertEqual(change["result"]["habitat"]["host_port_start"], 2048)
+            query = self.invoke(root, "habitat-capacity", "--member", member)["result"]
+            self.assertEqual(query["ports"]["assignment"],
+                             {"state": "held", "host_port_start": 2048, "host_port_end": 3071})
+            plan = self.invoke(root, "preview-deployment", "--memory-mb", "1536")["result"]
+            self.assertEqual(plan["affected"][0]["member_id"], member)
+            versions = ("--expected-version", plan["current_version"], "--target-version", plan["target_version"])
+            updated = self.invoke(root, "set-habitat-defaults", "--memory-mb", "1536", *versions)
+            self.assertEqual(updated["result"]["migrated"], 0)
+            self.assertEqual(self.invoke(root, "habitat", "--member", member)["result"]["habitat"]["memory_mb"], 512)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() != 0,
                          "The Core operator requires non-root Linux")
@@ -125,9 +143,214 @@ class HabitatServiceTests(unittest.TestCase):
         allocation = self.core.habitats.allocation(self.core.context, member)
         with CoreService(self.core) as service:
             view = service.request("habitat", member_id=member)["result"]
+            capacity = service.request("habitat_capacity")["result"]
+            self.assertEqual(capacity["ports"]["assigned_blocks"], 1)
+            self.assertEqual(capacity["enrollment"]["occupied_members"], 1)
+            self.assertNotIn(member, str(capacity))
+            query = service.request("habitat_capacity", member_id=member)
+            self.assertEqual(query["status"], "known", query)
+            self.assertEqual(query["result"]["ports"]["assignment"]["host_port_start"], allocation.host_port_start)
+            self.assertNotIn(str(self.root), str(query))
+            self.assertEqual(service.request("habitat_capacity", member_id=uuid4().hex)["status"], "rejected")
             self.assertEqual(view["host_port_start"], allocation.host_port_start)
             self.assertEqual(view["host_port_end"], allocation.host_port_start + 1023)
             self.assertEqual(view["memory_mb"], allocation.memory_mb)
             self.assertEqual(view["disk_bytes"], allocation.disk_bytes)
             self.assertNotIn(str(self.root), str(view))
             self.assertEqual(self.channels, [])
+
+    def test_service_restart_reconciles_the_original_allocation_receipt_without_starting(self):
+        member, op = self.member(start=False), uuid4().hex
+
+        def interrupt(event):
+            if event == "allocation_disk":
+                raise RuntimeError("lost service worker")
+
+        with patch.object(self.core.habitats, "checkpoint", side_effect=interrupt), CoreService(self.core) as service:
+            accepted = service.request("allocate", member_id=member, operation_id=op, memory_mb=512)
+            self.assertEqual(accepted["status"], "known", accepted)
+            self.wait_receipt(service, op, "unknown")
+        pending = self.reopen()
+        with CoreService(pending) as service:
+            receipt = self.wait_receipt(service, op, "settled")
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed")
+            self.assertEqual(service.request("allocate", member_id=member, memory_mb=512, operation_id=op)["result"],
+                             receipt)
+            self.assertEqual(service.request("habitat", member_id=member)["result"]["memory_mb"], 512)
+            self.assertEqual(service.request("habitat_capacity")["result"]["ports"]["assigned_blocks"], 1)
+        self.assertFalse(self.driver.launches)
+        self.assertFalse(self.model_requests)
+
+    def test_default_change_is_previewed_and_only_new_allocations_use_the_new_budget(self):
+        member = self.member(start=False)
+        initial = self.core.execute("habitats", "allocate", {"member_id": member}, uuid4().hex)
+        plan = self.core.preview_deployment(memory_mb=2048, vcpus=2)
+        self.assertEqual([x["member_id"] for x in plan["affected"]], [member])
+        self.assertEqual(plan["changed_defaults"], ["memory_mb", "vcpus"])
+        self.assertEqual(plan["current_version"], initial["result"]["habitat"]["deployment_version"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.core.set_habitat_defaults(plan["current_version"], plan["target_version"], memory_mb=4096)
+        self.assertEqual(self.reopen().profile["memory_mb"], 1024)
+        self.core.set_habitat_defaults(plan["current_version"], plan["target_version"], memory_mb=2048, vcpus=2)
+        new = self.member(start=False)
+        next_vm = self.core.execute("habitats", "allocate", {"member_id": new}, uuid4().hex)
+        self.assertEqual(next_vm["result"]["habitat"]["memory_mb"], 2048)
+        reopened = self.reopen()
+        old = reopened.execute("habitats", "read", {"member_id": member})
+        self.assertEqual(old["result"]["habitat"]["memory_mb"], 1024)
+        request = {"member_id": member, "expected_version": plan["current_version"],
+                   "target_version": plan["target_version"]}
+        migration = reopened.execute("habitats", "migrate_deployment", request, uuid4().hex)
+        self.assertEqual(migration["status"], "known", migration)
+        self.assertEqual(migration["result"]["habitat"]["memory_mb"], 1024)
+        self.assertEqual(reopened.preview_deployment()["affected"], [])
+        self.assertEqual(reopened.preview_deployment()["rollback"][0]["member_id"], member)
+        with CoreService(reopened) as service:
+            back = service.request("preview_deployment")["result"]["rollback"][0]
+            op = uuid4().hex
+            receipt = service.request("rollback_deployment", member_id=member, operation_id=op,
+                                      expected_version=back["version"], target_version=back["target_version"])
+            self.assertEqual(receipt["status"], "known", receipt)
+            self.assertEqual(self.wait_receipt(service, op, "settled")["outcome"]["operation_state"], "completed")
+        self.assertFalse(self.driver.launches)
+
+    def test_interrupted_service_allocation_can_move_its_block_and_settle_the_original(self):
+        member, op = self.member(start=False), uuid4().hex
+
+        def interrupt(event):
+            if event == "allocation_disk":
+                raise RuntimeError("lost reply")
+
+        with CoreService(self.core) as service:
+            with patch.object(self.core.habitats, "checkpoint", side_effect=interrupt):
+                service.request("allocate", member_id=member, operation_id=op)
+                self.wait_receipt(service, op, "unknown")
+            blocked = service.request("start", member_id=member, operation_id=uuid4().hex)
+            self.assertEqual(blocked["reason"], "original_operation_unresolved")
+            with patch("reef.habitats._impl.network.bound_ports", return_value={1125}):
+                moved = uuid4().hex
+                result = service.request("migrate_ports", member_id=member, operation_id=moved,
+                                         expected_first=1024, target_first=2048)
+                self.assertEqual(result["status"], "known", result)
+                self.assertEqual(self.wait_receipt(service, moved, "settled")["outcome"]["status"], "known")
+                pending = service.request("habitat", member_id=member)["result"]
+                self.assertEqual((pending["habitat_state"], pending["host_port_start"]), ("preparing", 2048))
+                self.assertEqual(service.request("resume_allocation", member_id=member, operation_id=op)
+                                 ["status"], "known")
+                self.assertEqual(self.wait_receipt(service, op, "settled")["outcome"]["operation_state"], "completed")
+            self.assertEqual(service.request("habitat", member_id=member)["result"]["host_port_start"], 2048)
+        self.assertFalse(self.driver.launches)
+
+    def test_recovery_of_delegated_installation_never_repeats_the_decision(self):
+        from tests.core.test_habitat_console import HardwareAdvisor
+
+        member, op = self.member(start=False), uuid4().hex
+        advisor = HardwareAdvisor()
+        advisor.choice = "reduce"
+        self.factories["decision_model"] = advisor
+        core = self.reopen()
+
+        def interrupt(event):
+            if event == "allocation_binding":
+                raise RuntimeError("lost service worker")
+
+        with patch.object(core.habitats, "checkpoint", side_effect=interrupt), CoreService(core) as service:
+            accepted = service.request("habitat_apply_suggestion", member_id=member, operation_id=op)
+            self.assertEqual(accepted["status"], "known", accepted)
+            self.wait_receipt(service, op, "unknown")
+        self.assertEqual(len(advisor.requests), 1)
+        with CoreService(self.reopen()) as service:
+            receipt = self.wait_receipt(service, op, "settled")
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed")
+            self.assertEqual(service.request("habitat", member_id=member)["result"]["memory_mb"], 512)
+        self.assertEqual(len(advisor.requests), 1)
+        self.assertFalse(self.driver.launches)
+
+    def test_service_stays_responsive_during_recovery_of_another_members_disk(self):
+        import threading
+
+        member, other, op = self.member(start=False), self.member(start=False), uuid4().hex
+        entered, finish = threading.Event(), threading.Event()
+
+        def interrupt(event):
+            if event == "allocation_intent":
+                raise RuntimeError("lost service worker")
+
+        with patch.object(self.core.habitats, "checkpoint", side_effect=interrupt), CoreService(self.core) as service:
+            service.request("allocate", member_id=member, operation_id=op)
+            self.wait_receipt(service, op, "unknown")
+        pending = self.reopen()
+
+        def hold(event):
+            if event == "allocation_binding" and not entered.is_set():
+                entered.set()
+                if not finish.wait(5):
+                    raise RuntimeError("service never became available")
+
+        with patch.object(pending.habitats, "checkpoint", side_effect=hold), CoreService(pending) as service:
+            try:
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(service.request("habitat", member_id=member)["result"]["habitat_state"], "preparing")
+                self.assertEqual(service.request("resume_allocation", member_id=member, operation_id=op)["reason"],
+                                 "member_busy")
+                second = uuid4().hex
+                accepted = service.request("allocate", member_id=other, operation_id=second)
+                self.assertEqual(accepted["status"], "known", accepted)
+                self.assertEqual(self.wait_receipt(service, second, "settled")["outcome"]["status"], "known")
+            finally:
+                finish.set()
+            self.assertEqual(self.wait_receipt(service, op, "settled")["outcome"]["operation_state"], "completed")
+
+    def test_lost_service_reply_after_deployment_commit_does_not_block_rollback(self):
+        member = self.member(start=False)
+        initial = self.core.execute("habitats", "allocate", {"member_id": member}, uuid4().hex)
+        old = initial["result"]["habitat"]["deployment_version"]
+        plan = self.core.preview_deployment(memory_mb=2048)
+        self.core.set_habitat_defaults(plan["current_version"], plan["target_version"], memory_mb=2048)
+        op, back = uuid4().hex, uuid4().hex
+
+        def interrupt(event):
+            if event == "migrate_deployment_published":
+                raise RuntimeError("lost receipt")
+
+        with patch.object(self.core.habitats, "checkpoint", side_effect=interrupt), CoreService(self.core) as service:
+            response = service.request("migrate_deployment", member_id=member, operation_id=op,
+                                       expected_version=old, target_version=plan["target_version"])
+            self.assertEqual(response["status"], "known", response)
+            self.wait_receipt(service, op, "unknown")
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(self.wait_receipt(service, op, "settled")["outcome"]["operation_state"], "completed")
+            result = service.request("rollback_deployment", member_id=member, operation_id=back,
+                                     expected_version=plan["target_version"], target_version=old)
+            self.assertEqual(result["status"], "known", result)
+            self.assertEqual(self.wait_receipt(service, back, "settled")["outcome"]["operation_state"], "completed")
+        self.assertFalse(self.driver.launches)
+
+    def test_bad_migration_receipt_cannot_prevent_recovery_of_other_guests(self):
+        from contextlib import closing
+        import sqlite3
+
+        members = [self.member("Old", start=False), self.member("Other", start=False)]
+        for member in members:
+            self.core.execute("habitats", "allocate", {"member_id": member}, uuid4().hex)
+        plan = self.core.preview_deployment(memory_mb=2048)
+        self.core.set_habitat_defaults(plan["current_version"], plan["target_version"], memory_mb=2048)
+        operations = [uuid4().hex, uuid4().hex]
+
+        def interrupt(event):
+            if event == "migrate_deployment_published":
+                raise RuntimeError("lost reply")
+
+        with patch.object(self.core.habitats, "checkpoint", side_effect=interrupt), CoreService(self.core) as service:
+            for member, op in zip(members, operations):
+                response = service.request("migrate_deployment", member_id=member, operation_id=op,
+                                           expected_version=plan["current_version"], target_version=plan["target_version"])
+                self.assertEqual(response["status"], "known", response)
+                self.wait_receipt(service, op, "unknown")
+        with closing(sqlite3.connect(self.core.habitats.path)) as db, db:
+            db.execute("UPDATE operations SET result='[' WHERE operation_id=?", (operations[0],))
+        with CoreService(self.reopen()) as service:
+            self.wait_receipt(service, operations[0], "unknown")
+            self.wait_receipt(service, operations[1], "settled")
+            self.assertEqual(service.request("habitat_capacity")["result"]["ports"]["assigned_blocks"], 2)
+        self.assertFalse(self.driver.launches)

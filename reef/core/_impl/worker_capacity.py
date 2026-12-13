@@ -21,22 +21,30 @@ def validate_peaks(peaks):
     return dict(peaks)
 
 
-def assess(measured, profile, vm, *, occupied=0, peaks=None, supply=None, blocked=None):
+def assess(measured, profile, vm, *, occupied=0, peaks=None, supply=None, blocked=None,
+           commitments=(), launching=False):
     """A trusted permit ceiling cannot raise the limits of the observed machine."""
     proposed = peaks is not None
     configured = peaks if proposed else (supply or {}).get("peaks", {})
     budget = {key: configured.get(key, default) for key, default in _DEFAULTS.items()}
     reserve = (supply or {}).get("reserve_slots", configured.get("reserve_slots", 1))
     workers = (supply or {}).get("worker_slots", configured.get("worker_slots", 128))
-    limits = {"members": profile["max_members"], "permits": workers - reserve}
+    limits = {} if launching else {"permits": workers - reserve}
+    if vm is not None and not launching and profile["max_members"] is not None:
+        limits["members"] = profile["max_members"]
     reasons = {"members": "member_capacity", "permits": "worker_supply"}
-    complete = vm is not None
-    if vm is None:
+    complete = commitments is not None
+    if not complete:
         limits["vm"] = 0
         reasons["vm"] = "qemu_capacity_unknown"
-    else:
+    # The VM floor is per existing runtime. A future default or a large new
+    # guest does not change the price of other running members' activities.
+    committed = {"memory_mb": sum(max(budget["vm_memory_mb"], m) for m, _ in commitments or ()),
+                 "cpus": sum(max(budget["vm_cpus"], c) for _, c in commitments or ())}
+    if vm is not None:
         budget["vm_memory_mb"] = max(budget["vm_memory_mb"], vm[0])
         budget["vm_cpus"] = max(budget["vm_cpus"], vm[1])
+
     for resource, unit, observed in (
         ("cpu", "cpus", measured.get("cpu_count")),
         ("memory", "memory_mb", measured.get("memory", {}).get("available_bytes")),
@@ -49,7 +57,18 @@ def assess(measured, profile, vm, *, occupied=0, peaks=None, supply=None, blocke
         if resource == "memory":
             observed //= 1048576
         remaining = observed - budget["host_" + unit] - budget["laya_" + unit]
-        limits[resource] = max(0, remaining // (budget["model_" + unit] + budget["vm_" + unit]))
+        remaining -= committed[unit]
+        # Keep the previous minimum scheduling unit for a worker even when
+        # the provider runs elsewhere and no local model peak was specified.
+        worker = max(_DEFAULTS["vm_" + unit], budget["model_" + unit])
+        if launching:
+            remaining -= occupied * worker
+            incremental = budget["vm_" + unit]
+        elif vm is not None:
+            incremental = budget["model_" + unit] + budget["vm_" + unit]
+        else:
+            incremental = worker
+        limits[resource] = max(0, remaining // incremental)
         reasons[resource] = "host_" + resource + "_capacity"
     usable = min(limits.values())
     limiting = [reasons[key] for key, count in limits.items() if count == usable]
@@ -58,9 +77,10 @@ def assess(measured, profile, vm, *, occupied=0, peaks=None, supply=None, blocke
         usable = 0
     if blocked is not None:
         limiting.insert(0, blocked)
-    if occupied and occupied >= usable:
+    if not launching and occupied and occupied >= usable:
         limiting.append("local_capacity_busy")
-    return {"usable_slots": usable, "available_slots": 0 if blocked else max(0, usable - occupied),
+    return {"usable_slots": usable, "available_slots": 0 if blocked else max(0, usable - (0 if launching else occupied)),
+            "runtime_commitments": committed if complete else None,
             "occupied_slots": occupied, "reserve_slots": reserve, "limits": limits,
             "limiting_reasons": limiting, "peaks": budget, "proposed": proposed,
             "measurement_complete": complete}

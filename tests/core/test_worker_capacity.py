@@ -85,8 +85,12 @@ class WorkerCapacityTests(unittest.TestCase):
         self.assertEqual(reopened.measure_resources(operation, peaks=peaks), outcome)
         self.assertEqual(reopened.measure_resources(operation)["reason"], "operation_conflict")
         current = reopened.resource_snapshot()["capacity"]
-        self.assertEqual(current["available_slots"], 0)
+        # The persisted 512 MiB model peak applies to each new worker. No
+        # 1024 MiB VM is running merely because it was in the deployment plan.
+        self.assertEqual(current["available_slots"], 2)
         self.assertEqual(current["limiting_reasons"], ["host_memory_capacity"])
+        self.sample.return_value = host(free_mb=767)
+        self.assertEqual(reopened.resource_snapshot()["capacity"]["available_slots"], 0)
         self.sample.return_value = host(free_mb=None)
         unknown = reopened.measure_resources(uuid4().hex)
         self.assertEqual(unknown["reason"], "host_capacity_unknown")
@@ -123,11 +127,79 @@ class LaunchCapacityTests(unittest.TestCase):
         self.core.register_local("loopback", model="local-model")
         self.core.bind_model(member, "loopback")
         with patch.object(measurements, "observe_host", return_value=host(free_mb=64)), patch(
-                "reef.brains._impl.chat_tools_model.ChatToolsModel.step",
+                "reef.brains.ChatToolsModel.step",
                 return_value=test_runtime.CoreRuntimeTests.final("Unexpected reply")) as model:
             denied = self.core.brain(member, "run", operation_id=uuid4().hex, objective="A local request")
             self.assertEqual(denied["reason"], "host_memory_capacity", denied)
             model.assert_not_called()
+
+    def test_unstarted_hardware_does_not_block_another_members_local_activity(self):
+        member = self.member(bind_account=False)
+        other = self.member(start=False, bind_account=False)
+        self.core.register_local("loopback", model="local-model")
+        self.core.bind_model(member, "loopback")
+        args = {"member_id": other, "memory_mb": 8192}
+
+        def interrupt(event):
+            if event == "allocation_intent":
+                raise RuntimeError("pending before disk creation")
+
+        with patch.object(self.core.habitats, "checkpoint", side_effect=interrupt):
+            result = self.core.execute("habitats", "allocate", args, uuid4().hex)
+        self.assertEqual(result["status"], "unknown")
+        core = self.reopen()
+        self.assertEqual(core.resource_snapshot()["capacity"]["available_slots"], 2)
+        self.assertEqual(core.habitat_capacity()["habitats"]["preparing"], 1)
+        with patch("reef.brains.ChatToolsModel.step",
+                   return_value=test_runtime.CoreRuntimeTests.final("Local approval")) as model:
+            outcome = core.brain(member, "run", operation_id=uuid4().hex, objective="Existing activity")
+            self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
+            model.assert_called_once()
+        self.assertEqual(len(self.driver.launches), 1)
+
+    def test_ready_and_stopped_hardware_only_counts_toward_deployment_and_its_own_start(self):
+        member = self.member(bind_account=False)
+        other = self.member(start=False, bind_account=False)
+        self.core.register_deepseek("remote")
+        self.core.model_access("remote").set_key("fixture-offline")
+        self.core.bind_model(member, "remote")
+        args = {"member_id": other}
+        self.core.execute("habitats", "allocate", {**args, "memory_mb": 8192}, uuid4().hex)
+        self.assertEqual(self.core.check_resources()["result"]["available_slots"], 0)
+        self.assertEqual(self.core.resource_snapshot()["capacity"]["available_slots"], 2)
+        self.assertEqual(self.core.execute("habitats", "start", args, uuid4().hex)["reason"], "host_memory_capacity")
+        with patch("reef.brains.DeepSeekResponsesModel.step",
+                   return_value=test_runtime.CoreRuntimeTests.final("API approval")) as model:
+            outcome = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Existing activity")
+            self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
+            model.assert_called_once()
+        with patch.object(measurements, "observe_host", return_value=host(free_mb=12000)):
+            started = self.core.execute("habitats", "start", args, uuid4().hex)
+            self.assertEqual(started["status"], "known", started)
+        vm = self.driver.runtimes[started["result"]["habitat"]["start_id"]]
+        for state in ("running", "unknown"):
+            vm["state"] = state
+            capacity = self.core.resource_snapshot()["capacity"]
+            self.assertEqual(capacity["available_slots"], 0)
+            self.assertIn("host_memory_capacity", capacity["limiting_reasons"])
+        vm["state"] = "stopped"
+        self.assertEqual(self.core.resource_snapshot()["capacity"]["available_slots"], 2)
+        self.assertEqual(self.core.habitat_capacity()["ports"]["assigned_blocks"], 2)
+
+    def test_calibration_does_not_turn_an_idle_guests_peak_into_a_permanent_worker_ceiling(self):
+        member = self.member(start=False, bind_account=False)
+        args = {"member_id": member, "memory_mb": 8192}
+        self.assertEqual(self.core.execute("habitats", "allocate", args, uuid4().hex)["status"], "known")
+        self.assertEqual(self.core.check_resources()["result"]["available_slots"], 0)
+        op, demand = uuid4().hex, {"worker_slots": 3, "reserve_slots": 1}
+        measured = self.core.measure_resources(op, peaks=demand)
+        self.assertEqual(measured["result"]["supply"]["worker_slots"], 3)
+        reopened = self.reopen()
+        self.assertEqual(reopened.measure_resources(op, peaks=demand), measured)
+        self.assertEqual(reopened.resource_snapshot()["capacity"]["available_slots"], 2)
+        self.assertEqual(reopened.check_resources()["result"]["available_slots"], 0)
+        self.assertEqual(reopened.execute("habitats", "start", {"member_id": member}, uuid4().hex)["reason"],
+                         "host_memory_capacity")
 
     def test_vm_configuration_updates_capacity_and_launch_rechecks_before_dispatch(self):
         member = self.member(start=False)

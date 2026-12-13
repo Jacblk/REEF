@@ -258,9 +258,12 @@ reaches a decision. They cannot establish why a member acted.
 ## Capacity and expansion
 
 Ordinary profiles have no cumulative revision or operation limits. A fresh
-pool starts at one 128th of available filesystem bytes, divided across the
-configured member slots. These are initial engineering defaults. Profiles
-persist across restarts. A legacy profile keeps its existing byte ceilings.
+pool starts at one 128th of available filesystem bytes. New Core profiles
+divide that initial pool into eight shares, or fewer when an explicit
+enrollment ceiling is lower. This sets the initial per-member byte budget.
+It imposes no limit on the number of identities. Changing enrollment later
+leaves the saved memory budgets intact. A legacy profile keeps its existing
+byte ceilings.
 Reads and receipt replay leave a v3 store untouched. The first accepted
 change installs v4 accounting under the writer transaction.
 

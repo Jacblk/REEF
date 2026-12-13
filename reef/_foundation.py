@@ -31,6 +31,30 @@ def safe_directory(path):
     return path
 
 
+def allocated_storage(root):
+    """Report filesystem blocks for regular files, including retained history.
+
+    This is a point-in-time observation. Shared copy-on-write extents can be
+    counted in several files. Never follow links or substitute zero on error.
+    """
+    try:
+        pending = [safe_directory(root)]
+        total = 0
+        while pending:
+            with os.scandir(safe_directory(pending.pop())) as entries:
+                for entry in entries:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(entry.path)
+                    elif stat.S_ISREG(info.st_mode):
+                        total += info.st_blocks * 512
+                    elif stat.S_ISLNK(info.st_mode):
+                        return None
+        return total
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 @contextmanager
 def recovery_read(path):
     """Freeze one existing private database without modifying its contents.

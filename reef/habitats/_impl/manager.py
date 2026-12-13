@@ -1,6 +1,6 @@
 """Core-authorized durable allocation, original launch, observation, and stop."""
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 import json
 import os
@@ -13,11 +13,10 @@ from uuid import UUID
 
 from reef._foundation import canonical, digest, safe_directory
 from reef.capabilities.contracts import Outcome, json_copy
-from reef.habitats.contracts import QemuAllocation
+from reef.habitats.contracts import PORTS_PER_MEMBER, QemuAllocation
 from reef.members import retention_allows_activity
-from . import snapshots
+from . import deployments, installation, network, port_ledger, snapshots
 from .capability import HabitatsAdapter
-from .network import allocate_ports, validate_ports
 from .qemu import LinuxQemuDriver
 
 
@@ -31,6 +30,8 @@ def _private(path):
 
 
 class QemuManager:
+    _private_directory = staticmethod(_private)
+
     def recovery_snapshot(self, context):
         """Hold a journal barrier and export metadata without observing a guest."""
         from reef.habitats._impl.recovery import snapshot
@@ -76,14 +77,13 @@ class QemuManager:
 
     def __init__(self, root, *, members, authorize, image, image_sha256=None,
                  qemu_binary="qemu-system-x86_64",
-                 memory_mb=1024, vcpus=1, disk_mb=20480, max_habitats=8,
+                 memory_mb=1024, vcpus=1, disk_mb=20480, max_habitats=None,
                  driver=None, checkpoint=None, clock=time.time_ns, launch_check=None):
         if not callable(authorize):
             raise ValueError("An explicit habitat authorization policy is required")
-        for value, low, high in ((memory_mb, 128, 16384), (vcpus, 1, 16),
-                                 (disk_mb, 32, 1048576), (max_habitats, 1, 128)):
-            if type(value) is not int or not low <= value <= high:
-                raise ValueError("Invalid habitat resource budget")
+        if type(disk_mb) is not int or not 32 <= disk_mb <= 1048576:
+            raise ValueError("Invalid habitat resource budget")
+
         self.root, self.members, self.authorize = _private(root), members, authorize
         self.path = self.root / "habitats.sqlite"
         # A saved Core pin lets existing disks run if the installer is gone.
@@ -95,19 +95,42 @@ class QemuManager:
             raise ValueError("Invalid Debian template digest")
         self.image_sha256 = image_sha256
         self.memory_mb, self.vcpus, self.disk_bytes = memory_mb, vcpus, disk_mb * 1048576
+        if max_habitats is not None and (type(max_habitats) is not int or max_habitats < 1):
+            raise ValueError("Invalid habitat resource budget")
         self.max_habitats, self.clock = max_habitats, clock
         self.driver = driver or LinuxQemuDriver(qemu_binary=qemu_binary)
         self.launch_check = launch_check
         self.checkpoint = checkpoint or (lambda event: None)
-        self.configuration = digest({"image_sha256": self.image_sha256,
-            "memory_mb": memory_mb, "vcpus": vcpus, "disk_bytes": self.disk_bytes,
-            "qemu_binary": qemu_binary})
+        self.deployment = deployments.describe(image_sha256, memory_mb, vcpus, disk_mb, qemu_binary)
+        self.configuration = digest(self.deployment)
+
         with self._db() as db:
             if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise ValueError("Unsupported habitat journal version")
 
+            existing = db.execute("SELECT 1 FROM allocations WHERE state!='retired' "
+                                  "AND profile LIKE '%host_port_start%' LIMIT 1").fetchone()
+            unbound = existing and not db.execute(
+                "SELECT 1 FROM main.sqlite_master WHERE name='port_catalog'").fetchone()
+            unpinned = existing and db.execute(
+                """SELECT 1 FROM allocations WHERE profile LIKE '%host_port_start%'
+                   AND profile NOT LIKE '%"deployment":%' LIMIT 1""").fetchone()
+        # A catalog may already be bound when the original defaults are
+        # restored. Only the old configuration fingerprint can witness them.
+        if unpinned:
+            with self._db(write=True) as db:
+                deployments.pin_legacy(db, self.deployment, self.image)
+        if unbound:
+            try:
+                with self._db(write=True, ports=True):
+                    pass
+            except (port_ledger.PortError, OSError, sqlite3.Error):
+                # Keep observation and safe stop available. A failed import
+                # must be retried before any new assignment or launch.
+                pass
+
     @contextmanager
-    def _db(self, write=False):
+    def _db(self, write=False, *, ports=False):
         _private(self.root)
         for path in (self.path, self.path.with_name(self.path.name + "-journal"),
                      self.path.with_name(self.path.name + "-wal"), self.path.with_name(self.path.name + "-shm")):
@@ -123,8 +146,20 @@ class QemuManager:
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
-            if write:
+            if ports:
+                try:
+                    port_ledger.attach(db, create=True)
+                    db.execute("BEGIN IMMEDIATE")
+                    port_ledger.enlist(db, self.root)
+                except (OSError, ValueError, sqlite3.Error, TypeError, AttributeError) as exc:
+                    raise port_ledger.PortError(port_ledger.error(exc)) from exc
+            elif write:
                 db.execute("BEGIN IMMEDIATE")
+            if write:
+                # Install lookup indexes on the first mutation of an older
+                # journal. Read-only observation needs no schema change.
+                db.execute("CREATE INDEX IF NOT EXISTS instance_history ON instances(member_id)")
+                db.execute("CREATE INDEX IF NOT EXISTS operation_history ON operations(member_id,action)")
             yield db
             if write:
                 db.commit()
@@ -168,27 +203,50 @@ class QemuManager:
     def _key(context, operation_id):
         return digest([context.principal, context.scope, operation_id])
 
-    def _configuration(self, profile):
-        # Preserve the original signature for unchanged installations. Bind
-        # overrides to this deployment so old binaries cannot omit a drive.
-        hardware = (profile["memory_mb"], profile["vcpus"], profile["disk_bytes"])
-        if hardware == (self.memory_mb, self.vcpus, self.disk_bytes) and not profile.get("data_disks"):
-            return self.configuration
-        return digest([self.configuration, list(hardware), profile.get("data_disks", [])])
-
-    def _mutation_refusal(self, context, row):
-        if (row is None or row["scope"] != context.scope or row["state"] == "preparing"
+    def _mutation_refusal(self, context, row, *, pending=False):
+        states = {"ready", "starting", "preparing"} if pending else {"ready", "starting"}
+        if (row is None or row["scope"] != context.scope or row["state"] not in states
                 or row["profile"] is None):
             return Outcome("rejected", reason="habitat_unavailable")
         profile = json.loads(row["profile"])
-        if "image_sha256" not in profile or row["configuration"] != self._configuration(profile):
+        if ("image_sha256" not in profile or "deployment" not in profile
+                or row["configuration"] != deployments.signature(profile)):
             return Outcome("rejected", reason="habitat_configuration_changed")
+        with self._db() as db:
+            if row["active_start"] is None:
+                if row["state"] == "starting" or not self._never_started(db, row["member_id"]):
+                    return Outcome("rejected", reason="original_habitat_unresolved")
+            elif (row["state"] != "starting" or db.execute(
+                    "SELECT 1 FROM instances WHERE start_id=? AND member_id=?",
+                    (row["active_start"], row["member_id"])).fetchone() is None):
+                return Outcome("rejected", reason="original_habitat_unresolved")
 
     @staticmethod
     def _unchanged(db, row):
         """Fence a concurrent start, hardware change or snapshot publication."""
         fresh = db.execute("SELECT * FROM allocations WHERE member_id=?", (row["member_id"],)).fetchone()
         return fresh == row
+
+    @contextmanager
+    def _publication(self, row):
+        """Freeze the reviewed version and its original network claim for one publication."""
+        with self._db(write=True, ports=True) as db:
+            if not self._unchanged(db, row):
+                yield None
+                return
+            port_ledger.verify(db, self.root, row)
+            profile = json.loads(row["profile"])
+            try:
+                network.preflight(profile["host_port_start"], len(profile.get("data_disks", [])))
+            except (OSError, ValueError) as exc:
+                raise port_ledger.PortError(port_ledger.error(exc)) from exc
+            yield db
+
+    @staticmethod
+    def _save_binding(db, row, profile, *, state=None):
+        db.execute("UPDATE allocations SET profile=?,configuration=?,state=? WHERE member_id=?",
+                   (canonical(profile), deployments.signature(profile), state or row["state"], row["member_id"]))
+        return db.execute("SELECT * FROM allocations WHERE member_id=?", (row["member_id"],)).fetchone()
 
     def _object(self, row, instance=None):
         if row["profile"] is None or row["state"] == "preparing":
@@ -207,7 +265,9 @@ class QemuManager:
             instance["pid"] if instance else None, instance["process_start"] if instance else None,
             instance["host_boot"] if instance else None, profile.get("host_port_start"),
             tuple((directory / f"data-{identity}.raw", size)
-                  for identity, size in snapshots.data_volumes(profile)))
+                  for identity, size in snapshots.data_volumes(profile)),
+            digest(profile["deployment"]) if "deployment" in profile else None,
+            profile.get("deployment", {}).get("qemu_binary"), profile.get("deployment", {}).get("qemu_sha256"))
 
     def _rows(self, member_id, start_id=None):
         with self._db() as db:
@@ -235,7 +295,7 @@ class QemuManager:
         row, instance = self._rows(member_id)
         if row is None and allow_unallocated:
             return None
-        if row is None or row["scope"] != context.scope:
+        if row is None or row["scope"] != context.scope or row["state"] == "retired":
             raise ValueError("Member habitat is unavailable")
         return self._observe(self._object(row, instance))
 
@@ -249,25 +309,100 @@ class QemuManager:
             raise ValueError("Unknown member identity in habitat inventory")
         return member["identity_state"]
 
-    def release_confirmed(self, context, member_id, start_id):
+    def release_confirmed(self, context, member_id, start_id, *, allow_pending=False):
         """Observe release even after removal, without restoring member access."""
         self._inventory_identity(context, member_id)
-        return self._release_confirmed(context, member_id, start_id)
+        return self._release_confirmed(context, member_id, start_id, allow_pending=allow_pending)
 
-    def _release_confirmed(self, context, member_id, start_id):
+    @staticmethod
+    def _never_started(db, member_id):
+        return (db.execute("SELECT 1 FROM instances WHERE member_id=?", (member_id,)).fetchone() is None
+                and db.execute("SELECT 1 FROM operations WHERE member_id=? AND action IN ('start','stop')",
+                               (member_id,)).fetchone() is None
+                and db.execute("SELECT 1 FROM guest_dispatches WHERE member_id=?", (member_id,)).fetchone() is None)
+
+    @staticmethod
+    def _retired(db, row):
+        """The offline release and its receipt committed together, after the final stop."""
+        if row["state"] != "retired":
+            return False
+        result = db.execute("SELECT result FROM operations WHERE member_id=? AND scope=? AND start_id IS ? "
+                            "AND action='release_ports' AND phase='settled'",
+                            (row["member_id"], row["scope"], row["active_start"])).fetchone()
+        receipt = json.loads(result[0]) if result else {}
+        if (type(receipt) is not dict or receipt.get("operation_state") != "completed"
+                or receipt.get("action") != "release_ports"
+                or receipt.get("member_id") != row["member_id"]
+                or receipt.get("previous_first") != json.loads(row["profile"])["host_port_start"]):
+            raise ValueError("Unconfirmed habitat retirement")
+        return True
+
+    def _release_confirmed(self, context, member_id, start_id, *, allow_pending=False):
         row, instance = self._rows(member_id)
         if row is None:
-            return start_id is None
+            with self._db() as db:
+                return (start_id is None and not os.path.lexists(self.root / member_id)
+                        and self._never_started(db, member_id)
+                        and not db.execute("SELECT 1 FROM allocations WHERE member_id=?", (member_id,)).fetchone()
+                        and not db.execute("SELECT 1 FROM operations WHERE member_id=? AND action='allocate'",
+                                           (member_id,)).fetchone())
         if row["scope"] != context.scope or start_id is not None and start_id != row["active_start"]:
             return False
+        if row["state"] == "retired":
+            with self._db() as db:
+                return self._unchanged(db, row) and self._retired(db, row)
         if row["active_start"] is None:
+            if row["state"] == "preparing":
+                return allow_pending and installation.confirm_pending(self, context, row)
             if row["state"] != "ready" or row["profile"] is None:
                 return False
         elif (instance is None or instance["member_id"] != member_id
               or self._observe(self._object(row, instance)).state != "stopped"):
             return False
         with self._db() as db:
-            return self._unchanged(db, row)
+            return (self._unchanged(db, row)
+                    and (row["active_start"] is not None or self._never_started(db, member_id)))
+
+    def preview_deployment(self, context, *, image_sha256=None, disk_mb=None, memory_mb=None, vcpus=None,
+                           qemu_binary=None):
+        target = deployments.describe(
+            self.image_sha256 if image_sha256 is None else image_sha256,
+            self.memory_mb if memory_mb is None else memory_mb, self.vcpus if vcpus is None else vcpus,
+            self.disk_bytes // 1048576 if disk_mb is None else disk_mb,
+            self.deployment["qemu_binary"] if qemu_binary is None else qemu_binary)
+        return deployments.preview(self, context, target)
+
+    def port_capacity(self, context, member_id=None):
+        """Report host totals without disclosing other profiles or their owners."""
+        if not self._allowed(context, "read", None):
+            raise PermissionError("Habitat inventory is not visible")
+        selected = None
+        if member_id is not None:
+            self._inventory_identity(context, member_id)
+            selected = (context.scope, member_id)
+        try:
+            with self._db() as db:
+                return port_ledger.capacity(db, self.root, selected)
+        except (OSError, ValueError, sqlite3.Error, TypeError, AttributeError) as exc:
+            return {"available_blocks": None, "reason": port_ledger.error(exc)}
+
+    def capacity(self, context, member_id=None):
+        """Count pending and retained assets independently of enrollment and power."""
+        result = {"ports": self.port_capacity(context, member_id)}
+        try:
+            with self._db() as db:
+                rows = db.execute("SELECT state,profile FROM allocations WHERE scope=?", (context.scope,)).fetchall()
+            disk_bytes = 0
+            for row in rows:
+                profile = json.loads(row["profile"])
+                disk_bytes += profile["disk_bytes"] * (2 if "image_sha256" in profile else 1)
+                disk_bytes += sum(size for _, size in snapshots.data_volumes(profile))
+            result["habitats"] = {
+                "total": len(rows), "preparing": sum(row["state"] == "preparing" for row in rows),
+                "retired": sum(row["state"] == "retired" for row in rows), "reserved_disk_bytes": disk_bytes}
+        except (OSError, ValueError, sqlite3.Error, KeyError, TypeError):
+            result["habitats"] = {"total": None, "reason": "habitat_inventory_unavailable"}
+        return result
 
     def configured_peaks(self, context):
         """Read configured RAM and vCPU peaks, retaining all restartable VMs."""
@@ -279,8 +414,9 @@ class QemuManager:
             rows = db.execute("SELECT member_id,profile,active_start FROM allocations WHERE scope=?",
                               (context.scope,)).fetchall()
         for row in rows:
-            if self._inventory_identity(context, row["member_id"]) == "removed":
-                if not self._release_confirmed(context, row["member_id"], row["active_start"]):
+            if (self._inventory_identity(context, row["member_id"]) == "removed"
+                    or self.members.enrollment_closed(context, row["member_id"])):
+                if not self._release_confirmed(context, row["member_id"], row["active_start"], allow_pending=True):
                     raise ValueError("Retired habitat stop unconfirmed")
                 continue
             profile = json.loads(row["profile"])
@@ -291,6 +427,52 @@ class QemuManager:
             memory_mb = max(memory_mb, profile["memory_mb"])
             vcpus = max(vcpus, profile["vcpus"])
         return memory_mb, vcpus
+
+    @staticmethod
+    def _check_runtime_history(db):
+        """Seek past each owner's entire history, including prior tool dispatches."""
+        bound = {row[0] for row in db.execute("SELECT member_id FROM allocations WHERE active_start IS NOT NULL")}
+        for query in ("SELECT member_id FROM instances WHERE 1",
+                      "SELECT member_id FROM guest_dispatches WHERE 1",
+                      "SELECT member_id FROM operations WHERE action IN ('start','stop')"):
+            first = db.execute(query + " ORDER BY member_id LIMIT 1").fetchone()
+            while first is not None:
+                if first[0] not in bound:
+                    raise ValueError("Unbound habitat runtime")
+                first = db.execute(query + " AND member_id>? ORDER BY member_id LIMIT 1", (first[0],)).fetchone()
+
+    def runtime_commitments(self, context):
+        """Charge every running or unresolved start once until its own stop is observed."""
+        if not self._allowed(context, "read", None):
+            raise PermissionError("Habitat inventory is not visible")
+        query = "SELECT * FROM allocations WHERE scope=? ORDER BY member_id"
+        with self._db() as db:
+            rows = db.execute(query, (context.scope,)).fetchall()
+            self._check_runtime_history(db)
+            current_rows = [row for row in rows if not self._retired(db, row)]
+        commitments = []
+        for row in current_rows:
+            if row["active_start"] is None:
+                if row["state"] not in {"preparing", "ready"}:
+                    raise ValueError("Unknown habitat state")
+                continue
+            self._inventory_identity(context, row["member_id"])
+            fresh, instance = self._rows(row["member_id"])
+            if row != fresh or instance is None or instance["member_id"] != row["member_id"]:
+                raise ValueError("Habitat start identity changed")
+            profile = json.loads(row["profile"])
+            if "deployment" in profile and deployments.signature(profile) != row["configuration"]:
+                raise ValueError("Habitat runtime configuration changed")
+            current = self._observe(self._object(row, instance))
+            if current.state == "stopped":
+                continue
+            for field in ("memory_mb", "vcpus"):
+                HabitatsAdapter.commands["allocate"].fields[field].validate(getattr(current, field))
+            commitments.append((current.memory_mb, current.vcpus))
+        with self._db() as db:
+            if rows != db.execute(query, (context.scope,)).fetchall():
+                raise ValueError("Habitat inventory changed")
+        return commitments
 
     def verify(self, allocation):
         """Confirm a current QMP/process binding before a core-to-guest channel."""
@@ -332,21 +514,32 @@ class QemuManager:
                         action = "lookup" if previous["request_hash"] == fingerprint else "operation_conflict"
             yield action
 
+    @staticmethod
+    def _preparing_ports(member_id, first):
+        return {"member_id": member_id, "state": "preparing",
+                "host_port_start": first, "host_port_end": first + PORTS_PER_MEMBER - 1}
+
     def execute(self, context, action, arguments, operation_id, *, stop_guard=None):
         member_id = arguments.get("member_id")
         if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
             return Outcome("rejected", reason="invalid_member_id")
-        if not self._allowed(context, action, arguments, operation_id) or self._member(context, member_id) is None:
+        releasing = action == "release_ports"
+        if (not self._allowed(context, action, arguments, operation_id)
+                or not releasing and self._member(context, member_id) is None):
             return Outcome("rejected", reason="not_authorized")
         if action == "read":
             try:
-                allocation = self.allocation(context, member_id, allow_unallocated=True)
-                habitat = allocation.public() if allocation else {"member_id": member_id, "state": "unavailable"}
+                row, _ = self._rows(member_id)
+                if row and row["state"] == "preparing" and installation.confirm_pending(self, context, row):
+                    habitat = self._preparing_ports(member_id, json.loads(row["profile"])["host_port_start"])
+                else:
+                    allocation = self.allocation(context, member_id, allow_unallocated=True)
+                    habitat = allocation.public() if allocation else {"member_id": member_id, "state": "unavailable"}
             except (ValueError, KeyError, TypeError):
                 habitat = {"member_id": member_id, "state": "unknown"}
             return Outcome("known", {"habitat": habitat})
-        if (action not in {"allocate", "configure", "start", "stop", "snapshot", "restore"}
-                or not self._admitted(context, action, member_id, operation_id, arguments)):
+        if (action not in HabitatsAdapter.commands or context.principal == member_id
+                or not releasing and not self._admitted(context, action, member_id, operation_id, arguments)):
             return Outcome("rejected", reason="core_authority_required")
         try:
             HabitatsAdapter.commands[action].validate(arguments)
@@ -366,7 +559,14 @@ class QemuManager:
         if action == "stop":
             return self._stop(context, member_id, operation_id, key, stop_guard=stop_guard)
         target = arguments if action in {"allocate", "configure"} else member_id
-        return getattr(self, "_" + action)(context, target, operation_id, key)
+        try:
+            if action in {"migrate_deployment", "rollback_deployment"}:
+                return deployments.migrate(self, context, action, arguments, operation_id, key)
+            if action in {"migrate_ports", "release_ports"}:
+                return self._change_ports(context, action, arguments, operation_id, key)
+            return getattr(self, "_" + action)(context, target, operation_id, key)
+        except port_ledger.PortError as exc:
+            return Outcome("rejected", reason=str(exc))
 
     def _reserve(self, db, context, action, member_id, operation_id, key, start_id=None, *, arguments=None):
         db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,'intent',NULL)",
@@ -387,8 +587,14 @@ class QemuManager:
     def _allocation_refusal(self, db, member_id):
         if db.execute("SELECT 1 FROM allocations WHERE member_id=?", (member_id,)).fetchone():
             return Outcome("rejected", reason="habitat_already_allocated")
-        if db.execute("SELECT count(*) FROM allocations").fetchone()[0] >= self.max_habitats:
+        if (self.max_habitats is not None
+                and db.execute("SELECT count(*) FROM allocations WHERE state!='retired'").fetchone()[0]
+                >= self.max_habitats):
             return Outcome("rejected", reason="habitat_capacity_unavailable")
+        if (os.path.lexists(self.root / member_id) or not self._never_started(db, member_id)
+                or db.execute("SELECT 1 FROM operations WHERE member_id=? AND action='allocate'",
+                              (member_id,)).fetchone() is not None):
+            return Outcome("rejected", reason="habitat_evidence_unconfirmed")
         if self.image is None:
             return Outcome("rejected", reason="debian_image_required")
 
@@ -412,56 +618,124 @@ class QemuManager:
             return Outcome("rejected", reason="debian_image_unavailable")
         if content != self.image_sha256:
             return Outcome("rejected", reason="debian_image_changed")
-        with self._db(write=True) as db:
+        with self._db(write=True, ports=True) as db:
             if refused := self._allocation_refusal(db, member_id):
                 return refused
-            # Pending allocations retain their block across process failure.
-            profiles = (json.loads(item[0]) for item in db.execute(
-                "SELECT profile FROM allocations WHERE profile IS NOT NULL"))
+            if not admitted():
+                return Outcome("rejected", reason="allocation_authority_revoked")
             try:
-                first = allocate_ports(p["host_port_start"] for p in profiles if "host_port_start" in p)
-            except ValueError:
-                return Outcome("rejected", reason="habitat_ports_unavailable")
+                first = port_ledger.reserve(db, self.root, context.scope, member_id)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                raise port_ledger.PortError(port_ledger.error(exc)) from exc
+
             profile = {"image_sha256": self.image_sha256, "snapshot_sha256": self.image_sha256,
                        "memory_mb": arguments.get("memory_mb", self.memory_mb),
                        "vcpus": arguments.get("vcpus", self.vcpus), "disk_bytes": disk_bytes,
-                       "host_port_start": first}
+                       "host_port_start": first, "installation_step": "reserved",
+                       "installation_template": str(self.image), "deployment": self.deployment}
             self._reserve(db, context, "allocate", member_id, operation_id, key, arguments=arguments)
             db.execute("INSERT INTO allocations VALUES (?,?,?,?,?,'preparing',NULL)",
-                       (member_id, context.scope, context.principal, self._configuration(profile), canonical(profile)))
+                       (member_id, context.scope, context.principal, deployments.signature(profile), canonical(profile)))
         self.checkpoint("allocation_intent")
+        return self._finish_allocation(context, member_id, operation_id, pin=pin)
+
+    def pending_allocations(self, context):
+        """Enumerate only this operator's unresolved allocation IDs, without disk effects."""
+        if not self._allowed(context, "read", None):
+            raise PermissionError("Habitat inventory is not visible")
+        with self._db() as db:
+            return [(item["member_id"], item["operation_id"]) for item in db.execute(
+                "SELECT op.member_id,op.operation_id FROM operations op JOIN allocations a USING(member_id) "
+                "WHERE op.scope=? AND op.caller=? AND op.action='allocate' AND op.phase='intent' "
+                "AND a.state='preparing'", (context.scope, context.principal))]
+
+    def resume_allocation(self, context, member_id, operation_id, *, service_hash=None, guard=nullcontext):
+        """Resume missing installation steps. Ordinary lookup never enters this path."""
+        if (any(type(v) is not str or not re.fullmatch("[0-9a-f]{32}", v) for v in (member_id, operation_id))
+                or context.principal == member_id or not self._allowed(context, "lookup", {}, operation_id)):
+            return Outcome("rejected", reason="not_authorized")
+        return self._finish_allocation(context, member_id, operation_id, service_hash=service_hash, guard=guard)
+
+    def _finish_allocation(self, context, member_id, operation_id, *, pin=None, service_hash=None, guard=nullcontext):
+        key = self._key(context, operation_id)
+        with self._db() as db:
+            original = db.execute("SELECT * FROM operations WHERE operation_key=?", (key,)).fetchone()
+            row = db.execute("SELECT * FROM allocations WHERE member_id=?", (member_id,)).fetchone()
+        if original is None:
+            return Outcome("unknown", reason="operation_not_found")
+        if (original["action"] != "allocate" or original["member_id"] != member_id
+                or original["scope"] != context.scope or original["caller"] != context.principal
+                or original["operation_id"] != operation_id):
+            return Outcome("rejected", reason="operation_conflict")
         try:
-            if not admitted():
-                return Outcome("unknown", reason="allocation_authority_revoked")
-            directory = self.root / member_id
-            directory.mkdir(mode=0o700)
-            _private(directory)
-            binding = canonical({"principal": member_id, "scope": context.scope})
-            with (directory / "member.json").open("xb") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-                stream.write(binding.encode("ascii"))
-                stream.flush()
-                os.fsync(stream.fileno())
-            disk = directory / "state.raw"
-            snapshots.copy_disk(self.image, disk, self.disk_bytes, source_pin=pin,
-                                authorize=admitted, birth_bytes=disk_bytes)
-            if not admitted():
-                return Outcome("unknown", reason="allocation_authority_revoked")
-            if disk_bytes != self.disk_bytes:
-                profile["snapshot_sha256"], pin = snapshots.pin_content(disk, disk_bytes)
-            else:
-                pin = None
-            snapshots.copy_disk(disk, directory / "snapshot.raw", disk_bytes, authorize=admitted, source_pin=pin)
-            with self._db(write=True) as db:
-                db.execute("UPDATE allocations SET state='ready',profile=? WHERE member_id=?",
-                           (canonical(profile), member_id))
-                row = db.execute("SELECT * FROM allocations WHERE member_id=?", (member_id,)).fetchone()
-                result = {"habitat": self._object(row).public(), "operation_state": "completed"}
-                self._record_result(db, key, result)
-            self.checkpoint("allocation_created")
-            return Outcome("known", result)
+            settled = original["phase"] == "settled" and original["result"]
+            profile = json.loads(original["result"])["habitat"] if settled else json.loads(row["profile"])
+            request = installation.arguments(original, profile)
+            if service_hash is not None and service_hash != digest(["allocate", {**request, "operation_id": operation_id}]):
+                return Outcome("rejected", reason="operation_conflict")
+            if settled:
+                return self.lookup(context, operation_id)
+            if (row["owner"] != context.principal or row["scope"] != context.scope
+                    or row["state"] != "preparing" or row["active_start"] is not None
+                    or original["phase"] != "intent" or original["result"] is not None):
+                return Outcome("unknown", reason="original_allocation_unconfirmed")
+            return installation.finish(self, context, original, row, request, pin=pin, guard=guard)
+        except PermissionError:
+            return Outcome("unknown", reason="allocation_authority_revoked")
+        except port_ledger.PortError as exc:
+            return Outcome("unknown", reason=str(exc))
         except Exception:
             return Outcome("unknown", reason="allocation_outcome_unconfirmed")
+
+    def _change_ports(self, context, action, arguments, operation_id, key):
+        member_id = arguments["member_id"]
+        release = action == "release_ports"
+        if release and not self.members.enrollment_closed(context, member_id):
+            return Outcome("rejected", reason="permanent_exit_required")
+        row, instance = self._rows(member_id)
+        if refused := self._mutation_refusal(context, row, pending=True):
+            return refused
+        pending = row["state"] == "preparing"
+        vm = None if pending else self._object(row, instance)
+        directory = self.root / member_id
+        lock = (nullcontext(True) if pending and not os.path.lexists(directory)
+                else snapshots.disk_lock(_private(directory)))
+        with lock as locked:
+            if not locked:
+                return Outcome("rejected", reason="concurrent_habitat_operation")
+            if not self._release_confirmed(context, member_id, row["active_start"], allow_pending=True):
+                return Outcome("rejected", reason="stopped_habitat_required")
+            with self._db(write=True, ports=True) as db:
+                if not self._unchanged(db, row):
+                    return Outcome("rejected", reason="concurrent_habitat_operation")
+                if release:
+                    allowed = (self._allowed(context, action, arguments, operation_id)
+                               and self.members.enrollment_closed(context, member_id))
+                else:
+                    allowed = self._admitted(context, action, member_id, operation_id, arguments)
+                if not allowed:
+                    return Outcome("rejected", reason="not_authorized")
+                port_ledger.change(db, self.root, row, arguments)
+                self._reserve(db, context, action, member_id, operation_id, key, row["active_start"],
+                              arguments=arguments)
+                result = {"action": action, "operation_state": "completed", "member_id": member_id,
+                          "request_digest": digest([action, {**arguments, "operation_id": operation_id}]),
+                          "previous_first": arguments["expected_first"]}
+                if release:
+                    db.execute("UPDATE allocations SET state='retired' WHERE member_id=?", (member_id,))
+                else:
+                    profile = json.loads(row["profile"])
+                    profile["host_port_start"] = arguments["target_first"]
+                    self._save_binding(db, row, profile)
+                    if pending:
+                        result["habitat"] = self._preparing_ports(member_id, arguments["target_first"])
+                    else:
+                        state = "ready" if vm.start_id is None else "stopped"
+                        result["habitat"] = replace(vm, state=state,
+                                                    host_port_start=arguments["target_first"]).public()
+                self._record_result(db, key, result)
+                self.checkpoint(action + "_publishing")
+            return Outcome("known", result)
 
     def _configure(self, context, arguments, operation_id, key):
         """Publish an offline hardware change and its receipt together."""
@@ -505,8 +779,7 @@ class QemuManager:
                     if not self._admitted(context, "configure", member_id, operation_id, arguments):
                         return Outcome("unknown", reason="configuration_authority_revoked")
                 with self._db(write=True) as db:
-                    db.execute("UPDATE allocations SET configuration=?,profile=? WHERE member_id=?",
-                               (self._configuration(profile), canonical(profile), member_id))
+                    self._save_binding(db, row, profile)
                     self._record_result(db, key, result)
                 self.checkpoint("configure_published")
                 return Outcome("known", result)
@@ -574,8 +847,7 @@ class QemuManager:
                     # changed or unconfirmed slot then fails verification on restore.
                     profile["snapshot_sha256"] = content
                     with self._db(write=True) as db:
-                        db.execute("UPDATE allocations SET profile=? WHERE member_id=?",
-                                   (canonical(profile), member_id))
+                        self._save_binding(db, row, profile)
                 self.checkpoint(action + "_published")
                 return self._settle(key, Outcome("known", {
                     "habitat": current.public(), "operation_state": "completed", "action": action}))
@@ -597,22 +869,24 @@ class QemuManager:
         except (OSError, ValueError):
             return Outcome("rejected", reason="habitat_disk_changed")
         try:
-            validate_ports(allocation.host_port_start)
-            if self.launch_check is not None:
-                self.launch_check(allocation)
+            network.preflight(allocation.host_port_start, len(allocation.data_disks))
             if hasattr(self.driver, "check_launch"):
                 self.driver.check_launch(allocation)
+            # Core keeps the resource admission barrier through publication of
+            # this start. Embedders may also supply a simple preflight function.
+            gate = self.launch_check(allocation) if self.launch_check is not None else None
+            with (gate or nullcontext(), snapshots.disk_lock(current.runtime_dir) as locked,
+                  self._db(write=True, ports=True) as db):
+                if not locked or not self._unchanged(db, row):
+                    return Outcome("rejected", reason="concurrent_habitat_operation")
+                port_ledger.verify(db, self.root, row)
+                self._reserve(db, context, "start", member_id, operation_id, key, start_id)
+                db.execute("INSERT INTO instances VALUES (?,?,NULL,NULL,NULL)", (start_id, member_id))
+                db.execute("UPDATE allocations SET active_start=?,state='starting' WHERE member_id=?",
+                           (start_id, member_id))
         except ValueError as exc:
             return Outcome("rejected", reason=str(exc))
-        with snapshots.disk_lock(current.runtime_dir) as locked, self._db(write=True) as db:
-            if not locked:
-                return Outcome("rejected", reason="concurrent_habitat_operation")
-            if not self._unchanged(db, row):
-                return Outcome("rejected", reason="concurrent_habitat_operation")
-            self._reserve(db, context, "start", member_id, operation_id, key, start_id)
-            db.execute("INSERT INTO instances VALUES (?,?,NULL,NULL,NULL)", (start_id, member_id))
-            db.execute("UPDATE allocations SET active_start=?,state='starting' WHERE member_id=?",
-                       (start_id, member_id))
+
         self.checkpoint("start_intent")
         try:
             row, instance = self._rows(member_id)
@@ -673,16 +947,33 @@ class QemuManager:
                                    (self._key(context, operation_id),)).fetchone()
         if operation is None:
             return Outcome("unknown", reason="operation_not_found")
-        if self._member(context, operation["member_id"]) is None:
+        if operation["action"] == "release_ports":
+            if not self.members.enrollment_closed(context, operation["member_id"]):
+                return Outcome("rejected", reason="member_unavailable")
+        elif self._member(context, operation["member_id"]) is None:
             return Outcome("rejected", reason="member_unavailable")
-        if operation["result"]:
-            return Outcome("known", json.loads(operation["result"]))
+        if operation["result"] is not None:
+            try:
+                saved = json.loads(operation["result"])
+                if (not isinstance(saved, dict) or operation["phase"] != "settled"
+                        or saved.get("operation_state") not in ("completed", "failed")
+                        or saved.get("action", operation["action"]) != operation["action"]):
+                    raise ValueError("Invalid result")
+                subject = saved if operation["action"] == "release_ports" else saved.get("habitat")
+                if not isinstance(subject, dict) or subject.get("member_id") != operation["member_id"]:
+                    raise ValueError("Result belongs to a different allocation")
+            except (ValueError, TypeError, RecursionError):
+                return Outcome("unknown", reason="habitat_receipt_unconfirmed")
+            return Outcome("known", saved)
+        if operation["phase"] == "settled" or operation["action"] in {
+                "migrate_ports", "release_ports", "migrate_deployment", "rollback_deployment"}:
+            return Outcome("unknown", reason="habitat_receipt_unconfirmed")
         if operation["action"] == "configure":
             return Outcome("unknown", reason="configuration_unconfirmed")
         if operation["action"] in {"snapshot", "restore"}:
             return Outcome("unknown", reason="disk_operation_unconfirmed")
         row, instance = self._rows(operation["member_id"], operation["start_id"])
-        if row is None or row["profile"] is None or row["state"] == "preparing":
+        if row is None or row["profile"] is None or row["state"] in {"preparing", "retired"}:
             return Outcome("unknown", reason="original_allocation_unconfirmed")
         value = self._object(row, instance)
         if operation["action"] == "allocate":

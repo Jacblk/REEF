@@ -101,6 +101,15 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" service habitat_configure \
 python -B -m reef.core --root "$REEF_CORE_ROOT" service lookup --operation-id "$EDIT_ID"
 ```
 
+The operator service also offers `habitat_capacity`, `resume_allocation`,
+`migrate_ports`, `release_ports`, `preview_deployment`, `migrate_deployment`
+and `rollback_deployment`. Use the original allocation ID for recovery.
+For a version change through the service, pass the source version with
+`--deployment-version` and the destination with `--target-version`.
+The service preview compares existing guests with the current defaults.
+Set new defaults and enrollment policy separately through the exclusive
+[operator commands](habitat-operations.md).
+
 When a [decision model](local-decisions.md) is configured, **Ask decision
 model** (`service habitat_suggest --member "$MEMBER_ID"`) previews suggested
 values in the form. Review or edit them before saving. The model sees
@@ -428,7 +437,9 @@ it is an explicit deployment step, not an effect of running the desktop.
 Before installation, replace the labeled paths and account fields. Verify that
 the existing checkout, Python executable, private Core root, Debian disk image and
 credentials are accessible before interactive login. Verify the owner's KVM
-permissions and required mounts. Each QEMU needs 2048 forwarding sockets plus
+permissions and required mounts. Provision the [shared port catalog](habitat-operations.md#prepare-the-host-and-upgrade-existing-profiles)
+on persistent storage for the service account and inspect every existing
+profile before making a new assignment. Each QEMU needs 2048 forwarding sockets plus
 descriptors for storage, control channels and client connections. The example
 sets a soft open-file limit of 4096. For a foreground launch, check `ulimit -Sn`
 and raise it to at least 4096 with `ulimit -Sn 4096` if needed. Choose a higher
