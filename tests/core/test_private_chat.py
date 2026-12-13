@@ -212,33 +212,44 @@ class PrivateChatTests(unittest.TestCase):
     def test_first_chat_and_direct_wakes_are_independent_of_an_unrelated_subscription(self):
         from tests.core._resource_fixture import default_account_id
 
-        local = self.member("Local", start=False, bind_account=False)
-        remote = self.member("Remote", start=False, bind_account=False)
         self.core.register_local("loopback", model="local-model")
         self.core.register_deepseek("api-route")
         self.core.model_access("api-route").set_key("reef-test-api-key-value")
-        self.core.bind_model(local, "loopback")
-        self.core.bind_model(remote, "api-route")
-        self.core.observe_resources(default_account_id(self.core), {"source": "authorized_offline_fixture",
-            "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
-            "authorization": "authorized", "availability": "limited", "included_only": "verified",
-            "experiment": {"configured_fraction": .15, "enforcement": "verified", "measured_fraction": .01}}, uuid4().hex)
-        with CoreService(self.core) as service, \
-                patch("reef.brains._impl.chat_tools_model.ChatToolsModel.step",
-                      return_value=self.final("Local response")) as local_step, \
-                patch("reef.brains._impl.deepseek_responses.DeepSeekResponsesModel.step",
-                      return_value=self.final("API response")) as remote_step:
+        with (
+            patch("reef.brains._impl.chat_tools_model.ChatToolsModel.step",
+                  return_value=self.final("Local response")) as local_step,
+            patch("reef.brains._impl.deepseek_responses.DeepSeekResponsesModel.step",
+                  return_value=self.final("API response")) as remote_step,
+            CoreService(self.core) as service,
+        ):
+            # Neither recipient should have a separate service-start decision in flight.
+            local = self.member("Local", start=False, bind_account=False)
+            remote = self.member("Remote", start=False, bind_account=False)
+            self.core.bind_model(local, "loopback")
+            self.core.bind_model(remote, "api-route")
+            limited = self.core.observe_resources(default_account_id(self.core), {"source": "authorized_offline_fixture",
+                "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
+                "authorization": "authorized", "availability": "limited", "included_only": "verified",
+                "experiment": {"configured_fraction": .15, "enforcement": "verified", "measured_fraction": .01}}, uuid4().hex)
+            self.assertEqual(limited["status"], "known", limited)
+
             for member, step in ((local, local_step), (remote, remote_step)):
                 opened = service.request("conversation_open", member_id=member, operation_id=uuid4().hex)
                 self.assertEqual(opened["status"], "known", opened)
                 arguments = dict(conversation_id=opened["result"]["conversation_id"],
                                  body="A private question", operation_id=uuid4().hex)
+                service.poll_startup_wakes()
                 sent = service.request("conversation_send", **arguments)
+                self.assertEqual(sent["status"], "known", sent)
                 self.assertTrue(sent["result"]["saved"], sent)
-                original = self.completed(service, sent["result"]["wake"]["operation_id"])
+                wake_id = sent["result"]["wake"]["operation_id"]
+                original = self.completed(service, wake_id)
+                self.assertEqual(original["result"]["state"], "settled", original)
                 self.assertEqual(original["result"]["outcome"]["operation_state"], "completed", original)
-                service.request("conversation_send", **arguments)
+                repeated = service.request("conversation_send", **arguments)
+                self.assertEqual(repeated["result"]["wake"]["operation_id"], wake_id, repeated)
                 step.assert_called_once()
+        self.assertEqual(local_step.call_count + remote_step.call_count, 2)
         self.assertFalse(self.model_requests)
         self.assertFalse(self.driver.launches)
 
