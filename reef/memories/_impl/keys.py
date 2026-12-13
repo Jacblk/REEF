@@ -1,7 +1,7 @@
 """Host-only one-time pads for individually erasable ordinary memory bodies.
 
-A fresh random pad covers exactly one body and its optional topics. An independent random
-HMAC key authenticates the complete envelope before any plaintext is used.
+A fresh random pad covers a body, its topics and member-supplied links.
+An independent random HMAC key authenticates the complete envelope before any plaintext is used.
 Keys are never derived from a profile, a record ID or another key.
 """
 
@@ -52,7 +52,7 @@ class RevisionKeys:
     @staticmethod
     def prepare(record):
         fields = dict(record)
-        private = {name: fields.pop(name) for name in ("body", "topics") if name in fields}
+        private = {name: fields.pop(name) for name in ("body", "topics", "influence") if name in fields}
         plaintext = json.dumps(private, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         key = secrets.token_bytes(32 + len(plaintext))
         fields["key_id"] = secrets.token_hex(32)
@@ -89,7 +89,7 @@ class RevisionKeys:
         identity = fields.get("key_id")
         tag = fields.pop("tag", None)
         if (type(identity) is not str or not re.fullmatch("[0-9a-f]{64}", identity)
-                or type(tag) is not str or {"body", "topics"} & fields.keys()):
+                or type(tag) is not str or {"body", "topics", "influence"} & fields.keys()):
             raise ValueError("Invalid encrypted memory")
         path = self._directory() / identity
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
@@ -110,7 +110,7 @@ class RevisionKeys:
         ciphertext = base64.b64decode(fields.pop("ciphertext"), validate=True)
         private = json.loads(_xor(ciphertext, key[32:]).decode("utf-8"))
         revision = fields.pop("revision")
-        if type(private) is not dict or set(private) - {"topics"} != {"body"}:
+        if type(private) is not dict or set(private) - {"topics", "influence"} != {"body"}:
             raise ValueError("Invalid encrypted payload")
         fields.update(private)
         if not hmac.compare_digest(digest(fields), revision):

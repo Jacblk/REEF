@@ -44,9 +44,10 @@ tentative interpretation together. This example uses a fresh collection.
 
 The transaction accepts the group together or refuses it together. Subsequent
 writes can revise each record independently. The existing single `record`
-form supports adoption and initial use. The ordinary kinds are `experience`,
-`observation`, `feeling`, `judgment`, `wish`, `habit`, `reflection` and
-`self_description`. Only a self-description can be the current identity.
+form supports adoption and initial use. Members can save an `experience`,
+`observation`, `feeling`, `wish`, `reflection` or `self_description` as
+well as the views and practice records below. Only a self-description
+can be the current identity.
 Personal records may omit `source`. Supplying a conversation reference invokes
 the [chat source checks](private-chat.md#ordinary-selected-memory).
 
@@ -75,6 +76,184 @@ context. Exact language, source checks and availability travel through the
 usual final disclosure checks. The member can use the example to decide
 whether to try another programming project. Core makes no automatic adoption,
 behavior change or causal claim about the member's judgment.
+
+### How a member changes a view
+
+A member can retain a `judgment`, `preference`, `habit`, `interest`, `value`,
+`goal` or `explanation`. The default standing is `considering`. Use
+`adopt: true` on a single save or supply up to 16 `views` in a later
+`commit`. Each decision names an exact `reference` and its new `standing`.
+Only an adopted view can become `historical`. The member may later adopt
+it again. Several conflicting views may stay adopted. Reading, recalling,
+pinning and saving newer versions leave earlier standings intact.
+These decisions never replace the current self-description.
+
+The next example starts with a fresh member session. The caller supplies a
+member-bound `session`. Each call uses a fresh operation ID for a new intent.
+In an application, keep the ID and arguments before dispatch so the same
+operation can be checked after a lost reply.
+
+```python
+from uuid import uuid4
+
+
+def commit(head, **fields):
+    result = session.execute("memories", {
+        "version": 1, "action": "commit", "operation_id": uuid4().hex,
+        "arguments": {"expected_head": head, **fields}})
+    assert result["status"] == "known", result
+    return result["result"]
+
+
+def save(head, kind, text, **fields):
+    return commit(head, record={"record_id": uuid4().hex, "kind": kind,
+                                "body": text, **fields})["record"]
+
+
+event = uuid4().hex
+save(0, "experience", "A handoff was late.", event_id=event)
+save(1, "feeling", "I felt disappointed.", event_id=event)
+old = save(2, "judgment", "I would decline another project.",
+           event_id=event, topics=["delivery"])
+commit(3, views=[{"reference": old, "standing": "adopted"}])
+new = save(4, "preference", "I prefer a fallback agreement.",
+           topics=["delivery"])
+decision = commit(5, record={
+    "record_id": uuid4().hex, "kind": "relationship",
+    "body": "I am willing to try again.",
+    "influence": {"earlier": old, "later": new, "relation": "replacement"}},
+    views=[{"reference": old, "standing": "historical"},
+           {"reference": new, "standing": "adopted"}])
+save(6, "explanation", "Perhaps I appreciated the early warning.",
+     influence={"target": decision["changes"][1], "origin": "member",
+                "certainty": "possible"})
+```
+
+A `relationship` connects two views. The supported relations are
+`correction`, `supplement`, `coexistence`, `replacement`, `qualification`
+and `uncertainty`. Describe the intended meaning or qualification in the
+body. A replacement requires the earlier view to be historical and the
+later one adopted after the transaction. The other links leave standing
+decisions to the member. An ordinary shared event can link accounts
+without any of these claims. Use `depends_on` for material that cannot
+be used accurately or privately on its own.
+
+A decision returns an ordered `changes` list of exact revisions. Core
+records the time, head, target and standing in each protected change.
+A member may add `reason: {"body": "I appreciated the warning.", "certainty": "likely"}`
+to an individual decision. The separate reason has timing `at_change`
+and origin `member`. The receipt supplies its reference in `reasons`.
+The change remains meaningful on its own if the reason is sealed.
+
+An explanation added later has timing `retrospective`. Its origin is
+`member`, `model` or `program` and its certainty is `unknown`, `possible`,
+`likely` or `certain`. The origin is the member's attribution. Explicit
+endorsement leaves the original attribution intact. Core creates no
+explanation on its own, invokes no analysis model and requires no proof
+of personal motivation. The member can retain an explanation as a
+hypothesis without making it their own.
+
+### Learning from actual choices
+
+Continue the example with two routines. The member reports one choice
+and starts a trial for subsequent solo work.
+
+```python
+plan = save(7, "habit", "Make an outline first.", topics=["writing"])
+free = save(8, "habit", "Start writing immediately.", topics=["writing"])
+commit(9, views=[{"reference": plan, "standing": "adopted"}])
+save(10, "choice", "I chose to skip the outline today.", event_id=uuid4().hex,
+     influence={"target": plan, "outcome": "departed", "alternative": free,
+                "situation": ["solo"]})
+trial = save(11, "trial", "Try free writing on seven solo practice days.",
+             topics=["writing"], influence={"target": plan, "alternative": free,
+                 "scope": ["solo"], "measure": "days", "limit": 7,
+                 "utc_offset_minutes": 480})
+```
+
+- A `choice` targets an exact habit or preference and needs an `event_id`.
+  Use `followed` or `departed` for a deliberate choice. A departure can
+  also name the `alternative` followed. `blocked` and `unknown` add no weight.
+  No choice is inferred from rest, guest uptime or failed operations.
+- Use `influence.scope` on routines to require all listed topic cues for
+  associative recall. Use `situation` on choices to limit their effect to
+  matching tasks. A scoped routine requires a matching situation on a choice.
+  An explicit pin requests initial use independently of topic matching.
+- Only available, distinct events count. A possible repeat adds no
+  automatic weight. Conflicting directions for one event add none.
+  A routine with `learning: "confirm"` in its influence fields counts
+  only choices marked `confirmed: true`.
+- The default adjustment to topic ranking is (F − D) / (1 + F + D),
+  where F counts eligible choices to follow the routine and D counts
+  departures. This bounded heuristic affects accessibility. The member
+  determines importance and whether to follow a routine on this occasion.
+  Exact `read` returns totals for the routine. An automatic model reminder
+  includes only counts matching its activity.
+
+### Trying a new routine
+
+A `trial` names the existing routine in `target` and may specify an
+`alternative` and a `scope`. In a matching situation Core links real
+choices involving these routines to the active trial. If an alternative
+is specified, only attempts at that alternative advance practice.
+The default `policy` is `hold`. Practice within the trial leaves both
+associations steady. `evolve` allows ordinary learning. Hold takes
+precedence in overlapping trials. A choice can link up to 16 active
+trials. When that cannot be represented, the transaction is rejected.
+
+| Measure | What to supply | What advances it |
+| --- | --- | --- |
+| `calendar` | Absolute Unix deadline in nanoseconds as `limit` | Wall time, including rest |
+| `active_ns` | Duration in nanoseconds as `limit` | Union of qualifying practice intervals |
+| `days` | Day count as `limit`, optional fixed `utc_offset_minutes` | Distinct local practice dates, UTC by default |
+| `attempts` | Attempt count as `limit` | Distinct matching event IDs |
+| `event` | A short `event` name | A matching member report |
+| `open` | No limit | An explicit end |
+
+For timed practice, submit `started_ns` with the choice when the
+practice ends. Core uses its recording time as the end, clips the start
+to trial onset and merges overlaps. A choice without a start can count
+as an attempt or practice day and contributes no duration. A calendar
+month is represented by a member-chosen deadline.
+
+Read the trial's exact reference for `guidance.trial`. To extend a live
+trial, save a `trial_update` with `influence` containing `target` set to
+the trial reference, `action: "extend"` and a larger `limit`. An
+`action: "event"` update requires the exact event name. Use
+`action: "end"` to stop early. Separate a trial adjustment from a choice
+in that trial. Once a recorded update or practice ends a trial, an
+independent completion marker prevents a hidden or removed attempt from
+restarting it. Ending a trial never adopts the new routine.
+
+### Recall, disclosure and access changes
+
+Each record may name up to 16 exact earlier revisions in
+`influence.depends_on`. The links for relationships, changes, explanations,
+trials and choices also require their targets. Core checks dependencies
+transitively. Sealing, withdrawal, loss of a required key, revoked source
+use and forgetting withhold dependent text and its contributions. An
+independent outcome can share the event without a dependency. A seal that
+would leave a dependent pin in place requires the member to detach that
+pin. Forgetting review binds the affected references and shows up to 16
+readable dependents. Confirmed detachment covers affected pins. Withheld
+derivatives remain charged until separately removed.
+
+Automatic recall uses `perspectives: true` to make room for distinct
+standings and kinds before filling remaining slots by rank. This cannot
+recognize every disagreement in prose. A member can supply an optional
+`influence.cue` up to 256 UTF-8 bytes on a view or account. When tools
+and working context leave insufficient space, Core can substitute that
+cue for optional detail. Required records stay verbatim. An unavailable
+latest decision cannot reinstate a previous one. The request and later
+working context bind the standing and practice information to a fresh
+projection. A stale reminder cannot be reused as the member's present view.
+
+The [store tests](../tests/memories/test_influence.py) cover decisions,
+supported practice clocks, withdrawal, sealing, forgetting, replay and
+migration. The [Core tests](../tests/core/test_ordinary_chat_memory.py)
+exercise the member tool through an offline model and inspect later
+requests in solo and team situations. These tests establish what context
+reaches a decision. They cannot establish why a member acted.
 
 ## Capacity and expansion
 
@@ -153,7 +332,7 @@ exact revision. Independently reworded content is outside this guarantee.
 ## Recovery and limitations
 
 Core uses a private sibling directory named `.reef-keys-<profile_id>`. It
-holds a fresh random pad for the body and topics and a separate authentication
+holds a fresh random pad for the body, topics and influence fields and a separate authentication
 key per revision. A read verifies the envelope and recomputes the immutable
 revision. References, kinds, source metadata and hashed topic indexes are
 still sensitive. Low-entropy topics may be guessed. Keep this host directory
@@ -174,5 +353,8 @@ active local custody and the host key. It does not certify
 physical media erasure, independent summaries, old plaintext, tool journals,
 guest files, provider copies or external backups. The prototype cannot
 enumerate all dependent tasks or copies. Temporary grants and renewal,
-automatic retry policies, delegated guest backup, trial and habit lifecycle
-policies, and automatic summaries remain outside this implementation.
+automatic retry policies, delegated guest backup, autonomous analysis,
+automatic summaries and independent editing of guest data remain outside
+this implementation. Practice is member-reported. Concurrent submissions
+still require a fresh head before retaining a second revision. Activity
+journals retain their existing lifecycle.

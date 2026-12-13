@@ -165,8 +165,10 @@ See the
 `reef.memories` exports `OrdinaryMemoryProfile` and `RevisionKeys`. An ordinary
 Core provisions member memory separately from conversations. Synthetic custody
 remains isolated. The member-bound interface supports independent experiences,
-linked records, exact selections, associations, original receipts, capacity,
-sealing and confirmed forgetting. See [ordinary long-term memory](ordinary-memory.md)
+linked records, explicit adoption of multiple views, practice and trials,
+exact selections, associations, original receipts, capacity, sealing and
+confirmed forgetting. Current standing and eligible practice count as
+revocable model context. A memory has no authority to act. See [ordinary long-term memory](ordinary-memory.md)
 for the request fields, permissions and scope of removal.
 
 When a member supplies a conversation source, Core verifies the readable

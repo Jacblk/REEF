@@ -10,7 +10,7 @@ import sqlite3
 
 from reef._foundation import canonical, recovery_read, safe_directory
 from reef.memories.contracts import OrdinaryMemoryProfile
-from . import capacity, recall
+from . import capacity, influence
 from .store import _initialize_database
 
 
@@ -57,6 +57,9 @@ def migrate(store, destination, profile):
             # the new domain. Rebuild the topic index from verified records.
             for row in source.execute("SELECT * FROM records ORDER BY rowid"):
                 _copy_record(store, target, row, profile)
+            if version == 4:
+                target.executemany("INSERT INTO memory_terms VALUES(?,?,?,?)",
+                    source.execute("SELECT * FROM memory_terms WHERE term LIKE 'ended:%'"))
             members = source.execute("SELECT member_id FROM collections UNION SELECT member_id FROM records "
                                      "UNION SELECT member_id FROM sources UNION SELECT member_id FROM operations")
             for member, in members:
@@ -100,7 +103,7 @@ def _copy_record(store, target, row, profile):
     item = json.loads(row["envelope"])
     plain = store.keys.read(item) if "key_id" in item else item
     fields = {k: v for k, v in plain.items() if k not in {"member_id", "revision"}}
-    if (store._record(fields, member) != plain or (plain["record_id"], plain["revision"]) != (record_id, revision)):
+    if (store._record(fields, member, retained=True) != plain or (plain["record_id"], plain["revision"]) != (record_id, revision)):
         raise ValueError("Cannot verify retained revision")
     if "key_id" not in item:
         item, key = store.keys.prepare(plain)
@@ -115,6 +118,5 @@ def _copy_record(store, target, row, profile):
         key_bytes = row["key_bytes"]
     target.execute("INSERT INTO records VALUES(?,?,?,?,?,?)",
                    (member, record_id, revision, canonical(item), row["withdrawn"], key_bytes))
-    if plain.get("topics"):
-        target.executemany("INSERT INTO memory_terms VALUES(?,?,?,?)",
-                           [(member, term, record_id, revision) for term in recall.terms(member, plain["topics"])])
+    target.executemany("INSERT INTO memory_terms VALUES(?,?,?,?)",
+                       [(member, term, record_id, revision) for term in influence.indexes(member, plain)])

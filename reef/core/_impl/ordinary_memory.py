@@ -145,11 +145,13 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
         if session.context.principal != call.member_id or session.context.scope != call.context.scope:
             raise PermissionError("Conversation context belongs to another member")
         catalog = self._catalog(session)
+        catalog["practice"] = {}
         topics = getattr(call, "memory_topics", ())
         if topics and catalog["head"]:
-            matches = self._query(session, "recall", {"topics": list(topics), "limit": 4})
+            matches = self._query(session, "recall", {"topics": list(topics), "limit": 4, "perspectives": True})
             if any(matches[k] != catalog[k] for k in ("head", "source_epoch")):
                 raise ValueError("Memory associations changed")
+            catalog["practice"] = matches["practice"]
             for ref in matches["records"]:
                 if ref not in catalog["records"]:
                     catalog["records"].append(ref)
@@ -164,6 +166,14 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             raise ValueError("Conversation context must be bounded")
         eligible = set(manifest["eligible_dependencies"])
         for token in dependencies:
+            guidance = re.fullmatch(r"guidance:([0-9a-f]{32})@([0-9a-f]{64}):[0-9a-f]{64}", token)
+            if guidance and token not in eligible:
+                ref = {"record_id": guidance[1], "revision": guidance[2]}
+                read = session.execute("memories", {"version": 1, "action": "read", "arguments": ref})
+                if read["status"] == "known" and "guidance" in read["result"] and (
+                        self._guidance_dependency(ref, read["result"]["guidance"]) == token):
+                    eligible.add(token)
+                continue
             # Explicit reads and earlier tool results may refer to unpinned
             # records. Revalidate only those references under the same lock.
             match = re.fullmatch(r"(record|current):([0-9a-f]{32})@([0-9a-f]{64})", token)
@@ -198,7 +208,29 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
                 "dependencies": [token]})
             eligible.add(token)
         manifest["eligible_dependencies"] = sorted(eligible)
+        self._prefer_cues(prepared, getattr(call, "memory_input_bytes", None))
         return prepared
+
+    @staticmethod
+    def _prefer_cues(prepared, budget):
+        if budget is None:
+            return
+        items = prepared["items"]
+        if len(json.dumps(items, ensure_ascii=False).encode("utf-8")) <= budget:
+            return
+        for index, selected in enumerate(prepared["manifest"]["selection"]):
+            if selected["requirement"] == "required":
+                continue
+            item = json.loads(items[index]["content"])
+            record = item.get("record", {})
+            cue = record.get("influence", {}).get("cue")
+            if not cue or item.get("type") != "member_memory":
+                continue
+            short = {name: record[name] for name in ("record_id", "revision", "kind", "source")}
+            content = json.dumps({**item, "type": "member_memory_cue", "record": short, "cue": cue},
+                                 sort_keys=True)
+            if len(content) < len(items[index]["content"]):
+                items[index] = {"role": "user", "content": content}
 
     def _check(self, call, session, payload, manifest):
         with self.core.conversation_admission(call.member_id):

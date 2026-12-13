@@ -29,7 +29,8 @@ class MemoriesAdapter:
     }
     ordinary_commands = {**commands,
         "recall": CommandSpec("Look up allowed associations by member-supplied topic or topics.",
-            {"topic": Field(str, required=False, max_length=64), "topics": Field(list, required=False, max_length=16),
+            {"perspectives": Field(bool, required=False),
+             "topic": Field(str, required=False, max_length=64), "topics": Field(list, required=False, max_length=16),
              "limit": Field(int, required=False, minimum=1, maximum=32)}, effects=("memory_metadata_read",)),
         "review_forgetting": CommandSpec("Review irreversible loss and uses of an exact revision.",
             {"reference": Field(dict, max_length=2)}, effects=("memory_metadata_read",)),
@@ -41,10 +42,21 @@ class MemoriesAdapter:
                                 effects=("memory_metadata_read",)),
         "commit": CommandSpec(
             "Retain one record or atomic records with one event_id. Each has record_id, kind, body and "
-            "optional source. Supply topics for associative recall. Seal or unseal exact references. "
+            "optional source. Save judgments, preferences or habits with adopt for current use. "
+            "Use views [{reference, standing}] to mark adopted, considering or historical. "
+            "Supply topics for associative recall and optional influence {scope, cue, depends_on}. "
+            "A choice needs event_id and influence {target, outcome: followed/departed/blocked/unknown, "
+            "optional alternative for departed, situation, confirmed, started_ns}. "
+            "For trial use influence {target, measure: attempts/days/active_ns/calendar/event/open, "
+            "limit or event if applicable, optional scope, alternative, policy: hold/evolve}. "
+            "For trial_update use influence {target, action: extend/end/event, limit or event if applicable}. "
+            "For relationship use influence {earlier, later, relation}. For explanation use influence "
+            "{target: change reference, origin: member/model/program, certainty: unknown/possible/likely/certain}. "
+            "Seal or unseal exact references. "
             "Reserve emergency_bytes or explicitly use_emergency on a save. "
             "Request additional_bytes for long-term use from uncommitted shared space.",
-            {**commands["commit"].fields, "record": Field(dict, required=False, max_length=8),
+            {**commands["commit"].fields, "record": Field(dict, required=False, max_length=9),
+             "views": Field(list, required=False, max_length=16),
              "records": Field(list, required=False, max_length=32),
              "seal": Field(list, required=False, max_length=32),
              "unseal": Field(list, required=False, max_length=32),

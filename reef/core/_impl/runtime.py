@@ -2705,12 +2705,24 @@ class Core:
         return OwnedSession(bound, [] if discover else available(), authorize=authorize,
                             discover=available if discover else None, ownership=self._execution)
 
+    @staticmethod
+    def _requires_member_decision(arguments):
+        if not arguments:
+            return False
+        if {"use_emergency", "emergency_bytes", "additional_bytes", "seal", "unseal", "views"} & set(arguments):
+            return True
+        records = [arguments["record"]] if "record" in arguments else arguments.get("records", [])
+        return any("influence" in item or item.get("kind") not in {"experience", "self_description"}
+                   for item in records)
+
     def _memory_authority(self, context, capability, action, arguments, operation_id, *, generation=None):
         allowed = (self.memories is not None and context.scope == self.context.scope
                 and capability == "memories" and (action in {
                     "catalog", "read", "commit", "lookup", "source_snapshot", "admission", "capacity", "recall"}
                     or generation is not None and action in {"review_forgetting", "forget"})
                 and self._member_available(context.principal))
+        if allowed and action == "commit" and self.memories.ordinary and generation is None:
+            return not self._requires_member_decision(arguments)
         if allowed and action in {"commit", "forget", "review_forgetting"} and generation is not None:
             current = self._read_brain(context.principal)
             return (current["status"] == "known"
@@ -2764,7 +2776,8 @@ class Core:
             self._current()
             if memory_root != self.memory_root:
                 return False
-            if action == "commit" and arguments and {"use_emergency", "emergency_bytes", "additional_bytes", "seal", "unseal"} & set(arguments):
+            if action == "commit" and self.memories.ordinary and self._requires_member_decision(arguments):
+                # A repair session cannot supply a member's own decisions or choices.
                 return False
             return (ctx == context and capability == "memories"
                 and action in {"catalog", "read", "commit", "lookup"}

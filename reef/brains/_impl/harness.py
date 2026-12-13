@@ -604,6 +604,16 @@ class ReefAgentBackend:
 
     def _refresh_memory(self, call, key, document, session, settings):
         try:
+            if callable(getattr(self.memory_context, "topics", None)):
+                # Use the residual envelope after tools and working context.
+                # Final admission still checks the assembled transport payload.
+                working = lineage.flatten(part for part in document["context_segments"] if part["kind"] != "memory")
+                limits = [settings["max_context_bytes"]]
+                for policy in (self.input_budget, self.compaction_policy):
+                    if policy is not None:
+                        limits.append(policy.usable_tokens)
+                remaining = min(limits) - capacity.envelope_bytes(working, _catalog(session)[0])
+                call = replace(call, memory_input_bytes=max(0, remaining))
             prepared = self._prepare_memory(call, session,
                 settings["max_context_bytes"] + settings["max_response_bytes"] + 1048576,
                 lineage.dependencies(document["context_segments"]))

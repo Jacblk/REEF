@@ -1,5 +1,6 @@
 """Ordinary context projection preserves selected memory and expires chat data."""
 
+import json
 from pathlib import Path
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -46,6 +47,38 @@ class OrdinaryContextTests(unittest.TestCase):
             "record": {"record_id": uuid4().hex, "kind": "experience",
                        "body": "My independently selected lasting judgment.", "source": self.source},
             "adopt": True, "initial": "required"}, uuid4().hex)
+
+    def test_pressure_uses_approved_cues_and_preserves_different_standings(self):
+        self.readable = False
+        self.call.memory_topics = ("project",)
+        self.call.memory_input_bytes = 2500
+        refs = []
+        for head in range(6):
+            result = self.store.execute(self.context, "commit", {"expected_head": head,
+                "record": {"record_id": uuid4().hex, "kind": "judgment", "topics": ["project"],
+                           "body": "Full details " + "a" * 3000, "influence": {"cue": f"View {head}"}},
+                "adopt": head < 2}, uuid4().hex)
+            self.assertEqual(result.status, "known", result)
+            refs.append(result.result["record"])
+        self.store.execute(self.context, "commit", {"expected_head": 6,
+            "views": [{"reference": refs[0], "standing": "historical"}]}, uuid4().hex)
+        prepared = self.projector.prepare(self.call, self.session)
+        visible = [json.loads(item["content"]) for item in prepared["items"]]
+        self.assertEqual({item["guidance"]["standing"] for item in visible},
+                         {"adopted", "historical", "considering"})
+        self.assertIn("View 0", str(visible))
+        self.assertNotIn("Full details", str(visible))
+        manifest = {**prepared["manifest"], "purpose": "inference",
+                    "dependencies": prepared["manifest"]["eligible_dependencies"]}
+        payload = {"input_items": prepared["items"], "tools": []}
+        self.assertTrue(self.projector.check(self.call, self.session, payload, manifest))
+        self.store.execute(self.context, "commit", {"expected_head": 7,
+            "views": [{"reference": refs[0], "standing": "adopted"}]}, uuid4().hex)
+        self.assertFalse(self.projector.check(self.call, self.session, payload, manifest))
+        fresh = self.projector.prepare_for_context(self.call, self.session, manifest["dependencies"])
+        self.assertFalse(set(manifest["dependencies"]) <= set(fresh["manifest"]["eligible_dependencies"]))
+        self.assertTrue(any(t.startswith("auto:guidance:") for t in
+            set(manifest["dependencies"]) - set(fresh["manifest"]["eligible_dependencies"])))
 
     def test_expired_chat_invalidates_old_context_but_not_selected_memory(self):
         self.assertEqual(self.retain(0).status, "known")

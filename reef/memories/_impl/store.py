@@ -18,7 +18,7 @@ from reef.capabilities import Context
 from reef.capabilities.contracts import Outcome, json_copy
 from reef.memories.contracts import OrdinaryMemoryProfile, SyntheticMemoryProfile
 from .capability import MemoriesAdapter
-from . import capacity, recall, sources
+from . import capacity, influence, practice, recall, sources, trials
 
 
 FORMAT = "reef-synthetic-memories-v1"
@@ -591,10 +591,10 @@ class MemoryStore:
         return db.execute("SELECT * FROM operations WHERE member_id=? AND operation_id=?",
                           (member, operation_id)).fetchone()
 
-    def _record(self, record, member):
+    def _record(self, record, member, *, retained=False):
         if self.ordinary and type(record) is dict and "source" not in record:
             record = {**record, "source": None}
-        optional = {"event_id", "possible_repeat_of", "topics"} if self.ordinary else set()
+        optional = {"event_id", "possible_repeat_of", "topics", "influence"} if self.ordinary else set()
         if type(record) is not dict or set(record) - optional != {"record_id", "kind", "body", "source"}:
             raise ValueError("Invalid record envelope")
         if "event_id" in record and (type(record["event_id"]) is not str or not ID.fullmatch(record["event_id"])):
@@ -607,7 +607,10 @@ class MemoryStore:
             recall.terms(member, record["topics"])
         kinds = {"self_description", "experience"}
         if self.ordinary:
-            kinds.update(("observation", "feeling", "judgment", "wish", "habit", "reflection"))
+            kinds.update(("observation", "feeling", "wish", "reflection", "change", "relationship"))
+            kinds.update(influence.VIEWS)
+            kinds.update(practice.KINDS)
+            influence.validate(self, record, retained=retained)
         if (type(record["record_id"]) is not str or ID.fullmatch(record["record_id"]) is None
                 or record["kind"] not in kinds
                 or type(record["body"]) is not str or not record["body"].strip()
@@ -644,7 +647,12 @@ class MemoryStore:
                         or any(item.get("event_id") != batch[0]["event_id"] for item in batch)
                         or len({item["record_id"] for item in batch}) != len(batch)):
                     raise ValueError("A group must describe a single event with distinct records")
-                if (not set(arguments) & {"record", "records", "current", "selection", "withdraw",
+                if "views" in arguments:
+                    if (not arguments["views"] or arguments.get("adopt")
+                            or any(name in arguments for name in ("seal", "unseal", "withdraw"))):
+                        raise ValueError("Specify each change once")
+                    influence.validate_views(self, arguments["views"])
+                if (not set(arguments) & {"record", "records", "current", "selection", "withdraw", "views",
                             "emergency_bytes", "additional_bytes", "seal", "unseal"}
                         or {"emergency_bytes", "additional_bytes"} & arguments.keys() and len(arguments) != 2
                         or arguments.get("use_emergency") and not (record or batch)
@@ -681,7 +689,8 @@ class MemoryStore:
             if not self._allowed(context, action, arguments):
                 return Outcome("rejected", reason="not_authorized")
             if action == "recall":
-                return Outcome("known", recall.find(self, db, context.principal, topics, arguments.get("limit", 8)))
+                return Outcome("known", recall.find(self, db, context.principal, topics, arguments.get("limit", 8),
+                    perspectives=arguments.get("perspectives", False)))
             if action == "catalog":
                 state = self._collection(db, context.principal)
                 if arguments.get("expected_head", state["head"]) != state["head"]:
@@ -701,11 +710,16 @@ class MemoryStore:
                     (item["record"]["source"]["source_id"] for item in records.values() if item["record"] and item["record"]["source"]))
                 if arguments.get("expected_source_epoch", epoch) != epoch:
                     return Outcome("rejected", reason="stale_source_epoch")
+                view = influence.Perspective(self, db, context.principal) if self.ordinary else None
                 for retained in records.values():
                     if not retained["record"]:
                         continue
                     source = retained["record"]["source"]
                     retained["eligible"] = source is None or sources.eligibility(source, observed.get(source["source_id"])) is None
+                    if self.ordinary and retained["record"].get("influence"):
+                        retained["eligible"] = view.allowed(retained["record"])
+                    if self.ordinary and retained["record"]["kind"] in influence.VIEWS:
+                        retained["eligible"] &= view.standing(influence.reference(retained["record"])) is not None
                 refs = lambda withdrawn: [{"record_id": key[0], "revision": key[1]}
                                          for key in page if records[key]["withdrawn"] == withdrawn
                                          and (withdrawn or records[key]["eligible"])]
@@ -721,13 +735,22 @@ class MemoryStore:
             epoch, observed = self._source_state(db, context.principal, [source["source_id"]] if source else [])
             if source is not None and sources.eligibility(source, observed.get(source["source_id"])) is not None:
                 return Outcome("rejected", reason="source_unavailable")
-            return Outcome("known", {"record": retained["record"], "source_epoch": epoch})
+            result = {"record": retained["record"], "source_epoch": epoch}
+            if self.ordinary:
+                view = influence.Perspective(self, db, context.principal)
+                if not view.allowed(retained["record"]):
+                    return Outcome("rejected", reason="record_unavailable")
+                guidance = view.guidance(retained["record"])
+                if "standing" in guidance and guidance["standing"] is None:
+                    return Outcome("rejected", reason="record_unavailable")
+                if guidance:
+                    result.update(guidance=guidance)
+            return Outcome("known", result)
 
     def _commit(self, context, arguments, operation_id, record, batch):
         if self._admitting():
             return Outcome("rejected", reason="admission_in_progress")
         member, request_hash = context.principal, digest(arguments)
-        reference = {"record_id": record["record_id"], "revision": record["revision"]} if record else None
         source_guard = (self.source_admission(context) if self.ordinary and callable(self.source_admission)
                         else nullcontext())
         with self._connect(write=True) as db, source_guard:
@@ -741,6 +764,17 @@ class MemoryStore:
             if arguments["expected_head"] != state["head"]:
                 return Outcome("rejected", reason="stale_head")
             proposed = [record] if record else batch
+            if self.ordinary:
+                view = influence.Perspective(self, db, member)
+                try:
+                    proposed = view.prepare(proposed, arguments)
+                except ValueError:
+                    return Outcome("rejected", reason="record_unavailable")
+                if record:
+                    record = proposed[0]
+                else:
+                    batch = proposed
+            reference = influence.reference(record) if record else None
             records = self._records(db, member, [*proposed, *self._references(state),
                 *self._references(arguments), *arguments.get("withdraw", []),
                 *arguments.get("seal", []), *arguments.get("unseal", [])])
@@ -755,6 +789,18 @@ class MemoryStore:
                     continue
                 records[key] = {"record": item, "withdrawn": False}
                 fresh[key] = item
+            changes, reasons = [], []
+            if self.ordinary:
+                try:
+                    if (arguments.get("adopt") and record["kind"] in influence.VIEWS
+                            and (arguments.get("seal") or arguments.get("withdraw")
+                                 or not fresh and not view.fetch(reference))):
+                        raise ValueError("Unavailable view")
+                    changes, reasons = view.changes(arguments, record, state["head"] + 1)
+                except ValueError:
+                    return Outcome("rejected", reason="record_unavailable")
+                for change in changes + reasons:
+                    fresh[(change["record_id"], change["revision"])] = change
             acquired = [item["source"] for item in fresh.values() if self.ordinary and item["source"]]
             if acquired:
                 epoch, observations = self._source_state(db, member, (ref["source_id"] for ref in acquired))
@@ -784,6 +830,9 @@ class MemoryStore:
                     return Outcome("rejected", reason="record_unavailable")
                 if "current" in arguments and adopted["record"]["kind"] != "self_description":
                     return Outcome("rejected", reason="current_requires_self_description")
+                if (self.ordinary and "current" in arguments and adopted["record"].get("influence")
+                        and not view.allowed(adopted["record"])):
+                    return Outcome("rejected", reason="record_unavailable")
             selection = arguments.get("selection", state["selection"])
             if arguments.get("initial", "none") != "none":
                 if current != reference and not (record["kind"] != "self_description" and arguments.get("adopt", False)):
@@ -795,6 +844,10 @@ class MemoryStore:
                 if selected["mode"] == "exact":
                     retained = records.get((selected["record_id"], selected["revision"]))
                     if retained is None or retained.get("forgotten") or retained.get("sealed"):
+                        return Outcome("rejected", reason="record_unavailable")
+                    if (self.ordinary and selected not in state["selection"]
+                            and retained["record"] and retained["record"].get("influence")
+                            and any(not view.fetch(ref) for ref in influence.dependencies(retained["record"]))):
                         return Outcome("rejected", reason="record_unavailable")
                 elif current and adopted["record"] and adopted["record"]["kind"] != "self_description":
                     return Outcome("rejected", reason="current_selection_requires_self_description")
@@ -814,13 +867,24 @@ class MemoryStore:
                     retained = records.get(key)
                     if not retained or (not retained.get("sealed") if name == "unseal" else retained["withdrawn"]):
                         return Outcome("rejected", reason="record_unavailable")
-                    if any(item and (item["record_id"], item["revision"]) == key for item in self._references(state)):
-                        return Outcome("rejected", reason="selection_decision_required")
+                    if name == "seal":
+                        pinned = {item["revision"] for item in self._references(state) if item}
+                        if pinned or proposed:
+                            restricted_refs = {ref["revision"], *(item["revision"] for item in view.dependents(ref))}
+                            if restricted_refs & pinned:
+                                return Outcome("rejected", reason="selection_decision_required")
+                            if any(dep["revision"] in restricted_refs for item in proposed
+                                   for dep in influence.dependencies(item)):
+                                return Outcome("rejected", reason="record_unavailable")
                     seals.append((3 if name == "seal" else 0, member, *key))
             receipt = {"operation_state": "completed", "committed_head": state["head"] + 1,
                        "record": reference, "current": current, "selection": selection,
                        "withdrawn": arguments.get("withdraw", []),
                        **self._resolved(state, records)}
+            if changes:
+                receipt["changes"] = [influence.reference(change) for change in changes]
+            if reasons:
+                receipt["reasons"] = [influence.reference(reason) for reason in reasons]
             if batch:
                 receipt["records"] = [{name: item[name] for name in ("record_id", "revision")} for item in batch]
             expansion = arguments.get("additional_bytes", 0)
@@ -828,8 +892,10 @@ class MemoryStore:
                 receipt["additional_bytes"] = expansion
             if "emergency_bytes" in arguments:
                 receipt["emergency_bytes"] = arguments["emergency_bytes"]
-            terms = [(member, term, *key) for key, item in fresh.items() if item.get("topics")
-                     for term in recall.terms(member, item["topics"])]
+            terms = [(member, term, *key) for key, item in fresh.items()
+                     for term in influence.indexes(member, item)]
+            if self.ordinary:
+                terms.extend(trials.completions(view, fresh.values()))
             encoded, pending, key_sizes = {}, {}, {}
             for key, item in fresh.items():
                 if self.ordinary and self.keys is not None:
@@ -866,7 +932,7 @@ class MemoryStore:
                     requested -= added
                 reason = self._ordinary_capacity(db, member, added_bytes=added, reserve_change=requested-reserve,
                     expansion=expansion, key_bytes=sum(len(key) + 4096 for key in pending.values()),
-                    control=(not proposed and not arguments.get("current")
+                    control=(not proposed and not changes and not arguments.get("current")
                         and not arguments.get("selection") and not arguments.get("adopt")
                         and not arguments.get("unseal") and (restricted or bool(arguments.get("seal")))))
                 if reason:

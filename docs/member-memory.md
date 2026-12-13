@@ -45,7 +45,9 @@ Control receipts remain charged and can exhaust their reserve; synthetic
 capacity behavior is unchanged.
 
 Ordinary request preparation combines selected memory, optional topic matches
-and bounded authorized chat input. Exact chat dependencies pass through model,
+and bounded authorized chat input. [Changes of view and practice](ordinary-memory.md#how-a-member-changes-a-view)
+can affect later choices. Members decide what to adopt and when a trial
+ends. Exact chat dependencies pass through model,
 tool and summary lineage and are rechecked at final disclosure. Expired or
 evicted transient input is removed without silently erasing selected memory.
 Ordinary transcript maintenance retains minimum original-effect evidence while
@@ -488,7 +490,7 @@ Commands run from the repository root:
 
 ```sh
 python -B -m unittest tests.memories.test_store tests.memories.test_sources
-python -B -m unittest tests.memories.test_ordinary tests.core.test_ordinary_memory tests.core.test_ordinary_chat_memory
+python -B -m unittest tests.memories.test_influence tests.memories.test_ordinary tests.core.test_ordinary_memory tests.core.test_ordinary_chat_memory
 python -B -m unittest tests.core.test_runtime tests.core.test_memory_versions tests.core.test_memory_sources tests.core.test_memory_admission
 python -B -m unittest tests.core.test_memory_holds tests.brains.test_input_budget
 python -B -m unittest tests.core.test_memory_switching tests.brains.test_manager

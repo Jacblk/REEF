@@ -38,9 +38,13 @@ def _events(records):
     return minimum, len(events) - minimum
 
 
-def find(store, db, member, topics, limit):
+def find(store, db, member, topics, limit, *, perspectives=False):
+    from . import practice
+    from .influence import Perspective, VIEWS, reference
+    view = Perspective(store, db, member)
     keys = terms(member, topics)
-    matches, groups, events = defaultdict(list), defaultdict(list), {}
+    categories, practice_by_key = {}, {}
+    matches, groups, events, adjustments = defaultdict(list), defaultdict(list), {}, {}
     epoch, _ = store._source_state(db, member, ())
     if db.execute("PRAGMA user_version").fetchone()[0] >= 4:
         placeholders = ",".join("?" for term in keys)
@@ -56,11 +60,26 @@ def find(store, db, member, topics, limit):
                 item = retained[key]["record"]
                 if not item:
                     continue
+                if item.get("influence") and not view.allowed(item):
+                    continue
+                scope = item.get("influence", {}).get("scope")
+                if scope and not set(terms(member, scope)) <= set(keys):
+                    continue
                 source = item["source"]
                 if source and sources.eligibility(source, observed.get(source["source_id"])) is not None:
                     continue
                 if term not in terms(member, item.get("topics", [])):
                     raise ValueError("Memory topic index does not match its revision")
+                if key not in adjustments:
+                    standing = view.standing(reference(item)) if item["kind"] in VIEWS else item["kind"]
+                    if standing is None:
+                        continue
+                    adjustments[key] = 0
+                    if item["kind"] in practice.ROUTINES:
+                        practice_by_key[key] = practice.counts(view, item, topics)
+                        adjustments[key] = practice.adjustment(practice_by_key[key])
+                    if perspectives:
+                        categories[key] = standing
                 event = events.setdefault(key, {name: item[name] for name in
                     ("record_id", "event_id", "possible_repeat_of") if name in item})
                 groups[term].append(event)
@@ -68,9 +87,19 @@ def find(store, db, member, topics, limit):
     counts = {term: _events(group)[0] for term, group in groups.items()}
     # The second occurrence adds 1/2, the third adds 1/6, and so on.
     strength = {term: 1 - 1 / n for term, n in counts.items()}
-    ranked = sorted(events, key=lambda key: -sum(1 + strength[t] for t in matches[key]))
+    ranked = sorted(events, key=lambda key: -(sum(1 + strength[t] for t in matches[key]) + adjustments[key]))
+    if perspectives and len(ranked) > limit:
+        first, rest = {}, []
+        for key in ranked:
+            if categories[key] in first:
+                rest.append(key)
+            else:
+                first[categories[key]] = key
+        ranked = [*first.values(), *rest]
     minimum, uncertain = _events(events.values())
-    return {"records": [{"record_id": k, "revision": v} for k, v in ranked[:limit]],
+    context = {key[1]: practice_by_key[key] for key in ranked[:limit] if key in practice_by_key}
+    return {**({"practice": context} if perspectives else {}),
+            "records": [{"record_id": k, "revision": v} for k, v in ranked[:limit]],
             "source_epoch": epoch, "head": store._collection(db, member)["head"],
             "minimum_events": minimum, "uncertain_events": uncertain,
             "complete": len(events) <= limit}

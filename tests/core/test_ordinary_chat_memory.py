@@ -204,6 +204,75 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
             "unseal": [refs[0]]}, uuid4().hex)["status"], "known")
         self.assertIn(refs[0], recall()["records"])
 
+    def test_new_activity_receives_views_with_standing_and_scoped_habits(self):
+        member = self.member(start=False)
+        session = self.core.workspace(member, discover=False)
+        def save(head, kind, text, **fields):
+            result = self.memory(session, "commit", {"expected_head": head,
+                "record": {"record_id": uuid4().hex, "kind": kind, "body": text,
+                           "topics": ["delivery"], **fields}}, uuid4().hex)
+            self.assertEqual(result["status"], "known", result)
+            return result["result"]["record"]
+        old = save(0, "judgment", "Decline.")
+        fresh = save(1, "preference", "Allow a fallback.")
+        save(2, "habit", "Ask the team first.", influence={"scope": ["team"]})
+        save(3, "habit", "Check one day early.")
+        changed = self.memory(session, "commit", {"expected_head": 4,
+            "views": [{"reference": old, "standing": "adopted"}]}, uuid4().hex)
+        self.assertEqual(changed["status"], "known", changed)
+        changed = self.memory(session, "commit", {"expected_head": 5,
+            "views": [{"reference": old, "standing": "historical"},
+                      {"reference": fresh, "standing": "adopted",
+                       "reason": {"body": "I valued the warning.", "certainty": "possible"}}]}, uuid4().hex)
+        self.assertEqual(changed["status"], "known", changed)
+        self.core = self.reopen()
+        self.steps.append(self.final("I will decide for this project."))
+        turn = self.core.brain(member, "run", operation_id=uuid4().hex,
+            objective="Consider solo delivery.", wait_seconds=10)
+        self.assertEqual(turn["result"]["operation_state"], "completed", turn)
+        items = [json.loads(item["content"]) for item in self.model_requests[-1]["input_items"]
+                 if "member_memory" in item.get("content", "")]
+        self.assertEqual({item["record"]["body"]: item["guidance"]["standing"] for item in items},
+            {"Allow a fallback.": "adopted", "Decline.": "historical", "Check one day early.": "considering"})
+        self.assertNotIn("valued the warning", str(items))
+        self.assertFalse(self.channels)
+        self.assertEqual(self.memory(self.core.memory_maintenance(member), "commit", {"expected_head": 6,
+            "views": [{"reference": old, "standing": "adopted"}]}, uuid4().hex)["status"], "rejected")
+
+    def test_member_tool_choice_changes_later_recall_without_changing_endorsement(self):
+        member = self.member(start=False)
+        session = self.core.workspace(member, discover=False)
+        refs = []
+        for head, body in enumerate(("Write freely.", "Outline first.")):
+            outcome = self.memory(session, "commit", {"expected_head": head,
+                "record": {"kind": "habit", "record_id": uuid4().hex, "topics": ["writing"], "body": body},
+                "adopt": head == 1}, uuid4().hex)
+            self.assertEqual(outcome["status"], "known", outcome)
+            refs.append(outcome["result"]["record"])
+        change = {"record_id": uuid4().hex, "kind": "choice", "event_id": uuid4().hex,
+                  "body": "I tried free writing.", "influence": {"target": refs[1],
+                  "outcome": "departed", "alternative": refs[0], "situation": ["solo"]}}
+        self.steps.extend((self.choose("tools.connect", {"capability": "memories"}, "connect"),
+            self.choose("memories.commit", {"expected_head": 2, "record": change}, "record-choice"),
+            self.final("Saved my own choice.")))
+        run = self.core.brain(member, "run", operation_id=uuid4().hex,
+            objective="Record what happened this morning.", wait_seconds=10)
+        self.assertEqual(run["result"]["operation_state"], "completed", run)
+        self.core = self.reopen()
+        for situation, first in (("solo", "Write freely."), ("team", "Outline first.")):
+            self.steps.append(self.final("I can choose either routine."))
+            run = self.core.brain(member, "run", operation_id=uuid4().hex,
+                objective=f"Consider {situation} writing.", wait_seconds=10)
+            self.assertEqual(run["result"]["operation_state"], "completed", run)
+            memories = [json.loads(item["content"]) for item in self.model_requests[-1]["input_items"]
+                        if "member_memory" in item.get("content", "")]
+            self.assertEqual(memories[0]["record"]["body"], first)
+            self.assertEqual({m["record"]["body"]: m["guidance"]["standing"] for m in memories},
+                             {"Outline first.": "adopted", "Write freely.": "considering"})
+            self.assertNotIn("I tried free writing.", str(memories))
+            self.assertEqual(sum(m["guidance"]["followed"] for m in memories), int(situation == "solo"))
+        self.assertEqual(self.channels, [])
+
     def test_ordinary_turn_does_not_add_synthetic_output_or_cumulative_token_limits(self):
         member = self.member()
         self.assertEqual(self.core.open_private(member, uuid4().hex)["status"], "known")

@@ -4,14 +4,17 @@ import json
 
 from reef._foundation import canonical, digest
 from reef.capabilities.contracts import Outcome
-from . import capacity
+from . import capacity, influence
 
 
 def _impact(store, db, member, reference, state, envelope, withdrawn):
-    current = state["current"] == reference
+    view = influence.Perspective(store, db, member)
+    affected = view.dependents(reference)
+    visible = [item for item in affected if view.fetch(item)]
+    removed = {item["revision"] for item in [reference, *affected]}
+    current = bool(state["current"] and state["current"]["revision"] in removed)
     selected = [item for item in state["selection"]
-                if (item["mode"] == "current" and current
-                    or all(item.get(name) == value for name, value in reference.items()))]
+                if item["mode"] == "current" and current or item.get("revision") in removed]
     other = db.execute("SELECT revision FROM records WHERE member_id=? AND record_id=? "
                        "AND revision!=? AND withdrawn=0 ORDER BY revision",
                        (member, reference["record_id"], reference["revision"]))
@@ -24,14 +27,16 @@ def _impact(store, db, member, reference, state, envelope, withdrawn):
     terms = [row[0] for row in db.execute("SELECT term FROM memory_terms WHERE member_id=? "
         "AND record_id=? AND revision=? ORDER BY term", (member, reference["record_id"], reference["revision"]))]
     dependencies = store.memory_uses(member, reference) if store.memory_uses else {"coverage": "store_only"}
-    impact = {"reference": reference, "dependencies": dependencies, "indexed_topics": len(terms),
+    impact = {"reference": reference, "dependencies": dependencies,
+              "dependent_memories": visible[:16], "dependent_count": len(visible),
+              "indexed_topics": sum(len(term) == 64 for term in terms),
               "current": current, "selection": selected,
               "withdrawn": bool(withdrawn), "irreversible": True,
               "scope": ["active_revision", "sole_host_key", "backups_using_this_key"],
               "unverified": ["prior_plaintext", "journals", "independent_copies", "guest_files",
                              "other_memories", "external_tasks", "independent_summaries"],
               "risk": "This may be the last usable copy. Prior plaintext and independent copies may survive."}
-    impact["confirmation"] = digest([member, impact, envelope["key_id"], alternatives, observation, terms])
+    impact["confirmation"] = digest([member, impact, envelope["key_id"], alternatives, observation, terms, affected])
     return impact
 
 

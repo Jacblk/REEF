@@ -56,10 +56,10 @@ def _selected(store, database, member, collection):
             record = store.keys.read(envelope)
         else:
             record = envelope
-        if type(record) is not dict or set(record) - {"event_id", "possible_repeat_of", "topics"} != {
+        if type(record) is not dict or set(record) - {"event_id", "possible_repeat_of", "topics", "influence"} != {
                 "member_id", "record_id", "revision", "kind", "body", "source"}:
             raise ValueError("Unknown selected memory envelope")
-        checked = store._record({k: v for k, v in record.items() if k not in {"member_id", "revision"}}, member)
+        checked = store._record({k: v for k, v in record.items() if k not in {"member_id", "revision"}}, member, retained=True)
         if checked != record or (record["record_id"], record["revision"]) != key:
             raise ValueError("Selected memory revision does not match its identity")
         if reference == collection["current"] and record["kind"] != "self_description":
