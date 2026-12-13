@@ -711,11 +711,14 @@ class ReminderMailboxCoreServiceTests(unittest.TestCase):
     def test_slow_background_poll_does_not_block_rpc_and_thread_shutdown(self):
         entered = threading.Event()
         release = threading.Event()
+        poll_finished = threading.Event()
+        listening = threading.Event()
 
         class SlowPoller:
             def poll_replies(self, core):
                 entered.set()
                 release.wait(5)
+                poll_finished.set()
                 return {"state": "polled", "birth_clock_stopped_count": 0,
                         "termination_clock_stopped_count": 0}
 
@@ -726,24 +729,32 @@ class ReminderMailboxCoreServiceTests(unittest.TestCase):
             stop = threading.Event()
             errors = []
 
+            original_listen = socket.socket.listen
+
+            def mark_listening(sock, *args, **kwargs):
+                result = original_listen(sock, *args, **kwargs)
+                if sock.getsockname() == str(core.root / "control.sock"):
+                    listening.set()
+                return result
+
             def serve():
                 try:
-                    service.serve_forever(stop_event=stop)
+                    with patch.object(socket.socket, "listen", mark_listening):
+                        service.serve_forever(stop_event=stop)
                 except BaseException as error:
                     errors.append(error)
 
             listener = threading.Thread(target=serve, name="test-mailbox-socket")
             listener.start()
             try:
-                deadline = time.monotonic() + 3
-                while not (core.root / "control.sock").exists() and time.monotonic() < deadline:
-                    time.sleep(0.01)
+                # bind() creates the path before the socket accepts connections.
+                self.assertTrue(listening.wait(3), errors)
                 client = CoreServiceClient(core.root, timeout_seconds=1)
                 started = time.monotonic()
                 reply = client.request("snapshot")
                 self.assertEqual(reply["status"], "known", reply)
                 self.assertLess(time.monotonic() - started, 2)
-                self.assertFalse(release.is_set())
+                self.assertFalse(poll_finished.is_set())
             finally:
                 stop.set()
                 release.set()
