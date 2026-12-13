@@ -434,32 +434,31 @@ class AutonomousRuntimeTests(unittest.TestCase):
         self.assertEqual(1, len(self.model_requests))
 
     def test_resource_reader_tolerates_committed_writer_removing_optional_journal(self):
-        from reef.core._impl import resources
-
         ledger = self.core._resources
+        revision = ledger.revision() + 1
         journal = Path(str(ledger.path) + "-journal")
         inspecting, committed = threading.Event(), threading.Event()
-        original_private = resources._private
+        original_lstat = Path.lstat
 
-        def check(path, **options):
+        def inspect_after_commit(path, *args, **kwargs):
             if path == journal and not inspecting.is_set():
                 inspecting.set()
-                self.assertTrue(committed.wait(3))
-            return original_private(path, **options)
+                self.assertTrue(committed.wait(3), "The writer did not commit")
+            return original_lstat(path, *args, **kwargs)
 
         with closing(sqlite3.connect(ledger.path)) as writer:
             writer.execute("BEGIN IMMEDIATE")
-            writer.execute("UPDATE settings SET value=value || ' ' WHERE key='revision'")
+            writer.execute("UPDATE settings SET value=? WHERE key='revision'", (str(revision),))
             self.assertTrue(journal.exists())
-            with patch.object(resources, "_private", check), ThreadPoolExecutor(max_workers=1) as workers:
+            with patch.object(Path, "lstat", inspect_after_commit), ThreadPoolExecutor(max_workers=1) as workers:
                 reading = workers.submit(ledger.snapshot)
                 try:
-                    self.assertTrue(inspecting.wait(3))
+                    self.assertTrue(inspecting.wait(3), "The reader did not inspect the active journal")
                     writer.commit()
                     self.assertFalse(journal.exists())
                 finally:
                     committed.set()
-                self.assertIn("revision", reading.result(timeout=3))
+                self.assertEqual(revision, reading.result(timeout=3)["revision"])
 
     def test_resource_optional_sidecar_fix_keeps_storage_authority_checks(self):
         ledger = self.core._resources
