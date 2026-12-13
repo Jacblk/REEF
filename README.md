@@ -6,6 +6,24 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Enrollment](REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H11.md),
+[host port capacity and deployment changes](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H22.md)
+and [interrupted allocation](REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H16.md)
+explain why registration can proceed after the last whole port block has
+been assigned, which installations Core may finish and how a member keeps
+its disks during a host upgrade. B120–B123 cover items 19–22.
+
+[Chat storage and recovery](REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H15.md)
+covers history limits, room for exit and revocation, and consistent recovery
+across multiple files. [Chat from registration](REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H5.md)
+explains how one member can start a conversation while another has
+unresolved work.
+
+[Control storage](REEF_Design_Documents/Topic_Conclusions/D09_Core_Control_Storage_H7.md) covers emergency controls,
+settlement and original requests under disk pressure.
+[Communication](REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H4.md) distinguishes waking a member,
+reading a conversation and accepting a collaboration.
+
 [Birth priority and retained storage](REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md)
 explains when routine work gives way to an approved birth, which requests
 a storage shortage affects and when Core must protect the host.
