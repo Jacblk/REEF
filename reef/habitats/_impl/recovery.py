@@ -6,6 +6,7 @@ import re
 
 from reef._foundation import canonical, recovery_read
 from reef.capabilities.contracts import json_copy
+from .snapshots import data_volumes
 
 
 MAX_ROWS = 65536
@@ -46,6 +47,8 @@ def _allocation(row):
                        for key in hashes)):
             raise ValueError("Invalid habitat recovery profile")
         value["profile"] = {key: profile[key] for key in numbers + hashes}
+        if "data_disks" in profile:
+            value["profile"]["data_disk_bytes"] = [size for _, size in data_volumes(profile)]
     return value
 
 

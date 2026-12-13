@@ -42,8 +42,10 @@ guest, call a model, refresh OAuth or inspect guest disks.
 | Core | Conversation identities/access intervals, invitation metadata with original deadlines, wake outcomes, autonomous rules, allocation commitments, dispatch and service receipts, account binding metadata | Chat/invitation bodies, group titles, OAuth/browser profiles and provider secrets |
 
 The Habitat section uses `reef-habitats-recovery-v2`. It records the original
-allocation even when the current template differs. Export never reads the
-member's saved disk snapshot. Staging this bundle cannot restore a QEMU disk.
+allocation even when the current template differs. Allocations with added
+volumes include their capacities in `profile.data_disk_bytes`. Export never
+reads guest disk contents or the member's saved disk snapshot. Staging this
+bundle cannot restore a QEMU disk.
 
 Configuration also records a secrets-free connection manifest and the default connection id. Each row has the provider, model, endpoint, auth method, and connection id. `oauth_tokens` and `provider_secrets` stay excluded, so a restored root still needs keys and tokens to be entered again.
 
@@ -235,6 +237,78 @@ checkout does not have. Until those exist, the integration to prepare is:
 The one-hour verified-checkpoint age and the four-hour management/read-only
 restore targets stay unclaimed.
 
+## Pre-deployment recovery drill
+
+Rehearse on an isolated recovery host before deployment. Keep Core and all
+guests stopped there. Have the infrastructure operator isolate the former
+executor and confirm it can no longer write shared state, reach providers,
+or dispatch guest work. The drill never contacts that executor or changes
+its authority.
+
+1. Restore the latest complete critical bundle from the off-host repository
+   into a private directory using independently held keys. Preserve the
+   manifest digest from the original export receipt independently of the
+   restored files. Record retrieval time and repository checks separately.
+2. Supply existing current control and witness directories, the independently
+   acknowledged sequence and an identity the controls permit reading. Keep
+   them separate from the restored bundle. Use an empty private scratch
+   directory outside any Core profile. All paths must be canonical.
+3. Obtain a current isolation attestation and its trusted SHA-256 checksum
+   from the infrastructure authority. Run the following from the checkout
+   on the recovery host. Keep the JSON result with the deployment evidence.
+
+```sh
+python -B -m tools.recovery_drill \
+  --bundle "$RECOVERY_BUNDLE" "$TRUSTED_MANIFEST_SHA256" \
+  --scratch "$DRILL_SCRATCH" --controls "$CURRENT_CONTROLS" \
+  --witness "$CURRENT_WITNESS" --acknowledged "$CURRENT_SEQUENCE" \
+  --member "$MEMBER_ID" --isolation "$OWNER_EVIDENCE" "$OWNER_EVIDENCE_SHA256"
+```
+
+Repeat `--bundle PATH DIGEST` to check multiple restored points. The tool
+checks each payload and its section hashes, requires the same profile,
+rejects future timestamps and selects the newest supplied point by capture
+time and then operation ID. It cannot see newer points missing from the
+supplied set. Damage in any supplied point fails the drill. The 30-day read
+window and all earlier withdrawals still apply.
+
+`RecoveryView.drill` stages the selected point in a fresh temporary view,
+confirms denial without authority and reopens it under current controls to
+read the member identity. Add `--memory RECORD_ID REVISION` to exercise a
+specific exported memory with separate current read authority. A metadata
+drill reports `memory_read: not_tested`. The report omits identities and
+memory contents. The drill checks that the ledger refuses execution in the
+current and preceding generations. It removes the temporary view on normal
+return or a handled failure. Inspect private scratch storage after a crash.
+The original bundles, controls and witness remain unchanged.
+
+The isolation attestation is a private UTF-8 JSON file of at most 4,096 bytes.
+Its checksum covers the exact file bytes. Obtain that checksum independently
+from the trusted authority. A locally computed hash alone cannot authenticate
+the issuer. The file has exactly these fields.
+
+| Field | Required value |
+| --- | --- |
+| `format` | `reef-owner-isolation-v1` |
+| `profile_id`, `generation`, `sequence` | Profile identifier and current integer generation and sequence matching the independent controls |
+| `bundle_digest` | Selected point's trusted manifest digest |
+| `old_instance_isolated` | JSON `true`, confirmed by the infrastructure authority |
+| `observed_at_ns`, `valid_until_ns` | Integer Unix nanoseconds. Observation at or after capture and no later than the check, with validity extending beyond the check |
+
+Exit 0 records a completed drill with `external_attestation_checked`.
+Omitting `--isolation` still exercises local checks and exits 1 with
+`incomplete` and `unverified`. Invalid evidence, a changed control sequence,
+missing read authority or an integrity failure exits 2. No result grants
+dispatch, proves physical fencing, or changes operational backup status.
+
+The report measures the selected point's age at the read check and monotonic
+elapsed time from the start of verification through the restricted read and
+isolation checks. It flags observations over one and four hours respectively.
+These goals do not impose additional read cutoffs. Timing excludes repository
+retrieval and key preparation. Both operational targets remain `not_claimed`.
+`disk_coverage` reports Habitat metadata separately. Guest working disks,
+including added volumes, snapshots and the Debian template remain uncovered.
+
 ## Custody handoff and copy disposal
 
 `CustodyDisposal(repository, profile, ledger, seal=..., unseal=...)` keeps its
@@ -283,7 +357,8 @@ guest disks or member files.
 The full adopted package still needs current controls that are durable beyond
 this host, an old-owner fence a local record cannot prove, physical disposal
 of every retained copy, the off-VM encrypted repository and key custody above,
-and a verified restore drill. The local handoff and disposal ledger is not
+and a successful drill on the actual recovery host with independent evidence.
+The local handoff and disposal ledger is not
 that physical disposal. The local protocol does not install software, schedule
 backups or transmit private material. A sealed directory on this host is not
 that repository. Mature

@@ -1,4 +1,4 @@
-"""Offline operator commands for the Debian habitat and its single disk snapshot."""
+"""Offline operator commands for the Debian habitat and its boot disk snapshot."""
 
 import json
 import os
@@ -47,6 +47,29 @@ class HabitatCommandTests(unittest.TestCase):
             pin.assert_called_once_with(image, 20480)
             profile = json.loads((root / "core.json").read_text(encoding="ascii"))
             self.assertEqual((profile["memory_mb"], profile["disk_mb"]), (1024, 20480))
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() != 0,
+                         "The Core operator requires non-root Linux")
+    def test_hardware_commands_allocate_and_append_once_without_powering_on(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "core"
+            self.invoke(root, "init", "--image", str(raw_image(folder)), "--disk-mb", "32")
+            self.invoke(root, "register-deepseek")
+            created = self.invoke(root, "create", "--name", "Fern", "--connection", "deepseek-flash",
+                                  "--operation-id", uuid4().hex)
+            member = created["result"]["member"]["member_id"]
+            initial = self.invoke(root, "allocate", "--member", member, "--operation-id", uuid4().hex,
+                                  "--vcpus", "2", "--memory-mb", "768", "--disk-mb", "48")
+            vm = initial["result"]["habitat"]
+            self.assertEqual((vm["state"], vm["vcpus"], vm["memory_mb"]), ("ready", 2, 768))
+            edit = ("configure-habitat", "--member", member, "--operation-id", uuid4().hex,
+                    "--vcpus", "1", "--memory-mb", "512", "--append-disk-mb", "32")
+            changed = self.invoke(root, *edit)
+            self.assertEqual(self.invoke(root, *edit)["result"], changed["result"])
+            vm = self.invoke(root, "habitat", "--member", member)["result"]["habitat"]
+            self.assertEqual((vm["state"], vm["vcpus"], vm["memory_mb"]), ("ready", 1, 512))
+            self.assertEqual(vm["disk_bytes"], 48 * 1048576)
+            self.assertEqual(vm["data_disk_bytes"], [32 * 1048576])
 
     @unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() != 0,
                          "The Core operator requires non-root Linux")

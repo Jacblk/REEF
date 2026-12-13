@@ -86,8 +86,10 @@ sign-in links, tokens, or provider bodies into them.
 | Member QEMU boot, root, networking and single disk snapshot | Not run |
 | Laya under real Habitat contention | Not run |
 | OS, Core, Laya, and recovery headroom | Not run |
+| Worker preflight and staged host pressure | Not run |
 | Per-member 1 GiB / 168 h history limits | Not run |
 | Physical disk occupancy and recovery peaks | Not run |
+| Isolated read-only restore and old-instance isolation | Not run |
 | Birth request two-step submission, global queue, and serial approval | Not run |
 | Human-only `reviewer_note` on-demand read and explicit delete | Not run |
 | Birth voluntary withdrawal and human emergency containment | Not run |
@@ -129,6 +131,9 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" init --image "$DEBIAN_IMAGE"
 
 - Choose an evidence directory outside the Core root, the external recovery
   repository, and the git checkout.
+- Before starting a service with existing members, check authorization for
+  [startup invitations](autonomous-activity.md#one-wake-per-service-start)
+  and recovery. A configured model may be called before anyone logs in.
 
 ## Core starts at boot before login
 
@@ -450,9 +455,14 @@ The second serve exits with `Core execution is owned by another operator`. The
 original PID is still the only `reef.core` `serve` process.
 
 After restart, `boot_id` is unchanged, `core_serve_count` is 1, and lookup
-returns the original receipt. No second operation id appears. A manual restart
-is not evidence about `NRestarts`, which counts automatic restarts; record the
-field and do not treat a particular delta as the pass condition.
+returns the original receipt. Check that no replacement executed the original
+operation. A recovery control can have its own ID targeting the original turn.
+Check each member's `autonomy.startup_wake` and `restart_recovery` in
+`service snapshot`. A due opportunity can carry the one startup notice.
+For a member choosing rest with QEMU off, verify that the guest stays off,
+the rest choice and guest state are separate, and no new timer appears.
+Record `NRestarts` without expecting a specific change. It counts automatic
+restarts only.
 
 After reboot, `boot_id` changes, `core_serve_count` is 1, and lookup of the
 same ids still returns the original receipts. Startup does not replay them or
@@ -496,6 +506,11 @@ Use one fresh operation ID per mutation and wait for each original receipt.
 4. Request a disk snapshot and confirm the VM is stopped. Explicitly start
    it, change and sync the marker, then request a restore. Start again and
    check the marker and assigned ports.
+5. With the guest stopped, use the [QEMU console](desktop-service.md#qemu-console)
+   on a disposable service-owned profile. Check the one-vCPU default, change
+   RAM and vCPUs, then append a data disk once. Verify that reopening the
+   console leaves both disk sizes intact and does not start the guest.
+   Confirm that boot disk resize and disk removal are unavailable.
 
 ### Expected result
 
@@ -609,6 +624,35 @@ The idle report and, when taken, the contention report.
 
 Not run
 
+## Worker preflight and staged host pressure
+
+Use an isolated, disposable host with an authorized test workload. Preserve
+operator access and a separate control reserve throughout. Follow the
+[pressure procedure](activity-admission.md#host-pressure-and-the-b49-stop-path).
+
+1. Record host, Laya, model and largest VM peaks under concurrent load.
+   Before service start run `check-resources --peaks "$HOST_PEAKS"` under
+   `python -B -m reef.core --root "$REEF_CORE_ROOT"`. Compare the reported
+   CPU, RAM and permit ceilings with the measurements and protected capacity.
+   Save the proposed free slots and every limiting reason.
+2. Use test thresholds above normal emergency levels to exercise each
+   pressure path without exhausting the machine. Confirm new admissions
+   freeze at the first low reading. Verify lookup and stop remain available.
+3. Repeat with explicit stop authority for one disposable member. Verify
+   that only the authorized original activity or VM is stopped after
+   consecutive low readings. Capture the stop receipt and actual guest and
+   worker state separately. Observe the service through a restart.
+4. Remove the test load. Confirm that restoration waits for fresh safe
+   measurements and proof of release. Check that no stopped guest restarts
+   and independent freezes remain in effect.
+
+Keep timestamped pressure snapshots, original receipts and host measurements.
+Record the peak and the time to freeze, stop and restore admission.
+
+### Result
+
+Not run
+
 ## Per-member logical history limits
 
 ### Preconditions
@@ -714,6 +758,24 @@ The collector JSON, the `du` samples with timestamps, and the peak value
 identified as the maximum. For a later authorized dispose, the completed
 `bytes_reclaimed` figure. A refused dispose stays at zero bytes reclaimed and
 the files remain.
+
+### Result
+
+Not run
+
+## Isolated read-only restore and old-instance isolation
+
+Follow the [pre-deployment recovery drill](restricted-recovery.md#pre-deployment-recovery-drill)
+on a separate recovery host with authorized off-host copies. Keep the former
+executor isolated and verify that the restored view cannot dispatch work.
+Retain the report with the independent control sequence, attestation source,
+checkpoint age, retrieval time and total elapsed time through the authorized
+read. Check denial without authority as well as the intended read.
+
+An incomplete report leaves isolation unverified. Record guest disk,
+snapshot and template coverage separately from metadata. Compare the
+measurements with the one-hour checkpoint and four-hour read-only recovery
+targets without converting those goals into read restrictions.
 
 ### Result
 

@@ -214,8 +214,8 @@ def _right(record):
 
 def _withdraw(rights, record):
     if record["reference"] is None:
-        rights.difference_update(item for item in rights
-                                 if item[0] == record["member_id"] and item[1] == record["action"])
+        rights.difference_update({item for item in rights
+                                  if item[0] == record["member_id"] and item[1] == record["action"]})
     else:
         rights.discard(_right(record))
 

@@ -310,7 +310,7 @@ class BrainManager:
             if capability and capability not in connection.capabilities:
                 return Outcome("rejected", reason="unsupported_capability")
             active = self._operation(db, binding["active_key"]) if binding["active_key"] else None
-            if (action == "interrupt" and "expected_turn_id" in arguments
+            if (action in {"interrupt", "resume"} and "expected_turn_id" in arguments
                     and (active is None or active["operation_id"] != arguments["expected_turn_id"])):
                 return Outcome("rejected", reason="stale_turn")
             busy = active is not None and active["state"] not in TERMINAL | {"ready"}
@@ -564,6 +564,9 @@ class BrainManager:
                     and not (action == "interrupt" and check_action == "interrupt")):
                 return False
             if action in {"open", "submit"} and binding["active_key"] != operation["operation_key"]:
+                return False
+            if action == "resume" and "expected_turn_id" in arguments and (
+                    operation["target_key"] != binding["active_key"]):
                 return False
             if action in {"respond", "interrupt"}:
                 original = self._operation(db, operation["target_key"])

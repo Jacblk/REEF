@@ -11,14 +11,43 @@ bodies, or decide whether that member should speak.
 This is Stage 6 of the [desktop implementation](desktop-service.md). It reuses
 [whole-turn account ownership](activity-admission.md),
 [mixed groups](group-chat.md), and [selected memory custody](private-chat.md).
-It requires an already running, verified Habitat; it does not automatically
-create, boot, resize or suspend a VM. The historical Quiet/Sleep/Suspended
-Habitat lifecycle is not implemented by this scheduling slice.
+Ordinary rule-based work requires an already running, verified Habitat. The
+startup invitation reaches the member through Core even when QEMU is off.
+Neither scheduler path boots a VM on the member's behalf.
+
+## One wake per service start
+
+Each successful service start offers one invitation to every registered,
+unsealed member present at startup. This includes members who chose indefinite
+rest or a later wake time. Opening a desktop, reading a snapshot, or creating
+a foreground Core client does not produce a new invitation.
+
+The scheduler considers these notices after reviewing interrupted activities.
+If a member's own opportunity is already due and admitted, its turn carries
+the notice. Otherwise Core can make one independent consultation through the
+member's configured model. The member may simply rest. There is no assigned
+task, default timer or automatic QEMU launch. The member can use
+`habitat.read` and explicitly request `habitat.start` for an allocated guest.
+Only a verified guest exposes workspace tools. A timer blocked on an offline
+guest keeps its own identity. The startup notice does not consume that timer.
+
+The notice is scoped to this service instance. An unsubmitted notice can
+wait for a busy account or worker slot. Lifecycle controls, missing access,
+unresolved custody, or an admission refusal remain visible. After submission,
+the durable service receipt and original dispatch journal govern the outcome.
+No failed or uncertain invitation is retried. A later service start creates
+its own notice, still subject to all outstanding commitments.
+
+`autonomy.read` and `snapshot.members[].autonomy` expose `startup_wake` with
+the service start time, state, reason and operation ID. The snapshot reports
+`rest_reason` separately from `habitat_reason`. For example, a member can
+choose to rest while its guest remains offline. Check the original activity
+receipt for the outcome of an admitted consultation.
 
 ## Rules and opportunities
 
-There is no default periodic inference. A member with no wake rules remains
-resting. The member's `autonomy` capability provides `read`, `configure`, and
+There is no default periodic inference. Between direct or startup invitations,
+a member with no wake rules rests. The member's `autonomy` capability provides `read`, `configure`, and
 original-operation `lookup`. Configuration uses an expected policy version and
 a fresh operation ID; identical retries return the original receipt and
 conflicting reuse is refused.
@@ -97,24 +126,46 @@ interrupted claim remains recovery-needed until original evidence establishes
 its outcome; lookup and reconciliation never dispatch a replacement. Unclaimed opportunities
 may remain eligible only while their rule and source are still valid.
 
-An explicit operator resume uses the existing original-turn recovery path.
-Unresolved effects must still be reconciled before any new dispatch, expired
-source authority is not restored, and an effective stop cannot be bypassed.
-The scheduler never invokes resume on its own.
+### Interrupted activities at startup
 
 On service startup, exclusive execution ownership establishes that no previous
 local service worker is still active. A grant is provably unused only when the
 original brain lookup reports `operation_not_found`, no executor or turn was
 attached, and no dispatch exists. That grant can end without replay. A confirmed
-terminal brain with all dispatches settled can also end. Other grants remain
-unknown and retain their accounts, while the old local worker permit is released.
-An ended original grant can repair a lost service acknowledgement; this reports
-ended custody, not an invented successful answer. These checks do not authorize
-recovery from arbitrary host loss or unverified restored stores.
-Accepted resume and stop commands durably name their exact target activity;
-recovery does not infer that target from the member's latest turn. When that
-original grant ends, its unresolved run, resume and stop acknowledgements can
-settle together without preventing a later independently authorized opportunity.
+terminal brain with all dispatches settled can also end. Known holds, including
+lost authorization, still require explicit recovery. An uncertain activity
+retains its account while its defunct local worker releases its permit.
+
+Once per service start, Core asks the configured decision model (local Laya)
+whether to resume each eligible interrupted turn, including human and autonomous
+requests. The model sees the request kind, brain state and outstanding model,
+compaction and tool counts. It receives no member identities, objectives, tool
+data or outputs. Core binds its choice to the original grant, brain generation
+and recorded effects. The service remains available during the decision.
+
+Only an explicit `resume` selection can start automatic recovery. A decline,
+abstention or unavailable model leaves custody unchanged. A stop, frozen host,
+missing original turn or stale decision blocks automatic continuation. The
+regular scheduler and snapshot reads do not retry the decision. An operator
+can still explicitly request recovery under the same original-turn rules.
+
+Core issues a new control receipt targeting exactly the original turn. The
+brain checks that target during admission. The journal can reconcile a lost
+tool acknowledgement, but an uncertain outbound request stays unresolved.
+No new dispatch can pass until the earlier effects settle and current
+authorization, source and capacity checks pass. Core never resubmits the
+original objective. Members decide what to do next, including any cleanup.
+A member can later issue a new operation with identical content and a fresh
+ID under normal admission rules.
+
+`snapshot.members[].restart_recovery` reports the original `operation_id`,
+`state` (`pending`, `declined`, `abstained`, `blocked` or `submitted`) and
+`reason` for this service start. Look up `resume_operation_id` when present
+to see the actual control result. Ending the original grant can settle its
+lost run, resume and stop acknowledgements together. This confirms the end of
+custody without claiming the task succeeded. These checks do not authorize
+recovery from arbitrary host loss or unverified restored stores. See the
+[offline restart tests](../tests/core/test_restart_recovery.py).
 
 The service stops accepting new autonomous work during shutdown, joins its
 scheduler, then waits for accepted activity workers. Process death is still an

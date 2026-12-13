@@ -42,7 +42,7 @@ Core verifies the template digest before reservation and checks that the source
 remains unchanged while copying it to a private disk.
 The default 20 GiB covers the entire guest-visible boot disk, including Debian.
 One vCPU and 1024 MiB of RAM are the defaults. The operator can change these
-initial budgets. Storage for the template and saved disk is on the host and
+initial budgets per member. Storage for the template and saved disk is on the host and
 does not reduce the guest disk size. There is no separate 10 GB allowance.
 
 The member runs as root inside its own guest. It can install packages, modify
@@ -58,6 +58,47 @@ and can reach the rest of the guest. The standard dispatcher cleans up the
 command's cgroup, checks that it is empty and syncs the filesystem. A failed
 containment check stops the dispatcher. Services created independently through
 systemd survive command cleanup. The member can change this behavior in the VM.
+
+### Per-member hardware and data disks
+
+The operator can set hardware directly without a decision model. The
+[desktop service](desktop-service.md) also supports hardware advice and
+explicit delegation when a decision model is configured. The same allocation,
+authority and offline checks apply to both paths. Changing hardware never
+boots a guest or stops one to make an edit possible.
+
+| Setting | Initial allocation | Later changes while ready or confirmed stopped |
+| --- | --- | --- |
+| CPUs | 1–16 vCPUs | Set a new count |
+| Memory | 128–16,384 MiB | Set a new size |
+| Boot disk | Pinned template size through 1 TiB | Fixed for the life of the allocation |
+| Data disks | None | Append one 32 MiB–1 TiB disk per request |
+
+Omitted initial values come from the Core profile. A larger boot disk has
+zero-filled space after the copied Debian image. The member decides how to
+partition and use it. A smaller boot disk requires provisioning with a smaller
+template. Truncating an existing installation would put its filesystem at risk.
+
+The `habitats.read` response gives the boot capacity in `disk_bytes` and data
+capacities in `data_disk_bytes`, in attachment order. Core creates each new
+volume as a private sparse raw file. QEMU leaves the boot disk on virtio-blk
+and presents data disks through virtio-scsi. The member can format and mount
+them in the guest. Discard requests from the guest can release unused blocks
+on supporting host storage. Check actual host space after a discard.
+
+Neither the operator nor Core can remove a disk, shrink or extend an existing
+one, or supply an arbitrary path through the console. An unconfirmed runtime
+blocks hardware changes. Launch checks each disk's presence, size, file
+type, link count and permissions. It does not inspect guest file contents.
+The journal commits a new configuration and its receipt together. If interrupted
+after creating a file but before that commit, the file may remain unbound.
+Look up the original operation. An unknown result never triggers another
+append. Logical member removal retains all volumes.
+
+The host budgets for every restartable allocation, including stopped VMs.
+A permanently removed member leaves this calculation only after Core verifies
+that its last VM has stopped or never started. If identity or release cannot
+be verified, the host reports capacity as unknown and withholds new grants.
 
 ### Network and ports
 
@@ -84,14 +125,17 @@ a host directory.
 ### One disk snapshot
 
 At allocation Core installs an independent working disk and one saved copy
-of that birth disk. The member can discover and connect `habitat` in a Core
-tool session even after its guest stops or the dispatcher fails.
+of that birth disk. Snapshot and restore cover only this boot disk. Added
+volumes retain their current contents across a restore. An application using
+multiple disks needs its own consistent backup. The member can discover and
+connect `habitat` in a Core tool session even after its guest stops or the
+dispatcher fails.
 
 | Member action | Effect |
 | --- | --- |
 | `habitat.read` | Read this member's state, budgets and assigned port range. |
-| `habitat.snapshot` | Replace the one saved disk with the current disk. |
-| `habitat.restore` | Ask Core to overwrite the working disk from the saved copy. |
+| `habitat.snapshot` | Replace the one saved boot disk with the current boot disk. |
+| `habitat.restore` | Ask Core to overwrite the working boot disk from the saved copy. |
 | `habitat.start` | Explicitly start the assigned disk. A fresh session binds its new guest tools. |
 
 These commands take no member ID, path or operator credentials. Core decides
@@ -252,6 +296,17 @@ python -m reef.core --root "$CORE_ROOT" run --member "$MEMBER_ID" --operation-id
 python -m reef.core --root "$CORE_ROOT" read --member "$MEMBER_ID"
 python -m reef.core --root "$CORE_ROOT" events --member "$MEMBER_ID"
 python -m reef.core --root "$CORE_ROOT" stop --member "$MEMBER_ID" --operation-id "$STOP_OP"
+```
+
+To choose hardware at birth, use the following `allocate` form in place of
+the default allocation above. This example assumes a 20 GiB template.
+Use `configure-habitat` on an allocated, offline guest. Its options are
+independent, so omit `--append-disk-mb` for a CPU or memory edit alone.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" allocate --member "$MEMBER_ID" --vcpus 2 --memory-mb 2048 --disk-mb 24576 --operation-id "$ALLOCATE_OP"
+python -m reef.core --root "$CORE_ROOT" configure-habitat --member "$MEMBER_ID" --memory-mb 3072 --append-disk-mb 4096 --operation-id "$CONFIGURE_OP"
+python -m reef.core --root "$CORE_ROOT" habitat --member "$MEMBER_ID"
 ```
 
 The member can use `tools.discover` and `tools.connect` to find its own

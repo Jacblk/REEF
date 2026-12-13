@@ -53,6 +53,8 @@ copying or forking a member.
 | The same control from the automatic catalog | Core | Executes immediately for exactly `serious_policy_violation`, `unrecoverable_failure`, `host_collapse_resource_use`, or `isolation_breach_endangers_host`. Each control has a reason, a scope, and an expiry |
 | Schedule a deletion | Backend, only after a human authorization | Records the schedule. Does not delete bytes |
 | Order non-terminal work | Backend selects `order` | Records the order. Does not dispatch a brain turn |
+| [QEMU hardware](desktop-service.md#qemu-console) | Human edits directly, or a configured backend selects one offered proposal | Preview only for `habitat_suggest`. Explicit `habitat_apply_suggestion` lets Core apply a fresh selection to the same offline guest or its initial allocation |
+| [Interrupted activity at startup](autonomous-activity.md#interrupted-activities-at-startup) | Backend selects `resume` or `leave_pending` | Rechecks the exact turn and effects before issuing a resume control. No automatic fallback or replay |
 
 Only a human actor can submit, withdraw, reject, or commit a birth or move a
 termination. A member cannot apply to end itself, or to end another member.

@@ -181,7 +181,7 @@ class BrainManagerTests(unittest.TestCase):
         self.assertNotIn("private-credential-reference", str(read))
         self.assertNotIn("Private seed", str(read))
 
-    def test_targeted_interrupt_cannot_stop_a_newer_turn(self):
+    def test_targeted_controls_cannot_interrupt_or_resume_a_newer_turn(self):
         self.open_brain()
         old = self.command("submit", {"member_id": self.member_id, "generation": 1, "prompt": "First"})
         self.session.execute("brains", old)
@@ -190,10 +190,11 @@ class BrainManagerTests(unittest.TestCase):
         current = self.command("submit", {"member_id": self.member_id, "generation": 1, "prompt": "Second"})
         self.session.execute("brains", current)
         self.wait_state(self.session, {"held"})
-        stale = self.session.execute("brains", self.command("interrupt", {
-            "member_id": self.member_id, "generation": 1, "expected_turn_id": old["operation_id"]}))
-        self.assertEqual((stale["status"], stale["reason"]), ("rejected", "stale_turn"))
-        self.assertFalse(any(call[0] == "interrupt" for call in self.backend.calls))
+        for action in ("interrupt", "resume"):
+            stale = self.session.execute("brains", self.command(action, {
+                "member_id": self.member_id, "generation": 1, "expected_turn_id": old["operation_id"]}))
+            self.assertEqual((stale["status"], stale["reason"]), ("rejected", "stale_turn"))
+            self.assertFalse(any(call[0] == action for call in self.backend.calls))
         accepted = self.session.execute("brains", self.command("interrupt", {
             "member_id": self.member_id, "generation": 1, "expected_turn_id": current["operation_id"]}))
         self.assertEqual(accepted["status"], "known")

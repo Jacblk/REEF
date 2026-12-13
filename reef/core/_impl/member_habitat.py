@@ -33,11 +33,11 @@ class MemberHabitatAdapter:
             "Read your own QEMU state, disk and memory budget, and inclusive public host port range. "
             "QEMU forwards every port to the same TCP and UDP number in your guest.", {}),
         "snapshot": CommandSpec(
-            "Stop your QEMU and replace your only saved disk snapshot with the current disk. "
+            "Stop your QEMU and replace the saved snapshot of your first disk. Added disks are excluded. "
             "Flush applications first. RAM and unsaved changes will be lost. The VM stays off.", {},
             mutating=True, effects=("qmp_quit", "replace_saved_disk")),
         "restore": CommandSpec(
-            "Ask Core to stop your QEMU and overwrite your current disk with your one saved snapshot, "
+            "Ask Core to stop your QEMU and overwrite only your first disk with your saved snapshot, "
             "initially your birth image. Later disk changes and RAM will be lost. The VM stays off.", {},
             mutating=True, effects=("qmp_quit", "replace_working_disk")),
         "start": CommandSpec(
@@ -60,7 +60,7 @@ class MemberHabitatAdapter:
         if habitat["member_id"] != self.context.principal:
             return Outcome("rejected", reason="member_operation_mismatch")
         view = {key: habitat[key] for key in ("member_id", "state", "memory_mb", "vcpus", "disk_bytes",
-            "host_port_start", "host_port_end", "external_network") if key in habitat}
+            "data_disk_bytes", "host_port_start", "host_port_end", "external_network") if key in habitat}
         return Outcome("known", {"habitat": view, **{key: result[key] for key in
             ("action", "operation_state") if key in result}})
 

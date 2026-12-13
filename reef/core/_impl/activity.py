@@ -92,6 +92,14 @@ def operate(core, member_id, action, **options):
             return reply("rejected", reason="original_activity_ended")
         if not _unrecorded(recorded):
             return reply("rejected", reason="operation_conflict")
+        if action != "interrupt" and core._resources.host_frozen():
+            return reply("rejected", reason="host_exhaustion_admission_frozen")
+        if action != "interrupt":
+            reason = core._resources.standalone_reason()
+            if reason:
+                original = core._operate_brain(member_id, "lookup", operation_id=operation_id)
+                if original["status"] != "known":
+                    return reply("rejected", reason=reason)
         # Direct calls, including existing API-key experiments, keep their route.
         # Service run admits a local worker first, so that path has an owner.
         return core._operate_brain(member_id, action, **options)
@@ -163,6 +171,7 @@ def operate(core, member_id, action, **options):
         return claimed
     try:
         if action == "resume":
+            options["target_operation_id"] = original_id
             core._resume_autonomous(member_id, original_id)
         result = core._operate_brain(member_id, action, **options)
         current = core._resources.lookup(original_id)
@@ -174,7 +183,16 @@ def operate(core, member_id, action, **options):
             core._operate_brain(member_id, "interrupt", operation_id=control_id,
                                 target_operation_id=original_id, wait_seconds=None)
             result = core._operate_brain(member_id, "lookup", operation_id=original_id)
-        _settle(core, original_id, result, worker_quiescent=True)
+        if action == "resume":
+            # A rejected or failed control only describes the resume command.
+            # Require evidence from the original before relinquishing custody.
+            original = core._operate_brain(member_id, "lookup", operation_id=original_id)
+            phase = (original.get("result") or {}).get("operation_state")
+            if original["status"] != "known" or phase in {None, "queued", "running", "ready"}:
+                original = reply("unknown", reason="original_activity_unresolved")
+            _settle(core, original_id, original, worker_quiescent=True)
+        else:
+            _settle(core, original_id, result, worker_quiescent=True)
         return result
     except BaseException:
         core._resources.finish(original_id, "unknown", reason="activity_execution_interrupted",
@@ -182,7 +200,7 @@ def operate(core, member_id, action, **options):
         raise
 
 
-def reserve(core, member_id, operation_id, objective, *, recovering_turn=False):
+def reserve(core, member_id, operation_id, objective, *, recovering_turn=False, request_kind="human"):
     """Order binding changes with the account grant's final admission."""
     from .runtime import _configuration_lock
     with _configuration_lock(core.root):
@@ -196,7 +214,7 @@ def reserve(core, member_id, operation_id, objective, *, recovering_turn=False):
             return reply("rejected", reason="original_activity_unavailable"), None
         prior_grant = prior.get("result") or {}
         demand_hash = digest(objective) if objective is not None else None
-        request_kind = prior_grant.get("request_kind", "human")
+        request_kind = prior_grant.get("request_kind", request_kind)
         if direct_route(connection):
             result = core._resources.admit_api_key(member_id, operation_id,
                 connection_id=connection["connection_id"], demand_hash=demand_hash,
@@ -224,6 +242,8 @@ def dispatch(core, call, kind, dispatch_id):
     if not direct_route(call.connection):
         return True
     grant = core._resources.lookup(original)
+    if grant["status"] != "known" and core._resources.host_frozen():
+        return False
     if grant.get("reason") == "operation_retired":
         # Standalone direct turns have no ledger grant. A fresh resume command
         # may continue only the exact held turn still bound by the manager.

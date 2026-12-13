@@ -508,7 +508,7 @@ class AutonomyAdapter:
 
     name, version = "autonomy", 1
     commands = {
-        "read": CommandSpec("Read your wake policy and objective autonomous activity state. This does not wake you.", {}),
+        "read": CommandSpec("Read your wake policy, activity state and one-time Core startup invitation.", {}),
         "configure": CommandSpec(
             "Set your future wake rules: policy has wake_on (message, invitation, resource), "
             "not_before_ns (Unix nanoseconds, zero for no delay), and wake_at_ns "
@@ -532,6 +532,7 @@ class AutonomyAdapter:
             return Outcome("rejected", reason="member_unavailable")
         if action == "read":
             value = self.core._autonomy.read(member)
+            value["result"]["startup_wake"] = self.core.startup_wake(member)
         else:
             value = self.core._autonomy.configure(member, arguments["policy"],
                                                  arguments["expected_version"], operation_id)

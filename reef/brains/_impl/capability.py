@@ -55,7 +55,8 @@ class BrainsAdapter:
         "respond": PermissionResponseSpec("Resolve one original permission request for this generation.",
             {**BOUND, "request_id": Field(str, max_length=200), "response": Field(dict, max_length=1)},
             mutating=True, effects=("brain_permission_response",)),
-        "resume": CommandSpec("Reconcile the original session only when its protocol supports recovery.", BOUND,
+        "resume": CommandSpec("Reconcile the original session only when its protocol supports recovery.",
+            {**BOUND, "expected_turn_id": Field(str, required=False, pattern="[0-9a-f]{32}")},
             mutating=True, effects=("brain_session_recovery",)),
     }
     lookup_fields = None

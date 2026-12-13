@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import tempfile
 import time
 from uuid import uuid4
 
@@ -290,6 +291,46 @@ def recovery_status(core):
             "uncovered": list(UNCOVERED)}
 
 
+def _latest_drill_point(bundles, profile_id, protected, now):
+    latest = None
+    for source, trusted in bundles:
+        root = safe_directory(source)
+        if any(root == other or root in other.parents or other in root.parents for other in protected):
+            raise ValueError("Recovery drill inputs must be separate")
+        if {entry.name for entry in root.iterdir()} != {"critical.json", "manifest.json"}:
+            raise ValueError("Unexpected recovery bundle contents")
+        if type(trusted) is not str or not re.fullmatch(r"[0-9a-f]{64}", trusted):
+            raise ValueError("Each drill point requires an independent digest")
+        manifest = verify_bundle(root, expected_digest=trusted)[0]
+        if manifest["profile_id"] != profile_id or manifest["captured_at_ns"] > now:
+            raise ValueError("Recovery point belongs to another profile or is in the future")
+        order = manifest["captured_at_ns"], manifest["operation_id"]
+        if latest is None or order > latest[0]:
+            latest = order, root, trusted
+    if latest is None or now - latest[0][0] >= MAX_AGE_NS:
+        raise ValueError("No current recovery point supplied")
+    return latest[1:]
+
+
+def _check_isolation(evidence, current, status, now):
+    """Check an external authority's receipt. Never infer a fence from local denial."""
+    path, expected = evidence
+    encoded = _read(Path(path).absolute(), 4096)
+    if hashlib.sha256(encoded).hexdigest() != expected:
+        raise ValueError("Isolation attestation differs from its independent checksum")
+    row = _json(encoded)
+    fields = {"format", "profile_id", "generation", "sequence", "bundle_digest",
+              "old_instance_isolated", "observed_at_ns", "valid_until_ns"}
+    if (type(row) is not dict or set(row) != fields or row["format"] != "reef-owner-isolation-v1"
+            or any(type(row[key]) is not int for key in (
+                "generation", "sequence", "observed_at_ns", "valid_until_ns"))
+            or any(row[key] != current[key] for key in ("profile_id", "generation", "sequence"))
+            or row["bundle_digest"] != status["bundle_digest"]
+            or row["old_instance_isolated"] is not True
+            or not status["captured_at_ns"] <= row["observed_at_ns"] <= now < row["valid_until_ns"]):
+        raise ValueError("Current external isolation evidence does not match the recovery point")
+
+
 class RecoveryView:
     """An inert archive. Current authority is external and checked on every read.
 
@@ -299,6 +340,80 @@ class RecoveryView:
     this archive are not current authority. Missing authority denies access.
     There is deliberately no activation method.
     """
+
+    @classmethod
+    def drill(cls, bundles, *, scratch, controls, acknowledged, member_id, memory=None, isolation=None):
+        """Exercise a restricted restore without opening Core or granting any rights."""
+        from .recovery_controls import RecoveryControls
+
+        started, now = time.monotonic_ns(), time.time_ns()
+        identifier(member_id)
+        scratch = safe_directory(scratch)
+        _private(scratch, directory=True)
+        if any(scratch.iterdir()) or any((path / "core.json").exists() for path in scratch.parents):
+            raise ValueError("Use an empty drill directory outside live profiles")
+        if not isinstance(controls, RecoveryControls) or not controls.agrees(acknowledged):
+            raise PermissionError("Current recovery controls and witness required")
+        for root in (controls.root, controls.witness):
+            if root == scratch or root in scratch.parents:
+                raise ValueError("Recovery drill directory overlaps current authority")
+        current = controls.status()
+        profile = current["profile_id"]
+        if not profile or current["sequence"] != acknowledged or current["revoked"] or current["terminated"]:
+            raise PermissionError("Current recovery authority unavailable")
+        source, trusted = _latest_drill_point(
+            bundles, profile, (scratch, controls.root, controls.witness), now)
+        with tempfile.TemporaryDirectory(dir=scratch, prefix=".reef-drill-") as temporary:
+            destination = Path(temporary) / "view"
+            cls.stage(source, destination, uuid4().hex, expected_digest=trusted)
+            denied = cls(destination)
+            if (denied.member(member_id)["status"] != "rejected"
+                    or memory is not None and denied.memory(member_id, memory)["status"] != "rejected"):
+                raise PermissionError("Restricted view permitted an unauthorized read")
+            del denied
+            view = cls(destination, controls=controls, acknowledged=acknowledged)
+            status = view.status()
+            if (status["state"] != "restricted" or status["dispatch_enabled"] is not False
+                    or status["bundle_digest"] != trusted or status["profile_id"] != profile
+                    or status["read_window_expired"] or status["old_owner_fenced"] is not False):
+                raise ValueError("Restricted restore verification failed")
+            if view.member(member_id)["status"] != "known":
+                raise PermissionError("Recovery identity access check failed")
+            if memory is not None and view.memory(member_id, memory)["status"] != "known":
+                raise PermissionError("Recovery memory access check failed")
+            habitat = view._payload["habitats"]
+            excluded_disks = {"guest_disks", "guest_snapshots", "debian_template"}
+            if (habitat["coverage"] != "metadata_only"
+                    or not excluded_disks.issubset(habitat["uncovered"])):
+                raise ValueError("Unknown recovery disk coverage")
+            generation = current["generation"]
+            for candidate in {max(1, generation - 1), generation}:
+                decision = controls.execution(profile, candidate)
+                if (decision["status"] != "rejected" or decision["reason"] != "old_owner_not_fenced"
+                        or decision["result"]["dispatch_enabled"] is not False):
+                    raise PermissionError("Execution isolation check failed")
+            if not controls.agrees(acknowledged) or controls.status() != current:
+                raise PermissionError("Recovery controls changed during rehearsal")
+            finished = time.time_ns()
+            age = finished - status["captured_at_ns"]
+            if finished < now or age >= MAX_AGE_NS:
+                raise ValueError("Recovery clock rolled back or the read window expired")
+            if isolation is not None:
+                _check_isolation(isolation, current, status, finished)
+            elapsed = time.monotonic_ns() - started
+        hour = 3600 * 10 ** 9
+        return {"format": "reef-recovery-drill-v1",
+                "state": "complete" if isolation is not None else "incomplete",
+                "bundle_digest": trusted, "captured_at_ns": status["captured_at_ns"],
+                "checkpoint_age_ns": age, "restore_elapsed_ns": elapsed,
+                "checkpoint_older_than_one_hour": age > hour, "drill_over_four_hours": elapsed > 4 * hour,
+                "checkpoint_age_target": "not_claimed", "restore_target": "not_claimed",
+                "integrity": "verified", "authorized_identity_read": True, "unauthorized_read_denied": True,
+                "memory_read": "verified" if memory is not None else "not_tested",
+                "old_instance_isolation": "external_attestation_checked" if isolation is not None else "unverified",
+                "dispatch_enabled": False,
+                "backup_operational": False, "recovery_readiness": "not_established",
+                "disk_coverage": {"habitats": habitat["coverage"], **dict.fromkeys(excluded_disks, "uncovered")}}
 
     @classmethod
     def stage(cls, bundle, destination, operation_id, *, expected_digest):

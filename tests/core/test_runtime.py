@@ -46,6 +46,8 @@ class QemuIO:
 
 class CoreRuntimeTests(unittest.TestCase):
     def setUp(self):
+        from tests.core._resource_fixture import offline_host
+        self.enterContext(offline_host())
         self.temporary = tempfile.TemporaryDirectory(prefix="reef-core-runtime-")
         self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name)

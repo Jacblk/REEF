@@ -90,13 +90,14 @@ class _AdmissionGate:
 class CoreResources:
     """Private Core accounting; caller authorization remains Core's responsibility."""
 
-    def __init__(self, root, *, decision_model=None, clock=time.time_ns):
+    def __init__(self, root, *, decision_model=None, clock=time.time_ns, capacity=None):
         self.root = safe_directory(root) / "resources"
         self.root.mkdir(mode=0o700, exist_ok=True)
         safe_directory(self.root)
         _private(self.root, directory=True)
         self.path = self.root / "ledger.sqlite3"
         self._clock, self._decision_model = clock, decision_model
+        self._capacity = capacity
         self._admission_gate = _AdmissionGate()
         try:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -254,10 +255,12 @@ class CoreResources:
         if refused is not None:
             return refused
         member = request["member_id"]
+        capacity = self._worker_reason(db)
         if request["action"] == "admit_api_key":
-            reason = self._local_capacity_reason(db, member)
+            reason = self._local_capacity_reason(db, member, worker_reason=capacity)
         else:
-            reason = self._admission_reason(db, member, request["account_ref"], request["route_id"])
+            reason = self._admission_reason(db, member, request["account_ref"], request["route_id"],
+                                            worker_reason=capacity)
         if reason is None:
             return None
         # An unsuccessful reacquisition must not replace the original ID
@@ -315,10 +318,54 @@ class CoreResources:
             (grant["operation_id"], grant["member_id"], grant["account_ref"],
              grant["state"], int(grant["worker"]), canonical(grant)))
 
+    def launch_peaks(self):
+        """Use the deployment's peak estimates independently of activity permits."""
+        with self._database() as db:
+            blocked = self._admission_block(db)
+            if blocked:
+                raise ValueError(blocked)
+            return (self._setting(db, "supply") or {}).get("peaks", {})
+
+    def measure(self, peaks, operation_id=None):
+        from .worker_capacity import validate_peaks
+        peaks = validate_peaks(peaks)
+        request = {"action": "measure", "peaks": peaks}
+        with self._database(write=operation_id is not None) as db:
+            if operation_id is not None:
+                prior = self._prior(db, operation_id, request)
+                if prior is not None:
+                    return prior
+            occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
+            report, measured = self._capacity(None, occupied, peaks=peaks, blocked=self._admission_block(db))
+            if operation_id is None:
+                return {**_reply("known", report), "measurement": measured}
+            refused = self._admission_refusal(db, operation_id, request)
+            if refused is not None:
+                return {**refused, "capacity": report, "measurement": measured}
+            if not report["measurement_complete"]:
+                response = _reply("rejected", reason="host_capacity_unknown")
+            else:
+                reserve = report["reserve_slots"]
+                supply = {"worker_slots": report["usable_slots"] + reserve, "reserve_slots": reserve,
+                          "source": measured["cpu_source"], "observed_at_ns": measured["observed_at_ns"],
+                          "peaks": report["peaks"]}
+                response = self._save_supply(db, supply, operation_id)
+            response.update(capacity=report, measurement=measured)
+            return self._record(db, operation_id, request, response)
+
+    def _save_supply(self, db, supply, operation_id):
+        occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
+        if supply["worker_slots"] - supply["reserve_slots"] < occupied:
+            return _reply("rejected", reason="capacity_committed")
+        self._set(db, "supply", supply)
+        revision = self._event(db, "supply_changed", operation_id=operation_id)
+        self._set(db, "supply_revision", revision)
+        return _reply("known", {"supply": supply, "revision": revision})
+
     def configure(self, supply, operation_id):
         """Save measured/trusted worker capacity, not a provider request limit."""
         _identifier(operation_id)
-        if (type(supply) is not dict or set(supply) != {
+        if (type(supply) is not dict or set(supply) - {"peaks"} != {
                 "worker_slots", "reserve_slots", "source", "observed_at_ns"}
                 or not _integer(supply["worker_slots"], 1, 128)
                 or not _integer(supply["reserve_slots"], 0, supply["worker_slots"])
@@ -326,6 +373,12 @@ class CoreResources:
                 or not supply["source"].isprintable()
                 or not _integer(supply["observed_at_ns"], 1, self._clock())):
             raise ValueError("A finite, dated authorized worker supply is required")
+        if "peaks" in supply:
+            from .worker_capacity import validate_peaks
+            validated = validate_peaks(supply["peaks"])
+            if {"reserve_slots", "worker_slots"} & validated.keys():
+                raise ValueError("Worker permits must be set in the supply")
+            supply = {**supply, "peaks": validated}
         request = {"action": "configure", "supply": supply}
         with self._database(write=True) as db:
             prior = self._prior(db, operation_id, request)
@@ -334,15 +387,7 @@ class CoreResources:
             refused = self._admission_refusal(db, operation_id, request)
             if refused is not None:
                 return refused
-            occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
-            if supply["worker_slots"] - supply["reserve_slots"] < occupied:
-                response = _reply("rejected", reason="capacity_committed")
-            else:
-                self._set(db, "supply", supply)
-                revision = self._event(db, "supply_changed", operation_id=operation_id)
-                self._set(db, "supply_revision", revision)
-                response = _reply("known", {"supply": supply, "revision": revision})
-            return self._record(db, operation_id, request, response)
+            return self._record(db, operation_id, request, self._save_supply(db, supply, operation_id))
 
     def observe(self, account_ref, observation, operation_id, *, route_id=None):
         """Ingest trusted route evidence; ordinary clients cannot certify eligibility."""
@@ -427,35 +472,42 @@ class CoreResources:
                 return "no_allowance"
         return None
 
-    def _local_capacity_reason(self, db, member_id):
-        """Host worker capacity only. No account, quota, or provider observation."""
-        if db.execute("SELECT 1 FROM grants WHERE member_id=? AND state!='ended'", (member_id,)).fetchone():
-            return "member_busy"
+    def standalone_reason(self):
+        """Check headroom for a foreground direct experiment without claiming a service worker."""
+        with self._database() as db:
+            if self._setting(db, "supply") is not None:
+                return self._worker_reason(db)
+            report, _ = self._capacity(None, 0, peaks={})
+            return None if report["available_slots"] else report["limiting_reasons"][0]
+
+    def _worker_reason(self, db):
+        """Check live headroom at both selection and the final grant transaction."""
         supply = self._setting(db, "supply")
         if supply is None:
             return "resource_supply_unconfigured"
         occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
         if occupied >= supply["worker_slots"] - supply["reserve_slots"]:
             return "local_capacity_busy"
+        if self._capacity is not None:
+            report, _ = self._capacity(supply, occupied)
+            if not report["available_slots"]:
+                return report["limiting_reasons"][0]
         return None
 
-    def _admission_reason(self, db, member_id, account_ref, route_id=None):
+    def _local_capacity_reason(self, db, member_id, *, worker_reason):
+        """Host worker capacity only. No account, quota, or provider observation."""
+        if db.execute("SELECT 1 FROM grants WHERE member_id=? AND state!='ended'", (member_id,)).fetchone():
+            return "member_busy"
+        return worker_reason
+
+    def _admission_reason(self, db, member_id, account_ref, route_id=None, *, worker_reason):
         if type(account_ref) is not str or not _ACCOUNT.fullmatch(account_ref):
             return "account_identity_unverified"
         if db.execute("SELECT 1 FROM grants WHERE member_id=? AND state!='ended'", (member_id,)).fetchone():
             return "member_busy"
         if db.execute("SELECT 1 FROM grants WHERE account_ref=? AND state!='ended'", (account_ref,)).fetchone():
             return "account_busy"
-        reason = self._provider_reason(db, account_ref, route_id)
-        if reason is not None:
-            return reason
-        supply = self._setting(db, "supply")
-        if supply is None:
-            return "resource_supply_unconfigured"
-        occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
-        if occupied >= supply["worker_slots"] - supply["reserve_slots"]:
-            return "local_capacity_busy"
-        return None
+        return self._provider_reason(db, account_ref, route_id) or worker_reason
 
     def _admit(self, db, member_id, account_ref, operation_id, binding_version, request_kind,
                demand_hash=None, route_id=None, *, continuing=False):
@@ -550,18 +602,51 @@ class CoreResources:
             if changed:
                 self._event(db, "birth_admission_withdrawn", operation_id=request_id)
 
-    def freeze_admissions(self, reason, operation_id):
+    def host_frozen(self):
+        with self._database() as db:
+            return self._setting(db, "host_admission_frozen", False)
+
+    def host_pressure(self):
+        """Only the service owner uses this record, including after a restart."""
+        with self._database() as db:
+            return self._setting(db, "host_pressure")
+
+    def reserve_pressure_stop(self, pressure_id, member_id, target):
+        """Persist intent before either interruption or QMP dispatch."""
+        with self._database(write=True) as db:
+            episode = self._setting(db, "host_pressure")
+            if (episode is None or episode["operation_id"] != pressure_id
+                    or member_id in episode["stops"]):
+                raise ValueError("Host pressure stop already attempted or superseded")
+            episode["stops"][member_id] = target
+            self._set(db, "host_pressure", episode)
+            self._event(db, "host_pressure_stop_requested", member_id=member_id,
+                        operation_id=target["control_id"])
+
+    def freeze_admissions(self, reason, operation_id, *, pressure=None):
         """Bypass routine queues and freeze new shared-capacity commitments."""
         _identifier(operation_id)
         if reason != "host_collapse_resource_use":
             raise ValueError("Only host-exhaustion protection freezes admissions")
         with self._database(write=True) as db:
+            episode = self._setting(db, "host_pressure")
+            if pressure is not None:
+                if episode is not None:
+                    raise ValueError("Host pressure observation already active")
+                self._set(db, "host_pressure", {**pressure, "operation_id": operation_id, "stops": {},
+                    "independent_freeze": self._setting(db, "host_admission_frozen", False)})
+            elif episode is not None:
+                # A B49 stop in this episode reasserts the original freeze.
+                # Independent containment must still survive automatic recovery.
+                if any(item["control_id"] == operation_id for item in episode["stops"].values()):
+                    return _reply("known", {"admission_frozen": True, "reason": reason})
+                self._set(db, "host_pressure", {**episode, "independent_freeze": True})
             self._set(db, "host_admission_frozen", True)
             self._set(db, "host_admission_freeze_reason", reason)
             self._event(db, "host_admission_frozen", operation_id=operation_id)
             return _reply("known", {"admission_frozen": True, "reason": reason})
 
-    def restore_admissions(self, measurement, operation_id):
+    def restore_admissions(self, measurement, operation_id, *, pressure_id=None):
         """Reopen only from a dated trusted observation of safe headroom."""
         _identifier(operation_id)
         if (type(measurement) is not dict or set(measurement) != {
@@ -574,6 +659,16 @@ class CoreResources:
         with self._database(write=True) as db:
             if not measurement["safe_headroom"]:
                 return _reply("rejected", {"admission_frozen": True}, "safe_headroom_not_observed")
+            episode = self._setting(db, "host_pressure")
+            if episode is not None:
+                if pressure_id != episode["operation_id"] or measurement["observed_at_ns"] <= episode["observed_at_ns"]:
+                    return _reply("rejected", {"admission_frozen": True}, "host_pressure_release_unconfirmed")
+                self._set(db, "host_pressure", None)
+                self._event(db, "host_pressure_cleared", operation_id=operation_id)
+                if episode["independent_freeze"]:
+                    return _reply("known", {"admission_frozen": True})
+            elif pressure_id is not None:
+                return _reply("rejected", reason="host_pressure_changed")
             self._set(db, "host_admission_frozen", False)
             self._set(db, "host_admission_freeze_reason", None)
             self._event(db, "host_admission_restored", operation_id=operation_id)
@@ -873,6 +968,15 @@ class CoreResources:
                              (member_id,)).fetchone()
             return None if row is None else json.loads(row[0])
 
+    def interrupted_activities(self):
+        """Include grants committed before their service receipts were written.
+
+        The startup owner still needs separate proof before releasing a grant.
+        """
+        with self._database() as db:
+            return {(member, original) for member, original in db.execute(
+                "SELECT member_id,operation_id FROM grants WHERE state IN ('unknown','active')")}
+
     def _check(self, db, grant, *, kind="model"):
         if grant is None:
             return "activity_unknown"
@@ -969,6 +1073,14 @@ class CoreResources:
                 "SELECT dispatch_id,kind,state FROM dispatches WHERE operation_id=? ORDER BY rowid",
                 (operation_id,))]
 
+    def dispatch_counts(self, operation_id):
+        """Bound restart evidence even for a turn with a long dispatch history."""
+        _identifier(operation_id)
+        with self._database() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT kind,state,COUNT(*) AS total FROM dispatches WHERE operation_id=? "
+                "GROUP BY kind,state ORDER BY kind,state", (operation_id,))]
+
     def stop(self, operation_id, target_operation_id, member_id):
         _identifier(operation_id)
         _identifier(target_operation_id)
@@ -1034,17 +1146,15 @@ class CoreResources:
             if reason is None and not recovering and grant.get("admission") != "api_key":
                 reason = self._provider_reason(db, grant["account_ref"], grant.get("route_id"))
             if reason is None:
-                supply = self._setting(db, "supply")
-                occupied = db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0]
                 blocked = None if grant["worker"] else self._admission_block(db)
                 if blocked == "resource_ledger_capacity":
                     return self._reject_capacity(db, command_id, request)
                 elif blocked is not None:
                     reason = blocked
-                elif supply is None:
+                elif not grant["worker"]:
+                    reason = self._worker_reason(db)
+                elif self._setting(db, "supply") is None:
                     reason = "resource_supply_unconfigured"
-                elif not grant["worker"] and occupied >= supply["worker_slots"] - supply["reserve_slots"]:
-                    reason = "local_capacity_busy"
             if reason is not None:
                 response = _reply("rejected", reason=reason)
             else:
@@ -1217,15 +1327,17 @@ class CoreResources:
                     for row in db.execute("SELECT * FROM rotation")}
         eligible, excluded = [], []
         blocked = self._admission_block(db)
+        capacity = None if blocked else self._worker_reason(db)
         for request in requests:
             if blocked is not None:
                 reason = blocked
             elif not continuing and self._retired(db, request["operation_id"]):
                 reason = "operation_retired"
             elif request.get("admission") == "api_key":
-                reason = self._local_capacity_reason(db, request["member_id"])
+                reason = self._local_capacity_reason(db, request["member_id"], worker_reason=capacity)
             else:
-                reason = self._admission_reason(db, request["member_id"], request["account_ref"], request.get("route_id"))
+                reason = self._admission_reason(db, request["member_id"], request["account_ref"],
+                                                request.get("route_id"), worker_reason=capacity)
             if reason is None and db.execute("""SELECT 1 FROM receipts WHERE operation_id=?
                     UNION ALL SELECT 1 FROM joint_plans WHERE operation_id=?""",
                     (request["operation_id"], request["operation_id"])).fetchone():

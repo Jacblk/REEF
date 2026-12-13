@@ -1,0 +1,183 @@
+"""Deployment checks and live worker limits through the trusted Core interface."""
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from reef.core import Core
+from reef.core._impl import measurements
+from tests.core import test_optional_model, test_runtime
+from tests.habitats._image import raw_image
+
+
+def host(cpus=8, free_mb=8192):
+    return {"observed_at_ns": 1000, "cpu_count": cpus, "cpu_source": "fixture",
+            "memory": {"available_bytes": None if free_mb is None else free_mb * 1048576},
+            "storage": {"available_bytes": 1024**3}}
+
+
+class WorkerCapacityTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Core.provision(Path(folder.name) / "core", image=raw_image(folder.name),
+                                   disk_mb=32, principal="operator")
+        self.core = self.reopen()
+        sample = patch("reef.core._impl.measurements.observe_host", return_value=host())
+        self.sample = sample.start()
+        self.addCleanup(sample.stop)
+
+    def reopen(self):
+        return Core(self.root, principal="operator", host_boot=str(uuid4()))
+
+    def test_preflight_reports_cpu_and_memory_peaks_without_granting_workers(self):
+        current = self.core.resource_snapshot()
+        self.assertEqual(current["capacity"]["available_slots"], 0)
+        self.assertIn("resource_supply_unconfigured", current["capacity"]["limiting_reasons"])
+        peaks = {"host_memory_mb": 1024, "laya_memory_mb": 2048, "model_memory_mb": 1024,
+                 "vm_memory_mb": 1536, "laya_cpus": 1, "model_cpus": 1, "vm_cpus": 1}
+        report = self.core.check_resources(peaks=peaks)["result"]
+        self.assertEqual(report["limits"]["cpu"], 3)
+        self.assertEqual(report["limits"]["memory"], 2)
+        self.assertEqual(report["available_slots"], 2)
+        self.assertEqual(report["limiting_reasons"], ["host_memory_capacity"])
+        self.assertIsNone(self.core.resource_snapshot()["supply"])
+        self.sample.return_value = host(cpus=1)
+        limited = self.core.check_resources()["result"]
+        self.assertEqual(limited["available_slots"], 0)
+        self.assertIn("host_cpu_capacity", limited["limiting_reasons"])
+
+    def test_manual_permits_cannot_bypass_live_limits_or_revive_a_denial(self):
+        self.core.configure_resources({"worker_slots": 64, "reserve_slots": 0, "observed_at_ns": 1,
+                                       "source": "operator"}, uuid4().hex)
+        ledger = self.core._resources
+        member, original = uuid4().hex, uuid4().hex
+        grant = ledger.admit_api_key(member, original, connection_id="local")
+        self.assertEqual(grant["status"], "known", grant)
+        ledger.finish(original, "held", worker_quiescent=True)
+        self.sample.return_value = host(free_mb=100)
+        self.assertEqual(ledger.resume(original, uuid4().hex)["reason"], "host_memory_capacity")
+        self.sample.return_value = host(cpus=1)
+        denied, second = uuid4().hex, uuid4().hex
+        demand = [{"member_id": second, "operation_id": denied,
+                   "admission": "api_key", "connection_id": "local"}]
+        self.assertEqual(ledger.preview(demand)["excluded"][0]["reason"], "host_cpu_capacity")
+        reply = ledger.admit_api_key(second, denied, connection_id="local")
+        self.assertEqual(reply["reason"], "host_cpu_capacity")
+        self.sample.return_value = host()
+        self.assertEqual(ledger.admit_api_key(second, denied, connection_id="local"), reply)
+        self.assertEqual(ledger.resume(original, uuid4().hex)["status"], "known")
+
+    def test_calibration_persists_and_replays_only_the_original_measurement(self):
+        operation = uuid4().hex
+        peaks = {"worker_slots": 5, "reserve_slots": 2, "model_memory_mb": 512}
+        outcome = self.core.measure_resources(operation, peaks=peaks)
+        self.assertEqual(outcome["status"], "known")
+        self.assertEqual(outcome["capacity"]["available_slots"], 3)
+        self.assertEqual(outcome["result"]["supply"]["worker_slots"], 5)
+        self.sample.return_value = host(free_mb=1700)
+        reopened = self.reopen()
+        self.assertEqual(reopened.measure_resources(operation, peaks=peaks), outcome)
+        self.assertEqual(reopened.measure_resources(operation)["reason"], "operation_conflict")
+        current = reopened.resource_snapshot()["capacity"]
+        self.assertEqual(current["available_slots"], 0)
+        self.assertEqual(current["limiting_reasons"], ["host_memory_capacity"])
+        self.sample.return_value = host(free_mb=None)
+        unknown = reopened.measure_resources(uuid4().hex)
+        self.assertEqual(unknown["reason"], "host_capacity_unknown")
+        self.assertEqual(reopened.resource_snapshot()["supply"], outcome["result"]["supply"])
+        for peaks in ({"host_cpus": False}, {"laya_memory_mb": -1}, {"reserve_slots": 0},
+                      {"worker_slots": 1, "reserve_slots": 2}, {"force": True}):
+            with self.subTest(peaks=peaks), self.assertRaises(ValueError):
+                reopened.measure_resources(uuid4().hex, peaks=peaks)
+
+    def test_change_in_capacity_during_selection_prevents_a_grant(self):
+        sample = self.sample
+
+        class Decision:
+            def evaluate(self, projection, candidates, **binding):
+                sample.return_value = host(cpus=1)
+                return {"status": "selected", "candidate_id": candidates[0]["id"], "reason": "selected"}
+
+        core = Core(self.root, principal="operator", host_boot=str(uuid4()), decision_model=Decision())
+        core.measure_resources(uuid4().hex)
+        demands = [{"member_id": uuid4().hex, "operation_id": uuid4().hex,
+                    "admission": "api_key", "connection_id": "local"} for _ in range(2)]
+        result = core._resources.allocate(demands, uuid4().hex)
+        self.assertEqual(result["reason"], "host_cpu_capacity", result)
+        self.assertEqual(core.resource_snapshot()["occupancy"]["workers"], 0)
+
+
+class LaunchCapacityTests(unittest.TestCase):
+    setUp = test_runtime.CoreRuntimeTests.setUp
+    member = test_runtime.CoreRuntimeTests.member
+    reopen = test_runtime.CoreRuntimeTests.reopen
+
+    def test_standalone_local_model_cannot_start_when_memory_is_exhausted(self):
+        member = self.member(bind_account=False)
+        self.core.register_local("loopback", model="local-model")
+        self.core.bind_model(member, "loopback")
+        with patch.object(measurements, "observe_host", return_value=host(free_mb=64)), patch(
+                "reef.brains._impl.chat_tools_model.ChatToolsModel.step",
+                return_value=test_runtime.CoreRuntimeTests.final("Unexpected reply")) as model:
+            denied = self.core.brain(member, "run", operation_id=uuid4().hex, objective="A local request")
+            self.assertEqual(denied["reason"], "host_memory_capacity", denied)
+            model.assert_not_called()
+
+    def test_vm_configuration_updates_capacity_and_launch_rechecks_before_dispatch(self):
+        member = self.member(start=False)
+        args = {"member_id": member}
+        self.core.execute("habitats", "allocate", {**args, "vcpus": 3, "memory_mb": 3072}, uuid4().hex)
+        with patch.object(measurements, "observe_host", return_value=host(cpus=3)) as sample:
+            self.assertEqual(self.core.check_resources()["result"]["available_slots"], 0)
+            denied = self.core.execute("habitats", "start", args, uuid4().hex)
+            self.assertEqual(denied["reason"], "host_cpu_capacity", denied)
+            sample.return_value = host(free_mb=3072)
+            denied = self.core.execute("habitats", "start", args, uuid4().hex)
+            self.assertEqual(denied["reason"], "host_memory_capacity", denied)
+            self.assertFalse(self.driver.launches)
+            sample.return_value = host()
+            operation = uuid4().hex
+            started = self.core.execute("habitats", "start", args, operation)
+            self.assertEqual(started["status"], "known", started)
+            sample.return_value = host(free_mb=1)
+            self.assertEqual(self.core.execute("habitats", "start", args, operation)["status"], "known")
+            self.assertEqual(len(self.driver.launches), 1)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() != 0,
+                     "The operator CLI requires non-root Linux")
+class CapacityCommandTests(unittest.TestCase):
+    invoke = test_optional_model.OptionalModelCommandTests.invoke
+
+    def test_preflight_and_measurement_use_the_same_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, peaks = Path(folder) / "core", Path(folder) / "peaks.json"
+            peaks.write_text(json.dumps({"worker_slots": 1}), encoding="utf-8")
+            self.invoke(root, "init", "--image", str(raw_image(folder)), "--disk-mb", "32")
+            report = self.invoke(root, "check-resources", "--peaks", str(peaks))["result"]
+            self.assertEqual(report["available_slots"], 0)
+            self.assertIn("worker_supply", report["limiting_reasons"])
+            self.assertIsNone(self.invoke(root, "resources")["result"]["supply"])
+            result = self.invoke(root, "measure-resources", "--peaks", str(peaks), "--operation-id", uuid4().hex)
+            self.assertEqual(result["result"]["supply"]["reserve_slots"], 1)
+            self.assertEqual(self.invoke(root, "resources")["result"]["capacity"]["available_slots"], 0)
+
+    def test_process_and_ancestor_cgroup_quota_are_both_respected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            parent = Path(folder)
+            child = parent / "core"
+            child.mkdir()
+            (parent / "memory.max").write_text("1048576")
+            (parent / "memory.current").write_text("262144")
+            (child / "memory.max").write_text("max")
+            (child / "cpu.max").write_text("150000 100000")
+            with patch.object(measurements, "_cgroup_directories", return_value=[child, parent]):
+                result = measurements.observe_host(parent)
+            self.assertEqual(result["cpu_count"], 1)
+            self.assertEqual(result["memory"]["available_bytes"], 786432)

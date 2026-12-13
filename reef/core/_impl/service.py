@@ -23,9 +23,12 @@ from uuid import uuid4
 
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains import AuthRequired
+from reef.habitats import HabitatsAdapter
+from .habitat_console import defaults as hardware_defaults
 from .activity import api_key_ready
 from .api_providers import ApiKeyRegistrationError
 from .conversations import ConversationStoreMalformed
+from .host_pressure import HostPressure
 from .routes import api_key_route, direct_route, subscription_route
 from .runtime import ModelNotConfigured
 
@@ -39,8 +42,9 @@ _HUMAN_ACTOR = {"kind": "human"}
 _RETENTION_NS = 30 * 86400 * 1_000_000_000
 _LEDGER_BYTES = 16 * 1024 * 1024
 _HABITAT_ACTIONS = {"allocate": "allocate", "start": "start", "stop": "stop",
+                    "habitat_configure": "configure",
                     "habitat_snapshot": "snapshot", "habitat_restore": "restore"}
-_MUTATIONS = {"run", "resume", "interrupt", "activity_stop", *_HABITAT_ACTIONS}
+_MUTATIONS = {"run", "resume", "interrupt", "activity_stop", "habitat_apply_suggestion", *_HABITAT_ACTIONS}
 _CONTROLS = {"interrupt", "activity_stop"}
 _ACCOUNT_MUTATIONS = {"account_register", "account_bind", "account_verify", "account_refresh",
                       "login_start", "login_cancel"}
@@ -64,6 +68,14 @@ _LIFECYCLE_MUTATIONS = {
 _LIFECYCLE_ACTIONS = _LIFECYCLE_READS | _LIFECYCLE_MUTATIONS
 _LIFECYCLE_CONTROL_ACTIONS = frozenset({"emergency_stop", "suspend", "isolate"})
 _GOVERNANCE_ACTIONS = frozenset({"set_public_rule", "grant_authority", "transfer_role", "expand_authority"})
+
+_STARTUP_INVITATION = (
+    "Core has started. This is your one-time wake notice, with no assigned task. "
+    "You may simply return to rest. Decide for yourself whether to do anything. "
+    "Your existing wake rules are unchanged. You can inspect your own habitat with "
+    "habitat.read and request habitat.start only if you choose to power it on. "
+    "This notice does not resume earlier work. Do not replay an interrupted operation."
+)
 
 
 def _text(value, maximum):
@@ -110,8 +122,12 @@ class CoreService:
     unresolved receipt. It never means a remote operation was cancelled.
     """
 
-    def __init__(self, core, *, reminder_reply_poller=None):
+    def __init__(self, core, *, reminder_reply_poller=None,
+                 pressure_memory_mb=256, pressure_storage_mb=256, pressure_stop_members=(),
+                 pressure_sample=None):
         self.core = core
+        self._pressure = HostPressure(core, pressure_memory_mb, pressure_storage_mb,
+                                      pressure_stop_members, pressure_sample)
         self._reminder_reply_poller = reminder_reply_poller
         self.root = core.root
         self._lock = threading.RLock()
@@ -122,8 +138,6 @@ class CoreService:
         self._controls = set()
         self._opened = False
         self._closing = False
-        self._epoch = uuid4().hex
-        self._started_ns = time.time_ns()
         self._retention = {"state": "not_checked"}
         self._autonomy_gate = threading.Lock()
         self._autonomy_stop = threading.Event()
@@ -167,6 +181,9 @@ class CoreService:
     def __enter__(self):
         if self._opened:
             raise RuntimeError("Service is already open")
+        self._epoch = uuid4().hex
+        self._started_ns = time.time_ns()
+        self._autonomy_retry_at = 0.0
         self._owner = self.core.execution_owner()
         self._owner.__enter__()
         try:
@@ -221,21 +238,32 @@ class CoreService:
             except ConversationStoreMalformed as error:
                 self._report_conversations_fault(error)
                 self._retention = {"state": "unavailable", "reason": error.reason}
-            self._recover_autonomous_workers()
+            self._pressure.start()
+            self._recover_activity_workers()
             self.core.recover_autonomy()
+            # Wake notices belong to this service epoch. Only a submitted
+            # choice needs durable service, grant and dispatch receipts.
+            self.core._startup_wakes = {
+                member: {"state": "pending", "reason": None, "at_ns": self._started_ns,
+                         "operation_id": self.core._resources.fresh_id()}
+                for member in self.core._active_member_ids()}
             self._opened = True
-            self._autonomy_stop.clear()
-            self._autonomy_worker = threading.Thread(target=self._autonomy_loop,
-                name="reef-autonomy", daemon=False)
-            self._autonomy_worker.start()
             self._reminder_stop.clear()
             self._reminder_worker = threading.Thread(target=self._reminder_loop,
                 name="reef-reminders", daemon=False)
             self._reminder_worker.start()
+            # Recovery may submit a worker immediately. Start it only after
+            # every other startup step has succeeded.
+            self._autonomy_stop.clear()
+            self._autonomy_worker = threading.Thread(target=self._autonomy_loop,
+                name="reef-autonomy", daemon=False)
+            self._autonomy_worker.start()
             return self
         except BaseException:
             failure = sys.exc_info()
             self._opened = False
+            self.core._startup_wakes = {}
+            self._pressure.close()
             self._autonomy_stop.set()
             autonomy_worker = self._autonomy_worker
             if autonomy_worker is not None and autonomy_worker.ident is not None:
@@ -259,6 +287,7 @@ class CoreService:
             self._closing = True
             self._autonomy_stop.set()
             self._reminder_stop.set()
+        self._pressure.close()
         if self._reminder_worker is not None:
             self._reminder_worker.join()
         if self._autonomy_worker is not None:
@@ -274,6 +303,7 @@ class CoreService:
         with self._lock:
             self._sync_sign_ins()
         self._opened = False
+        self.core._startup_wakes = {}
         return self._owner.__exit__(*error)
 
     @contextmanager
@@ -326,6 +356,8 @@ class CoreService:
             "interrupt": {"member_id", "operation_id", "target_operation_id"},
             "activity_stop": {"member_id", "operation_id", "target_operation_id"},
             **{name: {"member_id", "operation_id"} for name in _HABITAT_ACTIONS},
+            "habitat_suggest": {"member_id"},
+            "habitat_apply_suggestion": {"member_id", "operation_id"},
             "conversation_open": {"member_id", "operation_id"},
             "conversations": {"cursor"},
             "conversation_history": {"conversation_id", "before", "limit"},
@@ -387,6 +419,11 @@ class CoreService:
             if set(arguments) - allowed or action == "resource_events" and (
                     type(arguments.get("cursor")) is not int or arguments["cursor"] < 0):
                 raise ValueError("Invalid resource read")
+        elif action in {"allocate", "habitat_configure"}:
+            settings = {key: value for key, value in arguments.items() if key != "operation_id"}
+            if "operation_id" not in arguments or action == "habitat_configure" and len(settings) < 2:
+                raise ValueError("Hardware settings and an operation ID are required")
+            HabitatsAdapter.commands[_HABITAT_ACTIONS[action]].validate(settings)
         elif action == "accounts":
             if (set(arguments) - {"cursor"} or type(arguments.get("cursor", "")) is not str
                     or arguments.get("cursor", "") and not _ID.fullmatch(arguments["cursor"])):
@@ -516,6 +553,9 @@ class CoreService:
                 return self._submit(action, arguments)
             if action in _LIFECYCLE_ACTIONS:
                 return self._lifecycle_request(action, arguments)
+            if action == "habitat_suggest":
+                with self._track_lifecycle(mutating=False):
+                    return self.core.habitat_suggestion(arguments["member_id"])
             with self._lock:
                 self._sync_sign_ins()
                 if action == "recovery_status":
@@ -601,8 +641,10 @@ class CoreService:
                 outcome = self.core.execute("habitats", "read", arguments)
                 habitat = (outcome.get("result") or {}).get("habitat") or {}
                 view = _summary(outcome)
+                view["defaults"] = hardware_defaults(self.core)
+                view["decision_model_configured"] = self.core._decision_model is not None
                 view.update({key: habitat[key] for key in (
-                    "memory_mb", "vcpus", "disk_bytes", "host_port_start", "host_port_end",
+                    "memory_mb", "vcpus", "disk_bytes", "data_disk_bytes", "host_port_start", "host_port_end",
                     "external_network", "host_filesystem_shared") if key in habitat})
                 return _reply(outcome["status"], view, outcome.get("reason"))
         except ModelNotConfigured:
@@ -967,7 +1009,8 @@ class CoreService:
                     "identity_state": item["identity_state"],
                     "brain_state": brain["brain_state"] or brain["reason"] or "unavailable",
                     "habitat_state": habitat["habitat_state"] or habitat["reason"] or "unavailable",
-                    "autonomy": self.core.autonomous_snapshot(member),
+                    "autonomy": self.core.autonomous_snapshot(member, habitat_state=habitat["habitat_state"]),
+                    "restart_recovery": dict(self._restart_recovery.get(member, {})) or None,
                     "lifecycle": {
                         "admissions_closed": bool(decision.get("admissions_closed")),
                         "active_control_count": len(member_active_controls),
@@ -1097,9 +1140,11 @@ class CoreService:
                       "resources": {"revision": resources["revision"], "occupancy": resources["occupancy"],
                                     "operation_prefix": resources["operation_prefix"],
                                     "limits": resources["limits"],
+                                    "capacity": resources.get("capacity"),
                                     "admission_frozen": bool(resources.get("admission_frozen", False)),
                                     "retained_storage": dict(lifecycle_summary["retained_storage"])},
                       "births": births_summary,
+                      "host_pressure": dict(self._pressure.status),
                       "lifecycle": lifecycle_summary,
                       "recovery": self.core.recovery_status(),
                       "login_attempts": self._sign_in.snapshot(),
@@ -1193,7 +1238,7 @@ class CoreService:
         row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchone()
         return row[0] if row else 0
 
-    def _submit(self, action, arguments):
+    def _submit(self, action, arguments, *, expected_target=None, startup=False):
         op, member = arguments["operation_id"], arguments["member_id"]
         fingerprint = digest([action, arguments])
         account = None
@@ -1224,6 +1269,10 @@ class CoreService:
 
                 if self._closing:
                     return refuse("service_stopping")
+                if action == "habitat_apply_suggestion" and self.core._decision_model is None:
+                    return refuse("decision_model_not_configured")
+                if action not in _CONTROLS and action != "stop" and self.core._resources.host_frozen():
+                    return refuse("host_exhaustion_admission_frozen")
                 if action in _CONTROLS:
                     if action == "interrupt" and self._active.get(member) != arguments["target_operation_id"]:
                         return refuse("target_activity_not_active")
@@ -1251,6 +1300,15 @@ class CoreService:
                     if action == "resume":
                         owner = self.core._resources.owner(member)
                         target = owner["operation_id"] if owner else (observed.get("result") or {}).get("brain", {}).get("turn_id")
+                        if expected_target is not None and (not owner or target != expected_target
+                                or observed["result"]["brain"].get("turn_id") != expected_target):
+                            return refuse("target_activity_changed")
+                        if expected_target is not None and owner.get("turn_id") is None:
+                            # The journal can predate the first transport guard.
+                            # Both original lookup and the live brain proved this ID.
+                            attached = self.core._resources.attach_turn(expected_target, expected_target)
+                            if attached["status"] != "known":
+                                return refuse("original_turn_unavailable")
                         if not isinstance(target, str) or not _ID.fullmatch(target):
                             return refuse("original_activity_unavailable")
                 pages = db.execute("PRAGMA page_count").fetchone()[0]
@@ -1260,7 +1318,8 @@ class CoreService:
                     return _reply("rejected", reason="service_receipt_capacity_unavailable")
                 if action == "run":
                     from .activity import reserve
-                    admitted, account = reserve(self.core, member, op, arguments["objective"])
+                    admitted, account = reserve(self.core, member, op, arguments["objective"],
+                                                request_kind="autonomous" if startup else "human")
                     if admitted["status"] != "known":
                         return refuse(admitted.get("reason") or "activity_admission_unavailable")
                 now = time.time_ns()
@@ -1308,8 +1367,11 @@ class CoreService:
                 while action not in _CONTROLS and (outcome.get("result") or {}).get("operation_state") in {"running", "queued"}:
                     time.sleep(.03)
                     outcome = self.core.brain(member, "lookup", operation_id=op)
+            elif action == "habitat_apply_suggestion":
+                outcome = self.core._apply_habitat_suggestion(member, op)
             else:
-                outcome = self.core.execute("habitats", _HABITAT_ACTIONS[action], {"member_id": member}, op)
+                settings = {key: value for key, value in arguments.items() if key != "operation_id"}
+                outcome = self.core.execute("habitats", _HABITAT_ACTIONS[action], settings, op)
             summary = _summary(outcome)
             if action in _CONTROLS:
                 target = arguments["target_operation_id"]
@@ -1321,7 +1383,7 @@ class CoreService:
                 if (activity.get("result") or {}).get("state") == "ended":
                     self.core._autonomy.reconcile(member, target, "ended",
                                                   reason=(activity.get("result") or {}).get("reason"))
-                    self._settle_autonomous_receipt(member, target)
+                    self._settle_activity_receipts(member, target)
             uncertain = summary["status"] == "unknown" or summary["operation_state"] in {"unknown", "running", "queued"}
             if action in _CONTROLS and summary["status"] == "known":
                 uncertain = False
@@ -1336,6 +1398,9 @@ class CoreService:
             if arguments.get("target_operation_id") is not None:
                 summary["target_operation_id"] = arguments["target_operation_id"]
             with self._lock:
+                self._observe_startup_wake(member, arguments.get("target_operation_id") or op,
+                                           summary.get("operation_state") or summary["status"],
+                                           summary.get("reason"))
                 try:
                     with self._database() as db:
                         self._update(db, op, member, state, summary)
@@ -1352,7 +1417,7 @@ class CoreService:
                         autonomous_state = {"ended": "ended", "held": "held"}.get(grant.get("state"), "unknown")
                         self.core._autonomy.reconcile(member, original,
                             autonomous_state, reason=summary.get("reason"))
-                        self._settle_autonomous_receipt(member, original)
+                        self._settle_activity_receipts(member, original)
                 except (OSError, sqlite3.Error):
                     # The previous durable receipt remains unresolved on restart.
                     pass
@@ -1362,7 +1427,82 @@ class CoreService:
                     self._controls.discard(member)
                 self._workers.pop(op, None)
 
+    def poll_host_pressure(self):
+        """Run one trusted observation, without accepting metrics over the socket."""
+        if not self._opened:
+            raise RuntimeError("Service is not open")
+        with self._track_lifecycle(mutating=True) as active:
+            if not active:
+                return {"state": "stopping", "reason": "service_stopping"}
+            return self._pressure.poll()
+
+    def _observe_startup_wake(self, member, op, state, reason):
+        """Only the original submission can resolve a service invitation."""
+        with self._lock:
+            wakes = self.core._startup_wakes
+            wake = wakes.get(member)
+            if wake and wake["operation_id"] == op and wake["state"] == "accepted":
+                wakes[member] = {**wake, "state": state, "reason": reason}
+
+    def poll_startup_wakes(self):
+        """Serialize the service's one-time invitations with ordinary selection."""
+        if not self._opened:
+            raise RuntimeError("Service is not open")
+        if self._autonomy_gate.acquire(blocking=False):
+            try:
+                self._offer_startup_wakes()
+            finally:
+                self._autonomy_gate.release()
+
+    def _offer_startup_wakes(self):
+        """Offer one decision per member, independently of ordinary wake rules.
+
+        A shared account or full worker pool can delay an unsubmitted notice.
+        Nothing after handoff, including a lost acknowledgement, can requeue it.
+        """
+        wakes = self.core._startup_wakes
+        for member in wakes:
+            with self._lock:
+                if self._closing or self._autonomy_stop.is_set():
+                    return
+                wake = wakes[member]
+                if wake["state"] != "pending":
+                    continue
+                op = wake["operation_id"]
+                try:
+                    if not self.core._member_available(member):
+                        reason = "member_unavailable"
+                    elif self.core._decisions.blocks_admission(member):
+                        reason = "member_execution_held"
+                    elif self.core._resources.owner(member):
+                        reason = "original_operation_unresolved"
+                    else:
+                        reason = self.core._wake_block(member, op, require_guest=False)
+                    if reason:
+                        waiting = reason in {"account_busy", "local_capacity_busy"}
+                        wakes[member] = {**wake, "state": "pending" if waiting else "blocked", "reason": reason}
+                        continue
+                    wakes[member] = {**wake, "state": "accepted", "reason": None}
+                    result = self._submit("run", {"member_id": member, "operation_id": op,
+                                                  "objective": _STARTUP_INVITATION}, startup=True)
+                    receipt = result.get("result") or {}
+                    if receipt.get("state") == "accepted" and result["status"] == "known":
+                        continue
+                    reason = result.get("reason") or (receipt.get("outcome") or {}).get("reason")
+                    if reason == "worker_unavailable":
+                        self.core._resources.finish(op, "ended", reason=reason, worker_quiescent=True)
+                    state = "unknown" if result["status"] == "unknown" else "blocked"
+                    self._observe_startup_wake(member, op, state, reason or "wake_not_admitted")
+                except Exception:
+                    wakes[member] = {**wake, "state": "unknown", "reason": "startup_wake_unavailable"}
+
     def _autonomy_loop(self):
+        try:
+            self._resume_interrupted_activities()
+        except Exception:
+            # Do not loop on an uncertain recovery decision.
+            with self._lock:
+                self._autonomy_status = {"state": "unavailable", "reason": "restart_recovery_unavailable"}
         while not self._autonomy_stop.wait(1.0):
             try:
                 self.poll_autonomy()
@@ -1372,6 +1512,7 @@ class CoreService:
                 with self._lock:
                     self._autonomy_status = {"state": "unavailable",
                                              "reason": "autonomy_observation_unavailable"}
+            self.poll_startup_wakes()
 
     def _reminder_loop(self):
         while not self._reminder_stop.wait(1.0):
@@ -1472,47 +1613,92 @@ class CoreService:
         finally:
             self._reminder_gate.release()
 
-    def _recover_autonomous_workers(self):
+    def _recover_activity_workers(self):
         """Use exclusive startup ownership, never a quiet UI, as quiescence proof.
 
         This runs before any new worker exists. Uncertain remote effects retain
         account ownership even though the previous local execution has ended.
         """
-        originals = {(member, self.core._autonomy.read(member)["result"]["operation_id"])
-                     for member in self.core._autonomy.configured_members()}
+        self._restart_recovery = {}
+        pending_stops = set()
+        originals = self.core._resources.interrupted_activities()
+        originals.update((member, self.core._autonomy.read(member)["result"]["operation_id"])
+                         for member in self.core._autonomy.configured_members())
         with self._database() as db:
             for row in db.execute("SELECT * FROM receipts WHERE action IN ('run','resume','activity_stop','interrupt') "
                                   "AND state IN ('unknown','accepted','running')"):
                 target = row["operation_id"] if row["action"] == "run" else json.loads(row["outcome"]).get("target_operation_id")
                 if isinstance(target, str) and _ID.fullmatch(target):
                     originals.add((row["member_id"], target))
-        for member, original in originals:
-            if original is None:
-                continue
+                    if row["action"] in _CONTROLS:
+                        pending_stops.add(target)
+        for member, original in sorted(pair for pair in originals if pair[1] is not None):
             observed = self.core._resources.lookup(original)
             grant = observed.get("result") or {}
             if (observed["status"] != "known" or grant.get("member_id") != member
-                    or grant.get("request_kind") != "autonomous"):
+                    or grant.get("request_kind") not in {"autonomous", "human"}):
                 continue
             if grant.get("state") == "ended":
-                self._settle_autonomous_receipt(member, original)
+                self._settle_activity_receipts(member, original)
+                continue
+            if grant.get("state") == "held" and not grant["worker"]:
+                # A known pause (e.g. lost authorization) is not an interruption.
                 continue
             try:
                 brain = self.core.brain(member, "lookup", operation_id=original)
             except (PermissionError, OSError, ValueError):
                 brain = {"status": "unknown", "result": None}
-            dispatches = self.core._resources.dispatches(original)
-            unused = (brain.get("reason") == "operation_not_found"
+            dispatches = self.core._resources.dispatch_counts(original)
+            unused = (brain["status"] == "unknown" and brain.get("reason") == "operation_not_found"
                 and grant.get("execution_id") is None and grant.get("turn_id") is None and not dispatches)
             terminal = (brain["status"] == "known"
+                and (brain.get("result") or {}).get("brain", {}).get("turn_id") == original
                 and (brain.get("result") or {}).get("operation_state") in {"completed", "failed", "cancelled"}
                 and all(item["state"] == "settled" for item in dispatches))
-            self.core._resources.finish(original, "ended" if unused or terminal else "unknown",
-                reason="unused_grant_reconciled" if unused else "original_completion_reconciled" if terminal
-                    else "service_execution_interrupted", worker_quiescent=True)
-            self._settle_autonomous_receipt(member, original)
+            if unused or terminal:
+                self.core._resources.finish(original, "ended", worker_quiescent=True,
+                    reason="unused_grant_reconciled" if unused else "original_completion_reconciled")
+                self._settle_activity_receipts(member, original)
+                continue
+            if grant["state"] != "unknown" or grant["worker"]:
+                self.core._resources.finish(original, "unknown",
+                    reason="service_execution_interrupted", worker_quiescent=True)
+            stopped = original in pending_stops or grant["stop_state"] != "none"
+            self._restart_recovery[member] = {"operation_id": original,
+                "state": "blocked" if stopped else "pending", "reason": "activity_stopped" if stopped else None}
 
-    def _settle_autonomous_receipt(self, member, original):
+    def _resume_interrupted_activities(self):
+        """Consult outside the service lock. A stale choice never follows a new owner."""
+        from .restart_recovery import decide, evidence
+
+        for member, pending in list(self._restart_recovery.items()):
+            if self._autonomy_stop.is_set():
+                return
+            if pending["state"] != "pending":
+                continue
+            original = pending["operation_id"]
+            try:
+                result, revision = decide(self.core, member, original)
+                if revision is not None:
+                    with self._lock:
+                        if self._closing or self._autonomy_stop.is_set():
+                            return
+                        current, reason = evidence(self.core, member, original)
+                        if current is None or current[1] != revision:
+                            result = {"state": "blocked", "reason": reason or "recovery_evidence_changed"}
+                        else:
+                            command_id = self.core._resources.fresh_id()
+                            response = self._submit("resume", {"member_id": member,
+                                "operation_id": command_id}, expected_target=original)
+                            result = {"resume_operation_id": command_id, "reason": response.get("reason"),
+                                      "state": "submitted" if response["status"] == "known" else "blocked"}
+            except Exception:
+                # Preserve custody and continue reviewing unrelated activities.
+                result = {"state": "blocked", "reason": "restart_recovery_unavailable"}
+            with self._lock:
+                self._restart_recovery[member] = {"operation_id": original, **result}
+
+    def _settle_activity_receipts(self, member, original):
         """Repair a lost service acknowledgement from the exact ended grant.
 
         Ended means custody is reconciled, not that a task produced a successful
@@ -1520,7 +1706,7 @@ class CoreService:
         """
         observed = self.core._resources.lookup(original)
         grant = observed.get("result") or {}
-        if (observed["status"] != "known" or grant.get("request_kind") != "autonomous"
+        if (observed["status"] != "known" or grant.get("request_kind") not in {"autonomous", "human"}
                 or grant.get("member_id") != member or grant.get("state") != "ended"):
             return
         with self._database() as db:
@@ -1573,6 +1759,12 @@ class CoreService:
 
             # Laya can take time; neither the UI nor a stop command waits on the
             # service mutex while it ranks the already feasible arrangements.
+            # If a member's own opportunity is already due, deliver the
+            # startup notice in that same consultation without a second turn.
+            wakes = self.core._startup_wakes
+            for candidate in candidates:
+                if wakes.get(candidate["member_id"], {}).get("state") == "pending":
+                    candidate["startup"] = True
             decision = self.core.select_autonomous(candidates, self.core._resources.fresh_id(),
                                                     commit_guard=commit_guard)
             selected = (decision.get("result") or {}).get("selected")
@@ -1581,34 +1773,39 @@ class CoreService:
                     self._autonomy_status = {"state": "observing", "reason": decision.get("reason")}
                     self._autonomy_retry_at = time.monotonic() + 30
                 return decision
+            member, op = selected["member_id"], selected["operation_id"]
             try:
-                result = self._submit("run", selected)
+                with self._lock:
+                    wake = wakes.get(member)
+                    if wake and wake["state"] == "pending":
+                        wakes[member] = {**wake, "operation_id": op,
+                                         "state": "accepted", "reason": None}
+                    result = self._submit("run", selected)
             except Exception:
-                self.core._autonomy.reconcile(selected["member_id"], selected["operation_id"],
-                    "unknown", reason="autonomous_dispatch_unknown")
+                self._observe_startup_wake(member, op, "unknown", "autonomous_dispatch_unknown")
+                self.core._autonomy.reconcile(member, op, "unknown", reason="autonomous_dispatch_unknown")
                 raise
             receipt = result.get("result") or {}
             if result["status"] == "rejected" or receipt.get("state") in {"refused", "settled"}:
                 reason = result.get("reason") or (receipt.get("outcome") or {}).get("reason")
+                self._observe_startup_wake(member, op, "blocked", reason)
                 # No worker was accepted. Only this exact unused grant may be
                 # released; any already admitted effects remain unresolved.
-                self.core._resources.finish(selected["operation_id"], "ended", reason=reason,
-                                            worker_quiescent=True)
-                self.core._autonomy.reconcile(selected["member_id"], selected["operation_id"],
-                    "refused", reason=reason or "autonomous_dispatch_refused")
+                self.core._resources.finish(op, "ended", reason=reason, worker_quiescent=True)
+                self.core._autonomy.reconcile(member, op, "refused", reason=reason or "autonomous_dispatch_refused")
             elif result["status"] == "unknown":
-                self.core._autonomy.reconcile(selected["member_id"], selected["operation_id"],
-                    "unknown", reason="autonomous_dispatch_unknown")
+                self._observe_startup_wake(member, op, "unknown", "autonomous_dispatch_unknown")
+                self.core._autonomy.reconcile(member, op, "unknown", reason="autonomous_dispatch_unknown")
             with self._lock:
                 self._autonomy_status = {"state": "observing", "reason": result.get("reason")}
             return result
         finally:
             self._autonomy_gate.release()
 
-    def _serve_stage_b(self, peer, request):
+    def _serve_review(self, peer, request):
         """Finish a model re-check even if the original client disconnects."""
         with peer:
-            result = self.request("termination_stage_b", **request["arguments"])
+            result = self.request(request["action"], **request["arguments"])
             try:
                 _send(peer, {"request_id": request["request_id"], **result})
             except (OSError, ValueError):
@@ -1633,7 +1830,7 @@ class CoreService:
             path.unlink()
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         identity = None
-        reviews = []
+        review_pools = {"termination_stage_b": [], "habitat_suggest": []}
         try:
             listener.bind(str(path))
             path.chmod(0o600)
@@ -1667,15 +1864,17 @@ class CoreService:
                                 or type(request["request_id"]) is not str
                                 or not _ID.fullmatch(request["request_id"]) or type(request["arguments"]) is not dict):
                             raise ValueError("Invalid service envelope")
-                        # Keep the listener available for immediate human stops
-                        # while Stage B waits for Laya. Never queue a confirmation
-                        # behind other reviews or infer the original outcome.
-                        if request["action"] == "termination_stage_b":
-                            reviews = [worker for worker in reviews if worker.is_alive()]
-                            if len(reviews) < _MAX_STAGE_B_REVIEWS:
+                        # Keep human stops available during a model review. Hardware
+                        # advice must not consume Stage B's review capacity.
+                        action = request["action"]
+                        if type(action) is str and action in review_pools:
+                            reviews = review_pools[action]
+                            reviews[:] = [worker for worker in reviews if worker.is_alive()]
+                            limit = _MAX_STAGE_B_REVIEWS if action == "termination_stage_b" else 1
+                            if len(reviews) < limit:
                                 channel = peer.dup()
-                                worker = threading.Thread(target=self._serve_stage_b,
-                                                          args=(channel, request), name="reef-stage-b")
+                                worker = threading.Thread(target=self._serve_review,
+                                                          args=(channel, request), name="reef-" + action)
                                 try:
                                     worker.start()
                                 except RuntimeError:
@@ -1683,7 +1882,8 @@ class CoreService:
                                 else:
                                     reviews.append(worker)
                                     continue
-                            result = _reply("unknown", reason="termination_review_busy")
+                            result = _reply("unknown", reason="termination_review_busy"
+                                            if action == "termination_stage_b" else "habitat_suggestion_busy")
                         else:
                             result = self.request(request["action"], **request["arguments"])
                         _send(peer, {"request_id": request["request_id"], **result})
@@ -1691,8 +1891,9 @@ class CoreService:
                         continue
         finally:
             listener.close()
-            for worker in reviews:
-                worker.join()
+            for reviews in review_pools.values():
+                for worker in reviews:
+                    worker.join()
             if identity and path.exists() and (path.stat().st_dev, path.stat().st_ino) == identity:
                 path.unlink()
 
