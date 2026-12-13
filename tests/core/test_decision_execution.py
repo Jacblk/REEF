@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.core import Core, DecisionModel, LocalDecisionAdapter
@@ -456,9 +457,11 @@ class DecisionExecutionTests(unittest.TestCase):
             "decision_model_not_configured")
         self.assertEqual(absent.decision_status(member)["result"]["controls"], before)
         requester = self.birth(core)
-        approved = core.execute_decision("isolate", self.op(), actor={"kind": "member", "member_id": requester},
-                                         member_id=other, reason="isolate the other member",
-                                         scope="member_execution", expires_at_ns=expiry)
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = 1
+            approved = core.execute_decision("isolate", self.op(), actor={"kind": "member", "member_id": requester},
+                                             member_id=other, reason="isolate the other member",
+                                             scope="member_execution", expires_at_ns=expiry)
         self.assertEqual(approved["result"]["state"], "executed", approved)
         self.assertTrue(approved["result"]["model_consulted"])
         self.assertIsNone(approved["result"]["situation"])

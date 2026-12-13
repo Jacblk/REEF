@@ -62,6 +62,31 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
                              {"reference": result["result"]["record"]})
         self.assertEqual(review["result"]["dependencies"]["turn_count"], 1)
 
+    def test_first_chat_with_another_member_preserves_only_independent_work(self):
+        member, other = self.member(start=False), self.member("Moss", start=False)
+        self.steps.append(self.final("Independent working note 847."))
+        turn = self.core.brain(member, "run", operation_id=uuid4().hex,
+            objective="Think of a temporary note.", wait_seconds=10)
+        self.assertEqual(turn["result"]["operation_state"], "completed", turn)
+        _, other_message = self.source_message(other)
+        self.assertEqual(self.core.open_private(member, uuid4().hex)["status"], "known")
+        self.core = self.reopen()
+        self.steps.append(self.final("Continuing."))
+        next_turn = self.core.brain(member, "run", operation_id=uuid4().hex,
+            objective="Continue your work.", wait_seconds=10)
+        self.assertEqual(next_turn["result"]["operation_state"], "completed", next_turn)
+        context = str(self.model_requests[-1]["input_items"])
+        self.assertIn("Independent working note 847.", context)
+        self.assertNotIn(other_message["body"], context)
+
+        self.steps.append(self.final("Independent activity after my own chat."))
+        own = self.core.brain(other, "run", operation_id=uuid4().hex,
+            objective="A separate activity.", wait_seconds=10)
+        self.assertEqual(own["result"]["operation_state"], "completed", own)
+        context = str(self.model_requests[-1]["input_items"])
+        self.assertNotIn(other_message["body"], context)
+        self.assertNotIn("Read the message without implicitly retaining it.", context)
+
     def test_selected_memory_survives_reopen_and_history_expiry_in_a_new_activity(self):
         member = self.member()
         self.assertIsInstance(self.core.memories.profile, OrdinaryMemoryProfile)

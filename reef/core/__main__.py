@@ -74,6 +74,8 @@ def parser():
         "conversations", "conversation_history", "conversation_send",
         "conversation_lookup", "group_create", "group_read", "group_manage",
         "invitations", "invitation_respond", "recovery_status",
+        "collaboration_invite", "collaboration_inbox", "collaboration_status",
+        "collaboration_decide", "collaboration_lookup", "collaboration_contact", "collaboration_publish",
         "recovery_lookup", "recovery_export_metadata",
         "birth_submit", "birth_precheck", "birth_approve", "birth_withdraw",
         "birth_reject", "birth_clock_stop", "birth_reorder", "birth_status",
@@ -102,7 +104,11 @@ def parser():
     service.add_argument("--group-command", dest="group_command", choices=(
         "invite", "revoke", "remove", "promote", "demote", "transfer", "rename", "leave", "close"))
     service.add_argument("--invitation", dest="invitation_id")
-    service.add_argument("--decision", choices=("accept", "decline"))
+    service.add_argument("--decision", choices=("accept", "decline", "revoke", "close", "reopen", "publish", "withdraw"))
+    service.add_argument("--terms-file", type=Path, help="Original collaboration terms as UTF-8 text")
+    service.add_argument("--terms-hash")
+    service.add_argument("--withdrawal-seconds", type=int)
+    service.add_argument("--evidence-until-ns", type=int)
     service.add_argument("--before", type=int)
     service.add_argument("--limit", type=int)
     service.add_argument("--request-id", dest="request_id", help="32-char lowercase hex birth request ID")
@@ -121,7 +127,7 @@ def parser():
                          help="Direct named-human containment action for lifecycle_control")
     service.add_argument("--scope", help="Containment or deletion scope (lowercase snake_case)")
     service.add_argument("--expires-at-ns", dest="expires_at_ns", type=int,
-                         help="Future expiry timestamp in nanoseconds for lifecycle_control")
+                         help="Future control or offer expiry as Unix nanoseconds")
     service.add_argument("--capacity-bytes", dest="capacity_bytes", type=int,
                          help="Authorized retained-storage capacity in bytes")
     service.add_argument("--alert-remaining-bytes", dest="alert_remaining_bytes", type=int,
@@ -348,10 +354,14 @@ def run(options):
             "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
             "request_id", "stage_a_id", "intent", "display_name", "reason", "scope", "expires_at_ns",
+            "terms_hash", "withdrawal_seconds", "evidence_until_ns",
             "capacity_bytes", "alert_remaining_bytes", "kind", "reference", "released_bytes")
             if getattr(options, name, None) is not None}
         if options.cursor is not None:
-            arguments["cursor"] = options.cursor if options.command in {"accounts", "conversations", "invitations"} else json.loads(options.cursor)
+            arguments["cursor"] = options.cursor if options.command in {
+                "accounts", "conversations", "invitations", "collaboration_inbox"} else json.loads(options.cursor)
+        if getattr(options, "terms_file", None) is not None:
+            arguments["terms"] = _read_utf8_file(options.terms_file, 8192, "Terms")
         if options.command in {"conversations", "invitations"}:
             arguments.setdefault("cursor", "")
         if getattr(options, "group_command", None) is not None:

@@ -20,10 +20,12 @@ import tempfile
 
 from reef._foundation import canonical, safe_directory
 from .accounts import identifier
+from . import recovery_parts
 from .recovery import EXCLUDED, MAX_BYTES, SECTIONS, UNCOVERED, verify_bundle
 
 
 FORMAT = "reef-external-checkpoint-v1"
+PARTITIONED = "reef-external-checkpoint-v2"
 REPOSITORY_FORMAT = "reef-external-backup-v1"
 DISPOSAL_FORMAT = "reef-copy-disposal-v1"
 MAX_CHECKPOINTS = 1024
@@ -110,6 +112,11 @@ def _forbidden(value):
     return False
 
 
+def _check_projection(_section, row):
+    if _forbidden(row):
+        raise ValueError("Recovery publication refuses excluded secret material")
+
+
 def _buckets(captured_at_ns):
     seconds, nanos = divmod(captured_at_ns, 1_000_000_000)
     if seconds < 0 or nanos < 0:
@@ -156,11 +163,7 @@ class ExternalBackup:
         bundle = safe_directory(bundle)
         _private(bundle, directory=True)
         self._separate(bundle)
-        entries = list(bundle.iterdir())
-        if ({path.name for path in entries} != {"critical.json", "manifest.json"}
-                or any(path.is_symlink() or not path.is_file() for path in entries)):
-            raise ValueError("Unexpected recovery bundle member")
-        manifest, payload, actual = verify_bundle(bundle, expected_digest=expected_digest)
+        manifest, payload, actual = verify_bundle(bundle, expected_digest=expected_digest, visit_chat=_check_projection)
         if manifest["operation_id"] != operation_id:
             raise ValueError("External operation conflicts with the staged bundle")
         if _forbidden(payload):
@@ -191,12 +194,24 @@ class ExternalBackup:
             existing = self._list_checkpoints()
             if len(existing) >= self.MAX_CHECKPOINTS:
                 raise ValueError("External checkpoint budget exceeded")
-            if shutil.disk_usage(checkpoints).free < len(manifest_sealed) + len(critical_sealed) + 8 * 1024 ** 2:
+            chat = manifest.get("chat_parts", {})
+            extra = chat.get("bytes", 0) + chat.get("count", 0) * SEAL_OVERHEAD
+            if shutil.disk_usage(checkpoints).free < len(manifest_sealed) + len(critical_sealed) + extra + 8 * 1024 ** 2:
                 raise ValueError("Insufficient external publication capacity")
             folder.mkdir(mode=0o700)
             _write(folder / "manifest.sealed", manifest_sealed)
             _write(folder / "critical.sealed", critical_sealed)
+            if chat:
+                inventory = recovery_parts.Inventory()
+                for index in range(chat["count"]):
+                    source = bundle / recovery_parts.name(index)
+                    part = self._protect(_read(source, recovery_parts.MAX_PART_BYTES))
+                    _write(folder / recovery_parts.name(index, sealed=True), part)
+                    inventory.add(part)
+                record.update(format=PARTITIONED, sealed_parts=inventory.summary())
             _sync(folder)
+            # Read back sealed dependencies before publishing the completion marker.
+            self._dependencies(folder, record, expected_digest)
             _write(folder / "checkpoint.json", (canonical(record) + "\n").encode("ascii"))
             _sync(folder)
             _sync(checkpoints)
@@ -224,6 +239,10 @@ class ExternalBackup:
         record = self._record(marker, operation_id)
         if record["bundle_digest"] != expected_digest:
             raise ValueError("External checkpoint differs from the trusted digest")
+        return self._dependencies(folder, record, expected_digest, published=True)
+
+    def _dependencies(self, folder, record, expected_digest, *, published=False):
+        operation_id = record["operation_id"]
         opened = {}
         for name, field, limit in (("manifest.sealed", "manifest_sha256", 65536 + SEAL_OVERHEAD),
                                    ("critical.sealed", "critical_sha256", MAX_BYTES + SEAL_OVERHEAD)):
@@ -240,12 +259,35 @@ class ExternalBackup:
             if type(plain) is not bytes or len(plain) > (65536 if name.startswith("manifest") else MAX_BYTES):
                 raise ValueError("External checkpoint is corrupt")
             opened[name] = plain
+        fixed = {"manifest.sealed", "critical.sealed"}
+        if published:
+            fixed.add("checkpoint.json")
+        count = record.get("sealed_parts", {}).get("count", 0)
+        recovery_parts.check_members(folder, fixed, count, sealed=True)
+        inventory = recovery_parts.Inventory()
+
+        def read_chat(index):
+            if index >= count:
+                raise ValueError("Missing sealed conversation part")
+            sealed = _read(folder / recovery_parts.name(index, sealed=True),
+                           recovery_parts.MAX_PART_BYTES + SEAL_OVERHEAD)
+            inventory.add(sealed)
+            try:
+                return self.unseal(sealed)
+            except Exception as error:
+                raise ValueError("Unreadable sealed conversation part") from error
+
         with tempfile.TemporaryDirectory(prefix=".reef-external-", dir=self.repository.parent) as temporary:
             root = Path(temporary)
             _write(root / "manifest.json", opened["manifest.sealed"])
             _write(root / "critical.json", opened["critical.sealed"])
-            manifest, payload, observed = verify_bundle(root, expected_digest=expected_digest)
+            manifest, payload, observed = verify_bundle(root, expected_digest=expected_digest,
+                                                       visit_chat=_check_projection, read_chat=read_chat)
+        if count and inventory.summary() != record["sealed_parts"]:
+            raise ValueError("External conversation dependency digest differs")
         if (observed != record["bundle_digest"] or manifest["sections"] != record["sections"]
+                or manifest["profile_id"] != record["profile_id"]
+                or manifest["captured_at_ns"] != record["captured_at_ns"]
                 or manifest["payload_sha256"] != record["payload_sha256"]
                 or manifest["operation_id"] != operation_id or _forbidden(payload)):
             raise ValueError("Recovery dependency digest differs")
@@ -452,7 +494,11 @@ class ExternalBackup:
 
     def _record(self, path, operation_id):
         record = _json(_read(path, 65536))
-        if type(record) is not dict or set(record) != FIELDS or record["format"] != FORMAT:
+        if type(record) is dict and record.get("format") == PARTITIONED:
+            if set(record) != FIELDS | {"sealed_parts"}:
+                raise ValueError("Missing sealed conversation inventory")
+            recovery_parts.validate(record["sealed_parts"], overhead=SEAL_OVERHEAD)
+        elif type(record) is not dict or set(record) != FIELDS or record["format"] != FORMAT:
             raise ValueError("Invalid external checkpoint")
         identifier(record["operation_id"])
         identifier(record["profile_id"])

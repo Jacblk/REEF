@@ -167,7 +167,6 @@ class Core:
             from .ordinary_memory import derive_ordinary_memory_profile
             memory_profile = derive_ordinary_memory_profile(root, max_members)
             profile["ordinary_memory"] = {"version": 1, **asdict(memory_profile)}
-            profile["chat_enabled"] = False
         else:
             profile["synthetic_memory"] = {"version": 1, **asdict(memory_profile)}
         MemoryStore.provision(root / "memories", profile=memory_profile,
@@ -207,6 +206,7 @@ class Core:
         self._activity_instance = uuid4().hex
         self._brain_sessions_lock = threading.RLock()
         self._conversation_lock = threading.RLock()
+        self._chat_service = None
         self._accounts = AccountStore(self.root)
         self.profile = _profile(self.root)
         if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
@@ -262,7 +262,7 @@ class Core:
             with _configuration_lock(self.root):
                 profile = derive_ordinary_memory_profile(self.root, self.profile["max_members"])
                 self._save_profile({**self.profile, "ordinary_memory": {"version": 1, **asdict(profile)},
-                                    "ordinary_memory_pending": True, "chat_enabled": False})
+                                    "ordinary_memory_pending": True})
                 self._open_ordinary_memory()
         self.models = model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
             members=self.members, context=self.context, models=(),
@@ -454,22 +454,18 @@ class Core:
 
     @property
     def conversations_enabled(self):
-        return self.profile.get("ordinary_memory") is not None and self.profile.get("chat_enabled", True) is True
+        # The old chat_enabled bit recorded first use. It was never a consent
+        # or membership grant. Read old profiles without mutating a delegation
+        # that another member may currently be using.
+        return (self.profile.get("ordinary_memory") is not None
+                and self.profile.get("synthetic_memory") is None)
 
     @owned_mutation
     def enable_conversations(self):
-        """Enable conversation tools separately from ordinary memory custody."""
-        with _configuration_lock(self.root):
-            self._current()
-            if self.conversations_enabled:
-                return
-            if self.profile.get("synthetic_memory") is not None:
-                raise ValueError("An isolated synthetic profile cannot accept ordinary chat")
-            with self._brain_sessions_lock:
-                if self._brain_sessions or any(item["state"] != "ended"
-                        for item in self._resources.snapshot()["activities"]):
-                    raise PermissionError("Finish existing execution before enabling ordinary chat")
-            self._save_profile({**self.profile, "chat_enabled": True})
+        """Compatibility check for callers that previously enabled chat."""
+        self._current()
+        if not self.conversations_enabled:
+            raise ValueError("An isolated synthetic profile cannot accept ordinary chat")
 
     def conversation_source(self, member_id, source_id):
         """Read an exact authorized chat source, never another retained copy."""
@@ -510,15 +506,24 @@ class Core:
         return store(self).admission(member_id) if self.conversations_enabled else nullcontext()
 
     @owned_mutation
-    def maintain_conversations(self):
-        """Expire transient text without dispatching or resolving original effects."""
+    def _maintain_chat_records(self):
         if not self.conversations_enabled:
             return {"state": "not_enabled"}
+        if not (self.root / "conversations").exists() and not getattr(self, "_conversations_fault", None):
+            return {"state": "unused"}
         from .chat import store
+
+        reclaimed = store(self).maintenance()
+        return {"state": "available", "observed_at_ns": time.time_ns(), "history": reclaimed}
+
+    @owned_mutation
+    def maintain_conversations(self):
+        """Expire transient text without dispatching or resolving original effects."""
         from .ordinary_memory import OrdinaryMemoryContext
 
-        conversations = store(self)
-        reclaimed = conversations.maintenance()
+        result = self._maintain_chat_records()
+        if result["state"] != "available":
+            return result
 
         def source_valid(member_id, token):
             invitation = OrdinaryMemoryContext.invitation_reference(token)
@@ -533,8 +538,7 @@ class Core:
 
         expired = ReefAgentBackend.expire_transcripts(self.root / "harness", source_valid=source_valid)
         brain = BrainManager.expire_transcripts(self.root / "brains", expired)
-        return {"state": "available", "observed_at_ns": time.time_ns(),
-                "history": reclaimed, "expired_turns": len(brain)}
+        return {**result, "expired_turns": len(brain)}
 
     @owned_mutation
     def configure_resources(self, supply, operation_id):
@@ -637,7 +641,10 @@ class Core:
                              "used_bytes": None, "state": "not_implemented"}
         result["lasting_memory"] = {"used_bytes": None, "member_ceiling_bytes": None,
                                     "global_ceiling_bytes": None, "state": "not_implemented"}
-        if self.conversations_enabled:
+        if (self.conversations_enabled and not (self.root / "conversations").exists()
+                and not getattr(self, "_conversations_fault", None)):
+            result["history"].update(used_bytes=0, state="available")
+        elif self.conversations_enabled:
             from .chat import store
             from .conversations import ConversationStoreMalformed
             try:
@@ -899,7 +906,7 @@ class Core:
         if not self.conversations_enabled:
             return False
         from .chat import store
-        return store(self).autonomous_source_valid(member_id, source)
+        return store(self).autonomous_source_valid(member_id, source, admitted=admitted)
 
     def _resume_autonomous(self, member_id, operation_id):
         """Permit approved original-turn recovery after resource reacquisition.
@@ -2674,8 +2681,11 @@ class Core:
                         and action in {"list", "read", "write", "run", "lookup"}
                      or capability == "resources" and action in {"read", "events"}
                      or capability == "autonomy" and action in {"read", "configure", "lookup"}
+                     or capability == "collaboration" and self.conversations_enabled
+                        and action in {"invite", "inbox", "status", "decide", "lookup", "contact", "publish"}
                      or capability == "conversations" and self.conversations_enabled
                         and action in {"list", "directory", "history", "read", "send", "lookup", "group_create",
+                                       "open_private", "human_visibility",
                                        "group_read", "group_manage", "invitations", "invitation_respond"}
                      or capability == "memories" and self.memories is not None
                         and memory_authority(ctx, capability, action, arguments, operation_id)))
@@ -2691,7 +2701,9 @@ class Core:
                     dispatch=lambda command: self.habitats.guest_dispatch(self.context, allocation, command)))
             if self.conversations_enabled:
                 from .chat import ConversationAdapter
+                from .collaboration import CollaborationAdapter
                 adapters.append(ConversationAdapter(bound, self))
+                adapters.append(CollaborationAdapter(bound, self))
             if self.memories is not None:
                 store = MemoryStore(self.memory_root, authorize=memory_authority,
                                     checkpoint=self.memories.checkpoint, memory_uses=self._memory_uses,
@@ -3035,6 +3047,8 @@ class Core:
 
     def _activity_dispatch(self, call, kind, operation_id):
         from .activity import dispatch
+        if self._decisions.blocks_admission(call.member_id):
+            return False
         original = call.original_operation_id or call.turn_id or call.operation_id
         with ExitStack() as locks:
             if self.conversations_enabled:

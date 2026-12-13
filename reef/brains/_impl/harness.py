@@ -93,6 +93,14 @@ class ReefAgentBackend:
     capabilities = frozenset({"resume", "interrupt", "usage"})
 
     @staticmethod
+    def journal_commitments(root, manager_root, volume):
+        """Bytes still required by current journal operations on the given volume."""
+        try:
+            return journal_capacity.committed(Path(root), Path(manager_root), Path(volume))
+        except (OSError, AttributeError, NotImplementedError, ValueError, sqlite3.Error):
+            return None
+
+    @staticmethod
     def journal_storage(root, manager_root):
         """Advisory observation for member planning. No grant or private turn data."""
         try:
@@ -578,21 +586,25 @@ class ReefAgentBackend:
                 if previous_identity[:3] != identity[:3]:
                     continue
                 prior = json.loads(raw)
-                if "memory" in prior:
-                    if empty_manifest is None:
-                        raise ModelStepError("memory_context_required")
-                    if previous_identity[:-1] != identity[:-1] or prior.get("output_reclaimed"):
-                        continue
-                    if ("context_segments" not in prior or prior["memory"]["manifest"] != empty_manifest
+                if empty_manifest is not None:
+                    # Unscoped adapter history and stripped or differently bound
+                    # turns cannot prove independence from a former chat.
+                    if (previous_identity[:-1] != identity[:-1] or prior.get("output_reclaimed")
+                            or prior.get("transcript_expired") or "memory" not in prior
+                            or "context_segments" not in prior or prior["memory"]["manifest"] != empty_manifest
                             or set(lineage.dependencies(prior["context_segments"])) - {"collection:0", "sources:0"}):
                         return [], None
                     return json_copy(prior["context"], limit), prior.get("context_usage")
+                if "memory" in prior:
+                    raise ModelStepError("memory_context_required")
                 if prior.get("output_reclaimed"):
                     continue
                 if candidate is None and previous_identity[:-1] == identity[:-1]:
                     candidate = prior
             if candidate is not None:
                 return json_copy(candidate["context"], limit), candidate.get("context_usage")
+        if empty_manifest is not None:
+            return [], None
         return json_copy(list(call.history), limit), None
 
     def _prepare_memory(self, call, session, limit, dependencies=None):

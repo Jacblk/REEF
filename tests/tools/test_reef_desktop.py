@@ -224,6 +224,19 @@ class DesktopWidgetTests(unittest.TestCase):
 
 
 class RecoverySummaryTests(unittest.TestCase):
+    def test_operator_sees_capacity_and_capture_alerts_without_chat_details(self):
+        raw = response()
+        raw["result"]["service"]["chat_storage"] = {"alert": True, "admission_closed": True,
+                                                    "message": "Private conversation"}
+        raw["result"]["recovery"] = {"unconfirmed_exports": 2, "export_blocked": "recovery_staging_capacity"}
+        viewed = desktop.snapshot_view(raw)
+        alerts = desktop.system_alerts_view(viewed)["alerts"]
+        levels = {item["code"]: item["severity"] for item in alerts}
+        self.assertEqual(levels["chat_storage_pressure"], "danger")
+        self.assertEqual(levels["recovery_export_unconfirmed"], "warning")
+        self.assertEqual(levels["recovery_export_blocked"], "warning")
+        self.assertNotIn("Private conversation", str(viewed))
+
     def test_summary_separates_export_coverage_and_readiness(self):
         view = desktop.recovery_view({
             "state": "local_staging_only", "local_export": "local_staging_only",

@@ -15,6 +15,29 @@ def _rollback_bytes(db, page):
     return size + count * page
 
 
+def _outputs(manager):
+    # A new or pre-retention profile has no live Core submissions
+    # until the manager installs its schema on first use.
+    tracked = manager.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                              "AND name='transcript_retention'").fetchone()
+    return event_capacity.outstanding(manager) * transcripts.MANAGER_TURN_BYTES if tracked else 0
+
+
+def committed(root, manager_root, volume):
+    """Observe live, same-device journal needs without waiting on other writers."""
+    device = volume.stat().st_dev
+    needed = 0
+    if root.stat().st_dev == device:
+        with transcripts.database(root, "harness.sqlite", timeout=0) as db:
+            needed += _rollback_bytes(db, db.execute("PRAGMA page_size").fetchone()[0])
+    if manager_root.stat().st_dev == device:
+        with transcripts.database(manager_root, "brains.sqlite", timeout=0) as manager:
+            reusable = (manager.execute("PRAGMA page_size").fetchone()[0]
+                        * manager.execute("PRAGMA freelist_count").fetchone()[0])
+            needed += max(0, _outputs(manager) - reusable)
+    return needed
+
+
 def remaining(db, root, manager_root):
     """Report the tighter estimate. Never budget future prompts or tool calls."""
     free, space, _, page = event_capacity.headroom(db, root)
@@ -22,11 +45,7 @@ def remaining(db, root, manager_root):
     if manager_root is not None:
         with transcripts.database(manager_root, "brains.sqlite") as manager:
             other_free, other_space, reusable, _ = event_capacity.headroom(manager, manager_root)
-            # A new or pre-retention profile has no live Core submissions
-            # until the manager installs its schema on first use.
-            tracked = manager.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                                      "AND name='transcript_retention'").fetchone()
-            outputs = event_capacity.outstanding(manager) * transcripts.MANAGER_TURN_BYTES if tracked else 0
+            outputs = _outputs(manager)
         growth = max(0, outputs - reusable)
         if root.stat().st_dev == manager_root.stat().st_dev:
             free -= growth

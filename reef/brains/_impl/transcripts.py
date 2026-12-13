@@ -43,8 +43,8 @@ def private_uri(root, name):
 
 
 @contextmanager
-def database(root, name):
-    db = sqlite3.connect(private_uri(root, name), uri=True, timeout=5, isolation_level=None)
+def database(root, name, *, timeout=5):
+    db = sqlite3.connect(private_uri(root, name), uri=True, timeout=timeout, isolation_level=None)
     db.row_factory = sqlite3.Row
     try:
         db.execute("PRAGMA trusted_schema=OFF")

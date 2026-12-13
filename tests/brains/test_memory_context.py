@@ -114,6 +114,15 @@ class MemoryContextTests(unittest.TestCase):
         self.assertEqual(document["steps"][0]["memory_manifest"]["selection"][0]["revision"], 1)
         self.assertNotIn("Unselected historical secret", json.dumps(document))
 
+    def test_empty_memory_continuity_needs_a_matching_journal_not_unscoped_history(self):
+        self.memory.continue_empty_history = lambda prepared: True
+        self.memory.epoch, self.memory.withdrawn = 0, True
+        call = replace(self.call, history=({"role": "assistant", "content": "Unverified chat"},))
+        model = GuardedModel(final("Independent answer."))
+        backend = self.backend(model, memory_context=self.memory)
+        self.assertEqual(self.submit(backend, call).state, "completed")
+        self.assertEqual(model.requests[0]["input_items"], [{"role": "user", "content": "Use the selected memory."}])
+
     def test_new_generation_cannot_reimport_memory_answer_without_policy(self):
         model = GuardedModel(final("The remembered code is cedar."), final("Unexpected disclosure"))
         backend = self.backend(model, memory_context=self.memory)

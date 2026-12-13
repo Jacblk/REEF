@@ -23,6 +23,7 @@ import time
 from reef._foundation import canonical, digest, safe_directory
 
 from . import resource_history
+from .control_storage import headroom
 from .decision import consult
 
 
@@ -204,14 +205,23 @@ class CoreResources:
         free = db.execute("PRAGMA freelist_count").fetchone()[0]
         return (pages - free) * db.execute("PRAGMA page_size").fetchone()[0]
 
-    def _storage_headroom(self, db):
-        """Estimate space for control writes. No filesystem space is preallocated."""
+    @staticmethod
+    def _control_reserve(db):
         # Keep the former gap between admission and exhaustion for SQLite
         # journals and indexes, plus one page per outstanding grant and effect.
         page_size = db.execute("PRAGMA page_size").fetchone()[0]
         owners = db.execute("SELECT COUNT(*) FROM grants WHERE state!='ended'").fetchone()[0]
         pending = db.execute("SELECT COUNT(*) FROM dispatches WHERE state!='settled'").fetchone()[0]
-        reserve = _CONTROL_HEADROOM + (owners + pending) * page_size
+        return _CONTROL_HEADROOM + (owners + pending) * page_size
+
+    def conversation_reserve(self):
+        """Share the ledger's outstanding obligations without measuring disk twice."""
+        with self._database() as db:
+            return self._control_reserve(db), self._setting(db, "host_admission_frozen", False)
+
+    def _storage_headroom(self, db):
+        """Estimate space for control writes. No filesystem space is preallocated."""
+        reserve = self._control_reserve(db)
         try:
             free = shutil.disk_usage(self.root).free
         except OSError:
@@ -1450,7 +1460,9 @@ class CoreResources:
         if len(preview["eligible"]) == 1:
             decision["reason"] = "single_feasible_candidate"
         if consult_scheduler:
+            space = headroom(self.root)
             projection = {"worker_package": 1, "eligible_count": preview["eligible_count"],
+                          "control_storage": {key: space[key] for key in ("alert", "admission_closed")},
                           "retained_storage": {key: retained[key] for key in ("alert", "pressure")},
                           "fairness_forced": preview["fairness_forced"],
                           "candidate_order": "persistent_member_rotation"}

@@ -28,11 +28,12 @@ from reef._foundation import canonical, digest, safe_directory
 from reef.capabilities.contracts import json_copy
 
 from .decision import consult
+from . import reminder_retry
+from .control_storage import headroom
 
 
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _REASON = re.compile(r"[a-z0-9_]{1,100}\Z")
-_BYTES = 8 * 1024 * 1024
 
 BIRTH_STATES = frozenset({"submitted", "queued", "committed", "withdrawn", "rejected"})
 TERMINAL_BIRTH_STATES = frozenset({"committed", "withdrawn", "rejected"})
@@ -240,6 +241,7 @@ class BirthRequestStore:
         else:
             os.close(descriptor)
         with self._database(write=True) as db:
+            reminder_retry.ensure(db)
             db.execute("""CREATE TABLE IF NOT EXISTS operations (
                 operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, response TEXT NOT NULL)""")
             db.execute("CREATE TABLE IF NOT EXISTS births (operation_id TEXT PRIMARY KEY, state TEXT NOT NULL)")
@@ -327,8 +329,6 @@ class BirthRequestStore:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA secure_delete=ON")
             db.execute("PRAGMA foreign_keys=ON")
-            page_size = db.execute("PRAGMA page_size").fetchone()[0]
-            db.execute("PRAGMA max_page_count=" + str(_BYTES // page_size))
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()
@@ -598,10 +598,12 @@ class BirthRequestStore:
                         result = self._submit_result(existing, action=action_label)
                         reply = (_reply("rejected", result, existing["terminal_reason"])
                                  if existing["state"] == "rejected" else _reply("known", result))
-                        if operation_id is not None:
+                        if operation_id is not None and not headroom(self.path)["admission_closed"]:
                             self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                         return reply
 
+                    if headroom(self.path)["admission_closed"]:
+                        return _reply("rejected", reason="lifecycle_storage_pressure")
                     now = self._clock()
                     raw_display = copied.get("display_name")
                     safe_display = raw_display if _display_name_valid(raw_display) else None
@@ -868,6 +870,8 @@ class BirthRequestStore:
                     prior = self._check_operation(db, operation_id, op_fingerprint)
                     if prior is not None:
                         return prior
+                if headroom(self.path)["admission_closed"]:
+                    return _reply("rejected", reason="lifecycle_storage_pressure")
                 if normalized_actor["kind"] != "human":
                     reply = _reply("rejected", reason="human_creation_required")
                     if operation_id is not None:
@@ -988,6 +992,8 @@ class BirthRequestStore:
                     prior = self._check_operation(db, operation_id, op_fingerprint)
                     if prior is not None:
                         return prior
+                if headroom(self.path)["admission_closed"] and not (request_id and self._already_reserved(request_id)):
+                    return _reply("rejected", reason="lifecycle_storage_pressure")
                 if normalized_actor["kind"] != "human":
                     reply = _reply("rejected", reason="human_creation_required")
                     if operation_id is not None:
@@ -1649,6 +1655,7 @@ class BirthRequestStore:
             self._ensure()
             now = self._clock()
             ready_candidates = []
+            retries = reminder_retry.RetrySummary()
             ready_ids = []
             sent_ids = []
             timed_out_ids = []
@@ -1664,10 +1671,13 @@ class BirthRequestStore:
                     ready_since = row["ready_since_ns"]
                     if ready_since is not None and now - ready_since >= BIRTH_REMINDER_WAIT_NS:
                         ready_ids.append(request_id)
-                        ready_candidates.append((request_id, ready_since))
+                        if not retries.waiting(db, ("birth", request_id, ready_since), now):
+                            ready_candidates.append((request_id, ready_since))
 
             if self._reminder_sender is not None:
                 for request_id, ready_since in ready_candidates:
+                    if headroom(self.path)["admission_closed"]:
+                        break
                     payload = {
                         "template_id": BIRTH_REMINDER_TEMPLATE_ID,
                         "request_id": request_id,
@@ -1679,6 +1689,12 @@ class BirthRequestStore:
                         self._reminder_sender(payload)
                     except Exception:
                         with self._database(write=True) as db:
+                            if not db.execute("SELECT 1 FROM birth_requests WHERE request_id=? AND state='queued' "
+                                              "AND ready_since_ns=? AND reminder_sent_at_ns IS NULL",
+                                              (request_id, ready_since)).fetchone():
+                                continue
+                            if not retries.first_failure(db, ("birth", request_id, ready_since), self._clock()):
+                                continue
                             self._append_event(
                                 db, request_id, "reminder_failed", now, "core",
                                 {
@@ -1691,11 +1707,13 @@ class BirthRequestStore:
                     sent_at = self._clock()
                     payload["sent_at_ns"] = sent_at
                     with self._database(write=True) as db:
-                        db.execute(
+                        updated = db.execute(
                             "UPDATE birth_requests SET reminder_sent_at_ns=?, reminder_template_id=? "
-                            "WHERE request_id=? AND state='queued'",
-                            (sent_at, BIRTH_REMINDER_TEMPLATE_ID, request_id),
-                        )
+                            "WHERE request_id=? AND state='queued' AND ready_since_ns=? AND reminder_sent_at_ns IS NULL",
+                            (sent_at, BIRTH_REMINDER_TEMPLATE_ID, request_id, ready_since),
+                        ).rowcount
+                        if not updated:
+                            continue
                         self._append_event(
                             db, request_id, "reminder_sent", sent_at, "core",
                             {
@@ -1711,6 +1729,7 @@ class BirthRequestStore:
                 "ready_request_ids": ready_ids,
                 "sent_request_ids": sent_ids,
                 "timed_out_request_ids": timed_out_ids,
+                **retries.view(),
             })
 
     def reorder_queue(self, operation_id, *, actor, request_id=None):
@@ -1729,6 +1748,8 @@ class BirthRequestStore:
                 prior = self._check_operation(db, operation_id, op_fingerprint)
                 if prior is not None:
                     return prior
+                if headroom(self.path)["admission_closed"]:
+                    return _reply("rejected", reason="lifecycle_storage_pressure")
                 if normalized_actor["kind"] == "member":
                     reply = _reply("rejected", reason="birth_queue_access_denied")
                     self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
@@ -2044,6 +2065,7 @@ class BirthRequestStore:
                     return reply
                 _wipe_file(self.initial_notes_dir / (request_id + ".json"))
                 db.execute("DELETE FROM birth_events WHERE request_id=?", (request_id,))
+                db.execute("DELETE FROM reminder_retries WHERE kind='birth' AND original_id=?", (request_id,))
                 db.execute("DELETE FROM birth_requests WHERE request_id=?", (request_id,))
                 reply = _reply("known", {
                     "state": "executed",

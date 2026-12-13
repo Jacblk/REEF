@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.brains import ModelStepError
@@ -20,6 +21,120 @@ class CoreServiceRecoveryTests(unittest.TestCase):
     reopen = fixtures.CoreRuntimeTests.reopen
     member = fixtures.CoreRuntimeTests.member
     final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def test_first_conversation_does_not_wait_for_an_unrelated_running_model(self):
+        first, other = self.member(start=False), self.member("Moss", start=False)
+        entered, release = threading.Event(), threading.Event()
+        original, opening = uuid4().hex, uuid4().hex
+
+        def active(request):
+            entered.set()
+            self.assertTrue(release.wait(8))
+            return self.final("Independent result")
+
+        self.steps.append(active)
+        with CoreService(self.core) as service:
+            try:
+                started = service.request("run", member_id=first, operation_id=original, objective="Work once")
+                self.assertEqual(started["status"], "known", started)
+                self.assertTrue(entered.wait(4))
+                opened = service.request("conversation_open", member_id=other, operation_id=opening)
+                self.assertEqual(opened["status"], "known", opened)
+                during = service.request("resources")["result"]["history"]["physical"]["other_control_bytes"]
+                self.assertEqual(service.request("group_create", title="Other work",
+                                                 operation_id=uuid4().hex)["status"], "known")
+            finally:
+                release.set()
+            self.wait_receipt(service, original, "settled")
+            again = service.request("conversation_open", member_id=other, operation_id=opening)
+            after = service.request("resources")["result"]["history"]["physical"]["other_control_bytes"]
+            self.assertGreater(during - after, 2 << 20)
+            self.assertEqual(again["result"]["conversation_id"], opened["result"]["conversation_id"])
+            self.assertFalse(again["result"]["created"])
+        self.assertEqual(len(self.model_requests), 1)
+        self.assertFalse(self.driver.launches)
+
+    def test_first_chat_group_and_contact_do_not_resolve_a_different_members_unknown_call(self):
+        first, other = self.member(start=False), self.member("Moss", start=False)
+        original = uuid4().hex
+
+        def lost(request):
+            raise ModelStepError("fixture_reply_lost", uncertain=True)
+
+        self.steps.append(lost)
+        with CoreService(self.core) as service:
+            service.request("run", member_id=first, operation_id=original, objective="Call once")
+            self.wait_receipt(service, original, "unknown")
+        with CoreService(self.reopen()) as service:
+            before = service.request("lookup", operation_id=original)["result"]
+            self.assertEqual(before["state"], "unknown")
+            for action, arguments in (("conversation_open", {"member_id": other}),
+                                      ("group_create", {"title": "A separate project"}),
+                                      ("collaboration_publish", {"decision": "publish"})):
+                with self.subTest(action=action):
+                    opened = service.request(action, operation_id=uuid4().hex, **arguments)
+                    self.assertEqual(opened["status"], "known", opened)
+            self.assertEqual(service.request("lookup", operation_id=original)["result"], before)
+        self.assertEqual(len(self.model_requests), 1)
+        self.assertFalse(self.driver.launches)
+
+    def test_history_compacts_but_cannot_reissue_settled_or_refused_operations(self):
+        member, original = self.member(), uuid4().hex
+        args = dict(member_id=member, operation_id=original, objective="Run once")
+        invalid = dict(member_id=member, operation_id=uuid4().hex, target_operation_id=uuid4().hex)
+        self.steps.append(self.final("Completed once"))
+        with CoreService(self.core) as service:
+            service.request("run", **args)
+            self.wait_receipt(service, original, "settled")
+            refused = service.request("interrupt", **invalid)
+            self.assertEqual(refused["reason"], "target_activity_not_active")
+        with patch("time.time_ns", return_value=time.time_ns() + 31 * 86400 * 10**9), CoreService(self.core) as service:
+            for action, request in (("run", args), ("interrupt", invalid)):
+                prior = service.request("lookup", operation_id=request["operation_id"])
+                self.assertEqual(prior["status"], "known", prior)
+                self.assertTrue(prior["result"]["outcome"]["details_expired"])
+                self.assertEqual(service.request(action, **request)["result"], prior["result"])
+            self.assertEqual(service.request("interrupt", **invalid)["reason"], refused["reason"])
+            self.assertEqual(service.request("run", **{**args, "objective": "Again"})["reason"],
+                             "operation_conflict")
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_hold_after_reservation_releases_only_the_unused_run(self):
+        member, operation = self.member(), uuid4().hex
+        brain = self.core.brain
+
+        def intercept(target, action, **options):
+            if action == "run":
+                self.assertEqual(self.core._resources.owner(target)["operation_id"], operation)
+                return {"status": "rejected", "result": None, "reason": "member_execution_held"}
+            return brain(target, action, **options)
+
+        with CoreService(self.core) as service, patch.object(self.core, "brain", side_effect=intercept):
+            service.request("run", member_id=member, operation_id=operation, objective="Before suspension")
+            settled = self.wait_receipt(service, operation, "settled")
+            self.assertEqual(settled["outcome"]["reason"], "member_execution_held")
+            self.assertIsNone(self.core._resources.owner(member))
+        self.assertEqual(self.model_requests, [])
+
+    def test_pressure_blocks_new_receipts_but_keeps_stop_and_settlement_available(self):
+        member = self.member()
+        with CoreService(self.core) as service, patch("shutil.disk_usage") as usage:
+            usage.return_value.free = 1024
+            snapshot = service.request("snapshot")["result"]
+            self.assertTrue(snapshot["service"]["control_storage"]["admission_closed"])
+            op = uuid4().hex
+            rejected = service.request("interrupt", member_id=member, operation_id=op,
+                                       target_operation_id=uuid4().hex)
+            self.assertEqual(rejected["reason"], "service_receipt_capacity_unavailable")
+            self.assertEqual(service.request("lookup", operation_id=op)["status"], "unknown")
+            invalid_stop = service.request("activity_stop", member_id=member, operation_id=uuid4().hex,
+                                           target_operation_id=uuid4().hex)
+            self.assertEqual(invalid_stop["reason"], "service_receipt_capacity_unavailable")
+            self.assertEqual(service.request("account_register", alias="New", operation_id=uuid4().hex)["status"],
+                             "rejected")
+            stop = uuid4().hex
+            self.assertEqual(service.request("stop", member_id=member, operation_id=stop)["status"], "known")
+            self.wait_receipt(service, stop, "settled")
 
     def test_stop_receipt_settles_while_original_request_is_still_unwinding(self):
         member, original, stop_id = self.member(), uuid4().hex, uuid4().hex
@@ -34,8 +149,10 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             try:
                 service.request("run", member_id=member, operation_id=original, objective="Stop before send")
                 self.assertTrue(entered.wait(5))
-                requested = service.request("activity_stop", member_id=member, operation_id=stop_id,
-                                            target_operation_id=original)
+                with patch("shutil.disk_usage") as usage:
+                    usage.return_value.free = 1
+                    requested = service.request("activity_stop", member_id=member, operation_id=stop_id,
+                                                target_operation_id=original)
                 self.assertEqual(requested["status"], "known", requested)
                 receipt = self.wait_receipt(service, stop_id, "settled")
                 self.assertEqual(receipt["outcome"]["target_operation_id"], original)

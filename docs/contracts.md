@@ -190,11 +190,22 @@ Core's authenticated local interface exposes `conversation_open`,
 `conversations`, `conversation_history`, `conversation_send` and
 `conversation_lookup`. It maps the one human to a stable local principal and
 does not accept a caller-selected author. The agent capability `conversations`
-offers member-bound `list`, `history`, `read` and `send`. Stable human-agent IDs
+offers member-bound `open_private`, `human_visibility`, `list`, `history`,
+`read` and `send`. Stable participant IDs
 uniquely identify a continuing private chat. Account/model changes do not change
 that identity or authorize a different member to read the records.
 
-A message is stored before a direct human wake is attempted. Each participant's
+Ordinary access is available at registration. A first conversation does not
+require unrelated activities to stop or change any binding. A matching
+independent working context can continue when the memory collection is empty.
+Prior chat, stripped transcripts and unverified adapter history confer no
+context rights. [History custody](private-chat.md#short-term-history-custody)
+keeps the per-member byte and time rules while admitting new control records
+against measured supply and the individual transaction's estimated peak.
+Recovery exports [partition conversation metadata](restricted-recovery.md#publication-and-original-receipts)
+at the same capture point as the other domains.
+
+A message is stored before a directed wake is attempted. Each participant's
 retention and the target's wake outcome are independent. Busy or unavailable
 admission is terminal for that original wake, even when conditions later improve.
 Unknown handoffs remain unknown; lookup and reconnect do not resubmit. Agent
@@ -230,10 +241,11 @@ Already retained personal judgments retain their separately acquired custody.
 Closing a group prevents new messages, joins and wakes without erasing retained
 history or resolving unknown external effects.
 
-Human group messages wake only structured current-member mention targets. Each
+Human and member messages directly wake only structured current-member mention targets in groups. Each
 target's retained copy and original wake are recorded independently; busy or
 unavailable targets receive terminal refusals without a queue. Plain mention
-text and agent-authored messages do not create human wakes. Final dispatch
+text has no wake authority. [Collaboration offers](collaboration.md) require
+independent acceptance of the recorded terms. Final dispatch
 rechecks the original trigger's current membership and source authority. See
 [group scope, interfaces and verification](group-chat.md).
 

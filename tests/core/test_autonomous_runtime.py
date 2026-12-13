@@ -272,6 +272,18 @@ class AutonomousRuntimeTests(unittest.TestCase):
         self.assertEqual(2, self.known(self.core._autonomy.read(member))["version"])
         self.assertEqual(selected["operation_id"], self.core.resource_snapshot(member)["activities"][0]["operation_id"])
 
+    def test_declined_invitation_cannot_start_a_new_activity(self):
+        member = self.member()
+        group = self.group(())
+        conversations = store(self.core)
+        self.policy(member, wake_on=("invitation",))
+        invitation = self.known(conversations.manage_group(conversations.human_id,
+            group["conversation_id"], "invite", uuid4().hex, member_id=member))
+        pending, = self.candidates()
+        self.known(conversations.respond_invitation(member, invitation["invitation_id"], "decline", uuid4().hex))
+        self.assertEqual(self.candidates(), [])
+        self.assertEqual("refused", self.known(self.core._autonomy.lookup(member, pending["operation_id"]))["state"])
+
     def test_invitation_decision_does_not_invalidate_original_activity_before_expiry(self):
         member = self.member()
         group = self.group(())

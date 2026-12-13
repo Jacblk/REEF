@@ -69,23 +69,40 @@ one. Records outside the selected scope remain in their original stores.
 Original timestamps, IDs, generations, hashes and uncertain occupancy are not
 reset. Snapshot access terms remain historical evidence.
 
-Each domain has finite row and byte admission limits; the combined payload is
-limited to 64 MiB. Staging reserves 64 MiB plus 8 MiB of free headroom before
-capture. Core retains at most 4,096 export receipts and does not prune uncertain
-ones. These are engineering bounds on staging and control records, separate
-from member chat and lasting-memory capacity. Oversized projections are refused
-as a whole, never silently truncated.
+The 64 MiB limit applies to `critical.json`, including conversation settings
+and per-section counts. Chat metadata streams separately. Other domains keep
+their existing row and byte checks. Preflight requires 64 MiB plus 8 MiB of
+headroom. When a conversation store exists and staging shares the live Core
+or chat filesystem, leave the host storage floor as well. Allow additional
+disk for the private chat spool and the published parts while both coexist.
+A failed capacity check cannot truncate the capture.
+Core retains at most 4,096 export receipts and preserves uncertain ones.
 
 ## Publication and original receipts
 
-`critical.json` contains the projections. `manifest.json` binds their format,
-scope, capture time, section digests, payload length/hash and explicit coverage.
-Files are created exclusively and privately, flushed and synced; the manifest
-is published only after the payload. A complete receipt follows verification.
-SHA-256 detects alteration relative to a trusted digest; it is not encryption,
-a signature or independent authority over the backup's contents.
+The legacy v1 bundle has `critical.json` and `manifest.json`. Readers still
+accept this layout. A capture with chat rows uses v2 and adds ordered
+`chat-00000000.json`, `chat-00000001.json` and subsequent parts, each at
+most 1 MiB. The collector streams only allowlisted metadata into a private
+temporary file under the same capture barriers as the other domains. Each
+part names the original export and its ordinal. Bodies, terms and group titles
+remain excluded. Publication proceeds outside the capture barriers.
 
-The durable receipt precedes capture. Repeating an original ID returns its
+The manifest binds scope, time, section hashes, payload length and explicit
+coverage. Its chat inventory binds the number and total bytes of all parts
+and hashes each ordered pair of length and SHA-256 digest. Core checks the
+payload, ordered parts and section counts before publishing the manifest,
+then verifies the complete private bundle before marking the receipt complete.
+Staging and chat lookups check every part, even after finding a match. A chat
+receipt belongs to its actor, a wake to its target, and a collaboration
+receipt to its actor. A nested participant ID conveys no authority. All
+reads require current controls. Integrity checks require a trusted digest.
+
+The desktop distinguishes a preflight capacity refusal from an unconfirmed
+capture. A staging refusal is visible to the current Core process until the
+next admitted export. Receipt exhaustion can also be observed after restart.
+Neither advances the last verified capture. The durable receipt precedes
+capture. Repeating an original ID returns its
 original result; different arguments conflict. Failed or interrupted capture
 remains `unknown`. Neither lookup nor a retry reconstructs missing data or
 publishes a replacement checkpoint. Partial directories remain private and
@@ -175,12 +192,17 @@ verified local bundle into a private directory that is already outside the
 live Core profile and outside the bundle. `profile` is that live Core root.
 The caller supplies `seal` and `unseal`. Reef does not generate, store or
 transmit a key, and a seal that returns the plaintext, or embeds it, is
-refused. Only `manifest.json` and `critical.json` are sealed. An extra bundle
-file, or a payload field such as `refresh_token`, `oauth_tokens`,
+refused. The manifest, critical payload and each declared chat part are
+sealed separately. An extra bundle file, or a payload field such as
+`refresh_token`, `oauth_tokens`,
 `provider_secrets` or `browser_profiles`, is refused before any checkpoint is
 created.
 
-The checkpoint file is written last. If it is missing, `publish` returns
+The checkpoint file is written after sealed readback and includes an inventory
+of the sealed parts. Verification compares the profile and capture time with
+the sealed manifest before custody decisions. An authorized disposal includes
+only the exact checkpoint's declared sealed parts and fixed files.
+If the checkpoint file is missing, `publish` returns
 `unknown` with `publication_unconfirmed` and does not finish the partial
 directory on retry. `verify(operation_id, expected_digest=...)` unseals into a
 private temporary directory beside the repository, checks the independent
