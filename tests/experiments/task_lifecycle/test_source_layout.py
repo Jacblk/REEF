@@ -67,6 +67,13 @@ class SourceLayoutTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(source_locator(name))
 
+    def test_unchanged_inventory_reuses_parsing_for_the_whole_tree(self):
+        from unittest.mock import patch
+
+        first = source_inventory()
+        with patch("ast.parse", side_effect=AssertionError("Reparsed an unchanged source")):
+            self.assertEqual(source_inventory(), first)
+
     def test_repeated_inventory_checks_current_bytes_and_import_membership(self):
         inventory = source_inventory()
         with tempfile.TemporaryDirectory() as folder:

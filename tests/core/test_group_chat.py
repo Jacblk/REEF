@@ -315,7 +315,6 @@ class GroupChatTests(unittest.TestCase):
         self.assertEqual(len(self.model_requests), 3)
 
     def test_shared_account_has_independent_per_target_wake_receipts(self):
-        member, other = self.member(), self.member("Moss")
         entered, release = threading.Event(), threading.Event()
 
         def controlled(request):
@@ -327,6 +326,7 @@ class GroupChatTests(unittest.TestCase):
 
         self.steps.append(controlled)
         with CoreService(self.core) as service:
+            member, other = self.member(), self.member("Moss")
             group = self.create(service)
             for target in (member, other):
                 self.join(service, group, target)
@@ -356,10 +356,26 @@ class GroupChatTests(unittest.TestCase):
             history = service.request("conversation_history", conversation_id=group, before=0, limit=32)
             self.assertEqual(len(history["result"]["messages"]), 1)
         self.assertEqual(len(self.model_requests), 1)
-        with CoreService(self.reopen()) as service:
-            receipt = service.request("conversation_lookup", operation_id=operation)
-            self.assertEqual(next(w for w in receipt["result"]["wakes"] if w["member_id"] == refused[0]["member_id"])["reason"], "account_busy")
-        self.assertEqual(len(self.model_requests), 1)
+        # Restart notices have their own operations. Let both finish and
+        # verify that neither reopens the refused mention.
+        reopened = self.reopen()
+        self.steps.extend((self.final("Rest"), self.final("Rest")))
+        with CoreService(reopened) as service:
+            for _ in range(2):
+                service.poll_startup_wakes()
+                for target in (member, other):
+                    notice = reopened.startup_wake(target)
+                    if notice["state"] == "accepted":
+                        self.completed(service, notice["operation_id"])
+            for target in (member, other):
+                notice = reopened.startup_wake(target)
+                self.assertEqual(notice["state"], "completed", notice)
+                self.assertNotIn(notice["operation_id"], {wake["operation_id"] for wake in wakes})
+            after_restart = service.request("conversation_lookup", operation_id=operation)
+            self.assertEqual(after_restart["result"]["wakes"], receipt["result"]["wakes"])
+        self.assertEqual(len(self.model_requests), 3)
+        for request in self.model_requests[1:]:
+            self.assertIn("one-time wake notice", str(request["input_items"]))
 
     def test_no_allowance_is_terminal_even_after_allowance_recovers(self):
         from tests.core._resource_fixture import observe
