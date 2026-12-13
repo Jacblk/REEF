@@ -293,9 +293,10 @@ class GroupChatTests(unittest.TestCase):
         self.assertEqual(self.model_requests, [])
 
     def test_member_tool_send_to_busy_account_is_retained_and_never_retried(self):
-        first, second = self.member(), self.member("Moss")
         self.core.enable_conversations()
         with CoreService(self.core) as service:
+            # The sender and recipient must not have independent startup notices.
+            first, second = self.member(), self.member("Moss")
             chat = self.capability(first, "open_private", {"member_id": second}, mutate=True)["result"]["conversation_id"]
             self.steps.extend((self.choose("tools.connect", {"capability": "conversations"}, "connect-chat"),
                 self.choose("conversations.send", {"conversation_id": chat, "body": "Hold this"}, "peer-send"),
@@ -308,6 +309,9 @@ class GroupChatTests(unittest.TestCase):
             self.assertEqual(item["wake"]["reason"], "account_busy")
             self.assertEqual(item["body"], "Hold this")
             service.poll_autonomy()
+            service.poll_startup_wakes()
+            retained = self.capability(second, "history", {"conversation_id": chat})
+            self.assertEqual(retained["result"]["messages"], [item])
         self.assertEqual(len(self.model_requests), 3)
 
     def test_shared_account_has_independent_per_target_wake_receipts(self):

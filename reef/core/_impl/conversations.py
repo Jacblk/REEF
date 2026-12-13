@@ -16,7 +16,7 @@ import stat
 import threading
 import time
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 from . import collaboration, conversation_storage
 
 
@@ -235,13 +235,7 @@ class ConversationStore:
             yield current
             return
         _private(self.path)
-        for suffix in ("-journal", "-wal", "-shm"):
-            sidecar = Path(str(self.path) + suffix)
-            try:
-                _private(sidecar)
-            except FileNotFoundError:
-                # Another SQLite connection may remove its journal on commit.
-                pass
+        check_sqlite_sidecars(self.path)
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:

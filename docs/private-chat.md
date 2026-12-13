@@ -128,8 +128,11 @@ message insertion and original receipts. Before eviction, Core measures free
 space and estimates changed pages, indexes, splits and rollback records. It
 leaves the service's host storage floor, outstanding ledger and chat obligations,
 same-device model output and journal commitments and an emergency margin.
-Before commit it checks supply again with the
-journal present and accounts for file growth still due. A failed check rolls
+Each model journal is read in its own transaction. A brief concurrent commit
+can finish during the 50 ms SQLite busy timeout. This wait applies only to
+the storage check. It never resubmits a send, a wake or a model call.
+Before commit Core checks supply again with the journal present and accounts
+for file growth still due. A failed check rolls
 back the write, including evictions and wake identities. Unmeasurable supply
 blocks routine writes. Current original receipts remain available. An uncertain
 commit still needs original lookup and never authorizes a replacement wake.

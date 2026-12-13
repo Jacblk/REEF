@@ -4,6 +4,10 @@ import sqlite3
 
 from reef.brains._impl import event_capacity, transcripts
 
+# A chat writer may overlap a journal commit. Bound the SQLite lock wait
+# while holding the chat transaction. Persistent contention fails closed.
+_PROBE_TIMEOUT_SECONDS = 0.05
+
 
 def _rollback_bytes(db, page):
     # A running SQLite rewrite may need to journal the existing row. Paused
@@ -24,14 +28,16 @@ def _outputs(manager):
 
 
 def committed(root, manager_root, volume):
-    """Observe live, same-device journal needs without waiting on other writers."""
+    """Read each same-device journal in one short snapshot."""
     device = volume.stat().st_dev
     needed = 0
     if root.stat().st_dev == device:
-        with transcripts.database(root, "harness.sqlite", timeout=0) as db:
+        with transcripts.database(root, "harness.sqlite", timeout=_PROBE_TIMEOUT_SECONDS) as db:
+            db.execute("BEGIN")
             needed += _rollback_bytes(db, db.execute("PRAGMA page_size").fetchone()[0])
     if manager_root.stat().st_dev == device:
-        with transcripts.database(manager_root, "brains.sqlite", timeout=0) as manager:
+        with transcripts.database(manager_root, "brains.sqlite", timeout=_PROBE_TIMEOUT_SECONDS) as manager:
+            manager.execute("BEGIN")
             reusable = (manager.execute("PRAGMA page_size").fetchone()[0]
                         * manager.execute("PRAGMA freelist_count").fetchone()[0])
             needed += max(0, _outputs(manager) - reusable)

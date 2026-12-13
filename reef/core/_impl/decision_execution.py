@@ -10,7 +10,6 @@ are never approved by fallback. No fallback creates, deletes, or copies.
 from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import re
 import sqlite3
 import stat
@@ -18,7 +17,7 @@ import threading
 import unicodedata
 from weakref import WeakValueDictionary
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 
 from .birth_requests import BirthRequestStore
 from . import reminder_retry
@@ -1163,12 +1162,7 @@ class DecisionExecutor:
     def _database(self, *, write=False):
         _private(self.root, directory=True)
         _private(self.path)
-        for suffix in ("-journal", "-wal", "-shm"):
-            sidecar = Path(str(self.path) + suffix)
-            try:
-                _private(sidecar)
-            except FileNotFoundError:
-                pass
+        check_sqlite_sidecars(self.path)
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:

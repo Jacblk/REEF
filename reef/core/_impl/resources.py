@@ -11,7 +11,6 @@ from contextlib import contextmanager, ExitStack
 import json
 import math
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
@@ -20,7 +19,7 @@ import stat
 import threading
 import time
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 
 from . import resource_history
 from .control_storage import headroom
@@ -147,12 +146,7 @@ class CoreResources:
     def _database(self, *, write=False):
         _private(self.root, directory=True)
         _private(self.path)
-        for suffix in ("-journal", "-wal", "-shm"):
-            path = Path(str(self.path) + suffix)
-            try:
-                _private(path)
-            except FileNotFoundError:
-                pass
+        check_sqlite_sidecars(self.path)
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:

@@ -1,6 +1,8 @@
 """Private messages cross the same authenticated service seam as the desktop."""
 
+from contextlib import closing
 import json
+import sqlite3
 import threading
 import time
 import unittest
@@ -97,6 +99,29 @@ class PrivateChatTests(unittest.TestCase):
                 self.assertEqual(refused["reason"], "conversation_storage_unmeasured")
                 self.assertEqual(conversations.lookup(conversations.human_id,
                     opened["result"]["operation_id"])["status"], "known")
+
+    def test_chat_checks_briefly_busy_journals_and_refuses_unmeasured_storage(self):
+        with CoreService(self.core) as service:
+            for path in (self.root / "harness" / "harness.sqlite", self.root / "brains" / "brains.sqlite"):
+                with self.subTest(journal=path.name), closing(sqlite3.connect(
+                        path.as_uri() + "?mode=rw", uri=True, check_same_thread=False)) as writer:
+                    writer.execute("BEGIN EXCLUSIVE")
+                    blocked = service.request("group_create", title="Blocked", operation_id=uuid4().hex)
+                    self.assertEqual(blocked["status"], "rejected", blocked)
+                    self.assertEqual(blocked["reason"], "conversation_storage_unmeasured")
+
+                    # A short exclusive commit may finish while Core measures supply.
+                    operation = uuid4().hex
+                    release = threading.Timer(.01, writer.rollback)
+                    release.start()
+                    try:
+                        saved = service.request("group_create", title="Available", operation_id=operation)
+                    finally:
+                        release.join()
+                    self.assertEqual(saved["status"], "known", saved)
+                    original = service.request("conversation_lookup", operation_id=operation)
+                    self.assertEqual(original["result"]["conversation_id"], saved["result"]["conversation_id"])
+        self.assertFalse(self.model_requests)
 
     def test_backlog_ticks_and_chat_requests_do_not_rescan_all_transcripts(self):
         member = self.member(start=False)

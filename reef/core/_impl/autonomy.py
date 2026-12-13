@@ -7,7 +7,6 @@ This module never calls a model, selects resources, or reads conversation bodies
 from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import sqlite3
@@ -15,7 +14,7 @@ import stat
 import threading
 import time
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 from reef.capabilities.contracts import CommandSpec, Field, Outcome
 from .control_storage import RESERVE, headroom
 
@@ -163,11 +162,7 @@ class AutonomyStore:
             yield current
             return
         _private(self.path)
-        for suffix in ("-journal", "-wal", "-shm"):
-            try:
-                _private(Path(str(self.path) + suffix))
-            except FileNotFoundError:
-                pass
+        check_sqlite_sidecars(self.path)
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:

@@ -3,9 +3,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
+import stat
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from reef.core._impl.autonomy import AutonomyAdapter, AutonomyStore
 
@@ -270,6 +272,28 @@ class AutonomyStoreTests(unittest.TestCase):
         self.assertEqual("storage_headroom", self.store.observe(self.member, [self.event()])["reason"])
         self.assertEqual("blocked", self.store.read(self.member)["result"]["state"])
         self.assertEqual("known", self.store.lookup(self.member, ident(2))["status"])
+
+    def test_recheck_a_deleted_journal_without_trusting_its_replacement(self):
+        journal = Path(str(self.store.path) + "-journal")
+        fields = list(self.store.path.lstat())
+        fields[stat.ST_NLINK] = 0
+        removed = os.stat_result(fields)
+        original = Path.lstat
+
+        def during_unlink(path):
+            # lstat can see an unlinked inode while another connection commits.
+            if path == journal and sample:
+                return sample.pop()
+            return original(path)
+
+        with patch.object(Path, "lstat", during_unlink):
+            sample = [removed]
+            self.assertEqual(self.store.read(self.member)["result"]["state"], "resting")
+            self.assertFalse(sample)
+            journal.mkdir(mode=0o700)
+            sample = [removed]
+            with self.assertRaises(PermissionError):
+                self.store.read(self.member)
 
     def test_required_database_and_existing_unsafe_sidecars_fail_closed(self):
         journal = Path(str(self.store.path) + "-journal")

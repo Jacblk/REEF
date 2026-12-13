@@ -31,6 +31,25 @@ def safe_directory(path):
     return path
 
 
+def check_sqlite_sidecars(database, *, exact_mode=None):
+    """Check the files currently named by SQLite, including dangling links."""
+    for suffix in ("-journal", "-wal", "-shm"):
+        path = database.with_name(database.name + suffix)
+        try:
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+                # A concurrent commit unlinked this inode. Check the name once
+                # more, applying the same privacy rules to any replacement.
+                info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.is_symlink():
+            raise PermissionError("Invalid SQLite sidecar")
+        if os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & 0o077
+                or exact_mode is not None and stat.S_IMODE(info.st_mode) != exact_mode):
+            raise PermissionError("SQLite sidecar must be owner-private")
+
+
 def allocated_storage(root):
     """Report filesystem blocks for regular files, including retained history.
 

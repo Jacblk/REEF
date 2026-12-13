@@ -21,7 +21,7 @@ import time
 import unicodedata
 from uuid import uuid4
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 from reef.brains import AuthRequired
 from reef.habitats import HabitatsAdapter
 from .habitat_console import defaults as hardware_defaults
@@ -169,12 +169,7 @@ class CoreService:
     @contextmanager
     def _database(self):
         _private(self._path)
-        for suffix in ("-journal", "-wal", "-shm"):
-            sidecar = Path(str(self._path) + suffix)
-            try:
-                _private(sidecar)
-            except FileNotFoundError:
-                pass
+        check_sqlite_sidecars(self._path)
         database = sqlite3.connect(self._path, timeout=10)
         database.row_factory = sqlite3.Row
         try:
