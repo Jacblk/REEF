@@ -82,6 +82,7 @@ These are the provider, connection, and runtime guides. None of them imposes a g
 - [Private conversations and ordinary selected memory](docs/private-chat.md)
 - [Mixed groups, membership and directed mention wakes](docs/group-chat.md)
 - [Member-authorized autonomous activity](docs/autonomous-activity.md)
+- [Ordinary long-term memory, capacity and member controls](docs/ordinary-memory.md)
 - [Member memory and preserved synthetic milestones](docs/member-memory.md)
 - [Publication preservation and provenance](PUBLICATION_NOTES.md)
 

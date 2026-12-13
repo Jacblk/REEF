@@ -107,7 +107,11 @@ def _collect_obligations(payload):
             if key not in indexed:
                 raise ValueError("unreadable")
             found.add(("memory", member_id, key[0], key[1]))
-            found.add(("source", member_id, *_source_key(indexed[key])))
+            item = indexed[key]
+            covered = item.get("record", item)
+            if not (item.get("personal") is True and type(covered) is dict
+                    and "source" in covered and covered["source"] is None):
+                found.add(("source", member_id, *_source_key(item)))
         operations = member.get("operations")
         if type(operations) is not list:
             raise ValueError("unreadable")

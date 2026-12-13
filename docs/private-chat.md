@@ -114,16 +114,11 @@ second transcript archive.
 
 ## Ordinary selected memory
 
-Opening the first private chat or creating the first group explicitly provisions
-an ordinary memory custody profile in an otherwise ordinary Core. It does not
-convert a synthetic profile, overwrite an existing memory store, start a
-guest/model, or enable a backup job.
-The finite configuration persists in the Core profile and its memory store.
-Reopening verifies that both configurations still agree.
-A durable provisioning intent precedes store creation. Restart can complete an
-exact matching store after a lost final configuration acknowledgement; an
-unrelated or incomplete directory is never adopted or deleted. Initial enablement
-requires existing activities and uncertain operations to be reconciled first.
+Ordinary Core provisions a memory store before the first conversation.
+A member can save a personal record before starting a guest or opening chat.
+A legacy profile without a store records a provisioning intent first. Restart
+can complete an exact pending provision. An existing synthetic profile stays
+isolated. The separate chat switch preserves the original chat admission checks.
 
 Agents use the existing `memories.catalog`, `read`, `commit`, and original
 `lookup` interface to choose what to retain. A real source reference names
@@ -140,8 +135,8 @@ not delete them or revoke that acquired grant. Retained-source restrictions and
 memory withdrawal still prevent further use. New retention after source expiry
 fails; the earlier grant cannot recreate the expired chat record.
 
-The ordinary profile enforces both member and global ceilings for retained
-records, operations and attributed bytes under the same writer transaction.
+The ordinary profile enforces member and global byte ceilings in the same
+writer transaction. Record and operation totals are usage statistics.
 Withdrawn and superseded revisions remain charged. Receipts, source grants and
 collection/index attribution also consume capacity. SQLite growth and temporary
 journal headroom receive separate checks. A failed growth request leaves the
@@ -153,17 +148,15 @@ withdrawal, clearing selections and restricting an acquired source grant. These
 control receipts still consume capacity. Exhausting that reserve returns an
 explicit refusal; it is not an unbounded exception or an increase in custody.
 
-Initial limits derive conservatively from observed filesystem supply and the
-configured member capacity: at most 64 MiB of logical memory for the pool, at
-most 2 MiB per member, and at most 128 retained revisions per member. Global
-record/operation and physical limits remain finite. These are persisted custody
-limits, distinct from the 1 GiB chat allowance, provider usage or an operating
-system storage reservation. Resource views report effective ceilings and charged
-usage. Account changes do not reset member ownership or consumed memory.
+Initial byte limits derive from observed disk supply and the configured member
+capacity. Existing profiles keep their byte commitments. The member's
+`capacity` query and resource view show remaining bytes, protected reserves,
+pressure and growth forecasts. See [ordinary long-term memory](ordinary-memory.md)
+for emergency space, expansion, migration, sealing and confirmed forgetting.
 
 ## Model context and recovery
 
-Ordinary turns prepare selected memories plus bounded authorized chat input for
+Ordinary turns prepare selected memories, optional associations and authorized chat input for
 the current original wake. An independent activity receives selected memory;
 it does not automatically inherit every private conversation. Explicit chat
 reads introduce exact source dependencies. Final model disclosure and

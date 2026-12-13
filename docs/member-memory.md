@@ -10,18 +10,19 @@ records without inheriting dialogue or provider-private state.
 These original milestones remain an isolated synthetic-data profile, disabled
 by default. Their local acceptance covers the connected flow and combined
 process failures. The separate ordinary integration below uses real authorized
-conversation sources and its own finite custody profile.
+conversation sources, independent experiences and its own finite custody profile.
 
 ## Ordinary conversation memory
 
-Opening the first private conversation on an ordinary Core explicitly provisions
-`OrdinaryMemoryProfile`; an isolated synthetic Core rejects that transition.
+An ordinary Core provisions `OrdinaryMemoryProfile` independently of chat.
+Members can save their own experiences immediately after registration.
+See [ordinary long-term memory](ordinary-memory.md) for the current interface.
 The same `MemoryStore` and member-bound capability retain immutable revisions,
 adoption, selection, withdrawal and original receipts. The store format and
 profile validation keep the two custody regimes separate. Synthetic source
 limits and declarations are not relaxed to accept real chat data.
 
-Ordinary records cite `conversation:<conversation_id>:<message_id>` with an
+Conversation-based records cite `conversation:<conversation_id>:<message_id>` with an
 immutable revision and content digest. Core validates the member's current
 readable copy when committing retention. An acquired member-owned source grant
 contains no transcript body and permits the selected judgment to remain usable
@@ -29,7 +30,7 @@ after short-term history expires. Expiry does not permit a new record to cite an
 unreadable message or restore another participant's copy. Restrictions on the
 retained grant and explicit withdrawal still withhold the memory from use.
 
-Member and global ceilings count retained revisions, operation receipts, source
+Member and global ceilings charge bytes for revisions, operation receipts, source
 grants and attributed metadata/index bytes together in the writer transaction.
 Superseding or withdrawing a record does not free its retained bytes. Physical
 SQLite growth and temporary journal headroom have separate finite admission
@@ -38,13 +39,15 @@ Core projects it in the member resource view. Routine initial limits derive
 from available storage and persist independently of the member's provider
 account. Full details are in [private conversations](private-chat.md).
 
-Ordinary growth reserves bounded bytes and receipt slots inside the configured
+Ordinary growth reserves bounded bytes inside the configured
 ceilings for withdrawal, clearing use and restricting existing source grants.
 Control receipts remain charged and can exhaust their reserve; synthetic
 capacity behavior is unchanged.
 
-Ordinary request preparation combines explicitly selected memory and bounded
-currently authorized chat input. Exact chat dependencies pass through model,
+Ordinary request preparation combines selected memory, optional topic matches
+and bounded authorized chat input. [Changes of view and practice](ordinary-memory.md#how-a-member-changes-a-view)
+can affect later choices. Members decide what to adopt and when a trial
+ends. Exact chat dependencies pass through model,
 tool and summary lineage and are rechecked at final disclosure. Expired or
 evicted transient input is removed without silently erasing selected memory.
 Ordinary transcript maintenance retains minimum original-effect evidence while
@@ -487,7 +490,7 @@ Commands run from the repository root:
 
 ```sh
 python -B -m unittest tests.memories.test_store tests.memories.test_sources
-python -B -m unittest tests.memories.test_ordinary tests.core.test_ordinary_memory tests.core.test_ordinary_chat_memory
+python -B -m unittest tests.memories.test_influence tests.memories.test_ordinary tests.core.test_ordinary_memory tests.core.test_ordinary_chat_memory
 python -B -m unittest tests.core.test_runtime tests.core.test_memory_versions tests.core.test_memory_sources tests.core.test_memory_admission
 python -B -m unittest tests.core.test_memory_holds tests.brains.test_input_budget
 python -B -m unittest tests.core.test_memory_switching tests.brains.test_manager

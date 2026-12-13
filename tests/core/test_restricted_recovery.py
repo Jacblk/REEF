@@ -186,7 +186,7 @@ class RestrictedRecoveryTests(unittest.TestCase):
         operation = uuid4().hex
         retained = session.execute("memories", {"version": 1, "action": "commit", "operation_id": operation,
             "arguments": {"expected_head": 0, "record": {"record_id": uuid4().hex,
-                "kind": "experience", "body": "SELECTED LASTING MEMORY", "source": source},
+                "kind": "experience", "body": "SELECTED LASTING MEMORY", "topics": ["PRIVATE TOPIC"], "source": source},
                 "adopt": True, "initial": "required"}})
         self.assertEqual(retained["status"], "known", retained)
         denied = self.core.export_recovery(self.folder / "denied", uuid4().hex,
@@ -195,7 +195,9 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.assertFalse((self.folder / "denied").exists())
         bundle, _, digest = self.export(members=[member], authorize=lambda selected: selected == member)
         text = (bundle / "critical.json").read_text()
-        self.assertIn("SELECTED LASTING MEMORY", text)
+        self.assertNotIn("PRIVATE TOPIC", text)
+        self.assertNotIn("SELECTED LASTING MEMORY", text)
+        self.assertNotIn(b"SELECTED LASTING MEMORY", self.core.memories.path.read_bytes())
         self.assertNotIn("TRANSIENT CHAT MUST NOT SURVIVE", text)
         target = self.folder / "memory-restore"
         RecoveryView.stage(bundle, target, uuid4().hex, expected_digest=digest)
@@ -203,6 +205,8 @@ class RestrictedRecoveryTests(unittest.TestCase):
         reference = retained["result"]["record"]
         self.assertEqual(view.memory(member, reference)["status"], "rejected")
         view.authorize = lambda *args: True
+        self.assertEqual(view.memory(member, reference)["status"], "rejected")
+        view = RecoveryView(target, authorize=lambda *args: True, memory_keys=self.core.memory_keys)
         self.assertEqual(view.memory(member, reference)["result"]["body"], "SELECTED LASTING MEMORY")
         self.assertEqual(view.lookup(member, operation)["status"], "known")
         view.authorize = lambda *args: False
@@ -214,7 +218,8 @@ class RestrictedRecoveryTests(unittest.TestCase):
         profile = view.status()["profile_id"]
         controls.establish(profile, uuid4().hex)
         identity = controls.grant(profile, member, "identity", uuid4().hex)
-        options = dict(scratch=scratch, controls=controls, member_id=member, memory=reference)
+        options = dict(scratch=scratch, controls=controls, member_id=member, memory=reference,
+                       memory_keys=self.core.memory_keys)
         with self.assertRaises(PermissionError):
             RecoveryView.drill([(bundle, digest)], acknowledged=identity["result"]["sequence"], **options)
         allowed = controls.grant(profile, member, "memory", uuid4().hex, reference=reference)
@@ -222,6 +227,39 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.assertEqual(report["memory_read"], "verified")
         self.assertNotIn("SELECTED LASTING MEMORY", json.dumps(report))
         self.assertNotIn(reference["record_id"], json.dumps(report))
+        member_session = self.core.workspace(member, discover=False)
+        view.authorize = lambda *args: True
+        def change(head, **fields):
+            result = member_session.execute("memories", {"version": 1, "action": "commit", "operation_id": uuid4().hex,
+                "arguments": {"expected_head": head, **fields}})
+            self.assertEqual(result["status"], "known", result)
+        change(1, selection=[], seal=[reference])
+        self.assertEqual(view.memory(member, reference)["status"], "rejected")
+        change(2, unseal=[reference])
+        change(3, selection=[{"mode": "exact", "requirement": "required", **reference}])
+        self.assertEqual(view.memory(member, reference)["status"], "known")
+        review = {"version": 1, "action": "review_forgetting", "arguments": {"reference": reference}}
+        impact = member_session.execute("memories", review)
+        self.assertEqual(impact["status"], "known", impact)
+        self.assertTrue(impact["result"]["selection"])
+        confirm = {"version": 1, "action": "forget", "operation_id": uuid4().hex,
+            "arguments": {"reference": reference, "confirmation": impact["result"]["confirmation"],
+                          "accept_irreversible_loss": True, "remove_selection": True}}
+        self.assertEqual(session.execute("memories", confirm)["status"], "rejected")
+        self.assertEqual(impact["result"]["dependencies"]["local_exports"], 1)
+        self.export(members=[member], authorize=lambda selected: selected == member)
+        self.assertEqual(member_session.execute("memories", confirm)["reason"], "forgetting_review_changed")
+        updated = member_session.execute("memories", review)["result"]
+        self.assertEqual(updated["dependencies"]["local_exports"], 2)
+        confirm["arguments"]["confirmation"] = updated["confirmation"]
+        confirm["operation_id"] = uuid4().hex
+        forgotten = member_session.execute("memories", confirm)
+        self.assertEqual(forgotten["status"], "known", forgotten)
+        self.assertEqual(member_session.execute("memories", confirm), forgotten)
+        view.authorize = lambda *args: True
+        self.assertEqual(view.memory(member, reference)["status"], "rejected")
+        self.assertEqual(self.reopen().workspace(member, discover=False).execute("memories", {
+            "version": 1, "action": "read", "arguments": reference})["status"], "rejected")
 
     def test_capture_through_existing_service_owner_does_not_start_activity(self):
         self.member(start=False)

@@ -1,14 +1,13 @@
 """Selected ordinary memory custody without chat bodies or unselected content."""
 
 from contextlib import contextmanager
-from dataclasses import asdict
 import json
 import re
 
 from reef._foundation import canonical, recovery_read
 from reef.capabilities import Context
 from reef.memories.contracts import OrdinaryMemoryProfile
-from . import sources
+from . import capacity, sources
 
 
 MAX_ROWS = 65536
@@ -22,25 +21,17 @@ def _decode(value):
     return json.loads(value)
 
 
-def _count(database, table, limit, member=None):
-    suffix, parameters = ("", ()) if member is None else (" WHERE member_id=?", (member,))
-    count = database.execute("SELECT COUNT(*) FROM " + table + suffix, parameters).fetchone()[0]
-    if count > limit:
-        raise ValueError("Memory recovery exceeds its configured row capacity")
-    return count
-
-
-def _collection(store, database, member, profile):
+def _collection(store, database, member):
     row = database.execute("SELECT head,current_ref,initial_refs FROM collections WHERE member_id=?",
                            (member,)).fetchone()
     if row is None:
         return {"head": 0, "current": None, "selection": []}
-    if type(row["head"]) is not int or not 1 <= row["head"] <= profile.max_member_operations:
+    if type(row["head"]) is not int or row["head"] < 1:
         raise ValueError("Invalid memory collection head")
     current, selection = _decode(row["current_ref"]), _decode(row["initial_refs"])
     if current is not None:
         current = store._reference(current)
-    if type(selection) is not list or len(selection) > profile.max_member_records + 1:
+    if type(selection) is not list or len(selection) > 32:
         raise ValueError("Invalid memory recovery selection")
     return {"head": row["head"], "current": current, "selection": store._selection(selection)}
 
@@ -58,34 +49,44 @@ def _selected(store, database, member, collection):
             "AND record_id=? AND revision=?", (member, *key)).fetchone()
         if row is None or row["withdrawn"] not in (0, 1):
             raise ValueError("Selected memory revision is not faithfully covered")
-        record = _decode(row["envelope"])
-        if type(record) is not dict or set(record) != {
+        envelope = _decode(row["envelope"])
+        if isinstance(envelope, dict) and "key_id" in envelope:
+            if store.keys is None:
+                raise ValueError("Selected memory key custody unavailable")
+            record = store.keys.read(envelope)
+        else:
+            record = envelope
+        if type(record) is not dict or set(record) - {"event_id", "possible_repeat_of", "topics", "influence"} != {
                 "member_id", "record_id", "revision", "kind", "body", "source"}:
             raise ValueError("Unknown selected memory envelope")
-        checked = store._record({name: record[name] for name in (
-            "record_id", "kind", "body", "source")}, member)
+        checked = store._record({k: v for k, v in record.items() if k not in {"member_id", "revision"}}, member, retained=True)
         if checked != record or (record["record_id"], record["revision"]) != key:
             raise ValueError("Selected memory revision does not match its identity")
         if reference == collection["current"] and record["kind"] != "self_description":
             raise ValueError("Current memory is not a self-description")
-        source = sources.reference(record["source"], ordinary=True)
-        source_id = source["source_id"]
-        if source_id not in observations:
-            observed = database.execute("SELECT observation FROM sources WHERE member_id=? AND source_id=?",
-                                        (member, source_id)).fetchone()
-            if observed is None:
-                raise ValueError("Selected memory source custody is not covered")
-            observations[source_id] = sources.observation(source_id, _decode(observed[0]), ordinary=True)
+        source = record["source"]
+        if source is not None:
+            source = sources.reference(record["source"], ordinary=True)
+            source_id = source["source_id"]
+            if source_id not in observations:
+                observed = database.execute("SELECT observation FROM sources WHERE member_id=? AND source_id=?",
+                                            (member, source_id)).fetchone()
+                if observed is None:
+                    raise ValueError("Selected memory source custody is not covered")
+                observations[source_id] = sources.observation(source_id, _decode(observed[0]), ordinary=True)
         retained = {"reference": reference, "withdrawn": bool(row["withdrawn"])}
+        if source is None:
+            retained["personal"] = True
         if row["withdrawn"]:
             retained.update(member_id=member, kind=record["kind"], source=source, body_omitted=True)
         else:
-            retained["record"] = record
+            retained["record"] = envelope
         records.append(retained)
     return records, [{"source_id": key, "observation": value} for key, value in sorted(observations.items())]
 
 
 def _operations(database, member, head):
+    encoded_size = 0
     result, heads = [], set()
     for row in database.execute("SELECT operation_id,arguments_hash,receipt FROM operations "
                                 "WHERE member_id=? ORDER BY operation_id", (member,)):
@@ -99,6 +100,9 @@ def _operations(database, member, head):
         heads.add(committed)
         result.append({"operation_id": row["operation_id"], "arguments_hash": row["arguments_hash"],
                        "operation_state": "completed", "committed_head": committed})
+        encoded_size += len(canonical(result[-1])) + 1
+        if encoded_size > MAX_BYTES:
+            raise ValueError("Original operation metadata exceeds the export byte budget")
     if len(heads) != head:
         raise ValueError("Original memory operation coverage is incomplete")
     return result
@@ -106,10 +110,10 @@ def _operations(database, member, head):
 
 def _member(store, database, context, profile):
     member = context.principal
-    _count(database, "records", profile.max_member_records, member)
-    _count(database, "sources", profile.max_member_records, member)
-    _count(database, "operations", profile.max_member_operations, member)
-    collection = _collection(store, database, member, profile)
+    usage = capacity.verified(database, member)
+    if usage.used + usage.emergency > profile.max_member_bytes + usage.extra:
+        raise ValueError("Memory exceeds member capacity")
+    collection = _collection(store, database, member)
     records, observations = _selected(store, database, member, collection)
     row = database.execute("SELECT epoch FROM source_epochs WHERE member_id=?", (member,)).fetchone()
     epoch = row[0] if row is not None else 0
@@ -150,20 +154,17 @@ def snapshot(store, contexts, *, export_authorize=None):
         raise ValueError("Duplicate memory recovery member context")
     with recovery_read(store.path) as database:
         authorized()
-        if database.execute("PRAGMA user_version").fetchone()[0] != 3:
+        if database.execute("PRAGMA user_version").fetchone()[0] not in (3, 4):
             raise ValueError("Unknown ordinary memory recovery schema")
         config = _decode(database.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
         if config != store.config or set(config) != {"format", "scope", "profile"}:
             raise ValueError("Memory recovery configuration changed")
-        profile = OrdinaryMemoryProfile(**config["profile"])
-        if config["format"] != "reef-ordinary-memories-v1" or asdict(profile) != config["profile"]:
+        profile = OrdinaryMemoryProfile.from_config(config["profile"])
+        if config["format"] != "reef-ordinary-memories-v1" or profile != store.profile:
             raise ValueError("Ordinary memory custody must be explicit and finite")
-        rows = sum(_count(database, table, limit) for table, limit in (
-            ("records", profile.max_records), ("sources", profile.max_records),
-            ("operations", profile.max_operations), ("collections", profile.max_operations),
-            ("source_epochs", profile.max_records)))
-        if rows > MAX_ROWS:
-            raise ValueError("Memory recovery exceeds its finite row budget")
+        total = capacity.verified(database)
+        if total.used + total.emergency > profile.max_bytes:
+            raise ValueError("Memory exceeds pool capacity")
         value = {"format": "reef-ordinary-memory-recovery-v1", "scope": config["scope"],
                  "config": config, "coverage": "selected_content_and_original_operation_metadata",
                  "members": []}

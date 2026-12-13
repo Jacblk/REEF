@@ -28,12 +28,13 @@ class SyntheticMemoryContext:
     def _dependency(reference, kind="record"):
         return kind + ":" + reference["record_id"] + "@" + reference["revision"]
 
+    def _guidance_dependency(self, record, guidance):
+        return self._dependency(record, "guidance") + ":" + digest(guidance)
+
     def _catalog(self, session):
         """Never combine pages from different heads into a complete observation."""
         first, records, cursor = None, [], 0
-        page_count = (self.core.memories.profile.max_member_records // 8 + 1
-                      if self.core.memories.ordinary else 4)
-        for _ in range(page_count):
+        for _ in range(4):
             arguments = {"cursor": cursor, "limit": 8}
             if first is not None:
                 arguments["expected_head"] = first["head"]
@@ -55,18 +56,25 @@ class SyntheticMemoryContext:
         with self.core.memories.admission(session.context):
             return self._prepare(call, session)
 
-    def _prepare(self, call, session):
+    def _prepare(self, call, session, *, catalog=None):
         """Caller holds the shared memory/source admission transaction."""
         self.core._current()
-        catalog = self._catalog(session)
-        records = {}
+        if catalog is None:
+            catalog = self._catalog(session)
+        records, guidance = {}, {}
         for reference in catalog["records"]:
             result = self._query(session, "read", reference)
             if result["source_epoch"] != catalog["source_epoch"]:
                 raise ValueError("Memory source observation changed")
             record = result["record"]
             records[(record["record_id"], record["revision"])] = record
-        references = [record["source"] for record in records.values()]
+            if "guidance" in result:
+                data = result["guidance"]
+                if "practice" in catalog and "followed" in data:
+                    data = {"standing": data["standing"], **catalog["practice"].get(record["revision"], {})}
+                guidance[record["revision"]] = data
+        sourced = {key: record for key, record in records.items() if record["source"] is not None}
+        references = [record["source"] for record in sourced.values()]
         observed = {"epoch": catalog["source_epoch"], "observations": []}
         for start in range(0, max(1, len(references)), 32):
             snapshot = self.core.memories.source_snapshot(session.context,
@@ -76,10 +84,11 @@ class SyntheticMemoryContext:
                 raise ValueError("Memory source evaluation is incomplete")
             observed["observations"].extend(snapshot.result["observations"])
         if (observed["epoch"] != catalog["source_epoch"]
-                or len(observed["observations"]) != len(records)):
+                or len(observed["observations"]) != len(sourced)):
             raise ValueError("Memory source observation changed")
-        records = {key: record for (key, record), source in zip(records.items(), observed["observations"])
-                   if source["source"] == record["source"] and source["eligible"] is True}
+        for (key, record), source in zip(sourced.items(), observed["observations"]):
+            if source["source"] != record["source"] or source["eligible"] is not True:
+                del records[key]
         items, selection, missing = [], [], []
         source_dependency = "sources:" + str(observed["epoch"])
         eligible = ["collection:" + str(catalog["head"]), source_dependency,
@@ -98,13 +107,21 @@ class SyntheticMemoryContext:
             dependencies = [self._dependency(record), source_dependency]
             if selected["mode"] == "current":
                 dependencies.append(self._dependency(record, "current"))
+            details = {}
+            if record["revision"] in guidance:
+                details["guidance"] = guidance[record["revision"]]
+                # An automatic reminder is specific to this situation. Only a
+                # fresh projection of the same reminder can renew this token.
+                token = "auto:" + self._guidance_dependency(record, details["guidance"])
+                eligible.append(token)
+                dependencies.append(token)
             selection.append({"record_id": record["record_id"], "revision": record["revision"],
                 "mode": selected["mode"], "requirement": selected["requirement"],
                 "dependencies": dependencies})
             # User-role data preserves provenance without granting instruction authority.
             items.append({"role": "user", "content": json.dumps({"type": "member_memory",
                 "mode": selected["mode"], "requirement": selected["requirement"],
-                "record": record}, sort_keys=True)})
+                "record": record, **details}, sort_keys=True)})
         disclosure_reader = getattr(self.core, "state_loss_disclosures", None)
         if callable(disclosure_reader):
             response = disclosure_reader(call.member_id)
@@ -174,7 +191,7 @@ class SyntheticMemoryContext:
             if outcome.get("status") != "known":
                 return []
             result = outcome.get("result") or {}
-            if binding.get("action") == "catalog":
+            if binding.get("action") in {"catalog", "recall"}:
                 # A directory is an observation of current state, including the
                 # absence of a current adoption. Receipts remain historical.
                 references = [result.get("current"), *result.get("selection", []),
@@ -187,16 +204,23 @@ class SyntheticMemoryContext:
                     "sources:" + str(result["source_epoch"]),
                     *(self._dependency(ref) for ref in references if isinstance(ref, dict)
                       and "record_id" in ref and "revision" in ref)})
+            if binding.get("action") == "review_forgetting":
+                return [self._dependency(result["reference"]),
+                        *(self._dependency(ref) for ref in result.get("dependent_memories", []))]
             if binding.get("action") == "read":
                 record = result["record"]
                 if (record["member_id"] != call.member_id
                         or any(record[name] != arguments[name] for name in ("record_id", "revision"))):
                     raise ValueError("Memory read provenance differs from its original request")
-                return [self._dependency(record), "sources:" + str(result["source_epoch"])]
+                deps = [self._dependency(record), "sources:" + str(result["source_epoch"])]
+                if "guidance" in result:
+                    deps.append(self._guidance_dependency(record, result["guidance"]))
+                return deps
             # Original receipts establish effects, not current eligibility. Keep
             # their exact references even after withdrawal, so filtering cannot
             # accidentally reclassify them as independent current observations.
             references = [result.get("record"), result.get("current"),
+                          *result.get("changes", []), *result.get("reasons", []),
                           *result.get("initial", []), *result.get("records", []),
                           *result.get("selection", []), *result.get("resolved_initial", []),
                           *result.get("withdrawn", [])]

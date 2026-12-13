@@ -49,6 +49,19 @@ bundle cannot restore a QEMU disk.
 
 Configuration also records a secrets-free connection manifest and the default connection id. Each row has the provider, model, endpoint, auth method, and connection id. `oauth_tokens` and `provider_secrets` stay excluded, so a restored root still needs keys and tokens to be entered again.
 
+For new captures Core stores digests of exported member and revision
+references in the private export receipt so a later review can identify
+affected exports. The receipt has a 512 KiB verification budget. Earlier
+receipts cannot establish which exact versions they covered.
+
+New Core revisions carry encrypted bodies and topics. Their individual host
+keys stay outside the bundle. A protected read also requires
+`memory_keys=core.memory_keys` from the live Core, which verifies that the
+revision is still authorized. Missing keys or live authority, prior plaintext
+and revoked revisions fail closed in the view. Preexisting legacy stores and
+archives can still contain plaintext. Protect them separately. See
+[ordinary memory custody](ordinary-memory.md#recovery-and-limitations).
+
 Memory references must resolve faithfully. Missing revisions, unsupported
 source forms or missing source-control evidence fail capture. Current ordinary
 memory has no memory-to-memory dependency syntax; this exporter does not invent
@@ -274,8 +287,9 @@ window and all earlier withdrawals still apply.
 
 `RecoveryView.drill` stages the selected point in a fresh temporary view,
 confirms denial without authority and reopens it under current controls to
-read the member identity. Add `--memory RECORD_ID REVISION` to exercise a
-specific exported memory with separate current read authority. A metadata
+read the member identity. For a protected revision use the Python drill with
+`memory=reference`, independent current controls and `memory_keys=core.memory_keys`.
+A detached CLI drill lacks that live authority. A metadata
 drill reports `memory_read: not_tested`. The report omits identities and
 memory contents. The drill checks that the ledger refuses execution in the
 current and preceding generations. It removes the temporary view on normal

@@ -57,7 +57,7 @@ def handle(service, action, arguments):
     conversations = store(core)
     human = conversations.human_id
     if action in {"conversation_open", "group_create"}:
-        if core.profile.get("ordinary_memory") is None:
+        if not core.conversations_enabled:
             with service._database() as db:
                 unresolved = db.execute("SELECT 1 FROM receipts WHERE state IN ('accepted','running','unknown') LIMIT 1").fetchone()
             if service._active or unresolved:

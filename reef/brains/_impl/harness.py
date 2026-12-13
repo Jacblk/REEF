@@ -5,7 +5,7 @@ The journal records intent before dispatch; uncertain work is never replayed.
 """
 
 from contextlib import contextmanager, closing, nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import math
 import os
@@ -101,6 +101,35 @@ class ReefAgentBackend:
         except (OSError, AttributeError, NotImplementedError, ValueError, sqlite3.Error):
             remaining = None
         return {"planning": "member", "available_bytes": remaining}
+
+    @staticmethod
+    def memory_uses(root, member_id, reference):
+        """Find exact context and summary dependencies without returning text."""
+        key = reference["record_id"] + "@" + reference["revision"]
+        tokens = {"record:" + key, "current:" + key}
+        turns, summaries = [], []
+        with transcripts.database(root, "harness.sqlite") as db:
+            for row in db.execute("SELECT identity, document FROM turns WHERE instr(identity,?) "
+                                  "AND instr(document,?) ORDER BY turn_key", (member_id, key)):
+                identity = json.loads(row["identity"])
+                if identity[2] != member_id:
+                    continue
+                document = json.loads(row["document"])
+                segments = document.get("context_segments", [])
+                used = False
+                for segment in segments:
+                    if tokens.intersection(segment.get("dependencies", ())):
+                        used = True
+                        if segment["kind"] == "summary":
+                            summaries.append(digest([identity, segment]))
+                for plan in document.get("compactions", []):
+                    if tokens.intersection(plan.get("summary_dependencies", ())):
+                        used = True
+                        summaries.append(digest([identity, plan.get("summary")]))
+                if used:
+                    turns.append(identity[-1])
+        return {"turn_count": len(turns), "turns": turns[:16], "summary_count": len(summaries),
+                "context_revision": digest([turns, summaries])}
 
     @classmethod
     def expire_transcripts(cls, root, *, now=None, source_valid=None):
@@ -537,7 +566,7 @@ class ReefAgentBackend:
             self.checkpoint("memory_repair_prepared")
             return True
 
-    def _initial_context(self, call, identity, limit):
+    def _initial_context(self, call, identity, limit, *, empty_manifest=None):
         # Reuse the previous working context. Its uncompacted evidence remains in
         # that turn's immutable source snapshots and original operation records.
         # The manager's text history is a fallback for an existing external session.
@@ -550,7 +579,14 @@ class ReefAgentBackend:
                     continue
                 prior = json.loads(raw)
                 if "memory" in prior:
-                    raise ModelStepError("memory_context_required")
+                    if empty_manifest is None:
+                        raise ModelStepError("memory_context_required")
+                    if previous_identity[:-1] != identity[:-1] or prior.get("output_reclaimed"):
+                        continue
+                    if ("context_segments" not in prior or prior["memory"]["manifest"] != empty_manifest
+                            or set(lineage.dependencies(prior["context_segments"])) - {"collection:0", "sources:0"}):
+                        return [], None
+                    return json_copy(prior["context"], limit), prior.get("context_usage")
                 if prior.get("output_reclaimed"):
                     continue
                 if candidate is None and previous_identity[:-1] == identity[:-1]:
@@ -568,6 +604,16 @@ class ReefAgentBackend:
 
     def _refresh_memory(self, call, key, document, session, settings):
         try:
+            if callable(getattr(self.memory_context, "topics", None)):
+                # Use the residual envelope after tools and working context.
+                # Final admission still checks the assembled transport payload.
+                working = lineage.flatten(part for part in document["context_segments"] if part["kind"] != "memory")
+                limits = [settings["max_context_bytes"]]
+                for policy in (self.input_budget, self.compaction_policy):
+                    if policy is not None:
+                        limits.append(policy.usable_tokens)
+                remaining = min(limits) - capacity.envelope_bytes(working, _catalog(session)[0])
+                call = replace(call, memory_input_bytes=max(0, remaining))
             prepared = self._prepare_memory(call, session,
                 settings["max_context_bytes"] + settings["max_response_bytes"] + 1048576,
                 lineage.dependencies(document["context_segments"]))
@@ -749,10 +795,17 @@ class ReefAgentBackend:
         return BackendResult("ready", session_id="reef-agent-" + digest([
             call.member_id, call.generation, call.context.scope])[:32])
 
+    def _with_topics(self, call, prompt):
+        extract = getattr(self.memory_context, "topics", None)
+        if not callable(extract):
+            return call
+        return replace(call, memory_topics=extract(prompt))
+
     def submit(self, call, prompt, emit, guard):
         self.validate(call.connection)
         if type(prompt) is not str or not prompt:
             return BackendResult("failed", reason="invalid_agent_input")
+        call = self._with_topics(call, prompt)
         identity = self._identity(call)
         key = self._turn_key(call)
         with self._lock(key) as acquired:
@@ -769,10 +822,15 @@ class ReefAgentBackend:
                         # A completed output or a tool batch can exceed the next
                         # request's limit. Load bounded history before compacting.
                         limit += settings["max_response_bytes"] + 1048576
-                    prepared = None
+                    prepared, history = None, []
                     if self.memory_context is not None:
                         prepared = self._prepare_memory(call, self._session(call), limit)
                         items, context_usage = prepared["items"], None
+                        reuse = getattr(self.memory_context, "continue_empty_history", None)
+                        if callable(reuse) and reuse(prepared):
+                            history, context_usage = self._initial_context(call, identity, limit,
+                                empty_manifest=prepared["manifest"])
+                            items = list(history)
                     else:
                         items, context_usage = self._initial_context(call, identity, limit)
                     items.append({"role": "user", "content": prompt})
@@ -789,8 +847,12 @@ class ReefAgentBackend:
                     "final": "", "reason": None}
                 if prepared is not None:
                     document["memory"] = {"version": 2, "manifest": prepared["manifest"]}
-                    document["context_segments"] = lineage.selected_segments(prepared) + [
-                        {"kind": "input", "items": [{"role": "user", "content": prompt}], "dependencies": []}]
+                    document["context_segments"] = lineage.selected_segments(prepared)
+                    if history:
+                        document["context_segments"].extend({"kind": "input", "items": [item],
+                            "dependencies": []} for item in history)
+                    document["context_segments"].append(
+                        {"kind": "input", "items": [{"role": "user", "content": prompt}], "dependencies": []})
                 if self.compaction_policy is not None:
                     document["compaction_policy"] = {"version": 2, **asdict(self.compaction_policy)}
                     document["compactions"] = []
@@ -852,6 +914,13 @@ class ReefAgentBackend:
         self.checkpoint("output_emitted")
 
     def _run(self, call, key, document, emit, guard, *, confirms=False):
+        if not getattr(call, "memory_topics", ()):
+            for segment in reversed(document.get("context_segments", [])):
+                if segment["kind"] == "input" and segment["items"]:
+                    request = segment["items"][-1].get("content")
+                    if type(request) is str and digest(request) == document["prompt_hash"]:
+                        call = self._with_topics(call, request)
+                    break
         if not self._retained(key, document):
             return self._result(call, document, confirms=confirms)
         if document["state"] == "unknown" and document.get("reason") == "credential_exchange_unconfirmed":

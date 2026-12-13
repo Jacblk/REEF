@@ -21,6 +21,7 @@ build/
 .reef-members-local/
 .reef-brains-local/
 .reef-core-local/
+.reef-keys-*/
 .reef-legacy-cache/
 .DS_Store
 Thumbs.db

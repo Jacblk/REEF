@@ -1,5 +1,6 @@
 """Ordinary context projection preserves selected memory and expires chat data."""
 
+import json
 from pathlib import Path
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -47,6 +48,38 @@ class OrdinaryContextTests(unittest.TestCase):
                        "body": "My independently selected lasting judgment.", "source": self.source},
             "adopt": True, "initial": "required"}, uuid4().hex)
 
+    def test_pressure_uses_approved_cues_and_preserves_different_standings(self):
+        self.readable = False
+        self.call.memory_topics = ("project",)
+        self.call.memory_input_bytes = 2500
+        refs = []
+        for head in range(6):
+            result = self.store.execute(self.context, "commit", {"expected_head": head,
+                "record": {"record_id": uuid4().hex, "kind": "judgment", "topics": ["project"],
+                           "body": "Full details " + "a" * 3000, "influence": {"cue": f"View {head}"}},
+                "adopt": head < 2}, uuid4().hex)
+            self.assertEqual(result.status, "known", result)
+            refs.append(result.result["record"])
+        self.store.execute(self.context, "commit", {"expected_head": 6,
+            "views": [{"reference": refs[0], "standing": "historical"}]}, uuid4().hex)
+        prepared = self.projector.prepare(self.call, self.session)
+        visible = [json.loads(item["content"]) for item in prepared["items"]]
+        self.assertEqual({item["guidance"]["standing"] for item in visible},
+                         {"adopted", "historical", "considering"})
+        self.assertIn("View 0", str(visible))
+        self.assertNotIn("Full details", str(visible))
+        manifest = {**prepared["manifest"], "purpose": "inference",
+                    "dependencies": prepared["manifest"]["eligible_dependencies"]}
+        payload = {"input_items": prepared["items"], "tools": []}
+        self.assertTrue(self.projector.check(self.call, self.session, payload, manifest))
+        self.store.execute(self.context, "commit", {"expected_head": 7,
+            "views": [{"reference": refs[0], "standing": "adopted"}]}, uuid4().hex)
+        self.assertFalse(self.projector.check(self.call, self.session, payload, manifest))
+        fresh = self.projector.prepare_for_context(self.call, self.session, manifest["dependencies"])
+        self.assertFalse(set(manifest["dependencies"]) <= set(fresh["manifest"]["eligible_dependencies"]))
+        self.assertTrue(any(t.startswith("auto:guidance:") for t in
+            set(manifest["dependencies"]) - set(fresh["manifest"]["eligible_dependencies"])))
+
     def test_expired_chat_invalidates_old_context_but_not_selected_memory(self):
         self.assertEqual(self.retain(0).status, "known")
         prepared = self.projector.prepare(self.call, self.session)
@@ -70,13 +103,24 @@ class OrdinaryContextTests(unittest.TestCase):
         self.assertEqual((capacity["member_records"], capacity["member_operations"], capacity["member_used_bytes"]), (0, 0, 0))
         self.assertIsNone(self.projector.transcript_deadline(self.call, self.session, []))
 
-    def test_ordinary_catalog_larger_than_synthetic_limit_still_prepares_selection(self):
-        for head in range(40):
+    def test_only_selected_and_explicitly_read_revisions_enter_context(self):
+        first = self.retain(0).result["record"]
+        for head in range(1, 135):
             outcome = self.retain(head)
             self.assertEqual(outcome.status, "known", outcome)
         prepared = self.projector.prepare(self.call, self.session)
-        self.assertEqual(len(prepared["manifest"]["records"]), 40)
+        self.assertEqual(len(prepared["manifest"]["records"]), 1)
         self.assertEqual(len(prepared["items"]), 2)
+        result = self.session.execute("memories", {"version": 1, "action": "read", "arguments": first})
+        deps = self.projector.dependencies(self.call, self.session,
+            {"capability": "memories", "action": "read"}, first, result)
+        fresh = self.projector.prepare_for_context(self.call, self.session, deps)
+        self.assertLessEqual(set(deps), set(fresh["manifest"]["eligible_dependencies"]))
+        self.assertEqual(len(fresh["items"]), 2)
+        self.assertEqual(self.store.execute(self.context, "commit",
+            {"expected_head": 135, "withdraw": [first]}, uuid4().hex).status, "known")
+        changed = self.projector.prepare_for_context(self.call, self.session, deps)
+        self.assertFalse(set(deps) <= set(changed["manifest"]["eligible_dependencies"]))
 
     def test_explicit_source_read_has_lineage_even_outside_current_chat_page(self):
         token = self.projector.chat_dependency(self.source)

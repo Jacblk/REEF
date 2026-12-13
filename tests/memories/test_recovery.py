@@ -11,7 +11,7 @@ import unittest
 from uuid import uuid4
 
 from reef.capabilities import Context
-from reef.memories import MemoryStore, OrdinaryMemoryProfile, SyntheticMemoryProfile
+from reef.memories import MemoryStore, OrdinaryMemoryProfile, RevisionKeys, SyntheticMemoryProfile
 
 
 class MemoryRecoveryTests(unittest.TestCase):
@@ -45,6 +45,40 @@ class MemoryRecoveryTests(unittest.TestCase):
             "initial": "required" if selected else "none"}, operation)
         self.assertEqual("known", result.status, result)
         return result.result["record"], operation, source
+
+    def test_legacy_byte_commitments_survive_upgrade_and_protected_copy(self):
+        # Populate a v3 store with a real legacy grant, revision and receipt.
+        ref, operation, _ = self.commit(body="Legacy body.", selected=True)
+        with closing(sqlite3.connect(self.store.path)) as db:
+            config = self.store.config
+            config["profile"].update(max_member_records=1, max_records=1, max_member_operations=1, max_operations=1)
+            db.execute("UPDATE configuration SET value=?", (json.dumps(config),))
+            db.executescript("""
+                DROP TABLE memory_usage;
+                DROP TABLE memory_terms;
+                DROP TABLE growth;
+                ALTER TABLE records DROP COLUMN key_bytes;
+                PRAGMA user_version=3;
+            """)
+            db.commit()
+        keys = RevisionKeys(self.root.parent / "keys")
+        store = MemoryStore(self.root, authorize=lambda *args: True, keys=keys)
+        self.assertEqual(store.profile, self.profile)
+        self.assertEqual(store.lookup(self.context, operation).status, "known")
+        self.assertEqual(store.execute(self.context, "review_forgetting", {"reference": ref}).reason,
+                         "memory_key_migration_required")
+        second = store.execute(self.context, "commit", {"expected_head": 1, "record": {
+            "record_id": ref["record_id"], "kind": "experience", "body": "A newer version."}}, uuid4().hex)
+        self.assertEqual(second.status, "known", second)
+        with store.migration(self.root.parent / "copy", profile=self.profile) as copied:
+            migrated = MemoryStore(copied, authorize=lambda *args: True, keys=keys)
+            self.assertNotIn(b"Legacy body.", migrated.path.read_bytes())
+            self.assertEqual(migrated.execute(self.context, "read", ref).result["record"]["body"], "Legacy body.")
+            self.assertEqual(migrated.execute(self.context, "review_forgetting", {"reference": ref}).status, "known")
+            self.assertEqual(migrated.lookup(self.context, operation), store.lookup(self.context, operation))
+            with migrated.recovery_snapshot([self.context]) as snapshot:
+                self.assertNotIn("Legacy body.", json.dumps(snapshot))
+                self.assertEqual(len(snapshot["members"][0]["operations"]), 2)
 
     def test_selected_projection_excludes_unselected_bodies_and_other_members(self):
         selected, operation, source = self.commit(body="A selected lasting judgment.", selected=True)
@@ -163,13 +197,12 @@ class MemoryRecoveryTests(unittest.TestCase):
             with self.store.recovery_snapshot([self.context]):
                 self.fail("Missing selected content must not be silently omitted")
 
-    def test_rows_outside_configured_capacity_are_refused_not_truncated(self):
+    def test_bytes_outside_configured_capacity_are_refused_not_truncated(self):
         self.commit(body="First selected revision.", selected=True)
         self.commit(body="Second retained revision.")
         with closing(sqlite3.connect(self.store.path)) as db:
             config = json.loads(db.execute("SELECT value FROM configuration").fetchone()[0])
-            config["profile"]["max_member_records"] = 1
-            config["profile"]["max_records"] = 1
+            config["profile"]["max_member_bytes"] = 1024
             db.execute("UPDATE configuration SET value=?", (json.dumps(config),))
             db.commit()
         store = MemoryStore(self.root, authorize=lambda *args: True)
