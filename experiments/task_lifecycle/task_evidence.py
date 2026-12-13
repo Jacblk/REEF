@@ -1,6 +1,5 @@
 """Bounded raw evidence capture; verdicts belong to the independent auditor."""
 
-from functools import lru_cache
 import hashlib
 import json
 import os
@@ -161,7 +160,6 @@ def source_locator(name):
             and "__pycache__" not in path.parts)
 
 
-@lru_cache(maxsize=512)
 def _source_imports(name, raw):
     """Reuse parsing only for identical source bytes; membership is checked separately."""
     import ast
@@ -177,11 +175,24 @@ def _source_imports(name, raw):
     return tuple(modules)
 
 
+# Keep one complete scan. A per-file LRU smaller than the tree can evict
+# every entry before its next use. Readers never mutate a published map.
+_previous_imports = {}
+
+
 def _check_import_closure(root, names):
+    global _previous_imports
+    previous = _previous_imports
+    current = {}
     for name in names:
         if not name.endswith(".py"):
             continue
-        for module in _source_imports(name, (root / name).read_bytes()):
+        key = name, (root / name).read_bytes()
+        modules = previous.get(key)
+        if modules is None:
+            modules = _source_imports(*key)
+        current[key] = modules
+        for module in modules:
             if not module or module[0] not in SOURCE_ROOTS:
                 continue
             stem = "/".join(module)
@@ -190,6 +201,7 @@ def _check_import_closure(root, names):
             for index in range(1, len(module)):
                 if "/".join(module[:index]) + "/__init__.py" not in names:
                     raise ValueError("Unsealed package initializer: " + stem)
+    _previous_imports = current
 
 
 def source_inventory(root=ROOT):
