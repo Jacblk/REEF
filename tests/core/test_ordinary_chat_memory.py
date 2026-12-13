@@ -43,9 +43,28 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
                 "body": "I selected the practice of checking an example before generalizing.",
                 "source": message["source_ref"]}, "adopt": True, "initial": "required"}, uuid4().hex)
 
+    def test_member_can_keep_a_personal_experience_before_chat_or_guest_start(self):
+        member = self.member(start=False)
+        session = self.core.workspace(member, discover=False)
+        self.assertEqual(self.memory(session, "catalog", {})["result"]["records"], [])
+        result = self.memory(session, "commit", {"expected_head": 0, "record": {
+            "record_id": uuid4().hex, "kind": "experience", "body": "My first composition."},
+            "adopt": True, "initial": "required"}, uuid4().hex)
+        self.assertEqual(result["status"], "known", result)
+        self.core = self.reopen()
+        self.steps.append(self.final("I remember."))
+        turn = self.core.brain(member, "run", operation_id=uuid4().hex,
+            objective="Reflect on your progress.", wait_seconds=10)
+        self.assertEqual(turn["result"]["operation_state"], "completed", turn)
+        self.assertIn("My first composition.", str(self.model_requests[-1]["input_items"]))
+        self.assertEqual(self.channels, [])
+        review = self.memory(self.core.workspace(member, discover=False), "review_forgetting",
+                             {"reference": result["result"]["record"]})
+        self.assertEqual(review["result"]["dependencies"]["turn_count"], 1)
+
     def test_selected_memory_survives_reopen_and_history_expiry_in_a_new_activity(self):
         member = self.member()
-        self.assertIsNone(self.core.memories)
+        self.assertIsInstance(self.core.memories.profile, OrdinaryMemoryProfile)
         conversation, message = self.source_message(member)
         self.assertIsInstance(self.core.memories.profile, OrdinaryMemoryProfile)
         session = self.core.workspace(member, discover=False)
@@ -102,6 +121,88 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
             self.core.open_private(member, uuid4().hex)
         self.assertIsInstance(self.core.memories.profile, SyntheticMemoryProfile)
         self.assertNotIn("ordinary_memory", self.core.profile)
+
+    def test_verified_migration_preserves_versions_and_fences_the_old_session(self):
+        member = self.member(start=False)
+        session = self.core.workspace(member, discover=False)
+        op = uuid4().hex
+        saved = self.memory(session, "commit", {"expected_head": 0, "record": {
+            "record_id": uuid4().hex, "kind": "experience", "body": "Before migration."}}, op)
+        self.assertEqual(saved["status"], "known", saved)
+        before = self.core.memories.profile
+        target = self.folder / "new-memory"
+        with self.assertRaises(ValueError):
+            self.core.migrate_memory(target, max_member_bytes=1024, max_bytes=1024)
+        self.assertFalse(target.exists())
+        self.core.migrate_memory(target, max_member_bytes=before.max_member_bytes + 8192,
+                                 max_bytes=before.max_bytes + 16384)
+        self.assertEqual(self.memory(session, "commit", {"expected_head": 1, "selection": []},
+                                     uuid4().hex)["status"], "rejected")
+        self.core = self.reopen()
+        self.assertEqual(self.core.memories.root, target)
+        current = self.core.workspace(member, discover=False)
+        self.assertEqual(current.lookup(saved["operation"]), saved)
+        result = self.memory(current, "read", saved["result"]["record"])
+        self.assertEqual(result["result"]["record"]["body"], "Before migration.")
+        capacity = self.memory(current, "capacity", {})["result"]
+        self.assertEqual(capacity["member_ceiling_bytes"], before.max_member_bytes + 8192)
+
+    def test_member_growth_uses_only_uncommitted_space_and_honors_retained_pressure(self):
+        member = self.member(start=False)
+        before = self.core.memories.profile
+        target = self.folder / "expanded-memory"
+        self.core.migrate_memory(target, max_member_bytes=before.max_member_bytes,
+            max_bytes=before.max_member_bytes * self.core.profile["max_members"] + 131072)
+        session = self.core.workspace(member, discover=False)
+        args = {"expected_head": 0, "additional_bytes": 32768}
+        op = uuid4().hex
+        grant = self.memory(session, "commit", args, op)
+        self.assertEqual(grant["status"], "known", grant)
+        self.assertEqual(self.memory(session, "commit", args, op), grant)
+        denied = self.memory(session, "commit", {"expected_head": 1,
+            "additional_bytes": 131072}, uuid4().hex)
+        self.assertEqual(denied["status"], "rejected", denied)
+        view = self.memory(session, "capacity", {})["result"]
+        self.assertEqual(view["member_ceiling_bytes"], before.max_member_bytes + 32768)
+        self.assertEqual(self.core.configure_retained_storage(1024, 0, uuid4().hex)["status"], "known")
+        failed = self.memory(session, "commit", {"expected_head": 1, "record": {
+            "record_id": uuid4().hex, "kind": "experience", "body": "No room."}}, uuid4().hex)
+        self.assertEqual(failed["status"], "rejected", failed)
+        self.assertEqual(self.memory(session, "catalog", {})["result"]["head"], 1)
+
+    def test_association_uses_distinct_events_and_honors_sealing(self):
+        member = self.member(start=False)
+        session = self.core.workspace(member, discover=False)
+        events = [uuid4().hex for _ in range(3)]
+        refs = []
+        for head, event in enumerate([events[0], events[0], events[1], events[2]]):
+            record = {"record_id": uuid4().hex, "event_id": event, "kind": "experience",
+                      "body": f"Original melody {head}", "topics": ["piano"]}
+            if head == 3:
+                record["possible_repeat_of"] = events[1]
+            result = self.memory(session, "commit", {"expected_head": head, "record": record}, uuid4().hex)
+            self.assertEqual(result["status"], "known", result)
+            refs.append(result["result"]["record"])
+        def recall():
+            return self.memory(session, "recall", {"topic": "Piano"})["result"]
+        found = recall()
+        self.assertEqual((found["minimum_events"], found["uncertain_events"]), (2, 1))
+        self.assertEqual(len(found["records"]), 4)
+        self.assertEqual(recall(), found)
+        self.assertEqual(self.memory(session, "commit", {"expected_head": 4,
+            "seal": [refs[0]]}, uuid4().hex)["status"], "known")
+        self.assertNotIn(refs[0], recall()["records"])
+        self.assertNotIn(refs[0], self.memory(session, "catalog", {})["result"]["records"])
+        self.assertEqual(self.memory(session, "read", refs[0])["status"], "rejected")
+        self.steps.append(self.final("I can decide whether to play."))
+        self.core.brain(member, "run", operation_id=uuid4().hex, objective="Practice piano.", wait_seconds=10)
+        inputs = str(self.model_requests[-1]["input_items"])
+        self.assertIn("Original melody", inputs)
+        self.assertNotIn("Original melody 0", inputs)
+        session = self.core.workspace(member, discover=False)
+        self.assertEqual(self.memory(session, "commit", {"expected_head": 5,
+            "unseal": [refs[0]]}, uuid4().hex)["status"], "known")
+        self.assertIn(refs[0], recall()["records"])
 
     def test_ordinary_turn_does_not_add_synthetic_output_or_cumulative_token_limits(self):
         member = self.member()

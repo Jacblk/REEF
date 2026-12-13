@@ -31,9 +31,7 @@ class SyntheticMemoryContext:
     def _catalog(self, session):
         """Never combine pages from different heads into a complete observation."""
         first, records, cursor = None, [], 0
-        page_count = (self.core.memories.profile.max_member_records // 8 + 1
-                      if self.core.memories.ordinary else 4)
-        for _ in range(page_count):
+        for _ in range(4):
             arguments = {"cursor": cursor, "limit": 8}
             if first is not None:
                 arguments["expected_head"] = first["head"]
@@ -55,10 +53,11 @@ class SyntheticMemoryContext:
         with self.core.memories.admission(session.context):
             return self._prepare(call, session)
 
-    def _prepare(self, call, session):
+    def _prepare(self, call, session, *, catalog=None):
         """Caller holds the shared memory/source admission transaction."""
         self.core._current()
-        catalog = self._catalog(session)
+        if catalog is None:
+            catalog = self._catalog(session)
         records = {}
         for reference in catalog["records"]:
             result = self._query(session, "read", reference)
@@ -66,7 +65,8 @@ class SyntheticMemoryContext:
                 raise ValueError("Memory source observation changed")
             record = result["record"]
             records[(record["record_id"], record["revision"])] = record
-        references = [record["source"] for record in records.values()]
+        sourced = {key: record for key, record in records.items() if record["source"] is not None}
+        references = [record["source"] for record in sourced.values()]
         observed = {"epoch": catalog["source_epoch"], "observations": []}
         for start in range(0, max(1, len(references)), 32):
             snapshot = self.core.memories.source_snapshot(session.context,
@@ -76,10 +76,11 @@ class SyntheticMemoryContext:
                 raise ValueError("Memory source evaluation is incomplete")
             observed["observations"].extend(snapshot.result["observations"])
         if (observed["epoch"] != catalog["source_epoch"]
-                or len(observed["observations"]) != len(records)):
+                or len(observed["observations"]) != len(sourced)):
             raise ValueError("Memory source observation changed")
-        records = {key: record for (key, record), source in zip(records.items(), observed["observations"])
-                   if source["source"] == record["source"] and source["eligible"] is True}
+        for (key, record), source in zip(sourced.items(), observed["observations"]):
+            if source["source"] != record["source"] or source["eligible"] is not True:
+                del records[key]
         items, selection, missing = [], [], []
         source_dependency = "sources:" + str(observed["epoch"])
         eligible = ["collection:" + str(catalog["head"]), source_dependency,
@@ -174,7 +175,7 @@ class SyntheticMemoryContext:
             if outcome.get("status") != "known":
                 return []
             result = outcome.get("result") or {}
-            if binding.get("action") == "catalog":
+            if binding.get("action") in {"catalog", "recall"}:
                 # A directory is an observation of current state, including the
                 # absence of a current adoption. Receipts remain historical.
                 references = [result.get("current"), *result.get("selection", []),
@@ -187,6 +188,8 @@ class SyntheticMemoryContext:
                     "sources:" + str(result["source_epoch"]),
                     *(self._dependency(ref) for ref in references if isinstance(ref, dict)
                       and "record_id" in ref and "revision" in ref)})
+            if binding.get("action") == "review_forgetting":
+                return [self._dependency(result["reference"])]
             if binding.get("action") == "read":
                 record = result["record"]
                 if (record["member_id"] != call.member_id

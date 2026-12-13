@@ -155,6 +155,7 @@ class BackendCall:
     context: Context | None = None
     # Stable Reef identity remains available when a runtime has no native turn ID.
     original_operation_id: str | None = None
+    memory_topics: tuple = ()
 
 
 @dataclass(frozen=True)

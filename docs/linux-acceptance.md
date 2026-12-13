@@ -364,8 +364,8 @@ Not run
 
 Use the acceptance profile only with separate authorization for any command
 that stores a message, creates a group, or can wake a member. Opening the first
-private chat or creating the first group provisions ordinary memory; do not do
-that on a profile whose custody must stay untouched. If included-only and
+private chat or creating the first group enables conversation storage. Ordinary
+memory is already available. Use a dedicated acceptance profile. If included-only and
 experiment evidence is absent, do not import invented evidence to force a
 model call. A human send may still store a message while the wake is refused.
 See [saving and waking](private-chat.md#saving-and-waking-are-different-effects)

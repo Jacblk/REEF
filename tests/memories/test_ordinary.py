@@ -9,7 +9,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from reef.capabilities import Context
-from reef.memories import MemoryStore, OrdinaryMemoryProfile
+from reef.memories import MemoryStore, OrdinaryMemoryProfile, RevisionKeys
 
 
 class OrdinaryMemoryTests(unittest.TestCase):
@@ -34,6 +34,103 @@ class OrdinaryMemoryTests(unittest.TestCase):
             "record": {"record_id": record_id or uuid4().hex, "kind": "experience", "body": body,
                        "source": self.source}, "adopt": True, "initial": "optional"}, uuid4().hex)
 
+    def test_revision_129_survives_reopen_and_selected_recovery(self):
+        store = self.open(replace(self.profile, max_member_bytes=1048576, max_bytes=2097152))
+        identity = uuid4().hex
+        for index in range(129):
+            saved = self.commit(store, head=index, record_id=identity, body=f"Revision {index + 1}")
+            self.assertEqual(saved.status, "known", (index + 1, saved))
+        reopened = self.open()
+        self.assertEqual(reopened.capacity(self.context).result["member_records"], 129)
+        with reopened.recovery_snapshot([self.context]) as snapshot:
+            member = snapshot["members"][0]
+            self.assertEqual(len(member["operations"]), 129)
+            self.assertEqual(member["records"][0]["reference"], saved.result["record"])
+
+    def protected(self):
+        store = self.open()
+        store.keys = RevisionKeys(self.root.parent / "keys")
+        return store
+
+    def test_tampered_pad_blocks_exact_read_and_group_retention(self):
+        store = self.protected()
+        record = {"record_id": uuid4().hex, "kind": "experience", "body": "Safe", "event_id": uuid4().hex}
+        saved = store.execute(self.context, "commit", {"expected_head": 0, "record": record}, uuid4().hex)
+        path, = store.keys.directory.iterdir()
+        key = bytearray(path.read_bytes())
+        key[-2] ^= 1
+        path.write_bytes(key)
+        result = store.execute(self.context, "read", saved.result["record"])
+        self.assertEqual(result.status, "rejected")
+        other = {**record, "record_id": uuid4().hex}
+        group = store.execute(self.context, "commit", {"expected_head": 1, "records": [other, record]}, uuid4().hex)
+        self.assertEqual(group.status, "rejected")
+        self.assertEqual(store.capacity(self.context).result["member_records"], 1)
+
+    def test_forgetting_recovers_same_operation_after_key_removal_interruption(self):
+        store = self.protected()
+        ref = self.commit(store).result["record"]
+        review = store.execute(self.context, "review_forgetting", {"reference": ref}).result
+        args = {"reference": ref, "confirmation": review["confirmation"], "accept_irreversible_loss": True,
+                "remove_selection": True}
+        op = uuid4().hex
+        def interrupt(point):
+            if point == "memory_key_removed":
+                raise RuntimeError("simulated interruption")
+        store.checkpoint = interrupt
+        with self.assertRaises(RuntimeError):
+            store.execute(self.context, "forget", args, op)
+        store = self.protected()
+        self.assertEqual(store.execute(self.context, "read", ref).status, "rejected")
+        self.assertEqual(store.lookup(self.context, op).status, "unknown")
+        resumed = store.execute(self.context, "forget", args, op)
+        self.assertEqual(resumed.status, "known", resumed)
+        self.assertEqual(self.protected().lookup(self.context, op), resumed)
+        with store.recovery_snapshot([self.context]) as snapshot:
+            self.assertEqual(snapshot["members"][0]["records"], [])
+
+    def test_empty_selections_cannot_exhaust_withdrawal_reserve(self):
+        store = self.open(replace(self.profile, max_member_bytes=16384))
+        ref = self.commit(store).result["record"]
+        for head in range(1, 60):
+            result = store.execute(self.context, "commit", {"expected_head": head, "selection": []}, uuid4().hex)
+            if result.status != "known":
+                break
+        self.assertEqual(result.reason, "memory_capacity_exhausted")
+        withdrawn = store.execute(self.context, "commit", {"expected_head": head, "withdraw": [ref]}, uuid4().hex)
+        self.assertEqual(withdrawn.status, "known", withdrawn)
+
+    def test_changed_use_requires_a_fresh_member_review(self):
+        store = self.protected()
+        ref = self.commit(store).result["record"]
+        review = store.execute(self.context, "review_forgetting", {"reference": ref}).result
+        args = {"reference": ref, "confirmation": review["confirmation"], "accept_irreversible_loss": True,
+                "remove_selection": False}
+        self.assertEqual(store.execute(self.context, "forget", args, uuid4().hex).reason, "selection_decision_required")
+        self.assertEqual(store.execute(self.context, "commit", {"expected_head": 1, "selection": []},
+                                       uuid4().hex).status, "known")
+        self.assertEqual(store.execute(self.context, "forget", args, uuid4().hex).reason, "forgetting_review_changed")
+        self.assertEqual(store.execute(self.context, "read", ref).status, "known")
+
+    def test_separate_key_disk_requires_headroom(self):
+        store = self.protected()
+        with patch("reef.memories._impl.store.shutil.disk_usage") as usage:
+            usage.side_effect = lambda path: type("Disk", (), {"free": 10 ** 8 if path == self.root else 0})
+            self.assertEqual(self.commit(store).reason, "memory_storage_headroom_unavailable")
+        self.assertEqual(store.capacity(self.context).result["member_records"], 0)
+
+    def test_recall_counts_eligible_events_across_pages(self):
+        store = self.open(replace(self.profile, max_member_bytes=1048576, max_bytes=2097152))
+        for index in range(131):
+            result = store.execute(self.context, "commit", {"expected_head": index,
+                "record": {"record_id": uuid4().hex, "kind": "experience", "body": "Shared a song.",
+                           "topics": ["song"]}}, uuid4().hex)
+            self.assertEqual(result.status, "known")
+        recalled = store.execute(self.context, "recall", {"topic": "song", "limit": 2}).result
+        self.assertEqual(recalled["minimum_events"], 131)
+        self.assertEqual(len(recalled["records"]), 2)
+        self.assertFalse(recalled["complete"])
+
     def test_retained_selection_survives_reopen_and_source_history_expiry(self):
         store = self.open()
         saved = self.commit(store)
@@ -54,7 +151,7 @@ class OrdinaryMemoryTests(unittest.TestCase):
         self.assertEqual(self.commit(store).reason, "invalid_arguments")
 
     def test_withdrawn_versions_stay_charged_and_failed_growth_preserves_prior_memory(self):
-        store = self.open(replace(self.profile, max_member_records=1))
+        store = self.open(replace(self.profile, max_member_bytes=4816))
         first = self.commit(store)
         self.assertEqual(first.status, "known", first)
         before = store.capacity(self.context).result
@@ -66,8 +163,8 @@ class OrdinaryMemoryTests(unittest.TestCase):
         self.assertEqual(after["member_records"], 1)
         self.assertGreater(after["member_used_bytes"], before["member_used_bytes"])
 
-    def test_two_members_cannot_race_past_global_record_capacity(self):
-        store = self.open(replace(self.profile, max_member_records=1, max_records=1))
+    def test_two_members_cannot_race_past_global_byte_capacity(self):
+        store = self.open(replace(self.profile, max_member_bytes=5000, max_bytes=5000))
         def write(member):
             own = MemoryStore(self.root, authorize=lambda *args: True, source_authority=lambda *args: True)
             return self.commit(own, context=Context(member * 32, self.context.scope, self.context.guest_boot))
@@ -96,6 +193,61 @@ class OrdinaryMemoryTests(unittest.TestCase):
         self.assertEqual(store.capacity(self.context).result["member_used_bytes"], 0)
         self.assertEqual(store.source_snapshot(self.context, [self.source]).result["observations"][0]["reason"],
                          "source_unknown")
+
+    def test_growth_estimate_needs_history_and_respects_control_space(self):
+        store = self.open()
+        now = 1_000_000_000
+        store.clock = lambda: now
+        self.assertEqual(self.commit(store).status, "known")
+        first = store.capacity(self.context).result
+        self.assertIsNone(first["member_estimated_seconds_remaining"])
+        now += 86400 * 10 ** 9
+        store = self.open()
+        store.clock = lambda: now
+        self.assertEqual(self.commit(store, head=1).status, "known")
+        view = store.capacity(self.context).result
+        self.assertEqual(view["member_growth_bytes_per_day"], view["member_used_bytes"] - first["member_used_bytes"])
+        self.assertGreater(view["member_estimated_seconds_remaining"], 0)
+        self.assertEqual(view["member_remaining_bytes"], 65536 - view["member_used_bytes"])
+        self.assertEqual(view["member_growth_available_bytes"], view["member_remaining_bytes"] - 8192)
+        self.assertLessEqual(view["growth_available_bytes"], view["member_growth_available_bytes"])
+        self.assertGreater(view["global_estimated_seconds_remaining"], view["member_estimated_seconds_remaining"])
+
+    def test_emergency_saves_use_only_the_members_reserved_space_once(self):
+        store = self.open(replace(self.profile, max_member_bytes=7200))
+        reserved = store.execute(self.context, "commit", {"expected_head": 0,
+            "emergency_bytes": 4600}, uuid4().hex)
+        self.assertEqual(reserved.status, "known", reserved)
+        self.assertEqual(self.commit(store, head=1).reason, "memory_capacity_exhausted")
+        args = {"expected_head": 1, "record": {"record_id": uuid4().hex, "kind": "experience",
+                "body": "This matters."}, "use_emergency": True}
+        operation = uuid4().hex
+        saved = store.execute(self.context, "commit", args, operation)
+        self.assertEqual(saved.status, "known", saved)
+        remaining = self.open().capacity(self.context).result["member_emergency_bytes"]
+        self.assertLess(remaining, 4600)
+        self.assertEqual(self.open().execute(self.context, "commit", args, operation), saved)
+        self.assertEqual(store.capacity(self.context).result["global_emergency_bytes"], remaining)
+
+    def test_atomic_experience_preserves_distinct_feelings_and_rejects_partial_saves(self):
+        store = self.open(replace(self.profile, max_member_bytes=8192))
+        event_id = uuid4().hex
+        pieces = [{"record_id": uuid4().hex, "kind": kind, "body": body, "event_id": event_id}
+                  for kind, body in [("experience", "I received a song."), ("feeling", "Joy."),
+                                     ("judgment", "I might like composing.")]]
+        args = {"expected_head": 0, "records": pieces}
+        failed = store.execute(self.context, "commit", {**args, "records":
+            [{**item, "body": "x" * 2800} for item in pieces]}, uuid4().hex)
+        self.assertEqual(failed.reason, "memory_capacity_exhausted")
+        self.assertEqual(store.capacity(self.context).result["member_used_bytes"], 0)
+        saved = store.execute(self.context, "commit", args, uuid4().hex)
+        self.assertEqual(saved.status, "known", saved)
+        reopened = self.open()
+        for ref, piece in zip(saved.result["records"], pieces, strict=True):
+            record = reopened.execute(self.context, "read", ref).result["record"]
+            self.assertEqual(record["event_id"], event_id)
+            self.assertEqual(record["kind"], piece["kind"])
+            self.assertEqual(record["body"], piece["body"])
 
     def test_source_revocation_blocks_disclosure_without_releasing_custody(self):
         store = self.open()

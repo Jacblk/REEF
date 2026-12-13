@@ -70,13 +70,24 @@ class OrdinaryContextTests(unittest.TestCase):
         self.assertEqual((capacity["member_records"], capacity["member_operations"], capacity["member_used_bytes"]), (0, 0, 0))
         self.assertIsNone(self.projector.transcript_deadline(self.call, self.session, []))
 
-    def test_ordinary_catalog_larger_than_synthetic_limit_still_prepares_selection(self):
-        for head in range(40):
+    def test_only_selected_and_explicitly_read_revisions_enter_context(self):
+        first = self.retain(0).result["record"]
+        for head in range(1, 135):
             outcome = self.retain(head)
             self.assertEqual(outcome.status, "known", outcome)
         prepared = self.projector.prepare(self.call, self.session)
-        self.assertEqual(len(prepared["manifest"]["records"]), 40)
+        self.assertEqual(len(prepared["manifest"]["records"]), 1)
         self.assertEqual(len(prepared["items"]), 2)
+        result = self.session.execute("memories", {"version": 1, "action": "read", "arguments": first})
+        deps = self.projector.dependencies(self.call, self.session,
+            {"capability": "memories", "action": "read"}, first, result)
+        fresh = self.projector.prepare_for_context(self.call, self.session, deps)
+        self.assertLessEqual(set(deps), set(fresh["manifest"]["eligible_dependencies"]))
+        self.assertEqual(len(fresh["items"]), 2)
+        self.assertEqual(self.store.execute(self.context, "commit",
+            {"expected_head": 135, "withdraw": [first]}, uuid4().hex).status, "known")
+        changed = self.projector.prepare_for_context(self.call, self.session, deps)
+        self.assertFalse(set(deps) <= set(changed["manifest"]["eligible_dependencies"]))
 
     def test_explicit_source_read_has_lineage_even_outside_current_chat_page(self):
         token = self.projector.chat_dependency(self.source)

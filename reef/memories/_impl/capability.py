@@ -27,10 +27,37 @@ class MemoriesAdapter:
              "withdraw": Field(list, required=False, max_length=32)},
             mutating=True, effects=("memory_retention", "memory_adoption", "initial_memory_selection")),
     }
+    ordinary_commands = {**commands,
+        "recall": CommandSpec("Look up allowed associations by member-supplied topic or topics.",
+            {"topic": Field(str, required=False, max_length=64), "topics": Field(list, required=False, max_length=16),
+             "limit": Field(int, required=False, minimum=1, maximum=32)}, effects=("memory_metadata_read",)),
+        "review_forgetting": CommandSpec("Review irreversible loss and uses of an exact revision.",
+            {"reference": Field(dict, max_length=2)}, effects=("memory_metadata_read",)),
+        "forget": CommandSpec("Confirm irreversible key destruction for your reviewed revision.",
+            {"reference": Field(dict, max_length=2), "confirmation": Field(str, pattern="[0-9a-f]{64}"),
+             "accept_irreversible_loss": Field(bool), "remove_selection": Field(bool)},
+            mutating=True, effects=("permanent_forgetting",)),
+        "capacity": CommandSpec("Inspect storage, protected space and estimated time remaining.", {},
+                                effects=("memory_metadata_read",)),
+        "commit": CommandSpec(
+            "Retain one record or atomic records with one event_id. Each has record_id, kind, body and "
+            "optional source. Supply topics for associative recall. Seal or unseal exact references. "
+            "Reserve emergency_bytes or explicitly use_emergency on a save. "
+            "Request additional_bytes for long-term use from uncommitted shared space.",
+            {**commands["commit"].fields, "record": Field(dict, required=False, max_length=8),
+             "records": Field(list, required=False, max_length=32),
+             "seal": Field(list, required=False, max_length=32),
+             "unseal": Field(list, required=False, max_length=32),
+             "additional_bytes": Field(int, required=False, minimum=1, maximum=2 ** 63 - 1),
+             "emergency_bytes": Field(int, required=False, minimum=0, maximum=2 ** 63 - 1),
+             "use_emergency": Field(bool, required=False)},
+            mutating=True, effects=commands["commit"].effects)}
     lookup_effects = ("original_memory_receipt_read",)
 
     def __init__(self, context, store):
         self.context, self.store = context, store
+        if store.ordinary:
+            self.commands = self.ordinary_commands
 
     def execute(self, action, arguments, operation_id):
         return self.store.execute(self.context, action, arguments, operation_id)

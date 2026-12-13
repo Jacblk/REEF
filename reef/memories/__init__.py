@@ -3,5 +3,6 @@
 from .contracts import OrdinaryMemoryProfile, SyntheticMemoryProfile
 from ._impl.capability import MemoriesAdapter
 from ._impl.store import MemoryStore
+from ._impl.keys import RevisionKeys
 
-__all__ = ["MemoriesAdapter", "MemoryStore", "OrdinaryMemoryProfile", "SyntheticMemoryProfile"]
+__all__ = ["RevisionKeys", "MemoriesAdapter", "MemoryStore", "OrdinaryMemoryProfile", "SyntheticMemoryProfile"]

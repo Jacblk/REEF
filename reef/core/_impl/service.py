@@ -1404,7 +1404,7 @@ class CoreService:
                 try:
                     with self._database() as db:
                         self._update(db, op, member, state, summary)
-                    if action in {"run", "resume"} and self.core.profile.get("ordinary_memory") is not None:
+                    if action in {"run", "resume"} and self.core.conversations_enabled:
                         from .chat import store
                         phase = summary.get("operation_state")
                         observed_state = phase if phase in {"completed", "failed", "cancelled", "held",

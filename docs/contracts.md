@@ -162,17 +162,20 @@ See the
 
 ## Ordinary memory and conversations
 
-`reef.memories` additionally exports `OrdinaryMemoryProfile`. The first explicit
-private-chat opening or group creation provisions this separate custody regime
-for an ordinary Core; an existing synthetic profile is not converted. Records use the same
-member-bound catalog/read/commit/lookup interface, but accept only actual
-conversation sources verified by Core against the member's current readable
+`reef.memories` exports `OrdinaryMemoryProfile` and `RevisionKeys`. An ordinary
+Core provisions member memory separately from conversations. Synthetic custody
+remains isolated. The member-bound interface supports independent experiences,
+linked records, exact selections, associations, original receipts, capacity,
+sealing and confirmed forgetting. See [ordinary long-term memory](ordinary-memory.md)
+for the request fields, permissions and scope of removal.
+
+When a member supplies a conversation source, Core verifies the readable
 copy. Retention atomically acquires a source grant containing identity and digest
 without preserving a second transcript. Subsequent chat expiry does not erase
 an already selected judgment or revoke that acquired grant. Source restrictions
 and memory withdrawal remain effective.
 
-Both member and global memory ceilings cover retained revisions, receipts,
+Member and global byte ceilings cover retained revisions, receipts,
 sources and attributed metadata/index bytes. Withdrawn revisions remain charged.
 Physical SQLite capacity and filesystem headroom checks are independent of the
 logical limits. New growth is serialized with these checks; failed growth leaves

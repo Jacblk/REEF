@@ -20,12 +20,15 @@ from uuid import uuid4
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains import BrainManager
 from reef.capabilities import Context
+from reef.memories import RevisionKeys
 from .accounts import identifier, reply
 
 
 FORMAT = "reef-critical-recovery-v1"
 MAX_BYTES = 64 * 1024 ** 2
 MAX_RECEIPTS = 4096
+# Up to 128 registered members with 32 exact selections plus one current record.
+MAX_RECEIPT_BYTES = 512 * 1024
 MAX_AGE_NS = 30 * 86400 * 10 ** 9
 SECTIONS = {"configuration", "members", "brains", "habitats", "memories", "core"}
 UNCOVERED = ["encrypted_external_repository", "current_independent_controls",
@@ -149,7 +152,25 @@ def _receipt(core, operation_id):
     path = core.root / "recovery" / (operation_id + ".json")
     if not path.exists():
         return None
-    return _json(_read(path, 16384))
+    return _json(_read(path, MAX_RECEIPT_BYTES))
+
+
+def memory_exports(core, member, reference):
+    """Observe exact local captures, including incomplete publication attempts."""
+    token = digest([member, reference])
+    folder = core.root / "recovery"
+    copies = []
+    if folder.exists():
+        safe_directory(folder)
+        _private(folder, directory=True)
+        for path in sorted(folder.glob("*.json")):
+            if not re.fullmatch(r"[0-9a-f]{32}\.json", path.name):
+                continue
+            row = _json(_read(path, MAX_RECEIPT_BYTES))
+            if token in row.get("memory_references", ()):
+                copies.append((row["operation_id"], row["state"], row["bundle_digest"]))
+    return {"local_exports": len(copies), "exports_pending": sum(entry[1] != "complete" for entry in copies),
+            "export_revision": digest(copies)}
 
 
 def lookup_export(core, operation_id):
@@ -245,6 +266,14 @@ def export_recovery(core, destination, operation_id, *, members, authorize):
                 if len(encoded) > MAX_BYTES:
                     raise ValueError("Recovery projection exceeds its finite budget")
                 captured_at = time.time_ns()
+                # Record the exact affected revisions while the memory writer
+                # barrier is held. Do not store bodies, topics or key material.
+                if members:
+                    receipt["memory_references"] = [digest([entry["member_id"], item["reference"]])
+                        for entry in memory["members"] for item in entry["records"] if "record" in item]
+                    if len(canonical(receipt)) + 256 > MAX_RECEIPT_BYTES:
+                        raise ValueError("Recovery receipt exceeds its verification budget")
+                    _replace(path, receipt)
             # No writer barrier is held during filesystem staging or transfer.
             manifest = {"format": FORMAT, "operation_id": operation_id, "request_hash": request_hash,
                 "profile_id": core.profile["profile_id"], "scope": core.context.scope,
@@ -280,7 +309,7 @@ def recovery_status(core):
             raise ValueError("Recovery receipt budget exceeded")
         for path in paths:
             if re.fullmatch(r"[0-9a-f]{32}\.json", path.name):
-                row = _json(_read(path, 16384))
+                row = _json(_read(path, MAX_RECEIPT_BYTES))
                 if row["state"] == "complete" and (latest is None or row["captured_at_ns"] > latest):
                     latest = row["captured_at_ns"]
     state = "local_staging_only" if latest else "not_configured"
@@ -342,7 +371,7 @@ class RecoveryView:
     """
 
     @classmethod
-    def drill(cls, bundles, *, scratch, controls, acknowledged, member_id, memory=None, isolation=None):
+    def drill(cls, bundles, *, scratch, controls, acknowledged, member_id, memory=None, isolation=None, memory_keys=None):
         """Exercise a restricted restore without opening Core or granting any rights."""
         from .recovery_controls import RecoveryControls
 
@@ -371,7 +400,7 @@ class RecoveryView:
                     or memory is not None and denied.memory(member_id, memory)["status"] != "rejected"):
                 raise PermissionError("Restricted view permitted an unauthorized read")
             del denied
-            view = cls(destination, controls=controls, acknowledged=acknowledged)
+            view = cls(destination, controls=controls, acknowledged=acknowledged, memory_keys=memory_keys)
             status = view.status()
             if (status["state"] != "restricted" or status["dispatch_enabled"] is not False
                     or status["bundle_digest"] != trusted or status["profile_id"] != profile
@@ -442,7 +471,7 @@ class RecoveryView:
         _sync(destination.parent)
         return receipt
 
-    def __init__(self, root, *, authorize=None, controls=None, acknowledged=None, clock=time.time_ns):
+    def __init__(self, root, *, authorize=None, controls=None, acknowledged=None, clock=time.time_ns, memory_keys=None):
         from .recovery_controls import RecoveryControls
         if (authorize is not None and not callable(authorize) or not callable(clock)
                 or controls is None and acknowledged is not None
@@ -452,6 +481,9 @@ class RecoveryView:
         self.root = safe_directory(root)
         if controls is not None and (self._contains(controls.root) or self._contains(controls.witness)):
             raise ValueError("Current recovery controls must stay outside the archive")
+        if memory_keys is not None and (type(memory_keys) is not RevisionKeys or self._contains(memory_keys.directory)):
+            raise ValueError("Revision keys must remain outside the archive")
+        self.memory_keys = memory_keys
         self.authorize, self.controls, self.acknowledged, self.clock = authorize, controls, acknowledged, clock
         self.receipt = _json(_read(self.root / "restore.json", 4096))
         if (set(self.receipt) != {"format", "operation_id", "bundle_digest", "dispatch_enabled"}
@@ -512,7 +544,17 @@ class RecoveryView:
             if item["reference"] == reference:
                 if item.get("withdrawn") or not item.get("record"):
                     return reply("rejected", reason="memory_unavailable")
-                return reply("known", _json(canonical(item["record"])))
+                envelope = item["record"]
+                if self.memory_keys is None or "key_id" not in envelope:
+                    return reply("rejected", reason="live_memory_key_required")
+                try:
+                    record = self.memory_keys.read_for_recovery(envelope)
+                except (OSError, ValueError, KeyError, TypeError):
+                    return reply("rejected", reason="memory_key_unavailable")
+                if (record.get("member_id") != member_id or any(record.get(k) != v for k, v in reference.items())
+                        or not self._allowed(member_id, "memory", _json(canonical(reference)))):
+                    return reply("rejected", reason="memory_unavailable")
+                return reply("known", _json(canonical(record)))
         return reply("unknown", reason="memory_not_captured")
 
     def lookup(self, member_id, operation_id):
