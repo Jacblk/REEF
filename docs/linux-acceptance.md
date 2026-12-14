@@ -614,8 +614,8 @@ The report shows, separately:
   `laya_unit_load_state` is `loaded`, `not-found`, or `unavailable`. RSS in
   `processes` is not substituted for these cgroup figures.
 - For recovery, `filesystem_available_minus_base_staging_bytes` subtracts
-  64 MiB for `critical.json` and 8 MiB of headroom from the available space
-  on `/`. Measure the actual staging filesystem, chat spool, published parts
+  1 MiB for `critical.json` and 8 MiB of headroom from the available space
+  on `/`. Measure the actual staging filesystem, private recovery spool, published parts
   and sealed files separately. The old maximum-staging field stays null.
 
 Missing measurements stay unknown. This item records the numbers. It does not
@@ -744,9 +744,9 @@ and [custody handoff](restricted-recovery.md#custody-handoff-and-copy-disposal).
 
 ### Expected result
 
-Local staging starts with a base check of 75,497,472 bytes. When a chat store
-exists, add the host floor on a shared Core or chat filesystem. For chat
-metadata, allow for a private spool and a second copy of the parts during
+Local v3 staging starts with a base check of 9,437,184 bytes. When a chat
+store exists, add the host floor on a shared Core or chat filesystem. For all
+covered domains, allow for a private spool and a second copy of the parts during
 publication. Each plaintext part can occupy up to 1 MiB. External publication
 also accounts for sealing overhead per part. Record the peak at each location.
 
@@ -756,12 +756,14 @@ reserve (default 256 MiB), outstanding commitments, an 8 MiB closeout margin
 and the estimated write and rollback space. Check that an ordinary write
 refused for pressure leaves the previous message visible. Exercise an actual
 exit or revocation while the disk still has space for a transaction.
-The external directory holds at
-most 1,024 checkpoints and refuses another publish rather than forgetting one.
-Coverage of 24 hourly, 7 daily, and 4 weekly points does not delete the copies
-outside that set. Guest disks are not part of the critical bundle; their `du`
-is a separate label. Passing the offline recovery tests is not this result,
-and it does not establish the one-hour checkpoint or four-hour restore targets.
+The external checkpoint count has no fixed ceiling. Compare measured storage
+with `repository_storage_bytes`, `next_publication_peak_bytes` and
+`verification_scratch_bytes`. Check that inadequate space stops publication.
+Selection of 24 hourly, seven daily and four weekly points by itself cannot
+delete a copy. For prospective rotation verify the grant, enrollment time,
+current authority, preserving evidence and completed disposition. Measure
+guest disks separately. Acceptance still requires a timed recovery exercise
+on the intended infrastructure.
 
 ### Evidence
 

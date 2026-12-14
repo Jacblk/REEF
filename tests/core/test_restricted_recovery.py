@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import os
 import sqlite3
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from reef._foundation import canonical, digest
 from reef.core import Core, RecoveryControls, RecoveryView, CoreService
 from reef.core._impl.chat import store
 from tests.core import test_runtime as fixtures
@@ -43,7 +45,9 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.core.set_default_connection("paid-route")
         bundle, _, digest = self.export()
         payload = json.loads((bundle / "critical.json").read_text(encoding="ascii"))
-        rows = {item["connection_id"]: item for item in payload["configuration"]["connection_manifest"]}
+        rows = {row["connection_id"]: row for path in bundle.glob("part-*.json")
+                for key, row in json.loads(path.read_bytes())["records"] if key == "configuration.connection_manifest"}
+        self.assertEqual(payload["configuration"]["connection_manifest"], len(rows))
         self.assertEqual(set(rows), {"reef-core", "paid-route"})
         self.assertEqual(rows["paid-route"], {
             "connection_id": "paid-route", "provider": "DeepSeek", "model": "deepseek-flash",
@@ -52,7 +56,7 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.assertEqual(rows["reef-core"]["auth_method"], "oauth")
         self.assertEqual(rows["reef-core"]["endpoint"], "")
         self.assertEqual(payload["configuration"]["default_connection"], "paid-route")
-        encoded = (bundle / "critical.json").read_text(encoding="ascii")
+        encoded = "".join(path.read_text(encoding="ascii") for path in bundle.iterdir())
         self.assertNotIn(secret, encoded)
         self.assertNotIn("refresh_token", encoded)
         self.assertNotIn("api_key", encoded)
@@ -103,6 +107,126 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.core = self.reopen()
         self.assertEqual(self.core.lookup_recovery(operation), retry)
 
+    def test_import_full_legacy_export_history_preserves_unknowns_and_original_hashes(self):
+        folder = self.root / "recovery"
+        folder.mkdir(mode=0o700)
+        for index in range(4096):
+            operation = f"{index:032x}"
+            target = self.folder / operation
+            request = digest({"profile_id": self.core.profile["profile_id"],
+                              "destination": str(target), "members": []})
+            row = {"operation_id": operation, "state": "complete", "request_hash": request,
+                   "bundle_digest": "b" * 64, "reason": None, "captured_at_ns": 100 + index}
+            if index == 4095:
+                row.update(state="unknown", bundle_digest=None, captured_at_ns=None,
+                           reason="capture_unconfirmed")
+            path = folder / (operation + ".json")
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as output:
+                output.write(canonical(row))
+        original = self.core.lookup_recovery("0" * 32)
+        pending = self.core.lookup_recovery(operation)
+        self.assertEqual(pending["result"]["state"], "unknown")
+        _, new, trusted = self.export()
+        reopened = self.reopen()
+        status = reopened.recovery_status()
+        self.assertEqual(status["unconfirmed_exports"], 1)
+        self.assertIsNone(status["export_blocked"])
+        self.assertGreater(status["receipt_storage_bytes"], 0)
+        self.assertEqual(reopened.lookup_recovery(new)["result"]["bundle_digest"], trusted)
+        self.assertEqual(reopened.lookup_recovery("0" * 32), original)
+        self.assertEqual(reopened.export_recovery(target, operation, members=[],
+                                                   authorize=lambda *_: False), pending)
+        self.assertFalse(target.exists())
+        changed = reopened.export_recovery(target, "0" * 32, members=[], authorize=lambda *_: False)
+        self.assertEqual(changed["reason"], "operation_conflict")
+
+    def test_missing_installed_receipt_index_never_reopens_an_original_operation(self):
+        from tools.reef_desktop import recovery_view
+
+        original, operation, trusted = self.export()
+        history = self.root / "recovery" / "history"
+        original.rename(self.folder / "held")
+        history.rename(self.folder / "unavailable-receipts")
+        core = self.reopen()
+        for result in (core.lookup_recovery(operation),
+                       core.export_recovery(original, operation, members=[], authorize=lambda _: False)):
+            self.assertEqual(result["status"], "unknown")
+            self.assertEqual(result["reason"], "recovery_receipt_unavailable")
+        self.assertFalse(original.exists())
+        self.assertIn("unavailable", recovery_view(core.recovery_status())["summary"])
+        (self.folder / "unavailable-receipts").rename(history)
+        self.assertEqual(core.lookup_recovery(operation)["result"]["bundle_digest"], trusted)
+        history.parent.rename(self.folder / "lost-history")
+        replacement = self.folder / "other-destination"
+        result = self.reopen().export_recovery(replacement, operation, members=[], authorize=lambda _: False)
+        self.assertEqual(result["reason"], "recovery_receipt_unavailable")
+        self.assertFalse(replacement.exists())
+
+    def test_small_partitioned_cut_does_not_reserve_a_legacy_payload(self):
+        from types import SimpleNamespace
+        with patch("shutil.disk_usage", return_value=SimpleNamespace(free=32 << 20)):
+            bundle, operation, trusted = self.export()
+        self.assertEqual(self.core.lookup_recovery(operation)["result"]["bundle_digest"], trusted)
+        self.assertTrue((bundle / "manifest.json").exists())
+
+    def test_new_completed_batches_preserve_pending_and_revision_lookup(self):
+        from reef.core._impl import recovery_receipts
+
+        folder = self.root / "recovery"
+        member = uuid4().hex
+        ref = {"record_id": uuid4().hex, "revision": "a" * 64}
+        token = digest([member, ref])
+        with patch.object(recovery_receipts, "ARCHIVE_BATCH", 3):
+            for i in range(8):
+                operation = f"{i:032x}"
+                recovery_receipts.start(folder, operation, digest(i), 100 + i)
+                with recovery_receipts.trace(folder, operation) as record:
+                    record(token)
+                if i != 1:
+                    recovery_receipts.complete(folder, operation, 200 + i, digest([i]))
+        core = self.reopen()
+        status = core.recovery_status()
+        self.assertEqual(status["unconfirmed_exports"], 1)
+        self.assertEqual(status["archived_exports"], 6)
+        self.assertEqual(status["last_attempt_ns"], 107)
+        self.assertEqual(status["last_local_capture_ns"], 207)
+        self.assertEqual(core.lookup_recovery("0" * 32)["result"]["bundle_digest"], digest([0]))
+        copies = recovery_receipts.memory_exports(core, member, ref)
+        self.assertEqual(copies["local_exports"], 8)
+        self.assertEqual(copies["exports_pending"], 1)
+        self.assertEqual(copies["export_revision"], digest([
+            (f"{i:032x}", "unknown" if i == 1 else "complete", None if i == 1 else digest([i]))
+            for i in range(8)]))
+
+    def test_large_brain_history_is_published_as_ordered_parts_and_read_through_the_last_part(self):
+        member = self.member(start=False)
+        scope = self.core.context.scope
+        def rows():
+            for index in range(20000):
+                operation = f"{index:032x}"
+                yield (f"{index:064x}", self.principal, scope, operation, "submit", "a" * 64,
+                       member, 1, "dispatched", "unknown", "original-owner", None,
+                       "OMITTED PROMPT", "OMITTED ANSWER", None)
+        with closing(sqlite3.connect(self.root / "brains" / "brains.sqlite")) as db:
+            db.executemany("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows())
+            db.commit()
+        bundle, _, trusted = self.export()
+        parts = sorted(bundle.glob("part-*.json"))
+        self.assertGreater(sum(p.stat().st_size for p in parts), 8 * 1024**2)
+        self.assertTrue(all(0 < p.stat().st_size <= 1024**2 for p in parts))
+        self.assertFalse(any(b"OMITTED" in p.read_bytes() for p in parts))
+        target = self.folder / "large"
+        RecoveryView.stage(bundle, target, uuid4().hex, expected_digest=trusted)
+        view = RecoveryView(target, authorize=lambda *args: True)
+        self.assertEqual(view.member(member)["status"], "known")
+        for index in (0, 19999):
+            match = view.lookup(member, f"{index:032x}")["result"]["checkpoint_evidence"][0]
+            self.assertEqual(match["section"], "brains")
+            self.assertEqual(match["evidence"]["state"], "unknown")
+        (target / parts[-1].name).write_bytes(parts[0].read_bytes())
+        with self.assertRaises(ValueError):
+            view.lookup(member, "0" * 32)
+
     def test_chat_parts_outgrow_core_budget_and_preserve_original_owners_without_bodies(self):
         from reef.core._impl import collaboration
 
@@ -120,9 +244,9 @@ class RestrictedRecoveryTests(unittest.TestCase):
         # Scale down only the capture and part budgets, leaving full data and
         # verification paths intact. The independent Core projection fits.
         with patch("reef.core._impl.recovery_sources._LIMIT", 24576), \
-                patch("reef.core._impl.recovery.CHAT_PART_BYTES", 4096):
+                patch("reef.core._impl.recovery.PART_BYTES", 4096):
             bundle, _, trusted = self.export()
-        parts = sorted(bundle.glob("chat-*.json"))
+        parts = sorted(bundle.glob("part-*.json"))
         self.assertGreater(len(parts), 1)
         self.assertTrue(all(0 < part.stat().st_size <= 4096 for part in parts))
         self.assertNotIn(b"PRIVATE BODY", b"".join(path.read_bytes() for path in bundle.iterdir()))
@@ -140,7 +264,7 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.assertEqual(view.lookup(conversation.human_id, publish)["status"], "unknown")
         self.assertEqual(self.model_requests, [])
         self.assertEqual(self.driver.launches, [])
-        extra = target / "chat-99999999.json"
+        extra = target / "part-99999999.json"
         extra.write_bytes(parts[0].read_bytes())
         with self.assertRaises(ValueError):
             view.lookup(member, wake)
@@ -177,7 +301,7 @@ class RestrictedRecoveryTests(unittest.TestCase):
             publish(spool, folder, write)
 
         with patch.object(capture, "flush", check_barrier), patch.object(capture, "publish", intervene), \
-                patch("reef.core._impl.recovery.CHAT_PART_BYTES", 2048):
+                patch("reef.core._impl.recovery.PART_BYTES", 2048):
             bundle, _, trusted = self.export()
         self.assertGreater(len(observed), 1)
         self.assertEqual(conversations.lookup(member, later)["status"], "known")
@@ -198,7 +322,7 @@ class RestrictedRecoveryTests(unittest.TestCase):
         chat = self.core.open_private(member, uuid4().hex)["result"]["conversation_id"]
         for _ in range(7):
             store(self.core).send(member, chat, "Private chatter", uuid4().hex)
-        with patch("reef.core._impl.recovery.CHAT_PART_BYTES", 2048):
+        with patch("reef.core._impl.recovery.PART_BYTES", 2048):
             bundle, op, digest = self.export()
         repository = self.folder / "independent"
         repository.mkdir(mode=0o700)
@@ -207,7 +331,7 @@ class RestrictedRecoveryTests(unittest.TestCase):
         result = backup.publish(bundle, op, expected_digest=digest)
         self.assertEqual(result["state"], "complete", result)
         checkpoint = repository / "checkpoints" / op
-        files = sorted(checkpoint.glob("chat-*.sealed"))
+        files = sorted(checkpoint.glob("part-*.sealed"))
         self.assertGreater(len(files), 1)
         self.assertEqual(backup.verify(op, expected_digest=digest)["bundle_digest"], digest)
         record = checkpoint / "checkpoint.json"
@@ -238,6 +362,70 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.assertFalse(checkpoint.exists())
         self.assertTrue(bundle.exists())
 
+    def test_automatic_rotation_preserves_the_only_scoped_selection_and_operation_evidence(self):
+        from reef.core import CustodyDisposal
+        from tests.core.test_external_backup import seal, unseal
+
+        member = self.member(start=False)
+        saved = self.core.memory_maintenance(member).execute("memories", {
+            "version": 1, "operation_id": uuid4().hex, "action": "commit",
+            "arguments": {"expected_head": 0, "record": {"record_id": uuid4().hex, "kind": "experience",
+                          "body": "Selected across rotation", "source": None}, "adopt": True, "initial": "required"}})
+        self.assertEqual(saved["status"], "known", saved)
+        repository = self.folder / "sealed"
+        repository.mkdir(mode=0o700)
+        hour = 3600 * 10**9
+        ticks = iter(range((time.time_ns() // hour + 1) * hour, 2 ** 63))
+        with_time = patch("time.time_ns", side_effect=lambda: next(ticks))
+        with_time.start()
+        self.addCleanup(with_time.stop)
+        custody = CustodyDisposal(repository, self.root, self.folder / "proofs", seal=seal, unseal=unseal,
+                                  rotation_authorize=lambda *_: True)
+        policy = uuid4().hex
+        granted = custody.preauthorize_rotation(policy, profile_id=self.core.profile["profile_id"])
+        self.assertEqual(granted["status"], "known")
+
+        def publish(members):
+            bundle, operation, trusted = self.export(members=members, authorize=lambda m: m == member)
+            result = custody.publish(bundle, operation, expected_digest=trusted, rotation_id=policy)
+            self.assertEqual(result["state"], "complete")
+            return operation
+
+        first = publish([member])
+        metadata = publish([])
+        blocked = custody.status()
+        self.assertEqual(blocked["rotation_blocked"].get(first), "custody_obligation_retained")
+        self.assertEqual(blocked["damaged"], [])
+        later = publish([member])
+        after = custody.status()
+        self.assertEqual(set(after["reclaimed"]), {first, metadata})
+        self.assertEqual(after["in_policy"], [later])
+        self.assertNotIn("Selected across rotation", json.dumps(after))
+
+    def test_partition_counts_alone_cannot_prove_selected_revision_and_source_coverage(self):
+        from reef.core._impl.recovery_parts import Capture
+
+        member = self.member(start=False)
+        saved = self.core.memory_maintenance(member).execute("memories", {
+            "version": 1, "operation_id": uuid4().hex, "action": "commit",
+            "arguments": {"expected_head": 0, "record": {"record_id": uuid4().hex, "kind": "experience",
+                          "body": "Only the selected revision", "source": None}, "adopt": True, "initial": "required"}})
+        self.assertEqual(saved["status"], "known", saved)
+        emit = Capture.emit
+        for issue in ("reference", "source"):
+            def substitute(spool, section, row):
+                if section == "memories.records":
+                    if issue == "reference":
+                        row = dict(row, reference=dict(row["reference"], record_id=uuid4().hex))
+                    else:
+                        row = dict(row, personal=False, record=dict(row["record"], source={"source_id": "lost"}))
+                emit(spool, section, row)
+            dest = self.folder / issue
+            with patch.object(Capture, "emit", substitute):
+                result = self.core.export_recovery(dest, uuid4().hex, members=[member], authorize=lambda _: True)
+            self.assertEqual(result["result"]["state"], "unknown")
+            self.assertFalse((dest / "manifest.json").exists())
+
     def test_missing_current_controls_and_post_checkpoint_revocation_deny_reads(self):
         member = self.member(start=False)
         permitted = True
@@ -252,7 +440,7 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.assertEqual(view.lookup(member, uuid4().hex)["status"], "rejected")
         view.authorize = lambda *args: 1
         self.assertEqual(view.member(member)["status"], "rejected")
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
 
     def test_absence_in_checkpoint_never_authorizes_replacement_execution(self):
         member = self.member(start=False)
@@ -284,6 +472,15 @@ class RestrictedRecoveryTests(unittest.TestCase):
         bundle.rename(moved)
         self.assertEqual(first, RecoveryView.stage(bundle, target, operation, expected_digest=digest))
 
+    def test_staged_view_requires_the_recorded_digest_on_reopening(self):
+        view = self.restored(policy=lambda *_: True)
+        marker = view.root / "restore.json"
+        receipt = json.loads(marker.read_bytes())
+        receipt["bundle_digest"] = None
+        marker.write_bytes((canonical(receipt) + "\n").encode("ascii"))
+        with self.assertRaises(ValueError):
+            RecoveryView(view.root, authorize=lambda *_: True)
+
     def test_expired_snapshot_and_clock_rollback_cannot_renew_read_rights(self):
         member = self.member(start=False)
         view = self.restored(policy=lambda *args: True)
@@ -304,11 +501,117 @@ class RestrictedRecoveryTests(unittest.TestCase):
             database.rollback()
             database.close()
         self.assertEqual(result["result"]["state"], "unknown")
+        self.assertEqual(result["result"]["reason"], "capture_busy_timeout")
+        self.assertEqual(self.reopen().recovery_status()["last_attempt_reason"], "capture_busy_timeout")
         self.assertFalse(target.exists())
         self.assertEqual(self.core.export_recovery(target, operation, members=[],
                           authorize=lambda *args: False), result)
         self.assertEqual(self.core.lookup_recovery(operation), result)
         self.export()
+
+    def test_transient_busy_retries_one_service_export_without_holding_other_writers(self):
+        operation, target = uuid4().hex, self.folder / "released"
+        with CoreService(self.core) as service, ThreadPoolExecutor(1) as reader, \
+                closing(sqlite3.connect(self.root / "brains" / "brains.sqlite", timeout=0)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            def release(delay):
+                self.assertGreater(delay, 0)
+                self.assertFalse(target.exists())
+                report = reader.submit(service.request, "recovery_status").result(timeout=2)
+                self.assertEqual(report["result"]["unconfirmed_exports"], 1)
+                result = service.request("recovery_lookup", operation_id=operation)
+                self.assertEqual(result["result"]["state"], "unknown")
+                with closing(sqlite3.connect(self.core.members.path, timeout=0)) as writer:
+                    writer.execute("BEGIN IMMEDIATE")
+                    writer.rollback()
+                db.rollback()
+            with patch("time.sleep", side_effect=release):
+                completed = service.request("recovery_export_metadata", operation_id=operation,
+                                            destination=str(target))
+            self.assertEqual(completed["result"]["state"], "complete", completed)
+            self.assertEqual(service.request("recovery_lookup", operation_id=operation), completed)
+        status = self.reopen().recovery_status()
+        self.assertEqual(status["unconfirmed_exports"], 0)
+        self.assertLessEqual(status["last_attempt_ns"], status["last_local_capture_ns"])
+
+    def test_busy_last_source_does_not_stream_earlier_stores_before_it_is_available(self):
+        from reef.core._impl import recovery_parts
+        member = self.member(start=False)
+        operation = uuid4().hex
+        target = self.folder / "late-barrier"
+        emitted, pauses = [], []
+        capture = recovery_parts.Capture.emit
+
+        def observe(spool, section, row):
+            emitted.append(section)
+            capture(spool, section, row)
+
+        with closing(sqlite3.connect(self.core._resources.path, timeout=0)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            def release(delay):
+                pauses.append((delay, list(emitted)))
+                db.rollback()
+            with patch.object(recovery_parts.Capture, "emit", observe), patch("time.sleep", side_effect=release):
+                result = self.core.export_recovery(target, operation, members=[member], authorize=lambda _: True)
+        self.assertEqual(result["result"]["state"], "complete", result)
+        self.assertEqual(len(pauses), 1)
+        self.assertEqual(pauses[0][1], [])
+        self.assertIn("members.members", emitted)
+
+    def test_member_read_cannot_wait_out_an_exclusive_writer_before_the_retry_window(self):
+        member = self.member(start=False)
+        operation, target = uuid4().hex, self.folder / "busy-identity"
+        with closing(sqlite3.connect(self.core.members.path, timeout=0)) as writer:
+            writer.execute("BEGIN EXCLUSIVE")
+            def release(delay):
+                self.assertEqual(self.core.lookup_recovery(operation)["result"]["state"], "unknown")
+                writer.rollback()
+            with patch("time.sleep", side_effect=release) as paused:
+                result = self.core.export_recovery(target, operation, members=[member], authorize=lambda _: True)
+            paused.assert_called_once()
+        self.assertEqual(result["result"]["state"], "complete", result)
+
+    def test_busy_during_publication_is_never_retried(self):
+        from reef._foundation import RecoveryBusy
+        from reef.core._impl import recovery
+        operation, target = uuid4().hex, self.folder / "publish-fault"
+        with patch.object(recovery, "_write", side_effect=RecoveryBusy("late lock")), \
+                patch("time.sleep") as pause:
+            result = self.core.export_recovery(target, operation, members=[], authorize=lambda *_: False)
+        pause.assert_not_called()
+        self.assertEqual(result["result"]["state"], "unknown")
+        self.assertEqual(self.core.lookup_recovery(operation), result)
+        self.assertFalse((target / "manifest.json").exists())
+
+    def test_recovery_backoff_rechecks_authority_and_does_not_replace_an_attempt(self):
+        member = self.member(start=False)
+        operation, target = uuid4().hex, self.folder / "no-longer-allowed"
+        allowed = True
+        with closing(sqlite3.connect(self.root / "brains" / "brains.sqlite", timeout=0)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            def withdraw(delay):
+                nonlocal allowed
+                db.rollback()
+                allowed = False
+            with patch("time.sleep", side_effect=withdraw):
+                result = self.core.export_recovery(target, operation, members=[member],
+                                                   authorize=lambda actor: allowed and actor == member)
+        self.assertEqual(result["result"]["reason"], "recovery_export_not_authorized")
+        self.assertFalse(target.exists())
+        self.assertEqual(self.reopen().export_recovery(target, operation, members=[member],
+                                                      authorize=lambda _: True), result)
+        self.assertIsNone(self.core.recovery_status()["last_local_capture_ns"])
+
+    def test_unreachable_export_authority_denies_scope_without_publishing(self):
+        member = self.member(start=False)
+        destination = self.folder / "unreachable"
+        def unavailable(actor):
+            raise RuntimeError("No current answer")
+
+        denied = self.core.export_recovery(destination, uuid4().hex, members=[member], authorize=unavailable)
+        self.assertEqual(denied["status"], "rejected")
+        self.assertEqual(denied["reason"], "recovery_export_not_authorized")
+        self.assertFalse(destination.exists())
 
     def test_explicit_member_export_rights_and_current_read_policy_are_separate(self):
         member = self.member(start=False)
@@ -329,7 +632,7 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.assertEqual(denied["status"], "rejected")
         self.assertFalse((self.folder / "denied").exists())
         bundle, _, digest = self.export(members=[member], authorize=lambda selected: selected == member)
-        text = (bundle / "critical.json").read_text()
+        text = "".join(path.read_text() for path in bundle.iterdir())
         self.assertNotIn("PRIVATE TOPIC", text)
         self.assertNotIn("SELECTED LASTING MEMORY", text)
         self.assertNotIn(b"SELECTED LASTING MEMORY", self.core.memories.path.read_bytes())
@@ -513,10 +816,12 @@ os._exit(75)
         from tools.reef_desktop import recovery_view
 
         self.export()
-        for cap, expected in ((1, "recovery_receipt_capacity"), (4096, "recovery_staging_capacity")):
+        from types import SimpleNamespace
+        for path, expected in ((self.root, "recovery_receipt_capacity"), (self.folder, "recovery_staging_capacity")):
             operation = uuid4().hex
-            with patch.object(recovery, "MAX_RECEIPTS", cap), patch.object(recovery.shutil, "disk_usage") as disk:
-                disk.return_value.free = (1 << 30) if cap == 1 else 0
+            def space(folder):
+                return SimpleNamespace(free=0 if folder == path else 1 << 30)
+            with patch.object(recovery.shutil, "disk_usage", side_effect=space):
                 result = self.core.export_recovery(self.folder / operation, operation, members=[],
                                                    authorize=lambda *args: False)
             self.assertEqual(result["reason"], expected)
@@ -540,7 +845,7 @@ os._exit(75)
         write = recovery._write
 
         def truncate(path, data):
-            write(path, data[:-1] if path.name.startswith("chat-") else data)
+            write(path, data[:-1] if path.name.startswith("part-") else data)
 
         with patch.object(recovery, "_write", side_effect=truncate):
             result = self.core.export_recovery(current, operation, members=[], authorize=lambda *args: False)
@@ -569,6 +874,27 @@ os._exit(75)
         self.assertEqual(self.core.recovery_status()["state"], "not_configured")
         self.assertEqual(self.core.export_recovery(target, operation, members=[],
                           authorize=lambda *args: False), result)
+
+    def test_revocation_while_final_policy_check_is_pending_denies_release(self):
+        member = self.member(start=False)
+        view = self.restored()
+        profile = view.status()["profile_id"]
+        controls = RecoveryControls(self.folder / "ledger", self.folder / "witness")
+        controls.establish(profile, uuid4().hex)
+        grant = controls.grant(profile, member, "identity", uuid4().hex)
+        checks = []
+
+        def policy(*args):
+            checks.append(args)
+            if len(checks) == 2:
+                controls.revoke(profile, uuid4().hex)
+            return True
+
+        opened = RecoveryView(view.root, authorize=policy, controls=controls,
+                              acknowledged=grant["result"]["sequence"])
+        self.assertEqual(opened.member(member)["status"], "rejected")
+        self.assertEqual(len(checks), 2)
+        self.assertTrue(controls.status()["revoked"])
 
     def test_archive_reads_follow_external_controls_and_cannot_self_authorize(self):
         member = self.member(start=False)

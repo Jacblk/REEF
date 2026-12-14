@@ -7,83 +7,50 @@ can still agree, so this is not independent durability and it never proves
 that a remote owner has stopped. Dispatch stays disabled.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
-import stat
-from uuid import uuid4
+import threading
 
 from reef._foundation import canonical, digest, safe_directory
 from .accounts import identifier, reply
+from .control_storage import headroom
+from .ownership import ExecutionOwnership
+from .recovery_io import _append, _json, _private, _read, _replace, _sync, _write
 
 
 FORMAT = "reef-recovery-control-v1"
 WITNESS_FORMAT = "reef-recovery-controls-witness-v1"
-MAX_RECORDS = 4096
+SEGMENT_ROWS = 256
+RECORD_BYTES = 16384
+RESERVE = ".closure-reserve"
+RESERVE_BYTES = 4 * RECORD_BYTES
+RESTRICTIONS = {"withdraw", "revoke", "terminate"}
 EFFECTS = {"establish", "grant", "withdraw", "revoke", "terminate", "advance", "occupy"}
 ACTIONS = {"identity", "memory", "original_operation"}
 FIELDS = {"format", "sequence", "previous", "operation_id", "profile_id", "generation",
           "effect", "member_id", "action", "reference", "effect_id"}
 
 
-def _private(path, *, directory=False):
-    value = path.lstat()
-    if (not (stat.S_ISDIR(value.st_mode) if directory else stat.S_ISREG(value.st_mode))
-            or not directory and value.st_nlink != 1
-            or os.name == "posix" and (value.st_uid != os.geteuid() or value.st_mode & 0o077)):
-        raise PermissionError("Recovery controls must be private and unredirected")
-    if path.resolve() != path:
-        raise PermissionError("Redirected recovery controls")
-
-
-def _sync(folder):
-    if os.name == "posix":
-        descriptor = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-
-
-def _write(path, value):
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "wb") as stream:
-        stream.write(value)
-        stream.flush()
-        os.fsync(stream.fileno())
-
-
-def _replace(path, value):
-    temporary = path.parent / (".control-" + uuid4().hex)
-    try:
-        _write(temporary, value)
-        os.replace(temporary, path)
-        _sync(path.parent)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
-
-
-def _read(path, limit):
-    safe_directory(path.parent)
-    _private(path)
-    with path.open("rb") as stream:
-        value = stream.read(limit + 1)
-    if len(value) > limit:
-        raise ValueError("Recovery control record exceeds its finite budget")
-    return value
-
-
-def _json(value):
-    def unique(pairs):
-        result = {}
-        for key, item in pairs:
-            if key in result:
-                raise ValueError("Duplicate recovery control field")
-            result[key] = item
-        return result
-    return json.loads(value, object_pairs_hook=unique,
-                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Invalid number")))
+def _reserve(directories, *, restrictive):
+    """Keep allocated blocks on both filesystems ahead of ordinary admission."""
+    low = any(headroom(folder, reserve=RESERVE_BYTES)["admission_closed"] for folder in directories)
+    if low and not restrictive:
+        return False
+    for folder in directories:
+        path = folder / RESERVE
+        if path.exists() or path.is_symlink():
+            _private(path)
+            if restrictive and low:
+                path.unlink()
+                _sync(folder)
+            elif not restrictive and path.stat().st_size != RESERVE_BYTES:
+                _replace(path, os.urandom(RESERVE_BYTES))
+        elif not restrictive:
+            _write(path, os.urandom(RESERVE_BYTES))
+            _sync(folder)
+    return True
 
 
 def _nested(parent, child):
@@ -135,76 +102,96 @@ def _record_ok(record, previous):
     return len(encoded) <= 1024 and json.loads(encoded) == reference
 
 
-def _semantic(record):
-    reference = None if record["reference"] is None else canonical(record["reference"])
-    return (record["effect"], record["profile_id"], record["member_id"], record["action"],
-            reference, record["effect_id"])
+def _intent(record):
+    return digest([record[k] for k in (
+        "effect", "profile_id", "member_id", "action", "reference", "effect_id")])
 
 
-def _fold(records):
-    generation, profile = 0, None
-    revoked = terminated = False
-    rights, occupations, seen = set(), {}, set()
-    for record in records:
-        if record["operation_id"] in seen:
-            return None
-        seen.add(record["operation_id"])
-        if profile is None:
-            profile = record["profile_id"]
-        elif record["profile_id"] != profile or revoked or terminated:
-            return None
-        effect = record["effect"]
-        if effect == "establish":
-            if (generation != 0 or record["generation"] != 1 or record["member_id"] is not None
-                    or record["action"] is not None or record["reference"] is not None
-                    or record["effect_id"] is not None):
-                return None
-            generation = 1
-            continue
-        if generation < 1:
-            return None
-        if effect == "advance":
-            if (record["generation"] != generation + 1 or record["member_id"] is not None
-                    or record["action"] is not None or record["reference"] is not None
-                    or record["effect_id"] is not None):
-                return None
-            generation += 1
-            rights.clear()
-            continue
-        if record["generation"] != generation:
-            return None
-        if effect == "grant":
-            if record["member_id"] is None or record["action"] is None or record["effect_id"] is not None:
-                return None
-            rights.add(_right(record))
+class _Chain:
+    """A rebuildable replay index. Check the actual segments before every use."""
+
+    def __init__(self):
+        self.files = {}
+        self.prior = {}
+        self.last = None
+        self.tail = None
+        self.state = _empty()
+
+    def accept(self, record):
+        state = self.state
+        if (not _record_ok(record, self.last) or record["sequence"] != state["sequence"] + 1
+                or record["operation_id"] in self.prior):
+            raise ValueError("Invalid recovery control chain")
+        operation, effect = record["operation_id"], record["effect"]
+        generation, reason = _transition(state, effect, record["profile_id"], record["member_id"],
+                                         record["action"], record["reference"], record["effect_id"])
+        if reason or generation != record["generation"]:
+            raise ValueError("Invalid recovery control transition")
+        self.prior[operation] = (_intent(record), record["sequence"], generation)
+        self.last = digest(record)
+        state.update(generation=generation, profile_id=record["profile_id"], sequence=record["sequence"])
+        if effect in {"advance", "revoke", "terminate"}:
+            state["rights"].clear()
+            state.update(revoked=effect == "revoke", terminated=effect == "terminate")
+        elif effect == "grant":
+            state["withdrawn"].discard(_right(record))
+            state["rights"].add(_right(record))
         elif effect == "withdraw":
-            if record["member_id"] is None or record["action"] is None or record["effect_id"] is not None:
-                return None
-            _withdraw(rights, record)
-        elif effect == "revoke":
-            if not _bare(record):
-                return None
-            revoked, rights = True, set()
-        elif effect == "terminate":
-            if not _bare(record):
-                return None
-            terminated, rights = True, set()
+            _withdraw(state["rights"], record)
+            if record["reference"] is not None:
+                state["withdrawn"].add(_right(record))
         elif effect == "occupy":
-            if (record["member_id"] is None or record["effect_id"] is None or record["action"] is not None
-                    or record["reference"] is not None or record["effect_id"] in occupations):
-                return None
-            occupations[record["effect_id"]] = record
+            state["occupations"][record["effect_id"]] = record
+
+    def witness(self):
+        return {"format": WITNESS_FORMAT, "record_digest": self.last,
+                **{key: self.state[key] for key in ("sequence", "profile_id", "generation")}}
+
+    def verify(self, folder, witness, seen, tip):
+        # A v1 file is one immutable event. New segments start at the next
+        # sequence and append whole lines. No rewrite of the old chain is needed.
+        names = sorted((p.name for p in folder.iterdir()), key=lambda n: int(n.split(".")[0]))
+        if not names or names[:len(self.files)] != list(self.files):
+            raise ValueError("Missing recovery control segment")
+        for name in names:
+            path = folder / name
+            legacy = name.endswith(".json")
+            data = _read(path, RECORD_BYTES if legacy else RECORD_BYTES * SEGMENT_ROWS)
+            checksum = hashlib.sha256(data).digest()
+            if name in self.files:
+                if checksum != self.files[name]:
+                    raise ValueError("Changed recovery control segment")
+                continue
+            start = self.state["sequence"] + 1
+            if name != f"{start:08d}." + ("json" if legacy else "jsonl"):
+                raise ValueError("Gap in recovery control segments")
+            lines = [data] if legacy else data.splitlines()
+            if not 0 < len(lines) <= SEGMENT_ROWS or not legacy and not data.endswith(b"\n"):
+                raise ValueError("Invalid recovery control segment")
+            for line in lines:
+                if len(line) > RECORD_BYTES:
+                    raise ValueError("Invalid recovery control record")
+                self.accept(_json(line))
+                if self.state["sequence"] == seen and self.last != tip:
+                    raise ValueError("Forked recovery control history")
+            self.files[name] = checksum
+            self.tail = (path, data) if not legacy and len(lines) < SEGMENT_ROWS else None
+        if canonical(witness) != canonical(self.witness()):
+            raise ValueError("Unconfirmed recovery controls")
+
+    def append(self, folder, record):
+        line = (canonical(record) + "\n").encode("ascii")
+        if self.tail is None:
+            path, data = folder / f"{record['sequence']:08d}.jsonl", b""
+            _write(path, line)
+            _sync(folder)
         else:
-            return None
-    if profile is None:
-        return None
-    return {"sequence": len(records), "generation": generation, "profile_id": profile,
-            "revoked": revoked, "terminated": terminated, "rights": rights, "occupations": occupations}
-
-
-def _bare(record):
-    return (record["member_id"] is None and record["action"] is None
-            and record["reference"] is None and record["effect_id"] is None)
+            path, data = self.tail
+            _append(path, line)
+        self.accept(record)
+        data += line
+        self.files[path.name] = hashlib.sha256(data).digest()
+        self.tail = (path, data) if data.count(b"\n") < SEGMENT_ROWS else None
 
 
 def _right(record):
@@ -222,7 +209,7 @@ def _withdraw(rights, record):
 
 def _empty():
     return {"sequence": 0, "generation": None, "profile_id": None, "revoked": False,
-            "terminated": False, "rights": set(), "occupations": {}}
+            "terminated": False, "rights": set(), "withdrawn": set(), "occupations": {}}
 
 
 class RecoveryControls:
@@ -234,6 +221,11 @@ class RecoveryControls:
         if _nested(self.root, self.witness) or _nested(self.witness, self.root):
             raise ValueError("Recovery control witness must stay outside the control record")
         self._seen = 0
+        self._tip = None
+        self._unconfirmed = False
+        self._chain = None
+        self._mutex = threading.RLock()
+        self._writer = ExecutionOwnership(self.witness)
 
     @staticmethod
     def _directory(value):
@@ -266,7 +258,7 @@ class RecoveryControls:
     def occupy(self, profile_id, member_id, effect_id, operation_id):
         return self._commit(operation_id, "occupy", profile_id, member_id=member_id, effect_id=effect_id)
 
-    def allows(self, profile_id, member_id, action, reference=None):
+    def allows(self, profile_id, member_id, action, reference=None, *, acknowledged=None):
         try:
             identifier(profile_id)
             identifier(member_id)
@@ -275,11 +267,16 @@ class RecoveryControls:
             return False
         if action not in ACTIONS:
             return False
-        state = self._state()
-        if state is None or state["revoked"] or state["terminated"] or state["profile_id"] != profile_id:
-            return False
-        key = "*" if reference is None else canonical(reference)
-        return (member_id, action, "*") in state["rights"] or (member_id, action, key) in state["rights"]
+        with self._mutex:
+            state = self._state()
+            if state is None or state["revoked"] or state["terminated"] or state["profile_id"] != profile_id:
+                return False
+            if acknowledged is not None and (type(acknowledged) is not int or state["sequence"] != acknowledged):
+                return False
+            key = "*" if reference is None else canonical(reference)
+            if (member_id, action, key) in state["withdrawn"]:
+                return False
+            return (member_id, action, "*") in state["rights"] or (member_id, action, key) in state["rights"]
 
     def agrees(self, sequence):
         if type(sequence) is not int or sequence < 1:
@@ -319,57 +316,83 @@ class RecoveryControls:
                 "terminated": bool(state and state["terminated"])}
 
     def _state(self):
-        records = self._load()
-        if records is None:
-            return None
-        return _empty() if not records else _fold(records)
+        with self._mutex:
+            chain = self._load()
+            return None if chain is None else dict(chain.state)
 
     def _load(self):
-        witness_path = self.witness / "acknowledgement.json"
-        try:
-            entries = list(self.root.iterdir())
-        except OSError:
-            return None
-        if not entries and not witness_path.exists():
-            return None if self._seen else []
-        if sorted(path.name for path in entries) != ["records"] or not witness_path.is_file():
-            return None
+        witness = self.witness / "acknowledgement.json"
         folder = self.root / "records"
         try:
+            if self._unconfirmed or any(p.name.startswith("pending-") for p in self.witness.iterdir()):
+                return None
+            entries = {p.name for p in self.root.iterdir()}
+            entries.discard(RESERVE)
+            if not entries and not witness.exists() and not witness.is_symlink() and not self._seen:
+                return _Chain()
+            if entries != {"records"}:
+                return None
             safe_directory(folder)
             _private(folder, directory=True)
-            names = sorted(path.name for path in folder.iterdir())
-        except (OSError, ValueError):
-            return None
-        expected = [f"{index:08d}.json" for index in range(1, len(names) + 1)]
-        if not names or names != expected:
-            return None
-        records, previous = [], None
-        for name in expected:
-            try:
-                record = _json(_read(folder / name, 16384))
-            except (OSError, ValueError):
+            ack = _json(_read(witness, 4096))
+            chain = self._chain or _Chain()
+            if self._chain is not None:
+                try:
+                    chain.verify(folder, ack, self._seen, self._tip)
+                except ValueError:
+                    # Another writer may have extended the last open segment.
+                    chain = _Chain()
+                    chain.verify(folder, ack, self._seen, self._tip)
+            else:
+                chain.verify(folder, ack, self._seen, self._tip)
+            if (chain.state["sequence"] < self._seen or ack != _json(_read(witness, 4096))
+                    or any(p.name.startswith("pending-") for p in self.witness.iterdir())
+                    or any(p.name.startswith("pending-") for p in self.root.iterdir())):
                 return None
-            if not _record_ok(record, previous) or record["sequence"] != len(records) + 1:
-                return None
-            records.append(record)
-            previous = digest(record)
-        try:
-            witness = _json(_read(witness_path, 4096))
-        except (OSError, ValueError):
+            self._chain = chain
+            self._seen, self._tip = chain.state["sequence"], chain.last
+            return chain
+        except (OSError, TypeError, ValueError, RecursionError):
+            self._chain = None
             return None
-        if witness != {"format": WITNESS_FORMAT, "sequence": len(records), "record_digest": previous,
-                       "profile_id": records[-1]["profile_id"], "generation": records[-1]["generation"]}:
-            return None
-        if _fold(records) is None or len(records) < self._seen:
-            return None
-        self._seen = len(records)
-        return records
 
-    def _commit(self, operation_id, effect, profile_id, *, member_id=None, action=None,
-                reference=None, effect_id=None):
+    def _suspend(self, operation_id):
+        """Persist a denial if a restrictive request cannot reach the journal."""
+        self._unconfirmed = True
+        name = "pending-denial-" + operation_id
+        for directory in (self.witness, self.root):
+            try:
+                _write(directory / name, operation_id.encode("ascii"))
+                _sync(directory)
+                return
+            except OSError:
+                continue
+        # Removing the acknowledgement may still work without a free inode.
+        try:
+            (self.witness / "acknowledgement.json").unlink()
+            _sync(self.witness)
+        except OSError:
+            pass
+
+    def _commit(self, operation_id, effect, profile_id, **kwargs):
         identifier(operation_id)
         identifier(profile_id)
+        with self._mutex:
+            acquired = False
+            try:
+                with self._writer.hold(owner=True):
+                    acquired = True
+                    return self._record(operation_id, effect, profile_id, **kwargs)
+            except OSError:
+                self._chain = None
+                if not acquired and effect in RESTRICTIONS:
+                    # A competing writer may still be finalizing a grant.
+                    # Its completion cannot remove this independent denial.
+                    self._suspend(operation_id)
+                return reply("unknown", reason="recovery_controls_unconfirmed")
+
+    def _record(self, operation_id, effect, profile_id, *, member_id=None, action=None,
+                reference=None, effect_id=None):
         if member_id is not None:
             identifier(member_id)
         if effect_id is not None:
@@ -377,52 +400,57 @@ class RecoveryControls:
         if action is not None and action not in ACTIONS:
             raise ValueError("Invalid recovery control action")
         reference = _reference(reference)
-        records = self._load()
-        if records is None:
+        chain = self._load()
+        if chain is None:
             return reply("rejected", reason="recovery_controls_invalid")
-        proposed = (effect, profile_id, member_id, action,
-                    None if reference is None else canonical(reference), effect_id)
-        prior = next((item for item in records if item["operation_id"] == operation_id), None)
-        if prior is not None:
-            if _semantic(prior) != proposed:
+        state = chain.state
+        record = {"format": FORMAT, "sequence": state["sequence"] + 1, "previous": chain.last,
+                  "operation_id": operation_id, "profile_id": profile_id, "effect": effect,
+                  "member_id": member_id, "action": action, "reference": reference, "effect_id": effect_id}
+        prior = chain.prior.get(operation_id)
+        if prior:
+            if prior[0] != _intent(record):
                 return reply("rejected", reason="operation_conflict")
-            return _outcome(prior)
-        if len(records) >= MAX_RECORDS:
-            return reply("rejected", reason="recovery_control_capacity")
-        generation, reason = _transition(records, effect, profile_id, member_id, action, reference, effect_id)
+            return _outcome(dict(record, sequence=prior[1], generation=prior[2]))
+        generation, reason = _transition(state, effect, profile_id, member_id, action, reference, effect_id)
         if reason is not None:
             return reply("rejected", reason=reason)
-        record = {"format": FORMAT, "sequence": len(records) + 1,
-                  "previous": None if not records else digest(records[-1]),
-                  "operation_id": operation_id, "profile_id": profile_id, "generation": generation,
-                  "effect": effect, "member_id": member_id, "action": action, "reference": reference,
-                  "effect_id": effect_id}
+        witness = self.witness / "acknowledgement.json"
+        pending = self.witness / ("pending-" + operation_id)
+        if effect in RESTRICTIONS:
+            # A full device can require blocks just to rename the witness.
+            # Invalidate it before appending. An interrupted change must deny
+            # the old grants even after the next open.
+            try:
+                _reserve((self.root, self.witness), restrictive=True)
+                witness.rename(pending)
+                _sync(self.witness)
+            except OSError:
+                self._suspend(operation_id)
+                raise
+        elif not _reserve((self.root, self.witness), restrictive=False):
+            return reply("rejected", reason="recovery_control_capacity")
+        record["generation"] = generation
         folder = self.root / "records"
         folder.mkdir(mode=0o700, exist_ok=True)
         safe_directory(folder)
         _private(folder, directory=True)
-        path = folder / f"{record['sequence']:08d}.json"
-        encoded = (canonical(record) + "\n").encode("ascii")
-        try:
-            _write(path, encoded)
-            _sync(folder)
-            _replace(self.witness / "acknowledgement.json", (canonical({
-                "format": WITNESS_FORMAT, "sequence": record["sequence"], "record_digest": digest(record),
-                "profile_id": profile_id, "generation": generation}) + "\n").encode("ascii"))
-        except OSError:
-            return reply("rejected", reason="recovery_controls_unconfirmed")
-        self._seen = record["sequence"]
+        chain.append(folder, record)
+        _sync(self.root)
+        _replace(witness, (canonical(chain.witness()) + "\n").encode("ascii"))
+        if effect in RESTRICTIONS:
+            pending.unlink()
+            _sync(self.witness)
+        self._seen, self._tip = record["sequence"], chain.last
+        self._chain = chain
         return _outcome(record)
 
 
-def _transition(records, effect, profile_id, member_id, action, reference, effect_id):
-    if not records:
+def _transition(state, effect, profile_id, member_id, action, reference, effect_id):
+    if not state["sequence"]:
         if effect != "establish" or member_id or action or reference or effect_id:
             return None, "recovery_controls_not_established"
         return 1, None
-    state = _fold(records)
-    if state is None:
-        return None, "recovery_controls_invalid"
     if state["profile_id"] != profile_id or effect == "establish":
         return None, "recovery_profile_conflict"
     if state["revoked"]:

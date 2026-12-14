@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 from uuid import uuid4
 
 from reef.capabilities import Context
@@ -105,10 +105,13 @@ class HabitatRecoverySnapshotTests(unittest.TestCase):
             with self.manager.recovery_snapshot(self.context):
                 self.fail("Denied recovery snapshot")
 
-    def test_total_row_budget_and_consumer_failure_release_the_barrier(self):
-        with patch("reef.habitats._impl.recovery.MAX_ROWS", 2), self.assertRaises(ValueError):
-            with self.manager.recovery_snapshot(self.context):
-                self.fail("The budget failed to count rows across tables")
+    def test_stream_and_consumer_failure_release_the_barrier(self):
+        rows = []
+        with self.manager.recovery_snapshot(self.context, emit=lambda key, row: rows.append((key, row))) as summary:
+            self.assertEqual([key for key, _ in rows], ["allocations", "instances", "operations"])
+            self.assertEqual(summary["operations"], 1)
+            self.assertEqual(rows[-1][1]["operation_id"], self.operation_id)
+            self.assertNotIn("SECRET_", json.dumps(rows))
         with closing(sqlite3.connect(self.path, timeout=0)) as writer:
             writer.execute("BEGIN IMMEDIATE")
         with self.assertRaisesRegex(RuntimeError, "consumer failed"):

@@ -74,6 +74,29 @@ def allocated_storage(root):
         return None
 
 
+def recovery_rows(section, rows, emit):
+    """Either return the projected rows or send them synchronously under the barrier."""
+    if emit is None:
+        return list(rows)
+    count = 0
+    for row in rows:
+        emit(section, row)
+        count += 1
+    return count
+
+
+def recovery_query(database, emit, json_copy):
+    """Stream identically bounded metadata rows from an already reserved journal."""
+    def rows(section, query, project=dict):
+        projected = (json_copy(project(row), 1024**2) for row in database.execute(query))
+        return recovery_rows(section, projected, emit)
+    return rows
+
+
+class RecoveryBusy(sqlite3.OperationalError):
+    """A source barrier was busy before it yielded a projection."""
+
+
 @contextmanager
 def recovery_read(path):
     """Freeze one existing private database without modifying its contents.
@@ -103,6 +126,7 @@ def recovery_read(path):
     pin = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0,
                           isolation_level=None)
     database = None
+    acquired = False
     try:
         pin.execute("PRAGMA trusted_schema=OFF")
         pin.execute("BEGIN")
@@ -115,7 +139,12 @@ def recovery_read(path):
         database.execute("PRAGMA trusted_schema=OFF")
         database.execute("BEGIN IMMEDIATE")
         database.execute("PRAGMA query_only=ON")
+        acquired = True
         yield database
+    except sqlite3.OperationalError as error:
+        if not acquired and getattr(error, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise RecoveryBusy("Recovery source is busy") from error
+        raise
     finally:
         if database is not None:
             database.rollback()

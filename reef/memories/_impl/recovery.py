@@ -4,15 +4,13 @@ from contextlib import contextmanager
 import json
 import re
 
-from reef._foundation import canonical, recovery_read
+from reef._foundation import recovery_read, recovery_rows
 from reef.capabilities import Context
 from reef.memories.contracts import OrdinaryMemoryProfile
 from . import capacity, sources
 
 
-MAX_ROWS = 65536
 MAX_ROW_BYTES = 262144
-MAX_BYTES = 64 * 1048576
 
 
 def _decode(value):
@@ -85,27 +83,30 @@ def _selected(store, database, member, collection):
     return records, [{"source_id": key, "observation": value} for key, value in sorted(observations.items())]
 
 
+def _operation_head(value):
+    receipt = _decode(value)
+    return receipt.get("committed_head") if type(receipt) is dict else None
+
+
 def _operations(database, member, head):
-    encoded_size = 0
-    result, heads = [], set()
+    # Let SQLite sort rather than keeping an ever-growing set of heads.
+    # The Python function also works on SQLite builds without JSON extensions.
+    database.create_function("recovery_head", 1, _operation_head)
+    count = 0
     for row in database.execute("SELECT operation_id,arguments_hash,receipt FROM operations "
-                                "WHERE member_id=? ORDER BY operation_id", (member,)):
+                                "WHERE member_id=? ORDER BY recovery_head(receipt)", (member,)):
         receipt = _decode(row["receipt"])
         committed = receipt.get("committed_head") if type(receipt) is dict else None
+        count += 1
         if (re.fullmatch(r"[0-9a-f]{32}", row["operation_id"]) is None
                 or re.fullmatch(r"[0-9a-f]{64}", row["arguments_hash"]) is None
-                or type(committed) is not int or not 1 <= committed <= head or committed in heads
+                or type(committed) is not int or committed != count or count > head
                 or receipt.get("operation_state") != "completed"):
             raise ValueError("Invalid original memory operation metadata")
-        heads.add(committed)
-        result.append({"operation_id": row["operation_id"], "arguments_hash": row["arguments_hash"],
-                       "operation_state": "completed", "committed_head": committed})
-        encoded_size += len(canonical(result[-1])) + 1
-        if encoded_size > MAX_BYTES:
-            raise ValueError("Original operation metadata exceeds the export byte budget")
-    if len(heads) != head:
+        yield {"operation_id": row["operation_id"], "arguments_hash": row["arguments_hash"],
+               "operation_state": "completed", "committed_head": committed}
+    if count != head:
         raise ValueError("Original memory operation coverage is incomplete")
-    return result
 
 
 def _member(store, database, context, profile):
@@ -125,11 +126,11 @@ def _member(store, database, context, profile):
 
 
 @contextmanager
-def snapshot(store, contexts, *, export_authorize=None):
+def snapshot(store, contexts, *, export_authorize=None, emit=None, defer=False):
     if not store.ordinary:
         raise ValueError("Synthetic memory custody is outside recovery coverage")
-    if type(contexts) not in (list, tuple) or not 1 <= len(contexts) <= MAX_ROWS:
-        raise ValueError("Explicit bounded member contexts are required")
+    if type(contexts) not in (list, tuple) or not contexts:
+        raise ValueError("Explicit member contexts are required")
     if export_authorize is not None and not callable(export_authorize):
         raise ValueError("A trusted callable export authority is required")
     contexts = tuple(contexts)
@@ -162,19 +163,31 @@ def snapshot(store, contexts, *, export_authorize=None):
         profile = OrdinaryMemoryProfile.from_config(config["profile"])
         if config["format"] != "reef-ordinary-memories-v1" or profile != store.profile:
             raise ValueError("Ordinary memory custody must be explicit and finite")
-        total = capacity.verified(database)
-        if total.used + total.emergency > profile.max_bytes:
-            raise ValueError("Memory exceeds pool capacity")
-        value = {"format": "reef-ordinary-memory-recovery-v1", "scope": config["scope"],
-                 "config": config, "coverage": "selected_content_and_original_operation_metadata",
-                 "members": []}
-        encoded_size = len(canonical(value).encode("ascii"))
-        for context in sorted(contexts, key=lambda item: item.principal):
-            member = _member(store, database, context, profile)
-            encoded_size += len(canonical(member).encode("ascii")) + 1
-            if encoded_size > MAX_BYTES:
-                raise ValueError("Memory recovery exceeds its finite export budget")
-            value["members"].append(member)
-        authorized()
-        yield value
+
+        def project():
+            authorized()
+            total = capacity.verified(database)
+            if total.used + total.emergency > profile.max_bytes:
+                raise ValueError("Memory exceeds pool capacity")
+            value = {"format": "reef-ordinary-memory-recovery-v1", "scope": config["scope"],
+                     "config": config, "coverage": "selected_content_and_original_operation_metadata",
+                     "members": []}
+            sections = ("records", "sources", "operations")
+            if emit is not None:
+                value.update(dict.fromkeys(("members", *sections), 0))
+            for context in sorted(contexts, key=lambda item: item.principal):
+                member = _member(store, database, context, profile)
+                if emit is None:
+                    member["operations"] = list(member["operations"])
+                    value["members"].append(member)
+                    continue
+                emit("members", {key: member[key] for key in ("member_id", "collection", "source_epoch")})
+                value["members"] += 1
+                for key in sections:
+                    rows = (dict(item, member_id=context.principal) for item in member[key])
+                    value[key] += recovery_rows(key, rows, emit)
+            authorized()
+            return value
+
+        yield project if defer else project()
         authorized()

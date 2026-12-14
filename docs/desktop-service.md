@@ -10,9 +10,12 @@ Members and Core status show scoped metadata. The second slice adds
 The fourth adds [private messages and ordinary selected memory](private-chat.md).
 The fifth adds [groups, invitations, roles and directed mention wakes](group-chat.md).
 The sixth adds [member-authorized autonomous activity](autonomous-activity.md).
-The next H2 slice adds [scoped export and restricted recovery](restricted-recovery.md).
-Its desktop status separates local export, external coverage and recovery
-readiness. Operational backup deployment remains separate work. The optional
+[Scoped export and restricted recovery](restricted-recovery.md) shows the
+latest admitted attempt, last complete local capture and latest externally
+verified capture separately. The desktop reports source timeouts, space
+pressure and verified points older than one hour when evidence is available.
+The service has no attached encrypted repository or backup schedule.
+Operational recovery readiness remains unverified. The optional
 [Core reminder mailbox](reminder-mailbox.md) remains paused unless an operator
 explicitly supplies an owner-private configuration.
 

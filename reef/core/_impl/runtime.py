@@ -331,7 +331,7 @@ class Core:
         return Path(self.profile.get("memory_root", self.root / "memories"))
 
     def _memory_uses(self, member, reference):
-        from .recovery import memory_exports
+        from .recovery_receipts import memory_exports
         return {**ReefAgentBackend.memory_uses(self.root / "harness", member, reference),
                 **memory_exports(self, member, reference)}
 

@@ -258,11 +258,16 @@ class MemberRegistry:
                 "max_retention_seconds": configuration["max_retention_seconds"],
             })
 
-    def recovery_snapshot(self, context):
-        """Hold a write barrier while yielding bounded operator recovery metadata."""
+    def recovery_snapshot(self, context, *, emit=None, defer=False):
+        """Hold a write barrier while yielding bounded operator recovery metadata.
+
+        With emit(section, row), return counts in place of the streamed lists.
+        With defer=True, call the yielded reader within the context after
+        acquiring all other source barriers.
+        """
         from reef.members._impl.recovery import snapshot
 
-        return snapshot(self, context)
+        return snapshot(self, context, emit=emit, defer=defer)
 
     def inspect_private_state(self, context, member_id):
         """Inspect one member's private runtime health without mutating storage."""

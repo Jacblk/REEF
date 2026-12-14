@@ -9,7 +9,7 @@ from contextlib import contextmanager, ExitStack
 import json
 import re
 
-from reef._foundation import canonical, recovery_read
+from reef._foundation import recovery_read, recovery_rows
 
 from .accounts import identifier
 
@@ -56,18 +56,12 @@ def _response(value, project):
     return result
 
 
-class _Budget:
-    def __init__(self):
-        self.remaining = _LIMIT
+class _Projection:
+    def __init__(self, domain, emit):
+        self.emit = None if emit is None else lambda key, row: emit(domain + "." + key, row)
 
-    def add(self, value):
-        self.remaining -= len(canonical(value).encode("ascii")) + 2
-        if self.remaining < 0:
-            raise ValueError("Core recovery metadata exceeds capture capacity")
-        return value
-
-    def rows(self, db, query, project=None):
-        return [self.add(row) for row in _projected(db, query, project)]
+    def rows(self, section, db, query, project=None):
+        return recovery_rows(section, _projected(db, query, project), self.emit)
 
 
 def _projected(db, query, project):
@@ -76,9 +70,7 @@ def _projected(db, query, project):
         yield _pick(item, tuple(item)) if project is None else project(item)
 
 
-def _accounts(core, budget):
-    value = core._accounts.read()
-    operations = []
+def _account_operations(value):
     for operation_id, receipt in sorted(value["receipts"].items()):
         def result(payload):
             projected = _pick(payload, ("member_id", "operation_id", "state", "reason",
@@ -103,11 +95,18 @@ def _accounts(core, budget):
         operation = {"operation_id": operation_id, "fingerprint": receipt["hash"], "response": response}
         if owners:
             operation["member_id"] = owners.pop()
-        operations.append(budget.add(operation))
-    return {"state": "captured",
-        "accounts": [budget.add(_pick(item, _ACCOUNT)) for _, item in sorted(value["accounts"].items())],
-        "bindings": [budget.add(_pick(item, _BINDING)) for _, item in sorted(value["bindings"].items())],
-        "operations": operations}
+        yield operation
+
+
+def _accounts(core, projection):
+    value = core._accounts.read()
+    def collect(key, fields):
+        rows = (_pick(item, fields) for _, item in sorted(value[key].items()))
+        return recovery_rows(key, rows, projection.emit)
+
+    return {"state": "captured", "accounts": collect("accounts", _ACCOUNT),
+            "bindings": collect("bindings", _BINDING),
+            "operations": recovery_rows("operations", _account_operations(value), projection.emit)}
 
 
 def _wake(value):
@@ -131,11 +130,9 @@ def _chat_result(value):
     return result
 
 
-def _conversations(db, budget, chat=None):
+def _conversations(db, projection):
     def collect(section, query, project=None):
-        if chat is None:
-            return budget.rows(db, query, project)
-        return chat.rows(section, _projected(db, query, project))
+        return projection.rows(section, db, query, project)
 
     settings = db.execute("SELECT value FROM settings WHERE singleton=1").fetchone()
     if settings is None:
@@ -160,8 +157,8 @@ def _conversations(db, budget, chat=None):
             "ORDER BY operation_id")
         social["closed_contacts"] = collect("closed_contacts", "SELECT actor_id,peer_id FROM closed_contacts ORDER BY actor_id,peer_id")
         social["published_contacts"] = collect("published_contacts", "SELECT member_id FROM published_contacts ORDER BY member_id")
-    custody = budget.add(_pick(_json(settings[0]), ("version", "human_id", "history_bytes",
-        "physical_bytes", "headroom_bytes", "control_bytes", "max_receipts")))
+    custody = _pick(_json(settings[0]), ("version", "human_id", "history_bytes",
+        "physical_bytes", "headroom_bytes", "control_bytes", "max_receipts"))
     sections = {**social,
         "private": collect("private", "SELECT conversation_id,human_id,member_id,created_ns "
                                "FROM conversations ORDER BY conversation_id"),
@@ -175,12 +172,7 @@ def _conversations(db, budget, chat=None):
                                   "FROM receipts ORDER BY operation_id", operation),
         "wakes": collect("wakes", "SELECT message_id,send_operation_id,target_id,operation_id,state,reason,"
                              "updated_ns FROM wakes ORDER BY message_id,target_id", wake)}
-    if chat is None:
-        return {"state": "captured", "settings": custody, **sections}
-    chat.flush()
-    if not chat.inventory.count:
-        return {"state": "captured", "settings": custody, **dict.fromkeys(sections, [])}
-    return {"state": "partitioned", "settings": custody, "rows": sections}
+    return {"state": "captured", "settings": custody, **sections}
 
 
 def _policy(value):
@@ -198,7 +190,7 @@ def _source(value):
                          "conversation_id", "membership_id"))
 
 
-def _autonomy(db, budget):
+def _autonomy(db, projection):
     from .autonomy import attempt_source, configuration_response
 
     def policy(row):
@@ -221,13 +213,13 @@ def _autonomy(db, budget):
     settings = db.execute("SELECT value FROM settings").fetchone()
     if settings is None:
         raise ValueError("Autonomy recovery settings unavailable")
-    return {"state": "captured", "settings": budget.add(_pick(_json(settings[0]),
-                ("version", "max_members", "max_receipts", "physical_bytes", "headroom_bytes"))),
-        "policies": budget.rows(db, "SELECT member_id,version,policy,adopted_ns,updated_ns,reason "
+    return {"state": "captured", "settings": _pick(_json(settings[0]),
+                ("version", "max_members", "max_receipts", "physical_bytes", "headroom_bytes")),
+        "policies": projection.rows("policies", db, "SELECT member_id,version,policy,adopted_ns,updated_ns,reason "
                                 "FROM policies ORDER BY member_id", policy),
-        "streams": budget.rows(db, "SELECT member_id,kind,watermark,source,last_version "
+        "streams": projection.rows("streams", db, "SELECT member_id,kind,watermark,source,last_version "
                                "FROM streams ORDER BY member_id,kind", stream),
-        "operations": budget.rows(db, "SELECT operation_id,member_id,kind,fingerprint,policy_version,"
+        "operations": projection.rows("operations", db, "SELECT operation_id,member_id,kind,fingerprint,policy_version,"
             "source,response,state,reason,created_ns,updated_ns FROM operations ORDER BY operation_id", operation)}
 
 
@@ -242,7 +234,7 @@ def _resource_result(value):
     return result
 
 
-def _resources(db, budget):
+def _resources(db, projection):
     settings = {}
     for row in db.execute("SELECT key,value FROM settings WHERE key IN "
                           "('revision','supply','supply_revision','admission_closed') ORDER BY key"):
@@ -258,18 +250,18 @@ def _resources(db, budget):
         # A LEFT JOIN makes missing attribution fail instead of omitting work.
         return {**_pick(row, ("operation_id", "dispatch_id", "kind", "state")),
                 "member_id": identifier(row["member_id"])}
-    return {"state": "captured", "settings": budget.add(settings),
-        "grants": budget.rows(db, "SELECT data FROM grants ORDER BY operation_id",
+    return {"state": "captured", "settings": settings,
+        "grants": projection.rows("grants", db, "SELECT data FROM grants ORDER BY operation_id",
                               lambda row: _pick(_json(row["data"]), _GRANT)),
-        "dispatches": budget.rows(db, "SELECT d.operation_id,d.dispatch_id,d.kind,d.state,g.member_id "
+        "dispatches": projection.rows("dispatches", db, "SELECT d.operation_id,d.dispatch_id,d.kind,d.state,g.member_id "
             "FROM dispatches d LEFT JOIN grants g ON g.operation_id=d.operation_id "
             "ORDER BY d.operation_id,d.dispatch_id", dispatch),
-        "operations": budget.rows(db, "SELECT operation_id,fingerprint,response FROM receipts "
+        "operations": projection.rows("operations", db, "SELECT operation_id,fingerprint,response FROM receipts "
                                   "ORDER BY operation_id", operation),
-        "rotation": budget.rows(db, "SELECT member_id,last_granted,bypasses FROM rotation ORDER BY member_id")}
+        "rotation": projection.rows("rotation", db, "SELECT member_id,last_granted,bypasses FROM rotation ORDER BY member_id")}
 
 
-def _service(db, budget):
+def _service(db, projection):
     from .control_storage import receipt_outcome
 
     def operation(row):
@@ -280,13 +272,13 @@ def _service(db, budget):
             outcome["account_binding"] = _pick(value["account_binding"], _BINDING)
         return {**_pick(row, ("operation_id", "request_hash", "action", "member_id", "state",
                              "created_ns", "updated_ns")), "outcome": outcome}
-    return {"state": "captured", "operations": budget.rows(db,
+    return {"state": "captured", "operations": projection.rows("operations", db,
         "SELECT operation_id,request_hash,action,member_id,state,created_ns,updated_ns,outcome "
         "FROM receipts ORDER BY operation_id", operation)}
 
 
 @contextmanager
-def capture_sources(core, *, chat=None):
+def capture_sources(core, *, emit=None, defer=False):
     """Hold every enabled Core store until the caller finishes its whole cut.
 
     No lazy store constructor, pruning read, provider operation or scheduler is
@@ -305,17 +297,15 @@ def capture_sources(core, *, chat=None):
             if not enabled and not path.parent.exists() and not path.parent.is_symlink():
                 continue
             databases[name] = locks.enter_context(recovery_read(path))
-        budget = _Budget()
-        result = {"version": 1, "accounts": _accounts(core, budget)}
-        for name in paths:
-            db = databases.get(name)
-            result[name] = {"state": "not_enabled"} if db is None else {"state": "captured"}
-        if "conversations" in databases:
-            result["conversations"] = _conversations(databases["conversations"], budget, chat)
-        if "autonomy" in databases:
-            result["autonomy"] = _autonomy(databases["autonomy"], budget)
-        if "resources" in databases:
-            result["resources"] = _resources(databases["resources"], budget)
-        if "service" in databases:
-            result["service"] = _service(databases["service"], budget)
-        yield result
+
+        def collect():
+            result = {"version": 1, "accounts": _accounts(core, _Projection("accounts", emit))}
+            project = {"conversations": _conversations, "autonomy": _autonomy,
+                       "resources": _resources, "service": _service}
+            for name in paths:
+                db = databases.get(name)
+                result[name] = ({"state": "not_enabled"} if db is None else
+                                project[name](db, _Projection(name, emit)))
+            return result
+
+        yield collect if defer else collect()

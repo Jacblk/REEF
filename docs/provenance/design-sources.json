@@ -2590,6 +2590,20 @@
       "git_blob": "66225d8254f5c99fadc8750cec9d954147888e83",
       "bytes": 3458,
       "sha256": "55724f84f25343d0bffdd63f9b96695a0decec99aab47f21a17dcf6ac419a206"
+    },
+    {
+      "source_commit": "5bdde018ddd5efa6982a0a87ac0d0a0071c632d4",
+      "source_path": "REEF_Design_Documents/02_Decision_Register.md",
+      "git_blob": "2750a354abe0113328272473a3fdd3f312f96dbc",
+      "bytes": 508119,
+      "sha256": "f24365333328ff4a0ff8fe0e3a12a2b0a8791b51d1b164297d74366f7456ef67"
+    },
+    {
+      "source_commit": "5bdde018ddd5efa6982a0a87ac0d0a0071c632d4",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md",
+      "git_blob": "eac5faea9035a754b005e12cd2d5ec619da461d5",
+      "bytes": 7612,
+      "sha256": "dc19b5316dfdd133955d8184119f58e8fd96d86f1a37df675133cb0112c00dcc"
     }
   ]
 }

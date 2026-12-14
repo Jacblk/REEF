@@ -89,12 +89,12 @@ class CustodyDisposalTests(unittest.TestCase):
         _private(self.profile / "member-file.txt", b"member-file-stays")
         _private(self.profile / "guest-disk.img", b"guest-disk-stays")
 
-    def bundle(self, captured_at, *, memories=None, operation=None):
+    def bundle(self, captured_at, *, memories=None, operation=None, scope="scope"):
         operation = uuid4().hex if operation is None else operation
         folder = self.root / uuid4().hex
         folder.mkdir(mode=0o700)
         payload = {
-            "configuration": {"profile_id": "a" * 32, "scope": "scope", "budgets": {}},
+            "configuration": {"profile_id": "a" * 32, "scope": scope, "budgets": {}},
             "members": {"members": []},
             "brains": {"bindings": []},
             "habitats": {"allocations": []},
@@ -104,7 +104,7 @@ class CustodyDisposalTests(unittest.TestCase):
         encoded = (canonical(payload) + "\n").encode("ascii")
         manifest = {
             "format": FORMAT, "operation_id": operation, "request_hash": "b" * 64,
-            "profile_id": "a" * 32, "scope": "scope", "captured_at_ns": captured_at,
+            "profile_id": "a" * 32, "scope": scope, "captured_at_ns": captured_at,
             "authorized_members": [], "payload_bytes": len(encoded),
             "payload_sha256": hashlib.sha256(encoded).hexdigest(),
             "sections": {key: digest(value) for key, value in payload.items()},
@@ -339,7 +339,7 @@ class CustodyDisposalTests(unittest.TestCase):
         self.assertEqual(result["result"]["member_files"], "uncovered")
         self.assertFalse(result["result"]["backup_operational"])
         self.assertFalse((self.repository / "checkpoints" / operation).exists())
-        self.assertTrue((self.repository / "disposals" / (operation + ".json")).is_file())
+        self.assertEqual(self.backup.status()["disposed_checkpoints"], 1)
         self.assertEqual(self.custody.dispose(dispose_id, checkpoint_id=operation,
                                               authorize=lambda *args: False), result)
         self.assertEqual(self.backup.verify(other, expected_digest=other_digest)["bundle_digest"], other_digest)
@@ -355,34 +355,50 @@ class CustodyDisposalTests(unittest.TestCase):
         self.assertEqual(rolled["reason"], "custody_clock_rollback")
         self.assertTrue((self.repository / "checkpoints" / other / "checkpoint.json").is_file())
 
-    def test_reclamation_frees_a_checkpoint_slot_without_reusing_the_operation(self):
-        original_limit = ExternalBackup.MAX_CHECKPOINTS
-        ExternalBackup.MAX_CHECKPOINTS = 1
-        try:
-            backup = ExternalBackup(self.repository, self.profile, seal=seal, unseal=unseal,
+    def test_legacy_handoff_disposal_and_repository_markers_continue_beyond_4096(self):
+        captured = self.now - HOUR
+        folder, target, trusted = self.publish(captured)
+        for directory in (self.ledger / "handoffs", self.ledger / "disposals", self.repository / "disposals"):
+            directory.mkdir(mode=0o700)
+        for i in range(4096):
+            checkpoint = f"{i:032x}"
+            record = {"profile_id": "a" * 32, "captured_at_ns": captured, "bundle_digest": "c" * 64}
+            handoff = dict(record, format="reef-custody-handoff-v1", operation_id=f"{i+4096:032x}",
+                           checkpoint_id=checkpoint, effect="read_only_handoff")
+            disposal = dict(record, format="reef-custody-disposal-v1", operation_id=f"{i+8192:032x}",
+                            checkpoint_id=checkpoint, state="complete", reason=None, bytes_reclaimed=91,
+                            capacity_freed=True)
+            marker = dict(record, format="reef-copy-disposal-v1", operation_id=checkpoint, bytes_reclaimed=91)
+            for parent, kind, event in ((self.ledger, "handoffs", handoff), (self.ledger, "disposals", disposal),
+                                        (self.repository, "disposals", marker)):
+                _private(parent / kind / (event["operation_id"] + ".json"), canonical(event).encode())
+        self.now = captured + MAX_AGE_NS
+        done = self.custody.handoff(uuid4().hex, checkpoint_id=target, authorize=self.allow("handoff"))
+        self.assertEqual(done["status"], "known", done)
+        operation = uuid4().hex
+        result = self.custody.dispose(operation, checkpoint_id=target, authorize=self.allow("dispose"))
+        self.assertEqual(result["status"], "known", result)
+        reopened = CustodyDisposal(self.repository, self.profile, self.ledger, seal=seal, unseal=unseal,
                                     clock=lambda: self.now)
-            custody = CustodyDisposal(self.repository, self.profile, self.root / "slot-ledger",
-                                     seal=seal, unseal=unseal, clock=lambda: self.now)
-            captured = self.now - HOUR
-            folder, operation, digest_value = self.bundle(captured)
-            self.assertEqual(backup.publish(folder, operation, expected_digest=digest_value)["state"], "complete")
-            extra_folder, extra_operation, extra_digest = self.bundle(captured)
-            with self.assertRaisesRegex(ValueError, "budget"):
-                backup.publish(extra_folder, extra_operation, expected_digest=extra_digest)
-            self.now = captured + MAX_AGE_NS
-            self.assertEqual(custody.handoff(uuid4().hex, checkpoint_id=operation,
+        self.assertEqual(reopened.backup.status()["disposed_checkpoints"], 4097)
+        self.assertEqual(reopened.dispose(operation, checkpoint_id=target, authorize=None), result)
+        self.assertEqual(reopened.dispose(disposal["operation_id"], checkpoint_id=checkpoint,
+                                          authorize=None)["result"]["bytes_reclaimed"], 91)
+        with self.assertRaisesRegex(ValueError, "ended"):
+            reopened.backup.publish(folder, target, expected_digest=trusted)
+
+    def test_publication_after_reclamation_requires_a_different_operation(self):
+        captured = self.now - HOUR
+        folder, operation, digest_value = self.publish(captured)
+        self.now = captured + MAX_AGE_NS
+        self.assertEqual(self.custody.handoff(uuid4().hex, checkpoint_id=operation,
                                              authorize=self.allow("handoff"))["status"], "known")
-            self.assertEqual(custody.dispose(uuid4().hex, checkpoint_id=operation,
-                                             authorize=self.allow("dispose"))["status"], "known")
-            self.now = captured + 2 * HOUR
-            self.assertEqual(backup.publish(extra_folder, extra_operation, expected_digest=extra_digest)["state"],
-                             "complete")
-            with self.assertRaisesRegex(ValueError, "ended"):
-                backup.publish(folder, operation, expected_digest=digest_value)
-            self.assertTrue((self.repository / "checkpoints" / extra_operation / "checkpoint.json").is_file())
-            self.assertFalse((self.repository / "checkpoints" / operation).exists())
-        finally:
-            ExternalBackup.MAX_CHECKPOINTS = original_limit
+        self.assertEqual(self._dispose(operation)["status"], "known")
+        _, extra, _ = self.publish(self.now)
+        with self.assertRaisesRegex(ValueError, "ended"):
+            self.backup.publish(folder, operation, expected_digest=digest_value)
+        self.assertTrue((self.repository / "checkpoints" / extra / "checkpoint.json").is_file())
+        self.assertFalse((self.repository / "checkpoints" / operation).exists())
 
     def test_interrupted_reclamation_stays_unconfirmed_and_does_not_finish(self):
         captured = self.now - HOUR
@@ -409,6 +425,9 @@ class CustodyDisposalTests(unittest.TestCase):
         (self.repository / "disposals").unlink()
         retry = self.custody.dispose(dispose_id, checkpoint_id=operation, authorize=authorize)
         self.assertEqual(retry, result)
+        second = self.custody.dispose(uuid4().hex, checkpoint_id=operation, authorize=authorize)
+        self.assertEqual(second["reason"], "reclamation_unconfirmed")
+        self.assertTrue(checkpoint.is_file())
         self.assertEqual(len(calls), 1)
         self.assertTrue(checkpoint.is_file())
         self.assertEqual(self.backup.verify(operation, expected_digest=digest_value)["bundle_digest"],
@@ -418,6 +437,181 @@ class CustodyDisposalTests(unittest.TestCase):
 
     def _dispose(self, operation):
         return self.custody.dispose(uuid4().hex, checkpoint_id=operation, authorize=self.allow("dispose"))
+
+    def rotating(self, authority=lambda *_: True):
+        return CustodyDisposal(self.repository, self.profile, self.ledger, seal=seal, unseal=unseal,
+                               clock=lambda: self.now, rotation_authorize=authority)
+
+    def rolling_repository(self, authority=lambda *_: True):
+        self.now = self.now // HOUR * HOUR + 20
+        custody, policy = self.rotating(authority), uuid4().hex
+        self.assertEqual(custody.preauthorize_rotation(policy, profile_id="a" * 32)["status"], "known")
+        def publish(memories=None, *, scope="scope"):
+            self.now += 1
+            folder, op, trusted = self.bundle(self.now, memories=memories, scope=scope)
+            result = custody.publish(folder, op, expected_digest=trusted, rotation_id=policy)
+            self.assertEqual(result["state"], "complete", result)
+            return op
+        return custody, publish
+
+    def test_only_a_new_point_in_the_same_scope_can_trigger_rotation(self):
+        allow = False
+        custody, publish = self.rolling_repository(lambda _, action, __: allow or action != "rotate")
+        first, second = publish(), publish()
+        allow = True
+        other = publish(scope="another")
+        status = custody.status()
+        self.assertEqual(set(status["in_policy"]), {second, other})
+        self.assertEqual(status["eligible_for_rotation"], [first])
+        self.assertFalse(status["reclaimed"])
+        self.assertEqual(self.backup.status()["covered_checkpoints"], 2)
+        third = publish()
+        status = custody.status()
+        self.assertEqual(set(status["in_policy"]), {third, other})
+        self.assertEqual(set(status["reclaimed"]), {first, second})
+
+    def test_missing_revoked_or_unavailable_rotation_authority_cannot_end_custody(self):
+        grant = uuid4().hex
+        for denied in (None, lambda *_: 1, self._raise):
+            custody = self.rotating(denied)
+            result = custody.preauthorize_rotation(grant, profile_id="a" * 32)
+            self.assertEqual(result["reason"], "custody_not_authorized")
+            self.assertFalse(custody.status()["deletes_on_rotation"])
+        denied_action = "dispose"
+        custody, publish = self.rolling_repository(lambda _, action, __: action != denied_action)
+        first, second = publish(), publish()
+        status = custody.status()
+        self.assertEqual(status["rotation_blocked"], {first: "custody_not_authorized"})
+        self.assertFalse(status["handed_off"])
+        self.assertFalse(status["reclaimed"])
+        denied_action = "handoff"
+        publish()
+        status = custody.status()
+        self.assertEqual(set(status["rotation_blocked"]), {first, second})
+        self.assertFalse(status["handed_off"])
+        self.assertFalse(status["reclaimed"])
+
+    def test_required_source_and_exact_receipts_survive_automatic_rotation(self):
+        custody, publish = self.rolling_repository()
+        first = publish(_memory())
+        second = publish(_memory(source_id=OTHER_SOURCE))
+        third = publish(_memory(arguments_hash="8" * 64))
+        report = custody.status()
+        self.assertEqual(set(report["rotation_blocked"]), {first, second})
+        self.assertFalse(report["reclaimed"])
+        publish(_memory())
+        report = custody.status()
+        self.assertEqual(report["reclaimed"], [first])
+        self.assertEqual(set(report["rotation_blocked"]), {second, third})
+
+    def test_missing_enrolled_checkpoint_blocks_rotation_until_accounted_for(self):
+        custody, publish = self.rolling_repository()
+        first = publish()
+        folder = self.repository / "checkpoints" / first
+        folder.rename(self.root / "displaced")
+        second = publish()
+        third = publish()
+        status = custody.status()
+        self.assertEqual(status["rotation"], "unavailable")
+        self.assertEqual(status["unaccounted"], [first])
+        self.assertFalse(status["reclaimed"])
+        (self.root / "displaced").rename(folder)
+        self.assertEqual(custody.status()["unaccounted"], [])
+        publish()
+        self.assertEqual(set(custody.status()["reclaimed"]), {first, second, third})
+
+    def test_unknown_damaged_and_unconfirmed_neighbors_block_rotation_without_hiding_new_publication(self):
+        custody, publish = self.rolling_repository()
+        first = publish()
+        broken = self.repository / "checkpoints" / first / "critical.sealed"
+        original = broken.read_bytes()
+        broken.write_bytes(b"damaged")
+        second = publish()
+        report = custody.status()
+        self.assertEqual(report["damaged"], [first])
+        self.assertEqual(report["in_policy"], [second])
+        self.assertFalse(report["reclaimed"])
+        self.assertFalse(report["eligible_for_rotation"])
+        broken.write_bytes(original)
+        partial = self.repository / "checkpoints" / uuid4().hex
+        partial.mkdir(mode=0o700)
+        third = publish()
+        report = custody.status()
+        self.assertEqual(report["incomplete"], [partial.name])
+        self.assertEqual(report["in_policy"], [third])
+        self.assertEqual(set(report["rotation_blocked"]), {first, second})
+        self.assertFalse(report["reclaimed"])
+        partial.rmdir()
+        self.assertEqual(set(custody.status()["eligible_for_rotation"]), {first, second})
+        self.assertFalse(custody.status()["reclaimed"], "a status check cannot perform rotation")
+        fourth = publish()
+        report = custody.status()
+        self.assertEqual(report["in_policy"], [fourth])
+        self.assertEqual(set(report["reclaimed"]), {first, second, third})
+
+    def test_uncertain_unlink_retains_charge_and_stops_further_rotation_across_restart(self):
+        from unittest.mock import patch
+
+        custody, publish = self.rolling_repository()
+        first = publish()
+        checkpoint = self.repository / "checkpoints" / first
+        unlink = Path.unlink
+        def interrupt(path, *args, **kwargs):
+            if path.parent == checkpoint:
+                raise OSError("disk unavailable")
+            return unlink(path, *args, **kwargs)
+        with patch.object(Path, "unlink", interrupt):
+            second = publish()
+        status = self.rotating().status()
+        self.assertEqual(status["reclamation_unconfirmed"], [first])
+        self.assertEqual(status["reclaimed_bytes"], 0)
+        self.assertFalse(self.backup.status()["disposed_checkpoints"])
+        publish()
+        report = custody.status()
+        self.assertEqual(report["reclamation_unconfirmed"], [first])
+        self.assertEqual(report["rotation"], "unavailable")
+        self.assertFalse(report["reclaimed"])
+        self.assertTrue(checkpoint.exists())
+        self.assertTrue((checkpoint.parent / second).exists())
+
+    def test_preauthorized_rotation_only_enrolls_new_copies_and_runs_after_verified_publication(self):
+        self.now = self.now // HOUR * HOUR + 10
+        calls = []
+        def authority(profile, action, identity):
+            calls.append((profile, action, identity))
+            return profile == "a" * 32
+        custody, grant = self.rotating(authority), uuid4().hex
+        prior = self.bundle(self.now - 1)
+        granted = custody.preauthorize_rotation(grant, profile_id="a" * 32)
+        self.assertEqual(granted["status"], "known", granted)
+        def publish(bundle):
+            folder, operation, trusted = bundle
+            outcome = custody.publish(folder, operation, expected_digest=trusted, rotation_id=grant)
+            self.assertEqual(outcome["state"], "complete", outcome)
+            return outcome
+        publish(prior)
+        self.now += 10
+        legacy = self.publish(self.now)
+        publish(legacy)  # Re-observing the original cannot enroll an existing directory.
+        self.now += 10
+        candidate = self.bundle(self.now)
+        publish(candidate)
+        self.assertEqual(self.rotating(authority).preauthorize_rotation(grant, profile_id="a" * 32), granted)
+        self.now += 10
+        keeper = self.bundle(self.now)
+        publish(keeper)
+        report = self.rotating(authority).status()
+        self.assertEqual(report["in_policy"], [keeper[1]])
+        self.assertEqual(report["reclaimed"], [candidate[1]])
+        self.assertEqual(report["handed_off"], [candidate[1]])
+        self.assertEqual(set(report["retained_outside_policy"]), {prior[1], legacy[1]})
+        self.assertEqual({c[2]["operation_id"] for c in calls if c[1] == "dispose"}, {candidate[1]})
+        self.assertTrue(all(c[2]["bundle_digest"] == candidate[2] for c in calls if c[1] == "dispose"))
+        self.assertEqual(self.backup.verify(keeper[1], expected_digest=keeper[2])["bundle_digest"], keeper[2])
+        with self.assertRaisesRegex(ValueError, "ended"):
+            publish(candidate)
+        self.assertTrue(candidate[0].exists())
+        self.assertFalse(report["backup_operational"])
 
     @staticmethod
     def _raise(*_args):

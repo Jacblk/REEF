@@ -32,11 +32,16 @@ def _private(path):
 class QemuManager:
     _private_directory = staticmethod(_private)
 
-    def recovery_snapshot(self, context):
-        """Hold a journal barrier and export metadata without observing a guest."""
+    def recovery_snapshot(self, context, *, emit=None, defer=False):
+        """Hold a journal barrier and export metadata without observing a guest.
+
+        With emit(section, row), return counts in place of the streamed lists.
+        With defer=True, call the yielded reader within the context after
+        acquiring all other source barriers.
+        """
         from reef.habitats._impl.recovery import snapshot
 
-        return snapshot(self, context)
+        return snapshot(self, context, emit=emit, defer=defer)
 
     @classmethod
     def provision(cls, root):

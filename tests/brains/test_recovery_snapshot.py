@@ -75,15 +75,19 @@ class BrainRecoverySnapshotTests(unittest.TestCase):
             with self.snapshot(authorize=lambda *args: False):
                 self.fail("Denied recovery snapshot")
 
-    def test_busy_source_and_total_row_budget_fail_without_partial_snapshot(self):
+    def test_stream_preserves_sections_and_releases_busy_source(self):
         with closing(sqlite3.connect(self.path, timeout=0)) as writer:
             writer.execute("BEGIN IMMEDIATE")
             with self.assertRaises(sqlite3.OperationalError):
                 with self.snapshot():
                     self.fail("Snapshot entered while a writer owned the journal")
-        with patch("reef.brains._impl.recovery.MAX_ROWS", 2), self.assertRaises(ValueError):
-            with self.snapshot():
-                self.fail("The budget failed to count rows across tables")
+        rows = []
+        with BrainManager.recovery_snapshot(self.root / "brains", self.context, members=self.members,
+                authorize=lambda *args: True, emit=lambda key, row: rows.append((key, row))) as summary:
+            self.assertEqual([key for key, _ in rows], ["bindings", "operations", "permissions"])
+            self.assertEqual(summary["operations"], 1)
+            self.assertEqual(rows[1][1]["operation_id"], self.operation_id)
+            self.assertNotIn("SECRET_", json.dumps(rows))
         with closing(sqlite3.connect(self.path, timeout=0)) as writer:
             writer.execute("BEGIN IMMEDIATE")
 
