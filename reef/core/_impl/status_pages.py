@@ -1,0 +1,90 @@
+"""Versioned, read-only pagination of already-authorized Core status metadata."""
+
+import sqlite3
+
+from reef._foundation import canonical, digest
+from .page_cursor import parse_cursor
+
+
+KEYS = {"members": "member_id", "accounts": "account_id", "account_bindings": "member_id",
+        "connections": "connection_id", "activities": "operation_id", "observations": "route_id",
+        "login_attempts": "operation_id", "operations": "operation_id", "births": "request_id",
+        "active_controls": "operation_id", "obligations": "reference"}
+
+
+def validate(arguments):
+    section, cursor = arguments.get("section"), arguments.get("cursor", "")
+    parse_cursor(cursor)
+    limit, target = arguments.get("limit", 32), arguments.get("item_id")
+    if (type(section) is not str or section not in KEYS
+            or set(arguments) - {"section", "cursor", "limit", "item_id"}
+            or type(limit) is not int or not 1 <= limit <= 32
+            or target is not None and (cursor or type(target) is not str or not 1 <= len(target) <= 192)):
+        raise ValueError("Invalid status page")
+
+
+def section_version(epoch, section, revision):
+    return digest([epoch, section, revision])
+
+
+def page(epoch, arguments, rows, *, project=None, revision=None, total=None):
+    """Reject stale offsets. The order and membership must be reproduced by the reader."""
+    section = arguments["section"]
+    cursor, limit = arguments.get("cursor", ""), arguments.get("limit", 32)
+    key = KEYS[section]
+    version = section_version(epoch, section, rows if revision is None else revision)
+    previous, start = parse_cursor(cursor)
+    if previous and version != previous:
+        return {"status": "unknown", "reason": "snapshot_changed", "result": None}
+    target = arguments.get("item_id")
+    if total is None:
+        if target:
+            rows = [row for row in rows if row.get(key) == target]
+        total = len(rows)
+        rows = rows[start:start + limit]
+    if target and not rows:
+        return {"status": "rejected", "reason": "status_item_unavailable", "result": None}
+    if start and start >= total:
+        raise ValueError("Invalid status offset")
+    items, remaining = [], 120 * 1024
+    for row in rows:
+        value = project(row) if project else row
+        size = len(canonical(value)) + 1
+        if size > remaining:
+            if items:
+                break
+            return {"status": "unknown", "reason": "status_item_too_large", "result": None}
+        items.append(value)
+        remaining -= size
+    end = start + len(items)
+    return {"status": "known", "reason": None, "result": {
+        "section": section, "version": version, "available": total, "returned": len(items),
+        "offset": start, "items": items, "next_cursor": f"{version}:{end}" if end < total else ""}}
+
+
+def window(arguments):
+    _, start = parse_cursor(arguments.get("cursor", ""))
+    return {"start": start, "limit": arguments.get("limit", 32), "target": arguments.get("item_id")}
+
+
+def registrations(snapshot):
+    """Whitelist the non-secret registration and binding fields on every read path."""
+    return {name: [{key: row[key] for key in allowed if key in row} for row in snapshot[name]]
+            for name, allowed in (
+                ("accounts", ("account_id", "alias", "state", "account_ref", "canonical_account_id")),
+                ("bindings", ("member_id", "account_id", "account_ref", "state", "version",
+                              "pending_operation_id")))}
+
+
+class Sections:
+    """Keep independent status reads available without disguising gaps as empty results."""
+
+    def __init__(self):
+        self.unavailable = set()
+
+    def read(self, name, load, fallback):
+        try:
+            return load()
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            self.unavailable.add(name)
+            return fallback

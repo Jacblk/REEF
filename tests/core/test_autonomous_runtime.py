@@ -188,6 +188,51 @@ class AutonomousRuntimeTests(unittest.TestCase):
         self.assertNotEqual("completed", (result.get("result") or {}).get("operation_state"))
         self.assertEqual([], self.model_requests)
 
+    def test_one_unreadable_observation_keeps_the_original_timer_and_allows_others(self):
+        members = sorted((self.member(), self.member("Moss")))
+        for member in members:
+            self.policy(member, wake_at=time.time_ns())
+        existing = {item["member_id"]: item["operation_id"] for item in self.candidates()}
+        connect, failures = sqlite3.connect, []
+
+        def interrupted(path, *args, **options):
+            if "brains.sqlite" in str(path) and not failures:
+                failures.append(True)
+                raise sqlite3.OperationalError("unavailable")
+            return connect(path, *args, **options)
+
+        with patch("sqlite3.connect", interrupted):
+            available = self.candidates()
+        self.assertTrue(failures)
+        self.assertEqual([item["member_id"] for item in available], members[1:])
+        self.assertEqual(self.core.autonomous_snapshot(members[0])["reason"], "member_observation_unavailable")
+        self.assertEqual({item["member_id"]: item["operation_id"] for item in self.candidates()}, existing)
+        self.assertFalse(self.model_requests)
+
+    def test_busy_polls_preserve_other_members_waiting_for_the_same_resource(self):
+        class PreferLast:
+            def evaluate(self, projection, candidates, **binding):
+                return {"status": "selected", "candidate_id": candidates[-2]["id"], "reason": "selected"}
+
+        self.factories["decision_model"] = PreferLast()
+        self.core = self.reopen()
+        members = (self.member(), self.member("Moss"))
+        for member in members:
+            self.policy(member, wake_at=time.time_ns())
+        choices = []
+        for _ in range(4):
+            candidates = self.candidates()
+            self.assertEqual(len(candidates), 2)
+            selected = self.known(self.core.select_autonomous(candidates, uuid4().hex))["selected"]
+            winner, op = selected["member_id"], selected["operation_id"]
+            choices.append(winner)
+            self.assertEqual(self.candidates(), [])
+            self.known(self.core._resources.finish(op, "ended"))
+            self.known(self.core._autonomy.reconcile(winner, op, "ended"))
+            self.policy(winner, wake_at=time.time_ns())
+        self.assertEqual(len(set(choices)), 2)
+        self.assertFalse(self.model_requests)
+
     def test_shared_account_filters_unselected_work_without_consuming_or_reallocating_it(self):
         first, second = self.member(), self.member("Moss")
         for member in (first, second):

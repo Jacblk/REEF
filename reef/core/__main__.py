@@ -1,6 +1,7 @@
 """Linux operator for core-owned model credentials, connections, and member-assigned QEMU habitats."""
 
 import argparse
+from functools import partial
 import getpass
 import json
 import os
@@ -60,6 +61,10 @@ def parser():
     serve.add_argument("--decision-endpoint", default=os.environ.get("REEF_DECISION_ENDPOINT"),
                        help="Existing local Laya endpoint. Omission leaves allocation and birth checks on the "
                             "deterministic fallback and does not approve member stops or pass termination re-checks")
+    serve.add_argument("--managed-systemd", action="store_true",
+                       help="Group failure restarts and launch guests in independent user services")
+    serve.add_argument("--subscription-evidence-dir", type=Path,
+                       help="Operator-authorized private directory of verified subscription observations")
     serve.add_argument("--reminder-mailbox-config", type=Path,
                        default=os.environ.get("REEF_REMINDER_MAILBOX_CONFIG"),
                        help="Owner-private reminder mailbox JSON outside the checkout; omission keeps reminders paused")
@@ -67,13 +72,13 @@ def parser():
         epilog="snapshot reads desktop metadata. habitat_snapshot and habitat_restore stop a running QEMU "
                "and replace its saved or working boot disk respectively. Data disks are unaffected.")
     service.add_argument("command", choices=(
-        "snapshot", "events", "lookup", "read", "habitat",
+        "snapshot", "snapshot_page", "events", "lookup", "read", "habitat",
         "run", "resume", "interrupt", "allocate", "start", "stop", "habitat_snapshot", "habitat_restore",
         "habitat_configure", "habitat_suggest", "habitat_apply_suggestion",
         "habitat_capacity", "migrate_ports", "release_ports", "resume_allocation",
         "preview_deployment", "migrate_deployment", "rollback_deployment",
         "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
-        "login_start", "login_status", "login_cancel", "resources",
+        "login_start", "login_status", "login_cancel", "resources", "subscription_check",
         "resource_events", "activity_stop", "conversation_open",
         "conversations", "conversation_history", "conversation_send",
         "conversation_lookup", "group_create", "group_read", "group_manage",
@@ -106,7 +111,7 @@ def parser():
     service.add_argument("--verified-runtime", help="SHA-256 of an independently validated runtime")
     service.add_argument("--cursor", help="JSON event cursor from a service snapshot or event response")
     service.add_argument("--conversation", dest="conversation_id")
-    service.add_argument("--body-file", type=Path, help="UTF-8 message file, at most 8192 bytes")
+    service.add_argument("--body-file", type=Path, help="UTF-8 message file. Long messages use a single multipart send.")
     service.add_argument("--mention", dest="mentions", action="append", help="Stable group member ID; repeat for each structured mention")
     service.add_argument("--membership-id", help="Current membership ID from group_read; required for group messages")
     service.add_argument("--title")
@@ -120,6 +125,8 @@ def parser():
     service.add_argument("--evidence-until-ns", type=int)
     service.add_argument("--before", type=int)
     service.add_argument("--limit", type=int)
+    service.add_argument("--section", help="Authorized status collection for snapshot_page")
+    service.add_argument("--item-id", help="An exact identifier in the selected status collection")
     service.add_argument("--request-id", dest="request_id", help="32-char lowercase hex birth request ID")
     service.add_argument("--stage-a-id", help="Original Stage A operation ID required to confirm, withdraw, or stop its clock")
     service.add_argument("--intent", help="Explicit intent (create_member, approve_birth, or terminate)")
@@ -400,7 +407,7 @@ def run(options):
         return {"status": "known", "result": RecoveryView(options.root).status()}
     if options.action == "service":
         arguments = {name: getattr(options, name) for name in (
-            "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb", "expected_first", "target_first",
+            "section", "item_id", "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb", "expected_first", "target_first",
             "target_version", "verified_runtime",
             "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
@@ -414,7 +421,8 @@ def run(options):
             arguments["expected_version"] = options.deployment_version
         if options.cursor is not None:
             arguments["cursor"] = options.cursor if options.command in {
-                "accounts", "conversations", "invitations", "collaboration_inbox"} else json.loads(options.cursor)
+                "snapshot_page", "accounts", "conversations", "invitations", "collaboration_inbox",
+                "group_read", "conversation_lookup"} else json.loads(options.cursor)
         if getattr(options, "terms_file", None) is not None:
             arguments["terms"] = _read_utf8_file(options.terms_file, 8192, "Terms")
         if options.command in {"conversations", "invitations"}:
@@ -425,7 +433,7 @@ def run(options):
             arguments.setdefault("before", 0)
             arguments.setdefault("limit", 32)
         if getattr(options, "body_file", None) is not None:
-            arguments["body"] = _read_utf8_file(options.body_file, 8192, "Message")
+            arguments["body"] = options.body_file.read_bytes().decode("utf-8")
         control_action = getattr(options, "control_action", None)
         governance_action = getattr(options, "governance_action", None)
         if control_action is not None and governance_action is not None:
@@ -471,12 +479,27 @@ def run(options):
             mailbox = (ReminderMailbox.from_config_file(
                 options.reminder_mailbox_config, state_root=options.root)
                 if options.reminder_mailbox_config else None)
-            core = Core(options.root, decision_model=adapter, birth_reminder_sender=mailbox)
-            with CoreService(core, reminder_reply_poller=mailbox,
+            managed = None
+            core_options, service_options = {}, {}
+            if options.managed_systemd:
+                from reef.core._impl.managed_start import ManagedStart
+                from reef.habitats import QemuManager
+                managed = ManagedStart(os.environ.get("RUNTIME_DIRECTORY"))
+                core_options["habitat_factory"] = partial(QemuManager, managed_guests=True)
+                service_options["startup_group"] = managed.group
+            if options.subscription_evidence_dir is not None:
+                service_options["subscription_evidence_dir"] = options.subscription_evidence_dir
+            core = Core(options.root, decision_model=adapter, birth_reminder_sender=mailbox, **core_options)
+            with CoreService(core, reminder_reply_poller=mailbox, **service_options,
                              pressure_memory_mb=options.pressure_memory_mb,
                              pressure_storage_mb=options.pressure_storage_mb,
                              pressure_stop_members=options.pressure_stop_member) as service:
-                service.serve_forever(stop_event=stop)
+                if managed is None:
+                    service.serve_forever(stop_event=stop)
+                else:
+                    service.serve_forever(stop_event=stop, on_stable=managed.finish)
+            if managed is not None:
+                managed.finish()
             return {"status": "known", "result": {"service_stopped": True}}
         finally:
             for number, handler in previous.items():
@@ -727,7 +750,13 @@ def main():
             reason = "core_model_access_unavailable"
         result = {"status": "unknown" if isinstance(error, RefreshUnknown) or getattr(error, "uncertain", False)
                   else "rejected", "reason": reason}
-    except Exception:
+    except Exception as error:
+        if options.action == "serve" and options.managed_systemd:
+            configuration = isinstance(error, (ValueError, KeyError, PermissionError, FileNotFoundError))
+            reason = "core_configuration_or_access_unavailable" if configuration else "core_service_interrupted"
+            print("<3>" + json.dumps({"status": "unavailable", "reason": reason,
+                                       "automatic_restart": not configuration}), file=sys.stderr, flush=True)
+            return 78 if configuration else 75
         result = {"status": "rejected", "reason": "core_configuration_or_access_unavailable"}
     print(json.dumps(result, ensure_ascii=True, sort_keys=True), flush=True)
     if options.action == "service" and options.command == "birth_reviewer_note_read":

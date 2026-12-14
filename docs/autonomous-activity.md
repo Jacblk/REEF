@@ -17,7 +17,7 @@ Neither scheduler path boots a VM on the member's behalf.
 
 ## One wake per service start
 
-Each successful service start offers one invitation to every registered,
+Each normal service start offers one invitation to every registered,
 unsealed member present at startup. This includes members who chose indefinite
 rest or a later wake time. Opening a desktop, reading a snapshot, or creating
 a foreground Core client does not produce a new invitation.
@@ -31,12 +31,18 @@ task, default timer or automatic QEMU launch. The member can use
 Only a verified guest exposes workspace tools. A timer blocked on an offline
 guest keeps its own identity. The startup notice does not consume that timer.
 
-The notice is scoped to this service instance. An unsubmitted notice can
-wait for a busy account or worker slot. Lifecycle controls, missing access,
-unresolved custody, or an admission refusal remain visible. After submission,
-the durable service receipt and original dispatch journal govern the outcome.
-No failed or uncertain invitation is retried. A later service start creates
-its own notice, still subject to all outstanding commitments.
+With [managed startup](desktop-service.md#boot-startup), Core uses a
+private runtime marker and a durable notice per member. Automatic restarts
+during the same fault share the original operation. A clean stop or ten
+minutes of listener uptime ends the episode. A host reboot clears this
+runtime marker. An ordinary foreground start has its own invitations.
+
+An unsubmitted notice can wait for a busy account or worker. Before a
+standalone or combined submission, Core saves the handoff. A missing
+acknowledgement leaves that original uncertain. Consult its service
+receipt and dispatch journal. Lifecycle holds, missing access and
+unresolved custody remain visible. No failed or uncertain invitation
+is retried. B130 separately governs interrupted activities.
 
 `autonomy.read` and `snapshot.members[].autonomy` expose `startup_wake` with
 the service start time, state, reason and operation ID. The snapshot reports
@@ -90,12 +96,16 @@ existing per-member and global limits; this scheduler does not create another
 history store or extend the seven-day source lifetime.
 
 The autonomous store upgrades the original settings in place. The cumulative
-32 MiB and 65,536 receipt limits are retired. The separate 4,096 policy
-record limit remains. Completed configuration receipts omit duplicate fields
+32 MiB and 65,536 receipt limits and the default 4,096-identity rule
+ceiling are retired. Preserve any explicitly configured narrower store
+policy. New work still checks storage and current commitments. Completed configuration receipts omit duplicate fields
 and terminal attempts pack their source fields losslessly. Original lookup,
 policy versions, source fingerprints, one-shot timers and unresolved claims
 survive restart. Older software cannot manage the upgraded store.
 Three event streams per member coalesce to the latest applicable facts.
+A live stream keeps its first ready time across replacements. The oldest
+ready signal competes with the one-time timer by due time. A tie favors
+the timer. Consumption, expiry or replacement of the rule ends that position.
 Group and [collaboration invitations](collaboration.md) share the invitation
 stream. Under [disk pressure](desktop-service.md), new claims wait. On recovery
 Core rechecks the source, policy and expiry before considering any pending work.
@@ -118,9 +128,26 @@ unverified experimental enforcement, and exhausted or occupied resources remain
 blocking facts. An API-key member is gated on a ready key and local worker
 capacity, and is not blocked by those ChatGPT allowance facts.
 
-The service observes on a one-second cadence. A deferred or unsuccessful
-selection has a 30-second local cooldown. These are local scheduling controls,
-not model-call budgets, paid retries, or activity deadlines. Individual accepted
+Core normally polls once per second. It rotates through the full eligible
+pool in batches of up to 128. A decision can compare up to seven candidates
+and a wait choice. Waiting cools only the choices presented for 30 seconds.
+A failure of final authority holds only that selection for recheck.
+A new rule invalidates the previous delay. A resource or account blockage
+affects its own users. See `reason` and `next_check_ns` when a check is
+scheduled. `next_at_ns` remains the member's timer.
+
+A busy shared account or worker preserves a waiting member's position.
+These polls cannot count another bypass or consume the pending timer.
+An unreadable member observation holds that member for another check.
+A grant counts bypasses for eligible competitors in the batch. An explicit
+wait counts a deferral for the candidates actually shown. At three combined
+bypasses or deferrals, Core considers the oldest continuously eligible
+protected member alone and checks the original facts again. Any valid
+grant still requires free capacity. A timeout or invalid response uses
+the established fallback. A policy change, loss of eligibility or grant
+ends the prior protection. These values are scheduling parameters.
+
+Individual accepted
 activities retain the existing no-total-deadline policy and can be stopped by
 their exact original operation ID.
 

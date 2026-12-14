@@ -124,6 +124,10 @@ class CoreResources:
                 member_id TEXT,account_ref TEXT,data TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS rotation
                 (member_id TEXT PRIMARY KEY,last_granted INTEGER NOT NULL,bypasses INTEGER NOT NULL DEFAULT 0)""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(rotation)")}
+            for column in ("waiting_since", "last_review", "deferrals", "policy_version", "retry_ns", "recheck"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE rotation ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
             db.execute("""CREATE TABLE IF NOT EXISTS birth_commits
                 (request_id TEXT PRIMARY KEY,data TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS birth_intents (
@@ -412,8 +416,8 @@ class CoreResources:
                 or not observation["source"].isprintable()
                 or not _integer(observation["observed_at_ns"], 1, self._clock())
                 or type(observation["valid_for_seconds"]) not in (int, float)
-                or not math.isfinite(observation["valid_for_seconds"])
-                or not .1 <= observation["valid_for_seconds"] <= 3600
+                or not 1e-9 <= observation["valid_for_seconds"] <= (2**63 - 1) // 10**9
+                or self._expires(observation) > 2**63 - 1
                 or observation["authorization"] not in {"authorized", "required", "unknown"}
                 or observation["availability"] not in {"available", "limited", "unknown", "restricted"}
                 or observation["included_only"] not in {"verified", "unverified"}):
@@ -439,19 +443,50 @@ class CoreResources:
             row = db.execute("SELECT data FROM observations WHERE account_ref=? AND route_id=?",
                              (account_ref, route_id or "")).fetchone()
             previous = None if row is None else json.loads(row[0])
-            if row is None and db.execute("SELECT COUNT(*) FROM observations").fetchone()[0] >= 128:
-                response = _reply("rejected", reason="observation_capacity")
-            elif previous is not None and max(previous["observed_at_ns"],
-                    previous.get("feedback", {}).get("observed_at_ns", 0)) > observation["observed_at_ns"]:
+            if previous is not None and self._stale(previous, observation):
                 response = _reply("rejected", reason="observation_stale")
             else:
                 revision = self._event(db, "provider_observation_changed", account_ref=account_ref,
                                        operation_id=operation_id, route_id=route_id)
                 saved = dict(observation, revision=revision)
+                if (previous and previous["observed_at_ns"] == saved["observed_at_ns"]
+                        and previous["availability"] in {"limited", "restricted"}):
+                    saved["availability"] = previous["availability"]
                 db.execute("INSERT OR REPLACE INTO observations VALUES (?,?,?)",
                            (account_ref, route_id or "", canonical(saved)))
                 response = _reply("known", {"account_ref": account_ref, "route_id": route_id, "observation": saved})
             return self._record(db, operation_id, request, response)
+
+    @staticmethod
+    def _expires(value):
+        return value["observed_at_ns"] + int(value["valid_for_seconds"] * 1_000_000_000)
+
+    @staticmethod
+    def _stale(previous, incoming):
+        watermark = max(previous["observed_at_ns"], previous.get("feedback", {}).get("observed_at_ns", 0))
+        if watermark != incoming["observed_at_ns"]:
+            return watermark > incoming["observed_at_ns"]
+        # A concurrent sample cannot clear an explicit restriction or a later
+        # provider refusal. A new operation ID alone carries no freshness.
+        experiment = previous["experiment"]
+        return ("feedback" in previous or previous["authorization"] == "required"
+                or (previous["availability"] in {"limited", "restricted"}
+                    and incoming["authorization"] != "required")
+                or (experiment["configured_fraction"] is not None and experiment["measured_fraction"] is not None
+                    and experiment["measured_fraction"] >= experiment["configured_fraction"]))
+
+    def _dated(self, value):
+        expiry = self._expires(value)
+        notice = min(300_000_000_000, (expiry - value["observed_at_ns"]) // 10)
+        return dict(value, expires_at_ns=expiry, renewal_due=self._clock() >= expiry - notice)
+
+    def observation(self, account_ref, route_id):
+        with self._database() as db:
+            row = db.execute("SELECT data FROM observations WHERE account_ref=? AND route_id=?",
+                             (account_ref, route_id)).fetchone()
+            if row is None:
+                return None
+            return self._dated(dict(json.loads(row[0]), account_ref=account_ref, route_id=route_id))
 
     def _provider_reason(self, db, account_ref, route_id=None, *, for_tool=False):
         row = db.execute("SELECT data FROM observations WHERE account_ref=? AND route_id=?",
@@ -464,7 +499,7 @@ class CoreResources:
             return "provider_availability_unknown"
         # Local tools need no fresh allowance proof, but a confirmed denial
         # cannot lift itself just because the observation grew old.
-        if not for_tool and self._clock() >= value["observed_at_ns"] + int(value["valid_for_seconds"] * 1_000_000_000):
+        if not for_tool and self._clock() >= self._expires(value):
             return "provider_observation_expired"
         if value["authorization"] != "authorized":
             return "auth_required" if value["authorization"] == "required" else "authorization_unknown"
@@ -535,7 +570,7 @@ class CoreResources:
         self._save_grant(db, grant)
         revision = self._event(db, "activity_admitted", member_id=member_id,
                                account_ref=account_ref, operation_id=operation_id)
-        db.execute("INSERT OR REPLACE INTO rotation VALUES (?,?,0)", (member_id, revision))
+        db.execute("INSERT OR REPLACE INTO rotation(member_id,last_granted) VALUES (?,?)", (member_id, revision))
         return self._record(db, operation_id, request, _reply("known", grant))
 
     def request_birth_admission(self, request_id):
@@ -871,8 +906,6 @@ class CoreResources:
         with self._database(write=True) as db:
             row = db.execute("SELECT data FROM observations WHERE account_ref=? AND route_id=?",
                              (account_ref, route_id or "")).fetchone()
-            if row is None and db.execute("SELECT COUNT(*) FROM observations").fetchone()[0] >= 128:
-                return _reply("rejected", reason="observation_capacity")
             value = json.loads(row[0]) if row is not None else {
                 "source": "provider_response", "observed_at_ns": self._clock(), "valid_for_seconds": 60,
                 "authorization": "unknown", "availability": "unknown", "included_only": "unverified",
@@ -926,7 +959,7 @@ class CoreResources:
             "stop_state": "none", "reason": None, "created_at_ns": now, "updated_at_ns": now}
         self._save_grant(db, grant)
         revision = self._event(db, "activity_admitted", member_id=member_id, operation_id=operation_id)
-        db.execute("INSERT OR REPLACE INTO rotation VALUES (?,?,0)", (member_id, revision))
+        db.execute("INSERT OR REPLACE INTO rotation(member_id,last_granted) VALUES (?,?)", (member_id, revision))
         return self._record(db, operation_id, request, _reply("known", grant))
 
     def admit_api_key(self, member_id, operation_id, *, connection_id, demand_hash=None, request_kind="human"):
@@ -1306,6 +1339,16 @@ class CoreResources:
         with self._database() as db:
             return self._setting(db, "revision", 0)
 
+    def activity_window(self, *, start, limit, target):
+        """Read original grants in recovery order without loading all settled history."""
+        with self._database() as db:
+            scope, args = (" WHERE operation_id=?", (target,)) if target else ("", ())
+            total = db.execute("SELECT count(*) FROM grants" + scope, args).fetchone()[0]
+            rows = db.execute("SELECT data FROM grants" + scope +
+                              " ORDER BY state IN ('held','unknown') DESC,state='ended',rowid DESC LIMIT ? OFFSET ?",
+                              (*args, limit, start))
+            return [json.loads(row[0]) for row in rows], total, self._setting(db, "revision", 0)
+
     def snapshot(self, member_id=None):
         """Read authoritative local observations without inference or provider I/O."""
         if member_id is not None:
@@ -1315,12 +1358,13 @@ class CoreResources:
             if member_id is not None:
                 query, arguments = query + " WHERE member_id=?", (member_id,)
             activities = [json.loads(row[0]) for row in db.execute(
-                query + " ORDER BY CASE WHEN state='ended' THEN 1 ELSE 0 END,rowid DESC LIMIT 128", arguments)]
+                query + " ORDER BY state IN ('held','unknown') DESC,state='ended',rowid DESC LIMIT 128", arguments)]
             total = db.execute(query.replace("SELECT data", "SELECT COUNT(*)"), arguments).fetchone()[0]
             references = {(item["account_ref"], item.get("route_id")) for item in activities if item["state"] != "ended"}
             observations = [{"account_ref": row[0], "route_id": row[1] or None, **json.loads(row[2])}
                 for row in db.execute("SELECT account_ref,route_id,data FROM observations ORDER BY account_ref,route_id")
                 if member_id is None or (row[0], row[1] or None) in references]
+            observations = [self._dated(item) for item in observations]
             return {"revision": self._setting(db, "revision", 0), "supply": self._setting(db, "supply"),
                 "operation_prefix": self._setting(db, "operation_prefix", ""),
                 "occupancy": {"workers": db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0],
@@ -1374,9 +1418,92 @@ class CoreResources:
             result.append(dict(request))
         return result
 
+    @staticmethod
+    def _rotation(db, eligible):
+        return {item["member_id"]: row for item in eligible
+                if (row := db.execute("SELECT * FROM rotation WHERE member_id=?",
+                                      (item["member_id"],)).fetchone()) is not None}
+
+    @staticmethod
+    def _protected(row):
+        return row is not None and row["bypasses"] + row["deferrals"] >= 3
+
+    @classmethod
+    def _priority(cls, row, item):
+        # Age breaks ties between protected members. Else rotate the small
+        # presentation window even when nobody was admitted last round.
+        protected = cls._protected(row)
+        rank = 0 if row is None else (row["waiting_since"] if protected
+                                      else max(row["last_review"], row["last_granted"]))
+        return (not protected, rank, row["last_granted"] if row else 0,
+                row["waiting_since"] if row and row["waiting_since"] else item.get("created_at_ns", 0),
+                item["member_id"])
+
+    def autonomy_batch(self, candidates, *, waiting=()):
+        """Retain queue position while a shared worker or account is in use.
+
+        Waiting members neither enter this round nor receive a bypass for it.
+        A changed rule or actual loss of eligibility still ends the old wait.
+        """
+        pool = {c["member_id"]: c for c in (*candidates, *waiting)}
+        with self._database(write=True) as db:
+            rotation = {}
+            for row in db.execute("SELECT * FROM rotation WHERE policy_version>0").fetchall():
+                member = row["member_id"]
+                candidate = pool.get(member)
+                if candidate and candidate["policy_version"] == row["policy_version"]:
+                    rotation[member] = row
+                else:
+                    # A later opportunity cannot inherit a lapsed entitlement.
+                    db.execute("UPDATE rotation SET policy_version=0,waiting_since=0,deferrals=0,"
+                               "bypasses=0,retry_ns=0,recheck=0 WHERE member_id=?", (member,))
+            # Give the *full* pool a persistent arrival order, including members
+            # outside this transport batch. Later projections omit source times.
+            arriving = sorted((c for member, c in pool.items() if member not in rotation),
+                              key=lambda c: (c.get("created_at_ns", 0), c["member_id"]))
+            if arriving:
+                tail = db.execute("SELECT coalesce(max(waiting_since),0) FROM rotation").fetchone()[0]
+                for place, candidate in enumerate(arriving, tail + 1):
+                    member = candidate["member_id"]
+                    db.execute("""INSERT INTO rotation(member_id,last_granted,policy_version,waiting_since)
+                        VALUES (?,0,?,?) ON CONFLICT(member_id) DO UPDATE SET
+                        policy_version=excluded.policy_version,waiting_since=excluded.waiting_since,
+                        bypasses=0,deferrals=0,retry_ns=0,recheck=0""",
+                        (member, candidate["policy_version"], place))
+                    rotation[member] = db.execute("SELECT * FROM rotation WHERE member_id=?", (member,)).fetchone()
+            now = self._clock()
+            ready = [item for item in candidates if rotation[item["member_id"]]["retry_ns"] <= now]
+            ready.sort(key=lambda item: self._priority(rotation.get(item["member_id"]), item))
+            return ready[:128]
+
+    def next_review(self, member, version):
+        with self._database() as db:
+            row = db.execute("SELECT retry_ns,recheck FROM rotation WHERE member_id=? AND policy_version=?",
+                             (member, version)).fetchone()
+            if row and row[0] > self._clock():
+                return row[0], "allocation_authority_changed" if row[1] else "selection_deferred"
+            return None
+
+    def _record_round(self, db, preview, chosen, policy_versions):
+        revision = preview["snapshot_revision"] + 1
+        reviewed = {item["member_id"] for item in preview["eligible"]}
+        for item in preview["opportunities"]:
+            member = item["member_id"]
+            if chosen and member == chosen["member_id"]:
+                continue  # The grant itself already cleared the waiting record.
+            offered = member in reviewed
+            version = policy_versions.get(member, 0)
+            retry = self._clock() + 30_000_000_000 if offered and chosen is None and version else 0
+            db.execute("""INSERT INTO rotation(member_id,last_granted,bypasses,waiting_since,last_review,
+                deferrals,policy_version,retry_ns) VALUES (?,0,?,?,?,?,?,?) ON CONFLICT(member_id) DO UPDATE SET
+                policy_version=excluded.policy_version,retry_ns=excluded.retry_ns,recheck=0,
+                waiting_since=CASE WHEN waiting_since=0 THEN excluded.waiting_since ELSE waiting_since END,
+                bypasses=bypasses+excluded.bypasses, last_review=max(last_review,excluded.last_review),
+                deferrals=deferrals+excluded.deferrals""",
+                (member, int(chosen is not None), revision, revision if offered else 0,
+                 int(offered and chosen is None), version, retry))
+
     def _preview(self, db, requests, *, continuing=False):
-        rotation = {row["member_id"]: (row["last_granted"], row["bypasses"])
-                    for row in db.execute("SELECT * FROM rotation")}
         eligible, excluded = [], []
         blocked = self._admission_block(db)
         capacity = None if blocked else self._worker_reason(db)
@@ -1398,18 +1525,19 @@ class CoreResources:
                 eligible.append(request)
             else:
                 excluded.append({"member_id": request["member_id"], "reason": reason})
-        eligible.sort(key=lambda item: (rotation.get(item["member_id"], (0, 0))[0], item["member_id"]))
-        overdue = [item for item in eligible if rotation.get(item["member_id"], (0, 0))[1] >= 3]
-        covered = overdue[:1] if overdue else eligible[:7]
+        rotation = self._rotation(db, eligible)
+        eligible.sort(key=lambda item: self._priority(rotation.get(item["member_id"]), item))
+        forced = bool(eligible and self._protected(rotation.get(eligible[0]["member_id"])))
+        covered = eligible[:1 if forced else 7]
         candidates = [{"id": "admit_" + str(index),
                        "description": "Allocate one local worker to eligible opportunity " + str(index) + "."}
                       for index in range(len(covered))]
         if candidates:
             candidates.append({"id": "wait", "description": "Leave these opportunities unallocated."})
-        return {"snapshot_revision": self._setting(db, "revision", 0), "policy_revision": "allocation-v1",
+        return {"snapshot_revision": self._setting(db, "revision", 0), "policy_revision": "allocation-v2",
                 "candidates": candidates, "baseline_candidate": "admit_0" if covered else None,
                 "eligible": covered, "eligible_count": len(eligible), "excluded": excluded,
-                "fairness_forced": bool(overdue), "opportunities": eligible}
+                "fairness_forced": forced, "opportunities": eligible}
 
     def preview(self, requests, *, pending=False):
         """Generate feasible candidates without model calls, grants, or queue custody."""
@@ -1441,8 +1569,7 @@ class CoreResources:
             return {"kind": "resource", "source_id": digest([account_ref, route_id])[:32],
                 "version": digest(facts), "sequence": max(observation["revision"],
                     self._setting(db, "supply_revision", 0)),
-                "expires_ns": observation["observed_at_ns"]
-                    + int(observation["valid_for_seconds"] * 1_000_000_000)}
+                "expires_ns": self._expires(observation)}
 
     @staticmethod
     def _allocation_request(requests, request_hash):
@@ -1462,7 +1589,8 @@ class CoreResources:
             prior = self._prior(db, operation_id, request)
             return _reply("unknown", reason="operation_unknown") if prior is None else prior
 
-    def allocate(self, requests, operation_id, *, commit_guard=None, request_hash=None, commit_claim=None):
+    def allocate(self, requests, operation_id, *, commit_guard=None, request_hash=None, commit_claim=None,
+                 policy_versions=None):
         """Select a future worker grant, then recheck current state before committing.
 
         The caller provides independently authorized autonomous opportunities;
@@ -1538,6 +1666,7 @@ class CoreResources:
                 decision.update(state="blocked", reason="no_feasible_candidate")
                 response = _reply("rejected", {"excluded": preview["excluded"]}, "no_feasible_candidate")
             elif selected == "wait":
+                self._record_round(db, preview, None, policy_versions or {})
                 response = _reply("known", {"grant": None, "state": "deferred", "decision": decision})
             else:
                 if authorized is True and chosen.get("admission") == "api_key":
@@ -1548,14 +1677,19 @@ class CoreResources:
                         chosen["operation_id"], chosen["binding_version"], "autonomous", chosen.get("demand_hash"),
                         chosen.get("route_id"), continuing=continuing)
                 else:
+                    # An invalid final authority must not monopolize the next
+                    # review or earn protection for an ineligible choice.
+                    if policy_versions and chosen["member_id"] in policy_versions:
+                        db.execute("""UPDATE rotation SET retry_ns=?,recheck=1,bypasses=0,deferrals=0,
+                            last_review=?,waiting_since=(SELECT max(waiting_since)+1 FROM rotation)
+                            WHERE member_id=? AND policy_version=?""",
+                            (self._clock() + 30_000_000_000, preview["snapshot_revision"] + 1,
+                             chosen["member_id"], policy_versions[chosen["member_id"]]))
                     result = _reply("rejected", reason="allocation_authority_changed")
                 if result["status"] == "known":
                     if commit_claim is not None and commit_claim(dict(chosen)) is not True:
                         raise PermissionError("Autonomous claim was not committed")
-                    for item in preview["opportunities"]:
-                        if item["member_id"] != chosen["member_id"]:
-                            db.execute("""INSERT INTO rotation VALUES (?,0,1) ON CONFLICT(member_id)
-                                DO UPDATE SET bypasses=bypasses+1""", (item["member_id"],))
+                    self._record_round(db, preview, chosen, policy_versions or {})
                     response = _reply("known", {"grant": result["result"], "state": "admitted", "decision": decision})
                 else:
                     decision.update(state="blocked", reason=result["reason"])

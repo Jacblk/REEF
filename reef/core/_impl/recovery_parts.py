@@ -11,7 +11,7 @@ MAX_PART_BYTES = 1024**2
 CHAT_FORMAT = "reef-critical-recovery-v2"
 FORMAT = "reef-critical-recovery-v3"
 SECTIONS = frozenset(("private", "groups", "memberships", "invitations", "operations", "wakes",
-                      "peer_chats", "offers", "offer_receipts", "closed_contacts", "published_contacts"))
+                      "group_delivery", "peer_chats", "offers", "offer_receipts", "closed_contacts", "published_contacts"))
 
 
 TABLES = {

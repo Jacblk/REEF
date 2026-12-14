@@ -17,17 +17,20 @@ import threading
 import time
 
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
-from . import collaboration, conversation_storage
+from . import collaboration, conversation_storage, conversation_transfer
+from .page_cursor import parse_cursor
 
 
 HISTORY_BYTES = 1_073_741_824
 HISTORY_NS = 168 * 3600 * 1_000_000_000
 RECEIPT_NS = 30 * 86400 * 1_000_000_000
-MESSAGE_BYTES = 8192
 ATTRIBUTED_BYTES = 4096
-GROUP_MEMBERS = 32
-PENDING_INVITATIONS = 256
 _BATCH = 16
+# A full small message or a prefix of a long one. Older stores only have small bodies.
+_MESSAGE_HEAD = ("m.sequence,m.message_id,m.conversation_id,m.author_id,m.accepted_ns,m.expires_ns,"
+                 "m.operation_id,m.content_hash,m.text_parts,m.body,"
+                 "CASE WHEN m.content_hash IS NULL THEN m.mentions END AS legacy_mentions")
+_PART_CHARS, _DETAIL_ROWS = conversation_transfer.PART_CHARS, 12
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _REASON = re.compile(r"[a-z0-9_]{1,100}\Z")
 _DETAIL = re.compile(r"[A-Za-z0-9 .,:'\"_()/-]{1,120}\Z")
@@ -212,6 +215,10 @@ class ConversationStore:
                 recipient_id TEXT NOT NULL, created_ns INTEGER NOT NULL, expires_ns INTEGER NOT NULL,
                 state TEXT NOT NULL, decision_ns INTEGER)""")
             db.execute("CREATE INDEX IF NOT EXISTS invite_recipient ON group_invitations(recipient_id,invitation_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS pending_group_invites ON "
+                       "group_invitations(conversation_id,invitation_id) WHERE state='pending'")
+            db.execute("CREATE INDEX IF NOT EXISTS pending_recipient ON "
+                       "group_invitations(conversation_id,recipient_id) WHERE state='pending'")
             collaboration.ensure(db)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(messages)")}
             if "mentions" not in columns:
@@ -227,6 +234,7 @@ class ConversationStore:
                 db.execute("DROP TABLE private_wakes_v1")
                 db.execute("CREATE INDEX wake_operation ON wakes(operation_id)")
             conversation_storage.install(db)
+            conversation_transfer.install(db)
 
     @contextmanager
     def _database(self):
@@ -338,6 +346,8 @@ class ConversationStore:
         if receipt is not None:
             response = json.loads(receipt["response"])
             result = response["result"]
+            if "wake_count" in result:
+                return  # Normalized receipts read the wake rows directly.
             if result.get("kind") == "group":
                 result["wakes"] = [self._wake(row) for row in db.execute(
                     "SELECT * FROM wakes WHERE message_id=? AND operation_id IS NOT NULL ORDER BY target_id", (message_id,))]
@@ -356,6 +366,7 @@ class ConversationStore:
         self._expire_invitations(db)
         now = self.clock()
         more_offers = collaboration.expire(db, now, _BATCH)
+        more_parts = conversation_transfer.expire(db, now, _BATCH) == _BATCH
         expired = db.execute("SELECT message_id FROM messages WHERE expires_ns<=? ORDER BY expires_ns LIMIT ?",
                              (now, _BATCH)).fetchall()
         for row in expired:
@@ -369,18 +380,16 @@ class ConversationStore:
                             AND w.{conversation_storage.UNSETTLED})
             ORDER BY created_ns LIMIT ?""", (now - RECEIPT_NS, _BATCH)).fetchall()
         for row in old:
-            observations = db.execute("SELECT * FROM wakes WHERE send_operation_id=? ORDER BY target_id", (row["operation_id"],)).fetchall()
-            if not observations:
-                continue
             original = json.loads(row["response"])["result"]
             minimal = {key: original[key] for key in ("operation_id", "conversation_id", "message_id", "author_id",
                        "accepted_ns", "expires_ns")}
             minimal.update(expired=True, created=False)
-            wakes = [{**self._wake(wake), "reason": "receipt_details_expired"} for wake in observations]
             if original.get("kind") == "group":
-                minimal.update(kind="group", wakes=[wake for wake in wakes if wake["operation_id"] is not None])
+                minimal.update(kind="group", wake_count=original.get("wake_count", len(original.get("wakes", []))))
+                db.execute("DELETE FROM group_delivery WHERE send_operation_id=?", (row["operation_id"],))
             else:
-                minimal["wake"] = wakes[0]
+                wake = db.execute("SELECT * FROM wakes WHERE send_operation_id=?", (row["operation_id"],)).fetchone()
+                minimal["wake"] = {**self._wake(wake), "reason": "receipt_details_expired"}
             db.execute("UPDATE receipts SET kind='send_tombstone',response=? WHERE operation_id=?",
                        (canonical(_reply("known", minimal)), row["operation_id"]))
             db.execute("UPDATE wakes SET reason='receipt_details_expired' WHERE message_id=?",
@@ -391,10 +400,16 @@ class ConversationStore:
             response = self._receipt_response(db, row, now)
             db.execute("UPDATE receipts SET kind='group_tombstone',response=? WHERE operation_id=?",
                        (canonical(response), row["operation_id"]))
-        return len(expired), more_offers or any(len(rows) == _BATCH for rows in (expired, old, groups))
+        return len(expired), more_offers or more_parts or any(len(rows) == _BATCH for rows in (expired, old, groups))
 
-    def _receipt_response(self, db, row, now=None):
+    def _receipt_response(self, db, row, now=None, *, cursor=""):
         response = json.loads(row["response"])
+        result = response.get("result") or {}
+        if "wake_count" in result:
+            if not conversation_transfer.delivery(db, result, cursor):
+                return _reply("unknown", reason="receipt_changed")
+        elif cursor:
+            return _reply("unknown", reason="receipt_changed")
         now = self.clock() if now is None else now
         if (row["kind"] not in _GROUP_RECEIPTS or row["created_ns"] + HISTORY_NS > now
                 or not isinstance(response.get("result"), dict)):
@@ -414,22 +429,73 @@ class ConversationStore:
 
     @staticmethod
     def _reference(row):
+        content = row["content_hash"] if "content_hash" in row.keys() else None
         return {"source_id": "conversation:" + row["conversation_id"] + ":" + row["message_id"],
-                "revision": "1", "content_sha256": hashlib.sha256(row["body"].encode("utf8")).hexdigest()}
+                "revision": "1", "content_sha256": content or hashlib.sha256(row["body"].encode("utf8")).hexdigest()}
 
-    def _message(self, db, row, actor=None):
-        wakes = db.execute("SELECT * FROM wakes WHERE message_id=? ORDER BY target_id", (row["message_id"],)).fetchall()
+    def _message(self, db, row, actor, part=0):
+        """A chunk is only a view. Its dependency always identifies the entire original."""
         item = {key: row[key] for key in ("sequence", "message_id", "conversation_id",
                 "author_id", "body", "accepted_ns", "expires_ns")}
-        group = db.execute("SELECT 1 FROM groups WHERE conversation_id=?", (row["conversation_id"],)).fetchone()
-        if group:
-            item["mentions"] = json.loads(row["mentions"])
-            item["wakes"] = [{key: self._wake(wake)[key] for key in ("member_id", "state", "reason")}
-                for wake in wakes if wake["operation_id"] is not None and (actor == self.human_id or wake["target_id"] == actor)]
-        else:
-            item["wake"] = self._wake(wakes[0])
         item["source_ref"] = self._reference(row)
+        group = db.execute("SELECT 1 FROM groups WHERE conversation_id=?", (row["conversation_id"],)).fetchone()
+        more_details = False
+        if group:
+            start = part * _DETAIL_ROWS
+            if row["legacy_mentions"] is None:
+                named = [r[0] for r in db.execute("SELECT member_id FROM group_delivery WHERE send_operation_id=? "
+                    "AND mentioned=1 ORDER BY member_id LIMIT ? OFFSET ?",
+                    (row["operation_id"], _DETAIL_ROWS + 1, start))]
+            else:
+                named = json.loads(row["legacy_mentions"])[start:start + _DETAIL_ROWS + 1]
+            item["mentions"] = named[:_DETAIL_ROWS]
+            wakes = db.execute("SELECT target_id AS member_id,state,reason FROM wakes "
+                "WHERE message_id=? AND operation_id IS NOT NULL AND (? OR target_id=?) "
+                "ORDER BY target_id LIMIT ? OFFSET ?",
+                (row["message_id"], actor == self.human_id, actor, _DETAIL_ROWS + 1, start)).fetchall()
+            item["wakes"] = [dict(wake) for wake in wakes[:_DETAIL_ROWS]]
+            more_details = max(len(named), len(wakes)) > _DETAIL_ROWS
+        else:
+            item["wake"] = self._wake(db.execute("SELECT * FROM wakes WHERE message_id=?",
+                                                  (row["message_id"],)).fetchone())
+        if row["text_parts"] > 1:
+            if part:
+                text = db.execute("SELECT body FROM message_text WHERE message_id=? AND part=?",
+                                  (item["message_id"], part)).fetchone()
+                if text is None and part < row["text_parts"]:
+                    return None
+                item["body"] = text[0] if text else ""
+            more = more_details or part + 1 < row["text_parts"]
+            item.update(part=part, next_part=part + 1 if more else None)
+        elif part or more_details or len(canonical(item["body"])) > 16384:
+            body = item["body"][part * _PART_CHARS:]
+            more = more_details or len(body) > _PART_CHARS
+            item.update(body=body[:_PART_CHARS], part=part, next_part=part + 1 if more else None)
         return item
+
+    def read_part(self, actor, message_id, part=0):
+        _identifier(message_id)
+        if type(part) is not int or not 0 <= part < 2**63 // _PART_CHARS:
+            raise ValueError("Invalid message part")
+        if not self._actor(actor):
+            return _reply("rejected", reason="conversation_source_unavailable")
+        with self._database() as db:
+            self._prune(db)
+            row = db.execute(f"""SELECT {_MESSAGE_HEAD} FROM messages m JOIN retention r ON r.message_id=m.message_id
+                WHERE r.member_id=? AND m.message_id=? AND m.expires_ns>?""",
+                (actor, message_id, self.clock())).fetchone()
+            visible = self._message_visible(db, actor, row) if row else None
+            if visible is None:
+                return _reply("rejected", reason="conversation_source_unavailable")
+            result = self._message(db, row, actor, part)
+            if result is None:
+                return _reply("rejected", reason="message_part_unavailable")
+            if self._view(visible).get("read_only"):
+                result.pop("wake", None)
+            if part and not (result["body"] or result.get("mentions") or result.get("wakes")):
+                return _reply("rejected", reason="message_part_unavailable")
+            result.update(result["source_ref"])
+            return _reply("known", result)
 
     def _storage_block(self, db, extra, changes=1):
         reason = conversation_storage.capacity(db, self.disk_free, self._external_reserve, extra, changes)["reason"]
@@ -511,18 +577,27 @@ class ConversationStore:
             return ["invite", "revoke", "remove", "promote", "demote", "transfer", "rename", "close"]
         return ["invite", "revoke", "remove", "leave"] if row["role"] == "admin" else ["leave"]
 
-    def _group_view(self, db, actor, row):
+    def _group_view(self, db, actor, row, cursor=""):
         result = self._view(row)
+        group = row["conversation_id"]
+        pending = (" FROM group_invitations WHERE conversation_id=? AND state='pending' "
+                   "AND (?='owner' OR (?='admin' AND inviter_id=?))")
+        args = (group, row["role"], row["role"], actor)
+        count = db.execute("SELECT count(*)" + pending, args).fetchone()[0]
+        members = " FROM group_members WHERE conversation_id=? AND left_ns IS NULL"
+        size = db.execute("SELECT count(*)" + members, (group,)).fetchone()[0]
+        version = digest([actor, group, row["membership_id"], row["version"], count, size])
+        previous, offset = parse_cursor(cursor)
+        if previous and (previous != version or offset >= max(count, size)):
+            return None
+        result.update(member_count=size, invitation_count=count, permitted_actions=self._actions(row),
+                      next_cursor=f"{version}:{offset + 32}" if offset + 32 < max(count, size) else "")
         result["members"] = [{"member_id": member["member_id"], "role": member["role"],
             "membership_id": member["membership_id"], "membership_generation": member["generation"],
             "joined_ns": member["joined_ns"]} for member in db.execute(
-                "SELECT * FROM group_members WHERE conversation_id=? AND left_ns IS NULL ORDER BY member_id",
-                (row["conversation_id"],))]
-        result["permitted_actions"] = self._actions(row)
+                "SELECT *" + members + " ORDER BY member_id LIMIT 32 OFFSET ?", (group, offset))]
         result["invitations"] = [self._invitation(invitation) for invitation in db.execute(
-            "SELECT * FROM group_invitations WHERE conversation_id=? AND state='pending' "
-            "AND (?='owner' OR inviter_id=?) ORDER BY invitation_id LIMIT 32",
-            (row["conversation_id"], row["role"], actor))] if row["role"] in {"owner", "admin"} else []
+            "SELECT *" + pending + " ORDER BY invitation_id LIMIT 32 OFFSET ?", (*args, offset))]
         return result
 
     @conversation_storage.admitted
@@ -548,7 +623,7 @@ class ConversationStore:
             self._record(db, actor, "group_create", operation_id, fingerprint, response)
             return response
 
-    def group(self, actor, conversation_id):
+    def group(self, actor, conversation_id, *, cursor=""):
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_access_unavailable")
         with self._database() as db:
@@ -556,7 +631,8 @@ class ConversationStore:
             row = self._conversation(db, actor, conversation_id)
             if row is None or self._view(row)["kind"] != "group":
                 return _reply("rejected", reason="conversation_access_unavailable")
-            return _reply("known", self._group_view(db, actor, row))
+            view = self._group_view(db, actor, row, cursor)
+            return _reply("known", view) if view is not None else _reply("unknown", reason="group_changed")
 
     def invitations(self, actor, *, cursor=""):
         if not self._actor(actor):
@@ -659,26 +735,17 @@ class ConversationStore:
                         reason = "member_unavailable"
                     elif target is not None:
                         reason = "already_group_member"
-                    elif db.execute("SELECT COUNT(*) FROM group_members WHERE conversation_id=? AND left_ns IS NULL",
-                                    (conversation_id,)).fetchone()[0] >= GROUP_MEMBERS:
-                        reason = "group_member_capacity_unavailable"
                     else:
                         existing = db.execute("SELECT * FROM group_invitations WHERE conversation_id=? "
                             "AND recipient_id=? AND state='pending'", (conversation_id, member_id)).fetchone()
-                        pending_group = db.execute("SELECT COUNT(*) FROM group_invitations WHERE conversation_id=? "
-                            "AND state='pending'", (conversation_id,)).fetchone()[0]
-                        if existing is None and (pending_group >= GROUP_MEMBERS or db.execute(
-                                "SELECT COUNT(*) FROM group_invitations WHERE state='pending'").fetchone()[0] >= PENDING_INVITATIONS):
-                            reason = "invitation_capacity_unavailable"
-                        else:
-                            invitation_id = existing["invitation_id"] if existing else digest(["invitation", actor, operation_id])[:32]
-                            if existing is None:
-                                db.execute("INSERT INTO group_invitations(rowid,invitation_id,conversation_id,inviter_id,"
-                                           "recipient_id,created_ns,expires_ns,state) VALUES (?,?,?,?,?,?,?,?)",
-                                    (collaboration.next_sequence(db), invitation_id, conversation_id, actor, member_id,
-                                     self.clock(), self.clock() + HISTORY_NS, "pending"))
-                            result.update(self._invitation(db.execute("SELECT * FROM group_invitations WHERE invitation_id=?",
-                                                                     (invitation_id,)).fetchone()))
+                        invitation_id = existing["invitation_id"] if existing else digest(["invitation", actor, operation_id])[:32]
+                        if existing is None:
+                            db.execute("INSERT INTO group_invitations(rowid,invitation_id,conversation_id,inviter_id,"
+                                       "recipient_id,created_ns,expires_ns,state) VALUES (?,?,?,?,?,?,?,?)",
+                                (collaboration.next_sequence(db), invitation_id, conversation_id, actor, member_id,
+                                 self.clock(), self.clock() + HISTORY_NS, "pending"))
+                        result.update(self._invitation(db.execute("SELECT * FROM group_invitations WHERE invitation_id=?",
+                                                                 (invitation_id,)).fetchone()))
                 elif action == "revoke":
                     invitation = db.execute("SELECT * FROM group_invitations WHERE invitation_id=? AND conversation_id=?",
                                              (invitation_id, conversation_id)).fetchone()
@@ -770,9 +837,6 @@ class ConversationStore:
                     reason = "invitation_authority_unavailable"
                 elif self._membership(db, conversation_id, actor) is not None:
                     reason = "already_group_member"
-                elif decision == "accept" and db.execute("SELECT COUNT(*) FROM group_members WHERE conversation_id=? "
-                    "AND left_ns IS NULL", (conversation_id,)).fetchone()[0] >= GROUP_MEMBERS:
-                    reason = "group_member_capacity_unavailable"
                 else:
                     state = "accepted" if decision == "accept" else "declined"
                     db.execute("UPDATE group_invitations SET state=?,decision_ns=? WHERE invitation_id=?",
@@ -885,28 +949,88 @@ class ConversationStore:
                 "next_cursor": visible[-1]["conversation_id"] if len(views) > 32 else None})
 
     @conversation_storage.admitted
+    def stage(self, actor, conversation_id, body, operation_id, *, previous_id=None, mentions=(), membership_id=None):
+        """Extend a private draft without recording any message or directed wake."""
+        _identifier(operation_id)
+        _identifier(conversation_id)
+        for optional in (previous_id, membership_id):
+            if optional is not None:
+                _identifier(optional)
+        if type(mentions) not in (tuple, list) or type(body) is not str or "\x00" in body or not (body or mentions):
+            raise ValueError("Invalid message part")
+        body.encode("utf8")
+        mentions = sorted({_identifier(member) for member in mentions})
+        if not self._actor(actor):
+            return _reply("rejected", reason="conversation_access_unavailable")
+        fingerprint = digest(["part", actor, conversation_id, membership_id, previous_id, body, mentions])
+        with self._database() as db:
+            original = self._original(db, actor, operation_id, fingerprint)
+            if original is not None:
+                return original
+            conversation = self._conversation(db, actor, conversation_id)
+            if conversation is None:
+                return _reply("rejected", reason="conversation_access_unavailable")
+            view = self._view(conversation)
+            if view.get("read_only") or view.get("state") == "closed":
+                return _reply("rejected", reason="conversation_read_only")
+            if view.get("membership_id") != membership_id or view["kind"] == "private" and mentions:
+                return _reply("rejected", reason="membership_conflict")
+            if blocked := self._storage_block(db, len(canonical([body, mentions])) + 4096, 2):
+                return _reply("rejected", reason=blocked)
+            reason = conversation_transfer.append(db, actor, conversation_id, membership_id, operation_id,
+                body, mentions, previous_id, self.clock(), HISTORY_NS, self.history_bytes)
+            if reason:
+                return _reply("rejected", reason=reason)
+            result = _reply("known", {"operation_id": operation_id, "actor_id": actor,
+                                      "conversation_id": conversation_id, "state": "staged", "created": True})
+            self._record(db, actor, "stage", operation_id, fingerprint, result)
+            return result
+
+    @conversation_storage.admitted
+    def publish(self, actor, last_part_id, operation_id):
+        """Commit exactly the current draft tail under fresh authority and disk checks."""
+        _identifier(operation_id)
+        _identifier(last_part_id)
+        if not self._actor(actor):
+            return _reply("rejected", reason="conversation_access_unavailable")
+        fingerprint = digest(["publish", actor, last_part_id])
+        with self._database() as db:
+            original = self._original(db, actor, operation_id, fingerprint)
+            if original is not None:
+                return original
+            last = conversation_transfer.tail(db, actor, last_part_id, self.clock())
+            if last is None:
+                return _reply("rejected", reason="message_part_unavailable")
+            body, mentions = conversation_transfer.assemble(db, last)
+            if body.blank:
+                return _reply("rejected", reason="empty_message")
+            result = self._send(actor, last["conversation_id"], body, operation_id,
+                                mentions, last["membership_id"], fingerprint)
+            if result["status"] == "known":
+                db.execute("DELETE FROM message_parts WHERE upload_id=?", (last["upload_id"],))
+            return result
+
+    @conversation_storage.admitted
     def send(self, actor, conversation_id, body, operation_id, *, mentions=(), membership_id=None):
         _identifier(operation_id)
         _identifier(conversation_id)
-        if type(mentions) not in (list, tuple) or len(mentions) > GROUP_MEMBERS:
-            raise ValueError("A bounded structured mention list is required")
+        if type(mentions) not in (list, tuple):
+            raise ValueError("A structured mention list is required")
         mentions = sorted({_identifier(member) for member in mentions})
         if membership_id is not None:
             _identifier(membership_id)
-        if (type(body) is not str or not body.strip() or "\x00" in body
-                or len(canonical(body).encode("ascii")) > MESSAGE_BYTES * 2):
-            raise ValueError("A bounded nonempty message is required")
-        try:
-            if len(body.encode("utf8")) > MESSAGE_BYTES:
-                raise ValueError("Message is too large")
-        except UnicodeError as error:
-            raise ValueError("Invalid message encoding") from error
+        if type(body) is not str or not body.strip() or "\x00" in body:
+            raise ValueError("A nonempty text message is required")
+        body.encode("utf8")
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_access_unavailable")
         identity = ["send", actor, conversation_id, body]
         if mentions or membership_id is not None:
             identity += [mentions, membership_id]
-        fingerprint = digest(identity)
+        text = conversation_transfer.MessageText(lambda: (body,))
+        return self._send(actor, conversation_id, text, operation_id, mentions, membership_id, digest(identity))
+
+    def _send(self, actor, conversation_id, body, operation_id, mentions, membership_id, fingerprint):
         with self._database() as db:
             original = self._original(db, actor, operation_id, fingerprint)
             if original is not None:
@@ -941,20 +1065,17 @@ class ConversationStore:
             accepted_ns = self.clock()
             message_id = digest(["message", actor, operation_id])[:32]
             envelope = {"message_id": message_id, "conversation_id": conversation_id,
-                "author_id": actor, "body": body, "accepted_ns": accepted_ns,
+                "author_id": actor, "body": "", "accepted_ns": accepted_ns,
                 "expires_ns": accepted_ns + HISTORY_NS}
             if is_group:
                 envelope["mentions"] = mentions
-                worst_message = {**envelope, "source_ref": self._reference(envelope), "sequence": 2**63 - 1,
-                    "wakes": [{"member_id": target, "state": "not_requested", "reason": "x" * 100} for target in targets]}
-                worst_page = _reply("known", {**self._view(conversation), "messages": [worst_message],
-                    "next_before": 2**63 - 1, "observed_at_ns": accepted_ns})
-                if len(canonical(worst_page).encode("ascii")) > 22500:
-                    return _reply("rejected", reason="message_frame_too_large")
-            charge = len(canonical(envelope).encode("ascii")) + ATTRIBUTED_BYTES
-            # Check before evicting a copy or claiming any wake identity.
+            charge = len(canonical(envelope)) + body.size + ATTRIBUTED_BYTES
+            # Include delivery rows and packed text in the peak before evicting a copy.
             changes = len(participants) + max(1, len(targets))
-            if blocked := self._storage_block(db, charge + 16384 + changes * 1024, changes + 2):
+            if is_group:
+                changes += len(set(participants).union(mentions))
+            if blocked := self._storage_block(db, charge + 16384 + changes * 1024 + (body.count - 1) * 512,
+                                              changes + 2):
                 return _reply("rejected", reason=blocked)
             recipients = []
             for member in participants:
@@ -966,12 +1087,16 @@ class ConversationStore:
                 recipients.append({"member_id": member,
                     "retention": "accepted" if accepted else "rejected", "reason": reason})
             if any(item["retention"] == "accepted" for item in recipients):
-                db.execute("INSERT INTO messages(message_id,conversation_id,author_id,body,accepted_ns,expires_ns,charge,operation_id,mentions) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (message_id, conversation_id, actor, body, accepted_ns, accepted_ns + HISTORY_NS,
-                     charge, operation_id, canonical(mentions)))
+                db.execute("INSERT INTO messages(message_id,conversation_id,author_id,body,accepted_ns,expires_ns,"
+                    "charge,operation_id,mentions,content_hash,text_parts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (message_id, conversation_id, actor, body.head, accepted_ns, accepted_ns + HISTORY_NS,
+                     charge, operation_id, "[]", body.content_hash, body.count))
+                body.write_tail(db, message_id)
                 for item in recipients:
                     if item["retention"] == "accepted":
                         db.execute("INSERT INTO retention VALUES (?,?,?)", (item["member_id"], message_id, charge))
+            retained = {item["member_id"] for item in recipients if item["retention"] == "accepted"}
+            participants = set(participants)
             wakes = []
             for target in targets or [None]:
                 wake_id = None
@@ -979,7 +1104,7 @@ class ConversationStore:
                     wake_id = digest(["wake", message_id, target] if is_group else ["wake", message_id])[:32]
                     if self._fresh_id is not None:
                         wake_id = _identifier(self._fresh_id(wake_id))
-                target_retained = any(item["member_id"] == target and item["retention"] == "accepted" for item in recipients)
+                target_retained = target in retained
                 state = ("pending" if target_retained else "refused") if wake_id else "not_requested"
                 reason = ("mention_not_member" if target not in participants else "target_retention_unavailable") if wake_id and not target_retained else None
                 if target_retained and collaboration.closed(db, actor, target):
@@ -992,16 +1117,32 @@ class ConversationStore:
                 "expires_ns": accepted_ns + HISTORY_NS, "logical_bytes": charge,
                 "recipients": recipients, "created": True}
             if is_group:
-                payload.update(kind="group", mentions=mentions, membership_id=membership_id,
+                conversation_transfer.store_delivery(db, operation_id, payload.pop("recipients"), mentions)
+                payload.update(kind="group", membership_id=membership_id, author_retained=actor in retained,
                     membership_generation=conversation["membership_generation"], version=conversation["version"],
-                    wakes=[wake for wake in wakes if wake["operation_id"] is not None])
+                    recipient_count=len(recipients), mention_count=len(mentions), wake_count=len(targets))
             else:
                 payload["wake"] = wakes[0]
             result = _reply("known", payload)
             self._record(db, actor, "send", operation_id, fingerprint, result)
+            if is_group:
+                conversation_transfer.delivery(db, payload)
             return result
 
-    def lookup(self, actor, operation_id):
+    def pending_wakes(self, message_id):
+        """Leave the writer before dispatch. Claim checks repeat the state test for every target."""
+        cursor = ""
+        while True:
+            with self._database() as db:
+                rows = db.execute("SELECT * FROM wakes WHERE message_id=? AND state='pending' "
+                                  "AND target_id>? ORDER BY target_id LIMIT 32", (message_id, cursor)).fetchall()
+            for row in rows:
+                yield self._wake(row)
+            if len(rows) < 32:
+                return
+            cursor = rows[-1]["target_id"]
+
+    def lookup(self, actor, operation_id, *, cursor=""):
         _identifier(operation_id)
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_access_unavailable")
@@ -1010,7 +1151,7 @@ class ConversationStore:
             row = db.execute("SELECT * FROM receipts WHERE operation_id=? AND actor=?", (operation_id, actor)).fetchone()
             if row is None:
                 return _reply("unknown", reason="operation_not_found")
-            result = self._receipt_response(db, row)
+            result = self._receipt_response(db, row, cursor=cursor)
             if result["status"] == "rejected" and row["kind"] in _GROUP_RECEIPTS | {"group_tombstone"}:
                 return _reply("known", {"operation_id": operation_id, "actor_id": actor,
                     "state": "refused", "reason": result["reason"], "created": False})
@@ -1032,7 +1173,7 @@ class ConversationStore:
             is_group = self._view(conversation)["kind"] == "group"
             joined = conversation["joined_sequence"] if is_group else 0
             self._prune(db)
-            rows = db.execute("""SELECT m.* FROM messages m JOIN retention r ON r.message_id=m.message_id
+            rows = db.execute(f"""SELECT {_MESSAGE_HEAD} FROM messages m JOIN retention r ON r.message_id=m.message_id
                 WHERE r.member_id=? AND m.conversation_id=? AND m.sequence>? AND m.expires_ns>?
                 AND (? IS NULL OR m.sequence<?) ORDER BY m.sequence DESC LIMIT ?""",
                 (actor, conversation_id, joined, self.clock(), before, before, limit + 1)).fetchall()
@@ -1146,7 +1287,7 @@ class ConversationStore:
                 return None
         return conversation
 
-    def source(self, member_id, message_id):
+    def source(self, member_id, message_id, *, include_body=True):
         _identifier(message_id)
         if not self._actor(member_id):
             return _reply("rejected", reason="conversation_source_unavailable")
@@ -1157,10 +1298,16 @@ class ConversationStore:
                 (member_id, message_id, self.clock())).fetchone()
             if row is None or self._message_visible(db, member_id, row) is None:
                 return _reply("rejected", reason="conversation_source_unavailable")
-            result = {key: row[key] for key in ("message_id", "conversation_id", "author_id", "body",
-                                              "accepted_ns", "expires_ns")}
-            result.update(self._reference(row))
-            result["source_ref"] = self._reference(row)
+            verified = conversation_transfer.read_source(db, row, include_body=include_body)
+            if verified is None:
+                return _reply("rejected", reason="conversation_source_unavailable")
+            result = {key: row[key] for key in ("message_id", "conversation_id", "author_id",
+                                               "accepted_ns", "expires_ns")}
+            if include_body:
+                result["body"] = verified["body"]
+            reference = self._reference({**result, "content_hash": verified["content_hash"]})
+            result.update(reference)
+            result["source_ref"] = reference
             return _reply("known", result)
 
     def context(self, member_id, wake_operation_id):
@@ -1170,7 +1317,7 @@ class ConversationStore:
             return _reply("rejected", reason="conversation_source_unavailable")
         with self._database() as db:
             self._prune(db)
-            row = db.execute("""SELECT m.* FROM messages m
+            row = db.execute(f"""SELECT {_MESSAGE_HEAD} FROM messages m
                 JOIN wakes w ON w.message_id=m.message_id
                 JOIN retention r ON r.message_id=m.message_id AND r.member_id=w.target_id
                 WHERE w.operation_id=? AND w.target_id=? AND m.expires_ns>?""",
@@ -1183,7 +1330,7 @@ class ConversationStore:
             conversation_id = row["conversation_id"]
             is_group = self._view(conversation)["kind"] == "group"
             joined = conversation["joined_sequence"] if is_group else 0
-            recent = db.execute("""SELECT m.* FROM messages m JOIN retention r ON r.message_id=m.message_id
+            recent = db.execute(f"""SELECT {_MESSAGE_HEAD} FROM messages m JOIN retention r ON r.message_id=m.message_id
                 WHERE r.member_id=? AND m.conversation_id=? AND m.sequence>? AND m.expires_ns>?
                 ORDER BY m.sequence DESC LIMIT 32""", (member_id, conversation_id, joined, self.clock())).fetchall()
             selected = {item["message_id"]: item for item in recent}

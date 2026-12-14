@@ -120,7 +120,8 @@ characters; assign each new mutation its own ID and retain it for lookup.
 
 | Service action | Required arguments | Result |
 | --- | --- | --- |
-| `accounts` | Optional `cursor` (empty for first page) | Up to 32 registrations, their member bindings, and `next_cursor` |
+| `accounts` | Optional `cursor` (empty for first page) | Up to 32 registrations and 32 bindings per page, counts and `next_cursor` |
+| `subscription_check` | `account_id` | Check the verified account against its [configured subscription evidence](activity-admission.md#subscription-evidence-during-service) |
 | `account_register` | `alias`, `operation_id` | A new unverified registration; exact repeats return the original result |
 | `account_verify` | `account_id`, `operation_id` | Background receipt for checking a saved identity |
 | `account_refresh` | `account_id`, `operation_id` | Background receipt for explicit token maintenance |
@@ -143,17 +144,28 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" service account_bind \
   --operation-id "$BIND_OPERATION_ID"
 ```
 
-Account metadata has a finite 2 MiB storage budget and at most 128 registrations.
-Login/cancellation journals retain up to 1,024 original IDs each within a 4 MiB
-database. Exhaustion refuses new commands instead of discarding unresolved
-evidence. These are local control-storage limits, not model-use allowances.
+Core no longer counts cumulative registrations, sign-ins or cancellations
+against fixed file sizes or record counts. Live registrations, bindings and
+unresolved operations stay in the current account file. Core moves durable
+final results into the private `account-history.sqlite3` archive with lossless
+compression. Keep both files together. A missing or mismatched archive cannot
+justify a replacement registration or binding. The login database likewise
+keeps unresolved attempts and moves settled results into `login_receipts`.
+Lookup by the original operation ID works across the move. Preserve existing
+stores before upgrading. Older code cannot safely manage this layout.
 
-Snapshots fit the 128 KiB transport frame. They expose operation metadata, with
-details retained through `lookup`, and prioritize active login attempts over a
-recent terminal-state window. Any omitted collection items are disclosed through
-`snapshot_truncated` with `available_in_window` and `returned` counts. These are
-window counts, not total history. The desktop retrieves omitted account entries
-through bounded account pages and labels any remaining status-window truncation.
+New work must leave measured space for cancellation, binding completion and
+recovery. Under pressure, look up the original ID and free storage if needed.
+The reserve does not guarantee writes to a full or failed device. A lost
+reply is not permission to launch another browser or repeat a credential
+change. A confirmed durable local intent can finish under its original ID.
+
+The [status pages](desktop-service.md#status-pages-and-original-identifiers)
+keep each reply within 128 KiB. They prioritize pending attempts, distinguish
+totals from recent windows and omit credentials and browser links. Use
+`login_status` for the original pending attempt. Follow `accounts.next_cursor`
+to the end even if one of the two collections is empty. Restart a stale view
+from the first page.
 
 ## Verification boundary
 

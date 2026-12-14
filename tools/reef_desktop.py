@@ -181,7 +181,7 @@ def conversation_entry(item):
 
 def group_view(item):
     result = conversation_entry(item)
-    if result["kind"] != "group" or type(item.get("members")) is not list or len(item["members"]) > 32:
+    if result["kind"] != "group" or type(item.get("members")) is not list:
         raise ValueError("Invalid group details")
     members = []
     for member in item["members"]:
@@ -194,7 +194,7 @@ def group_view(item):
     result.update(members=members, owner_id=label(item.get("owner_id"), ""),
                   permitted_actions=[name for name in item.get("permitted_actions", []) if name in {
                       "invite", "revoke", "remove", "promote", "demote", "transfer", "rename", "leave", "close"}],
-                  invitations=[invitation_view(value) for value in item.get("invitations", [])[:32]])
+                  invitations=[invitation_view(value) for value in item.get("invitations", [])])
     return result
 
 
@@ -234,7 +234,7 @@ def conversation_history_view(response, conversation_id, *, now_ns=None):
     messages = []
     for item in result["messages"]:
         if (type(item) is not dict or type(item.get("body")) is not str
-                or len(item["body"].encode("utf-8")) > 8192
+                or "\x00" in item["body"] or item.get("next_part") is not None
                 or type(item.get("message_id")) is not str or type(item.get("author_id")) is not str
                 or type(item.get("accepted_ns")) is not int or item["accepted_ns"] < 0
                 or type(item.get("expires_ns")) is not int
@@ -246,7 +246,7 @@ def conversation_history_view(response, conversation_id, *, now_ns=None):
         messages.append({"message_id": item["message_id"], "author_id": item["author_id"],
                          "body": item["body"], "accepted_ns": item["accepted_ns"], "expires_ns": expires,
                          "wake": wake_view(item.get("wake") or {}),
-                         "wakes": [wake_view(wake) for wake in item.get("wakes", [])[:32]]})
+                         "wakes": [wake_view(wake) for wake in item.get("wakes", [])]})
     usage = result.get("usage") or {}
     cursor = result.get("next_cursor", 0)
     if type(cursor) is not int or cursor < 0:
@@ -347,12 +347,11 @@ class ConversationController:
         if not self.connected or not self.selected or self.pending or self.actions is None or self.closed:
             return False
         try:
-            valid = (type(body) is str and bool(body.strip()) and len(body.encode("utf-8")) <= 8192
-                     and len(json.dumps(body, ensure_ascii=True).encode("ascii")) <= 16384)
+            valid = type(body) is str and bool(body.strip()) and "\x00" not in body and bool(body.encode("utf-8"))
         except UnicodeError:
             valid = False
         if not valid:
-            self.notice = "Enter a nonempty message. Long messages may need to be split into smaller parts."
+            self.notice = "Enter a nonempty UTF-8 message without NUL characters."
             return False
         options = {}
         if self.selected_kind == "group":
@@ -360,7 +359,7 @@ class ConversationController:
                 self.notice = "Refresh your current group membership before sending."
                 return False
             current = {item["member_id"] for item in self.group["members"]}
-            if len(mentions) > 32 or any(member not in current for member in mentions):
+            if any(member not in current for member in mentions):
                 self.notice = "A selected mention is no longer a current member. Please update it."
                 return False
             options = {"mentions": sorted(set(mentions)), "membership_id": self.group["membership_id"]}
@@ -463,7 +462,13 @@ class ConversationController:
             pending = self.pending
             if not pending or arguments.get("operation_id") != pending["operation_id"]:
                 return
-            if reply.get("status") == "rejected":
+            if (action == "conversation_send" and type(result) is dict
+                    and result.get("operation_id") == pending["operation_id"]
+                    and result.get("publication_requested") is False):
+                self.notice = ("Draft upload interrupted. This upload did not request publication. "
+                               "Review the draft before sending again. " + label(reply.get("reason")))
+                self.pending = None
+            elif reply.get("status") == "rejected":
                 self.notice = "Chat action refused: " + label(reply.get("reason"))
                 self.pending = None
             elif reply.get("status") == "known" and type(result) is dict:
@@ -524,7 +529,7 @@ class ConversationController:
                     if type(result.get("wakes")) is list:
                         self.notice = ("The original message record has expired." if result.get("expired") else
                                        "Message saved." if result.get("saved") else "Message was not saved.")
-                        outcomes = [wake_view(item) for item in result["wakes"][:32]]
+                        outcomes = [wake_view(item) for item in result["wakes"]]
                         if outcomes:
                             self.notice += "\n" + "\n".join(item["member_id"][:12] + ": " + wake_label(item)
                                                               for item in outcomes)
@@ -720,6 +725,8 @@ def resource_view(value):
         observations.append({**{key: label(item.get(key)) for key in
             ("account_ref", "route_id", "source", "authorization", "availability", "included_only")},
             "observed_at_ns": _number(item.get("observed_at_ns")),
+            "expires_at_ns": _number(item.get("expires_at_ns")),
+            "renewal_due": item.get("renewal_due") is True,
             "experiment": {"configured_fraction": _number(experiment.get("configured_fraction")),
                            "measured_fraction": _number(experiment.get("measured_fraction")),
                            "enforcement": label(experiment.get("enforcement"))}})
@@ -740,6 +747,7 @@ def resource_view(value):
         "occupancy": {key: _number(occupancy.get(key)) for key in ("workers", "account_owners", "unresolved")},
         "activities": activities, "observations": observations,
         "host_observation": host, "capacity": capacity,
+        "snapshot_truncated": _gaps(value),
         "truncated": bool(value.get("snapshot_truncated") or value.get("activities_truncated")),
         "experiment_configuration": {"configured_fraction": _number(experiment.get("configured_fraction")),
             **{key: label(experiment.get(key)) for key in ("enforcement", "scope", "account_ref")}},
@@ -783,6 +791,8 @@ def autonomy_view(value):
             "operation_id": operation if type(operation) is str and re.fullmatch(r"[0-9a-f]{32}", operation) else None,
             **{key: value[key] if type(value.get(key)) is int and 0 <= value[key] <= 2**63 - 1 else None
                for key in ("next_at_ns", "updated_at_ns")}}
+    if type(value.get("next_check_ns")) is int and 0 <= value["next_check_ns"] <= 2**63 - 1:
+        view["next_check_ns"] = value["next_check_ns"]
     for key, allowed in (
         ("rest_reason", ("default_rest", "member_rest", "waiting_for_member_rule")),
         ("habitat_reason", ("habitat_not_started", "habitat_stopped", "habitat_runtime_unverified",
@@ -1190,6 +1200,51 @@ def host_pressure_label(value):
     return "  ·  ".join(parts)
 
 
+_STATUS_SECTIONS = frozenset({
+    "members", "accounts", "account_bindings", "operations", "login_attempts", "births", "active_controls",
+    "connections", "obligations", "activities", "observations", "birth_queue", "stage_a_member_ids",
+    "sealed_member_ids", "b55_suspended_member_ids", "affected_member_ids", "recovery", "resources", "lifecycle",
+})
+
+
+def _gaps(result):
+    return {key: {field: number for field, number in info.items()
+                 if field in {"available", "available_in_window", "returned"} and _nonneg_int(number) is not None}
+            for key, info in result.get("snapshot_truncated", {}).items()
+            if key in _STATUS_SECTIONS and type(info) is dict}
+
+
+def _window_view(result, members):
+    gaps = _gaps(result)
+    totals = {key: count for key, count in result.get("totals", {}).items()
+              if key in _STATUS_SECTIONS and _nonneg_int(count) is not None}
+    available = totals.setdefault("members", gaps.get("members", {}).get("available", len(members)))
+    returned = len(result.get("operations", []))
+    totals.setdefault("operations", gaps.get("operations", {}).get("available", returned))
+    registered = _nonneg_int(result.get("registered_members"))
+    if registered is None and "members" not in gaps and "members" not in result.get("snapshot_unavailable", ()):
+        registered = sum(row["identity_state"] == "registered" for row in members)
+    page = result.get("member_page") or {}
+    version = page.get("version", result.get("member_version"))
+    if type(version) is not str or not re.fullmatch(r"[0-9a-f]{64}", version):
+        version = ""
+    offset = _nonneg_int(page.get("offset")) or 0
+    end = offset + len(members)
+    focused = bool(result.get("member_selected"))
+    following = f"{version}:{end}" if version and end < available and not focused else ""
+    if page and (offset or len(members) < available):
+        gaps["members"] = {"available": available, "returned": len(members)}
+    operation_count = None if "operations" in result.get("snapshot_unavailable", ()) else totals["operations"]
+    return {"totals": totals, "registered_members": registered, "operation_count": operation_count,
+            "operation_window": returned, "snapshot_truncated": gaps,
+            "snapshot_unavailable": [key for key in result.get("snapshot_unavailable", [])
+                                     if type(key) is str and key in _STATUS_SECTIONS],
+            "member_page": {"offset": offset, "next_cursor": following,
+                            "previous_cursor": f"{version}:{max(0, offset - 32)}" if offset and version else "",
+                            "failed": result.get("member_page_failed") is True, "focused": focused,
+                            "supported": bool(version)}}
+
+
 def snapshot_view(response):
     """Keep only the public fields this desktop renders, never credential or note data."""
     if not isinstance(response, dict) or response.get("status") != "known":
@@ -1207,6 +1262,9 @@ def snapshot_view(response):
             "member_id", "display_name", "identity_state", "brain_state", "habitat_state")},
             "autonomy": autonomy_view(member.get("autonomy")),
             "lifecycle": _member_lifecycle_summary(member.get("lifecycle"))}
+        if member.get("unavailable"):
+            viewed["unavailable"] = [key for key in member["unavailable"] if type(key) is str
+                                     and key in _STATUS_SECTIONS | {"brain", "habitat", "autonomy"}]
         connection = member_connection_view(member.get("connection"))
         recovery = _restart_view(member.get("restart_recovery"))
         if recovery:
@@ -1262,10 +1320,7 @@ def snapshot_view(response):
         "births": births,
         "lifecycle": lifecycle,
         "recovery": recovery_view(result.get("recovery")),
-        "operation_count": len(result.get("operations", [])),
-        "snapshot_truncated": {name: value for name, value in result.get("snapshot_truncated", {}).items()
-                               if name in {"members", "accounts", "account_bindings", "operations",
-                                           "login_attempts", "births", "active_controls", "connections"}},
+        **_window_view(result, members),
     }
 
 
@@ -1768,12 +1823,14 @@ def member_lifecycle_view(member, lifecycle_status=None, disclosures=None, *, no
         else:
             badge_label = f"Active containment (B43/B49 · {active_control_count} control(s))"
         severity = "warn"
+    elif "lifecycle" in member_dict.get("unavailable", ()) and not status_data:
+        badge, badge_label, severity = "unavailable", "Lifecycle status unavailable", "warn"
     else:
         badge = "normal"
         badge_label = "Normal"
         severity = "ok"
 
-    admissions_closed = bool(
+    admissions_closed = None if badge == "unavailable" else bool(
         status_data.get("admissions_closed")
         if "admissions_closed" in status_data
         else snap_lc["admissions_closed"] or badge != "normal"
@@ -2512,6 +2569,11 @@ class SnapshotPoller:
         self.stopped = threading.Event()
         self.wake = threading.Event()
         self.thread = None
+        self.member_request = {}
+
+    def select_members(self, *, cursor="", item_id=""):
+        self.member_request = {"item_id": item_id} if item_id else {"cursor": cursor} if cursor else {}
+        self.refresh()
 
     def start(self):
         if self.thread is not None or self.stopped.is_set():
@@ -2541,6 +2603,83 @@ class SnapshotPoller:
             self.take_latest()
             self.updates.put_nowait(update)
 
+    def _pages(self, client, section, version):
+        items, cursor = [], ""
+        while not self.stopped.is_set():
+            page = client.request("snapshot_page", section=section, cursor=cursor)
+            if page.get("status") != "known":
+                raise ValueError("Status page unavailable")
+            result = page["result"]
+            if version is not None and result["version"] != version or result["offset"] != len(items):
+                raise ValueError("Status page changed")
+            version = result["version"]
+            items.extend(result["items"])
+            cursor = result["next_cursor"]
+            if not cursor and len(items) == result["available"]:
+                return items
+            if not cursor or not result["items"] or len(items) >= result["available"]:
+                raise ValueError("Incomplete status collection")
+        raise ValueError("Polling stopped")
+
+    def _fill_section(self, client, result, section):
+        gaps = result.get("snapshot_truncated", {})
+        if section in gaps:
+            try:
+                version = result.get("section_versions", {}).get(section)
+                items = self._pages(client, section, version)
+                if len(items) != gaps[section].get("available", len(items)):
+                    return
+                result[section] = items
+                gaps.pop(section)
+            except Exception:
+                return  # Keep the original window and its disclosure.
+
+    def _fill_windows(self, client, result):
+        gaps = result.get("snapshot_truncated", {})
+        if result.get("status_pages") == 1:
+            request = self.member_request
+            if request:
+                try:
+                    response = client.request("snapshot_page", section="members", **request)
+                    if response.get("status") != "known":
+                        raise ValueError("Member view changed")
+                    page = response["result"]
+                    if (page["version"] != result.get("member_version")
+                            or page["returned"] != len(page["items"])
+                            or not page["items"]):
+                        raise ValueError("Member view changed")
+                    result["members"] = page["items"]
+                    result["member_page"] = page
+                    result["member_selected"] = "item_id" in request
+                except Exception:
+                    if self.member_request is request:
+                        self.member_request = {}
+                    result["member_page_failed"] = True
+            for section in ("accounts", "account_bindings", "connections"):
+                self._fill_section(client, result, section)
+            if type(result.get("resources")) is dict:
+                self._fill_section(client, result["resources"], "observations")
+        elif "accounts" in gaps or "account_bindings" in gaps:
+            accounts, bindings, cursor = [], [], ""
+            while not self.stopped.is_set():
+                try:
+                    page = client.request("accounts", cursor=cursor)
+                    if page.get("status") != "known":
+                        return
+                    accounts.extend(page["result"]["accounts"])
+                    bindings.extend(page["result"]["bindings"])
+                    following = page["result"]["next_cursor"]
+                    if not following:
+                        result["accounts"], result["account_bindings"] = accounts, bindings
+                        for field in ("accounts", "account_bindings"):
+                            gaps.pop(field, None)
+                        return
+                    if following <= cursor:
+                        return
+                    cursor = following
+                except Exception:
+                    return
+
     def run(self):
         while not self.stopped.is_set():
             self.wake.clear()
@@ -2555,26 +2694,7 @@ class SnapshotPoller:
                             if resource_response.get("status") == "known" else None)
                     except Exception:
                         result["resources"] = None
-                gaps = result.get("snapshot_truncated", {})
-                if "accounts" in gaps or "account_bindings" in gaps:
-                    accounts, bindings, cursor = [], [], ""
-                    for _ in range(4):
-                        page = client.request("accounts", cursor=cursor)
-                        if page.get("status") != "known":
-                            raise ValueError("Account page unavailable")
-                        accounts.extend(page["result"]["accounts"])
-                        bindings.extend(page["result"]["bindings"])
-                        next_cursor = page["result"]["next_cursor"]
-                        if not next_cursor:
-                            break
-                        if next_cursor <= cursor:
-                            raise ValueError("Account page did not advance")
-                        cursor = next_cursor
-                    else:
-                        raise ValueError("Account page capacity exceeded")
-                    result["accounts"], result["account_bindings"] = accounts, bindings
-                    for field in ("accounts", "account_bindings"):
-                        gaps.pop(field, None)
+                self._fill_windows(client, result)
                 snapshot = snapshot_view(response)
                 update = {"connected": True, "snapshot": snapshot}
             except Exception:
@@ -3311,6 +3431,23 @@ class ReefDesktop:
         poller.start()
         self.schedule_update()
 
+    def _select_members(self, action):
+        if not self.connected or not self.last_snapshot:
+            return
+        page = self.last_snapshot.get("member_page", {})
+        if not page.get("supported"):
+            return
+        if action == "Find ID":
+            target = self.member_search.get().strip()
+            if not target or len(target) > 192:
+                self.member_summary.set("Enter a member ID.")
+                return
+            self.poller.select_members(item_id=target)
+        else:
+            self.member_search.set("")
+            key = {"Next": "next_cursor", "Previous": "previous_cursor"}.get(action)
+            self.poller.select_members(cursor=page[key] if key else "")
+
     def _build_members_page(self, tk, ttk):
         t = _THEME
         member_page = self.pages["Members"]
@@ -3322,6 +3459,21 @@ class ReefDesktop:
         self.hardware_button = ttk.Button(summary, text="QEMU console", style="Reef.TButton",
                                           command=self.open_hardware, state="disabled")
         self.hardware_button.pack(side="right")
+        toolbar = tk.Frame(member_page, background=t["canvas_bg"])
+        toolbar.pack(fill="x", pady=(0, 6))
+        self.member_search = tk.StringVar()
+        self.member_nav = {}
+        for title in ("First", "Previous", "Next"):
+            button = ttk.Button(toolbar, text=title, width=9, style="Reef.TButton", state="disabled",
+                                command=lambda action=title: self._select_members(action))
+            button.pack(side="left", padx=(0, 5))
+            self.member_nav[title] = button
+        entry = ttk.Entry(toolbar, textvariable=self.member_search, width=34)
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<Return>", lambda event: self._select_members("Find ID"))
+        self.member_nav["Find ID"] = ttk.Button(toolbar, text="Find ID", width=10, style="Reef.TButton",
+            state="disabled", command=lambda: self._select_members("Find ID"))
+        self.member_nav["Find ID"].pack(side="left", padx=(5, 0))
         table_frame = tk.Frame(member_page, background=t["surface"],
                                highlightbackground=t["ink"], highlightthickness=1)
         table_frame.pack(fill="x")
@@ -4492,6 +4644,8 @@ class ReefDesktop:
             self.auto_open_operation = None
             self.update_account_controls()
             self.stop_button.configure(state="disabled")
+            for button in self.member_nav.values():
+                button.configure(state="disabled")
             self.connection.set("Disconnected - showing last received state" if self.last_snapshot else
                                 "Core unavailable - reconnecting...")
             if self.last_snapshot is None:
@@ -4505,10 +4659,27 @@ class ReefDesktop:
         self.chat.set_connected(True)
         self.lifecycle.set_connected(True)
         self.last_snapshot = snapshot
-        self.connection.set("Connected to Core - bounded status window" if snapshot.get("snapshot_truncated")
+        unavailable = ", ".join(snapshot.get("snapshot_unavailable", ()))
+        self.connection.set("Connected - unavailable: " + unavailable if unavailable else
+                            "Connected to Core - bounded status window" if snapshot.get("snapshot_truncated")
                             else "Connected to Core")
         members = snapshot["members"]
-        self.member_summary.set(f"{len(members)} registered member(s)" if members else "No registered members.")
+        page = snapshot.get("member_page", {})
+        shown = len(members)
+        total = snapshot.get("totals", {}).get("members", shown)
+        registered = snapshot.get("registered_members")
+        registered = registered if registered is not None else "unknown"
+        offset = page.get("offset", 0)
+        window = "ID match" if page.get("focused") else f"{offset + 1}–{offset + shown}" if shown else "0"
+        notice = "Page changed or unavailable. " if page.get("failed") else ""
+        if "members" in snapshot.get("snapshot_unavailable", ()):
+            total = "unknown"
+            self.member_summary.set("Member directory unavailable. Counts unknown.")
+        else:
+            self.member_summary.set(f"{notice}Showing {window} of {total} visible · {registered} registered")
+        for key, enabled in (("First", offset or page.get("focused")), ("Previous", page.get("previous_cursor")),
+                             ("Next", page.get("next_cursor")), ("Find ID", page.get("supported"))):
+            self.member_nav[key].configure(state="normal" if enabled else "disabled")
         selected_member = self.member_table.selection()
         for row in self.member_table.get_children():
             self.member_table.delete(row)
@@ -4533,6 +4704,7 @@ class ReefDesktop:
                 "containment_active": "B43/B49 Active",
                 "stage_a": "Stage A",
                 "b55_suspended": "B55 Suspended",
+                "unavailable": "Unavailable",
                 "sealed": "Sealed",
             }.get(lc["badge"], lc["badge"])
             if lc["state_loss"]["has_alert"]:
@@ -4566,7 +4738,10 @@ class ReefDesktop:
             f"Service state: {service['state']}\nProcess ID: {service['pid']}\n"
             f"Service instance: {service['instance_id']}\n\n"
             f"{snapshot.get('host_pressure', 'Host pressure data unavailable')}\n\n"
-            f"Registered members: {len(members)}\nObserved operations: {snapshot['operation_count']}\n\n"
+            f"Registered members: {registered} · Visible: {total} · Shown: {shown}\n"
+            f"Observed operations: {snapshot['operation_count'] if snapshot['operation_count'] is not None else 'unknown'} · Shown: {snapshot.get('operation_window', 0)}\n"
+            f"Partial: {', '.join(snapshot.get('snapshot_truncated', {})) or 'none'}\n"
+            f"Unavailable: {unavailable or 'none'}\n\n"
             f"Lifecycle summary (non-private):\n"
             f"  Pending births: {counts['pending_births']} (queued: {counts['queued_births']}, submitted: {counts['submitted_births']})\n"
             f"  Terminations: Stage A {counts['stage_a']} · B55 suspended {counts['b55_suspended']} · Sealed {counts['sealed']}\n"
@@ -4663,9 +4838,9 @@ class ReefDesktop:
                           f"Enforcement: {configuration['enforcement']}",
                           f"Experiment account: {configuration['account_ref']}", ""])
         accounts = (self.last_snapshot or {}).get("accounts", [])
-        for observation in resources["observations"]:
-            name = next((item["alias"] for item in accounts
-                         if item["account_id"] == observation["route_id"]), observation["account_ref"])
+        aliases = {item["account_id"]: item["alias"] for item in accounts}
+        for observation in sorted(resources["observations"], key=lambda item: not item["renewal_due"]):
+            name = aliases.get(observation["route_id"], observation["account_ref"])
             experiment = observation["experiment"]
             fraction = experiment["configured_fraction"]
             measured = experiment["measured_fraction"]
@@ -4676,11 +4851,19 @@ class ReefDesktop:
                 "Measured experiment consumption: " + (f"{measured:.1%}" if measured is not None else "Unknown"),
                 f"Experiment enforcement: {experiment['enforcement']}",
                 f"Observation source: {observation['source']}",
-                "Observation age: " + elapsed_label(observation['observed_at_ns']), ""])
+                "Observation age: " + elapsed_label(observation['observed_at_ns']),
+                "Valid until: " + (chat_time_label(observation["expires_at_ns"])
+                                  if observation.get("expires_at_ns") else "Unknown")])
+            if observation.get("renewal_due"):
+                lines.append("Renewal due. New subscription requests require current evidence.")
+            lines.append("")
         if not resources["observations"]:
             lines.extend(["Provider allowance: Unknown", "No supported provider observation is available.", ""])
         if resources.get("truncated"):
-            lines.append("This is a bounded resource window; use a scoped member read for missing details.")
+            lines.append("Use a scoped member read for missing resource details.")
+            for key, counts in resources.get("snapshot_truncated", {}).items():
+                lines.append(f"{key.title()} shown {counts.get('returned', '?')} of {counts.get('available', '?')}"
+                             f" (source window {counts.get('available_in_window', '?')})")
         lines.extend([f"Automatic allocation: {resources['decision']['state']}",
                       "Chat history and lasting-memory capacity: Unavailable in this view."])
         self.resource_summary.set("\n".join(lines))
@@ -4704,6 +4887,8 @@ class ReefDesktop:
         lines = ["Autonomy: " + state.replace("_", " ").capitalize() + " · " + description,
                  "Next self-chosen time: " + ("Unavailable" if state == "unavailable" else chat_time_label(autonomy["next_at_ns"])
                      if autonomy["next_at_ns"] is not None else "Not scheduled")]
+        if autonomy.get("next_check_ns") is not None:
+            lines.append("Next selection check: " + chat_time_label(autonomy["next_check_ns"]))
         if autonomy["reason"]:
             lines.append("Reason: " + autonomy["reason"].replace("_", " "))
         rest = {"member_rest": "The member chose to rest.",
@@ -5162,7 +5347,8 @@ class ReefDesktop:
         self._member_badge_label.configure(background=bg, foreground=fg)
 
         ctrl_lines = [
-            f"Badge: {view['badge_label']}   ·   Admissions closed: {'Yes' if view['admissions_closed'] else 'No'}",
+            f"Badge: {view['badge_label']}   ·   Admissions closed: "
+            f"{'Unknown' if view['admissions_closed'] is None else 'Yes' if view['admissions_closed'] else 'No'}",
         ]
         if view["suspension"] is not None:
             ctrl_lines.append(view["suspension"]["summary"])

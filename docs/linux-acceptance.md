@@ -454,6 +454,25 @@ until reconciliation. Do not replace an unknown id.
    `--no-laya` report is enough here to read `boot_id` and the Core process.
    Look up the same operation ids again.
 
+### Managed restart checks
+
+Use a separately authorized test host and the
+[managed service prerequisites](desktop-service.md#boot-startup).
+Record the manager version, lingering state and original guest unit,
+PID, start identity and QMP evidence. Complete a safe transition from
+the old unit before testing. Verify that stopping only Core leaves an
+already running guest in its own unit and that reconnecting observes
+the same guest. A stopped guest must stay stopped.
+
+In an isolated, authorized failure exercise, check increasing delays
+and error-priority journal entries on repeated transient failures.
+Verify one invitation group through the short restart series, including
+a pending or uncertain original result. After ten minutes of healthy
+listening, verify a new group on the next start. Check that invalid
+configuration requests operator action. Record the evidence separately
+from a deliberate restart or a host reboot. These tests may initiate
+member activity and need an approved resource budget.
+
 ### Expected result
 
 The second serve exits with `Core execution is owned by another operator`. The

@@ -32,7 +32,10 @@ Each recipient must opt in first. Members can check `offers_published` in
 Withdrawal leaves existing invitations and commitments unchanged. Ordinary
 chat and group membership do not require a published address.
 
-Terms fit the chat transport's 8,192 UTF-8 byte and 16,384 escaped byte limits.
+Formal invitation terms fit one request, up to 8,192 UTF-8 bytes and
+16,384 escaped bytes. [Message parts](private-chat.md#message-parts)
+apply to ordinary conversations. Publishing a chat draft cannot issue
+or accept a formal invitation.
 Specify the offer deadline and evidence cutoff as absolute Unix nanoseconds.
 The cutoff must cover the invitation period. The parties choose a positive,
 finite negotiation duration for withdrawal before accepting.

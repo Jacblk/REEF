@@ -7,6 +7,15 @@ that accept a new operation ID, use 32 fresh lowercase hexadecimal digits.
 Use the original operation ID for a lookup, a retry of the identical
 request or `resume-allocation`.
 
+## Managed guest lifetime
+
+The [managed Core service](desktop-service.md#boot-startup) starts each
+authorized new QEMU instance in a separate user unit. A Core restart does
+not transfer or restart a guest. Check the original runtime identity after
+reconnection. A guest that is off stays off until an authorized start.
+Before upgrading the old shared unit, arrange a safe, authorized shutdown
+of guests still in that unit. Stopping the old unit can end those guests.
+
 ## What can fit
 
 ```sh

@@ -208,6 +208,16 @@ class ConversationTests(unittest.TestCase):
         self.now = sent["result"]["expires_ns"]
         self.assertEqual("rejected", self.store.context(self.alice, sent["result"]["wake"]["operation_id"])["status"])
 
+    def test_full_source_rejects_a_body_which_no_longer_matches_its_message(self):
+        conversation = self.conversation()
+        message = self.send(conversation, "long" * 5000)["result"]["message_id"]
+        self.assertEqual(self.store.source(self.alice, message)["status"], "known")
+        with self.store._database() as db:
+            db.execute("UPDATE messages SET body=? WHERE message_id=?", ("changed", message))
+        response = self.store.source(self.alice, message)
+        self.assertEqual((response["status"], response["reason"]), ("rejected", "conversation_source_unavailable"))
+        self.assertIsNone(response["result"])
+
     def test_concurrent_open_send_and_claim_have_one_original_effect(self):
         with ThreadPoolExecutor(max_workers=4) as executor:
             opened = list(executor.map(lambda number: self.conversation(operation=100 + number), range(4)))
@@ -240,6 +250,81 @@ class ConversationTests(unittest.TestCase):
                 break
         self.assertEqual(set(ids), set(found))
         self.assertEqual(len(ids), len(found))
+
+    def test_private_parts_commit_together_and_keep_the_original_hash_and_deadline(self):
+        chat = self.conversation()
+        pieces = ["\U0001f642" * 2400, "\n  ", "\u6d4b" * 4900, "end"]
+        previous = None
+        for i, body in enumerate(pieces):
+            for _ in range(2):
+                part = self.store.stage(self.human, chat, body, ident(500 + i), previous_id=previous)
+                self.assertEqual(part["status"], "known", part)
+                self.assertNotIn("wake", part["result"])
+            self.assertEqual(self.store.stage(self.human, chat, body + "x", ident(500 + i),
+                                             previous_id=previous)["reason"], "operation_conflict")
+            previous = ident(500 + i)
+        self.assertEqual(self.store.history(self.alice, chat)["result"]["messages"], [])
+        self.assertEqual(self.store.publish(self.human, ident(500), ident(600))["status"], "rejected")
+        self.store = self.open_store()
+        saved = self.store.publish(self.human, previous, ident(601))["result"]
+        self.assertTrue(saved["created"])
+        replay = self.store.publish(self.human, previous, ident(601))["result"]
+        self.assertFalse(replay["created"])
+        self.assertEqual(saved["message_id"], replay["message_id"])
+        self.assertEqual(self.store.publish(self.human, previous, ident(602))["status"], "rejected")
+        trigger = self.store.context(self.alice, saved["wake"]["operation_id"])
+        self.assertLessEqual(len(json.dumps(trigger, separators=(",", ":"))), 24000)
+        first = self.store.history(self.alice, chat)["result"]["messages"][0]
+        self.assertEqual(first["next_part"], 1)
+        previous, text = first["next_part"], first["body"]
+        while previous is not None:
+            page = self.store.read_part(self.alice, saved["message_id"], previous)
+            self.assertLessEqual(len(json.dumps(page, separators=(",", ":"))), 24000)
+            self.assertEqual(page["result"]["source_ref"], first["source_ref"])
+            previous = page["result"]["next_part"]
+            text += page["result"]["body"]
+        self.assertEqual(text, "".join(pieces))
+        self.assertEqual(first["source_ref"]["content_sha256"], hashlib.sha256(text.encode("utf-8")).hexdigest())
+        self.now = saved["expires_ns"]
+        self.assertEqual(self.store.read_part(self.alice, saved["message_id"], 1)["status"], "rejected")
+
+    def test_published_long_text_can_be_verified_without_materializing_the_entire_body(self):
+        chat = self.conversation()
+        pieces = ["a" * 4096, "😀" * 3487, "測試" * 2000, "\n", "rest"]
+        previous = None
+        for i, body in enumerate(pieces):
+            self.store.stage(self.human, chat, body, ident(500 + i), previous_id=previous)
+            previous = ident(500 + i)
+        saved = self.store.publish(self.human, previous, ident(601))["result"]
+        message = saved["message_id"]
+        with self.store._database() as db:
+            head = db.execute("SELECT length(body) FROM messages WHERE message_id=?", (message,)).fetchone()
+            self.assertLessEqual(head[0], 1200)
+        self.store = self.open_store()
+        reference = self.store.source(self.alice, message, include_body=False)["result"]
+        self.assertNotIn("body", reference)
+        text = "".join(pieces)
+        self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), reference["content_sha256"])
+        self.assertEqual(self.store.source(self.alice, message)["result"]["body"], text)
+        self.assertEqual(self.store.read_part(self.alice, message, 7)["result"]["body"], text[8400:9600])
+        with self.store._database() as db:
+            db.execute("DELETE FROM message_text WHERE message_id=? AND part=7", (message,))
+        self.assertEqual(self.store.source(self.alice, message, include_body=False)["status"], "rejected")
+        self.assertEqual(self.store.read_part(self.alice, message, 7)["status"], "rejected")
+        self.now = saved["expires_ns"]
+        self.store.maintenance()
+        with self.store._database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM message_text").fetchone()[0], 0)
+
+    def test_failed_publish_cannot_create_a_wake_or_destroy_the_accepted_parts(self):
+        chat = self.conversation()
+        self.store.stage(self.human, chat, "one", ident(500))
+        self.store.disk_free = lambda: 0
+        self.assertEqual(self.store.publish(self.human, ident(500), ident(600))["status"], "rejected")
+        self.assertEqual(self.store.lookup(self.human, ident(600))["status"], "unknown")
+        self.assertEqual(self.store.history(self.alice, chat)["result"]["messages"], [])
+        self.store = self.open_store()
+        self.assertTrue(self.store.publish(self.human, ident(500), ident(600))["result"]["created"])
 
     def test_deteriorating_disk_supply_rolls_back_eviction_receipt_and_wake(self):
         self.small_store(history_bytes=7000)

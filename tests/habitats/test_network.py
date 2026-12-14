@@ -177,6 +177,52 @@ class LaunchPreflightTests(unittest.TestCase):
             self.driver.check_launch(self.vm)
         self.launch.assert_not_called()
 
+    def test_managed_launch_uses_a_separate_non_restarting_unit_and_the_guest_pid(self):
+        from subprocess import CompletedProcess
+        managed = LinuxQemuDriver(managed_guests=True)
+        identity = {"pid": 8293, "process_start": "7", "host_boot": "9ffcea70-396a-4050-8bf6-0935fc0cb78e"}
+        original = Path.open
+
+        def proc_file(path, *args, **kwargs):
+            if path == Path("/proc/8293/stat"):
+                return io.StringIO("8293 (qemu) S " + "0 " * 18 + "7\n")
+            if path == Path("/proc/sys/kernel/random/boot_id"):
+                return io.StringIO(identity["host_boot"] + "\n")
+            return original(path, *args, **kwargs)
+
+        def run(command, **options):
+            self.assertNotIn("HOST_SECRET", options["env"])
+            value = "yes" if "--property=Linger" in command else "8293" if "--property=MainPID" in command else "257"
+            return CompletedProcess(command, 0, stdout=value)
+
+        with (patch.dict(os.environ, {"HOST_SECRET": "private"}), patch("subprocess.run", side_effect=run) as calls,
+              patch.object(Path, "open", proc_file)):
+            managed.check_launch(self.vm)
+            with self.assertRaises(PermissionError):
+                managed.launch(self.vm, authorize=lambda: False)
+            self.assertEqual(managed.launch(self.vm, authorize=lambda: True), identity)
+            commands = [call.args[0] for call in calls.call_args_list if "systemd-run" in call.args[0][0]]
+            self.assertEqual(len(commands), 1)
+            self.assertIn("--unit=reef-guest-" + self.vm.start_id + ".service", commands[0])
+            self.assertIn("--property=Restart=no", commands[0])
+            self.assertIn("--user", commands[0])
+            self.assertIn("--expand-environment=no", commands[0])
+            self.assertIn("-i", commands[0])
+            self.assertIn("hostfwd=tcp:0.0.0.0:64512-:64512", " ".join(commands[0]))
+        with patch("subprocess.run", side_effect=OSError()):
+            with self.assertRaisesRegex(ValueError, "guest_manager_unavailable"):
+                managed.check_launch(self.vm)
+        for incompatible in ("", "253", "unverified"):
+            with self.subTest(version=incompatible), patch("subprocess.run", return_value=CompletedProcess(
+                    [], 0, stdout=incompatible)):
+                with self.assertRaisesRegex(ValueError, "guest_manager_unavailable"):
+                    managed.check_launch(self.vm)
+        with patch("subprocess.run", side_effect=lambda command, **opts: CompletedProcess(command, 0,
+                   stdout="no" if "--property=Linger" in command else "257")):
+            with self.assertRaisesRegex(ValueError, "guest_manager_unavailable"):
+                managed.check_launch(self.vm)
+        self.launch.assert_not_called()
+
     def test_launch_rechecks_files_authority_and_whitelists_process_environment(self):
         self.driver.check_launch(self.vm)
         with self.assertRaises(PermissionError):

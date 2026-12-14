@@ -240,7 +240,8 @@ Unresolved effects retain custody even if recovery is declined or unavailable.
 Existing Habitat observations distinguish a confirmed host reboot from missing
 runtime evidence, but do not prove that a previous model or guest effect ended.
 
-Snapshot responses carry an instance epoch and event cursor. Service events
+Snapshot responses carry an instance epoch and, while the operation
+window is available, an event cursor. Service events
 report receipt changes; resource changes have a separate versioned
 `resource_events` cursor. `resources` returns detailed current accounting, and
 accepts an optional member filter. An old instance or expired cursor requires a
@@ -305,6 +306,39 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" service private_state_inspect \
 python -B -m reef.core --root "$REEF_CORE_ROOT" service state_loss_continue \
   --member "$MEMBER_ID" --operation-id "$CONTINUE_OP_ID"
 ```
+
+### Status pages and original identifiers
+
+The 128 KiB frame bounds a single reply. The directory has no overview
+count ceiling. `registered_members` counts current registrations.
+`totals.members` counts visible identities, including historical ones.
+`snapshot_truncated` reports `available`, `available_in_window` and
+`returned`. `snapshot_unavailable` names failed sections. Per-member
+`unavailable` identifies missing detail. Partial status remains usable.
+The desktop offers **First**, **Previous**, **Next** and **Find ID** in
+Members. A stale cursor returns to a fresh overview with a warning.
+If the member directory cannot be read in full, registration counts
+are unknown. Missing lifecycle detail cannot establish open admissions.
+An unavailable operation window has no event cursor. Obtain a fresh
+snapshot when the store recovers. The desktop checks the overview's
+section versions when retrieving account, binding, connection and
+subscription observation pages. Renewal warnings appear first.
+If a page changes, the original window and its gap remain visible.
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" service snapshot_page --section members --limit 32
+python -B -m reef.core --root "$REEF_CORE_ROOT" service snapshot_page --section members --cursor "$NEXT_CURSOR"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service snapshot_page --section operations --item-id "$OPERATION_ID"
+```
+
+The available sections are `members`, `activities`, `operations`,
+`accounts`, `account_bindings`, `connections`, `login_attempts`,
+`observations`, `births`, `active_controls` and `obligations`.
+Use the original identifier for that section. For observations use
+the registration's route ID. Cursors belong to one section, order
+and service instance. On `snapshot_changed` start over. Reads never
+trigger selection. A busy status worker cannot consume a stop worker.
+For a specific original outcome, use `lookup` or the owning module.
 
 ### Non-private `snapshot` boundary and note privacy
 
@@ -428,7 +462,7 @@ wrapping:
 Before deployment, preview [worker capacity](activity-admission.md#local-capacity-and-laya),
 calibrate [host pressure protection](activity-admission.md#host-pressure-and-the-b49-stop-path),
 and run the [isolated recovery drill](restricted-recovery.md#pre-deployment-recovery-drill).
-Every successful service start issues [one wake per member](autonomous-activity.md#one-wake-per-service-start),
+Every normal service start offers [one wake per member](autonomous-activity.md#one-wake-per-service-start),
 including resting members. Members decide whether to act or start their own QEMU.
 The activity panel distinguishes rest, offline guests, startup wake results and
 recovery decisions.
@@ -450,17 +484,44 @@ limit for busy guests. Do not relocate or copy credentials to make
 the example paths fit. The unit intentionally has no graphical-session or Laya
 startup dependency: observation and recovery must work when Laya is unavailable.
 
-The unit uses `Restart=on-failure` with rate limiting. Restarting a process does
-not replay work. If `conversations/messages.sqlite3` is unreadable and has no
-journal or WAL sidecar, the process still stays up. Standard error receives one
-rejected `conversations_database_malformed` record naming that store, and the
-file is left in place. Moving it aside and starting the unit again is an
-explicit operator recovery. The service does not do that itself. An explicit
-unit stop is different from closing the desktop:
-the daemon stops admission and waits for workers. If the stop timeout expires,
-systemd can terminate remaining processes in the unit, including managed guests;
-their persisted state must subsequently be reconciled. See
-[systemd service lifecycle](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html).
+The example needs systemd 254 or later, a persistent login manager for
+the existing owner and a matching open-file limit for its user units.
+Check `loginctl show-user reef-admin -p Linger` and, as that owner,
+`systemctl --user show --property=Version --value`. If authorized for
+this host, an administrator can enable lingering with
+`loginctl enable-linger reef-admin`. This grants the user manager a
+lifetime beyond desktop logout. Core checks the manager version and
+requires `Linger=yes` before each managed launch. If either check fails,
+the start is refused. There is no in-service fallback. Core does not
+change login settings or stop an existing guest.
+
+`serve --managed-systemd` uses the private `RUNTIME_DIRECTORY` supplied
+by the unit. It starts each explicitly authorized new guest in a separate
+`reef-guest-<start_id>.service` via the owner's user manager. Each unit
+uses `Restart=no` and a clean environment. Core checks the original
+process and QMP identity on reconnection. A guest can continue through
+a Core stop, crash or timeout. The member still decides whether to boot.
+This does not survive a host shutdown. A live guest launched under the old
+unit stays there. Before replacing or stopping that unit, arrange a safe
+authorized shutdown of any such guests. Never migrate a live guest by
+starting another copy. Foreground launch behavior is unchanged.
+
+The example backs off transient failures from five seconds to five
+minutes in six steps. It disables the short start burst cutoff. Check
+`journalctl -u reef-core.service` and route error-priority records into
+the site's alert system. Exit 75 denotes a transient interruption.
+Configuration or access failure (78), command usage errors and the
+listed service setup errors require operator action. A deliberate stop
+closes admission and waits for workers. After 120 seconds the manager
+can end processes in Core's own unit. An automatic restart preserves
+the invitation group until a clean stop or ten minutes of listener
+uptime. See [startup invitations](autonomous-activity.md#one-wake-per-service-start)
+and [systemd service lifecycle](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html).
+
+If `conversations/messages.sqlite3` is unreadable and has no journal
+or WAL sidecar, Core stays up and reports `conversations_database_malformed`
+once on standard error. It preserves the file. Moving it aside and
+starting again is an explicit operator recovery.
 
 Keep [scheduled OAuth maintenance](core-habitats.md#scheduled-oauth-maintenance)
 under its existing separately authorized timer. Starting the Core service does

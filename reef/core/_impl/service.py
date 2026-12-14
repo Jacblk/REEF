@@ -29,8 +29,10 @@ from .activity import api_key_ready
 from .api_providers import ApiKeyRegistrationError
 from .conversations import ConversationStoreMalformed
 from .host_pressure import HostPressure
+from .subscription_evidence import SubscriptionEvidence
 from .control_storage import headroom, receipt_outcome
-from . import collaboration
+from . import collaboration, status_pages
+from .page_cursor import parse_cursor
 from .routes import api_key_route, direct_route, subscription_route
 from .runtime import ModelNotConfigured
 
@@ -57,6 +59,7 @@ _ACCOUNT_MUTATIONS = {"account_register", "account_bind", "account_verify", "acc
                       "login_start", "login_cancel"}
 _CONVERSATIONS = {"conversation_open", "conversations", "conversation_history",
                   "conversation_send", "conversation_lookup", "group_create", "group_read",
+                  "conversation_stage", "conversation_publish", "conversation_part",
                   "group_manage", "invitations", "invitation_respond", *collaboration.SERVICE_ACTIONS}
 _LIFECYCLE_READS = {
     "birth_status", "birth_reviewer_note_read", "lifecycle_status",
@@ -129,13 +132,17 @@ class CoreService:
     unresolved receipt. It never means a remote operation was cancelled.
     """
 
-    def __init__(self, core, *, reminder_reply_poller=None,
+    def __init__(self, core, *, reminder_reply_poller=None, subscription_evidence_dir=None, startup_group=None,
                  pressure_memory_mb=256, pressure_storage_mb=256, pressure_stop_members=(),
                  pressure_sample=None):
         self.core = core
+        if startup_group is not None and (type(startup_group) is not str or not _ID.fullmatch(startup_group)):
+            raise ValueError("Invalid managed startup group")
+        self._startup_group = startup_group
         self._pressure = HostPressure(core, pressure_memory_mb, pressure_storage_mb,
                                       pressure_stop_members, pressure_sample)
         self._reminder_reply_poller = reminder_reply_poller
+        self._subscriptions = SubscriptionEvidence(core, subscription_evidence_dir)
         self.root = core.root
         self._lock = threading.RLock()
         self._inflight_condition = threading.Condition(self._lock)
@@ -151,7 +158,6 @@ class CoreService:
         self._autonomy_stop = threading.Event()
         self._autonomy_worker = None
         self._autonomy_status = {"state": "not_checked", "reason": None}
-        self._autonomy_retry_at = 0.0
         self._reminder_gate = threading.Lock()
         self._reminder_status = {"state": "not_checked", "reason": None}
         self._next_reminder_at = 0.0
@@ -184,7 +190,6 @@ class CoreService:
             raise RuntimeError("Service is already open")
         self._epoch = uuid4().hex
         self._started_ns = time.time_ns()
-        self._autonomy_retry_at = 0.0
         self._owner = self.core.execution_owner()
         self._owner.__enter__()
         try:
@@ -246,14 +251,10 @@ class CoreService:
             pending = self._recover_habitat_operations()
             self._recover_activity_workers()
             self.core.recover_autonomy()
-            # Wake notices belong to this service epoch. Only a submitted
-            # choice needs durable service, grant and dispatch receipts.
-            self.core._startup_wakes = {
-                member: {"state": "pending", "reason": None, "at_ns": self._started_ns,
-                         "operation_id": self.core._resources.fresh_id()}
-                for member in self.core._active_member_ids()}
+            self.core._startup_wakes = self._startup_invitations()
             self._opened = True
             self.core._chat_service = self
+            self._subscriptions.start()
             self._reminder_stop.clear()
             self._reminder_worker = threading.Thread(target=self._reminder_loop,
                 name="reef-reminders", daemon=False)
@@ -275,6 +276,7 @@ class CoreService:
             self._opened = False
             self.core._startup_wakes = {}
             self._pressure.close()
+            self._subscriptions.close()
             self._autonomy_stop.set()
             autonomy_worker = self._autonomy_worker
             if autonomy_worker is not None and autonomy_worker.ident is not None:
@@ -299,6 +301,7 @@ class CoreService:
             self._autonomy_stop.set()
             self._reminder_stop.set()
         self._pressure.close()
+        self._subscriptions.close()
         if self._recovery_worker is not None:
             self._recovery_worker.join()
             self._recovery_worker = None
@@ -400,6 +403,9 @@ class CoreService:
             "conversation_history": {"conversation_id", "before", "limit"},
             "conversation_send": {"conversation_id", "body", "operation_id"},
             "conversation_lookup": {"operation_id"},
+            "conversation_part": {"message_id", "part"},
+            "conversation_stage": {"conversation_id", "body", "operation_id"},
+            "conversation_publish": {"last_part_id", "operation_id"},
             "group_create": {"title", "operation_id"},
             "group_read": {"conversation_id"},
             "group_manage": {"conversation_id", "command", "operation_id"},
@@ -409,6 +415,7 @@ class CoreService:
             "account_bind": {"member_id", "account_id", "expected_version", "operation_id"},
             "account_verify": {"account_id", "operation_id"},
             "account_refresh": {"account_id", "operation_id"},
+            "subscription_check": {"account_id"},
             "account_logout": set(),
             "connections": set(),
             "connection_register": {"connection_id", "provider"},
@@ -443,6 +450,8 @@ class CoreService:
             "state_loss_disclosures": {"member_id"},
             "state_loss_continue": {"member_id", "operation_id"}}
         optional_fields = {
+            "conversation_lookup": {"cursor"}, "group_read": {"cursor"},
+            "conversation_stage": {"mentions", "membership_id", "previous_id"},
             "habitat_capacity": {"member_id"},
             "account_logout": {"account_id"},
             "connection_register": {"model", "reasoning_effort", "endpoint", "protocol", "auth_method", "allow_env"},
@@ -463,10 +472,14 @@ class CoreService:
             if "operation_id" not in arguments or action == "habitat_configure" and len(settings) < 2:
                 raise ValueError("Hardware settings and an operation ID are required")
             HabitatsAdapter.commands[_HABITAT_ACTIONS[action]].validate(settings)
+        elif action == "snapshot_page":
+            status_pages.validate(arguments)
         elif action == "accounts":
-            if (set(arguments) - {"cursor"} or type(arguments.get("cursor", "")) is not str
-                    or arguments.get("cursor", "") and not _ID.fullmatch(arguments["cursor"])):
+            cursor = arguments.get("cursor", "")
+            if set(arguments) - {"cursor"} or type(cursor) is not str:
                 raise ValueError("Invalid account cursor")
+            if not _ID.fullmatch(cursor):
+                parse_cursor(cursor)
         elif action == "group_manage":
             optional = {"member_id", "title", "invitation_id", "expected_version"}
             if not fields[action] <= set(arguments) or set(arguments) - fields[action] - optional:
@@ -501,7 +514,8 @@ class CoreService:
                 or not arguments["destination"] or len(arguments["destination"]) > 4096):
             raise ValueError("Invalid recovery destination")
         for name in ("member_id", "account_id", "operation_id", "target_operation_id", "stage_a_id",
-                     "conversation_id", "invitation_id", "membership_id", "request_id", "reference"):
+                     "conversation_id", "invitation_id", "membership_id", "request_id", "reference",
+                     "message_id", "previous_id", "last_part_id"):
             if name in arguments and (type(arguments[name]) is not str or not _ID.fullmatch(arguments[name])):
                 raise ValueError("Invalid identifier")
         if action in {"conversations", "invitations"} and (type(arguments["cursor"]) is not str
@@ -511,12 +525,12 @@ class CoreService:
                 or arguments["before"] < 0 or type(arguments["limit"]) is not int
                 or not 1 <= arguments["limit"] <= 32):
             raise ValueError("Invalid history page")
-        if action == "conversation_send" and (type(arguments["body"]) is not str
-                or not arguments["body"].strip() or len(arguments["body"].encode("utf-8")) > 8192
-                or len(canonical(arguments["body"]).encode("ascii")) > 16384):
+        if action in {"conversation_send", "conversation_stage"} and (type(arguments["body"]) is not str
+                or action == "conversation_send" and not arguments["body"].strip() or "\x00" in arguments["body"]):
             raise ValueError("Invalid message body")
+        if action in {"conversation_lookup", "group_read"} and type(arguments.get("cursor", "")) is not str:
+            raise ValueError("Invalid chat page")
         if "mentions" in arguments and (type(arguments["mentions"]) is not list
-                or len(arguments["mentions"]) > 32
                 or any(type(value) is not str or not _ID.fullmatch(value) for value in arguments["mentions"])
                 or len(set(arguments["mentions"])) != len(arguments["mentions"])):
             raise ValueError("Invalid structured mentions")
@@ -592,6 +606,10 @@ class CoreService:
                 return self._submit(action, arguments)
             if action in _LIFECYCLE_ACTIONS:
                 return self._lifecycle_request(action, arguments)
+            if action == "subscription_check":
+                with self._track_lifecycle(mutating=True) as active:
+                    return (self._subscriptions.check(arguments["account_id"]) if active else
+                            _reply("rejected", reason="service_stopping"))
             if action == "resume_allocation":
                 with self._track_lifecycle(mutating=True) as active:
                     if not active:
@@ -610,8 +628,22 @@ class CoreService:
                         return _reply("rejected", reason="service_stopping")
                     return self.core.export_recovery(arguments["destination"], arguments["operation_id"],
                                                      members=[], authorize=lambda member: False)
+            if action in {"snapshot", "snapshot_page", "accounts", "resources"}:
+                with self._track_lifecycle(mutating=False):
+                    if action == "accounts":
+                        return self._accounts_page(arguments.get("cursor", ""))
+                    if action == "resources":
+                        data = self.core.resource_snapshot(arguments.get("member_id"))
+                        if "member_id" not in arguments:
+                            data["section_versions"] = {"observations": status_pages.section_version(
+                                self._epoch, "observations", data["observations"])}
+                        return _reply("known", self._resource_projection(data))
+                    return self._snapshot(arguments if action == "snapshot_page" else None)
             with self._lock:
-                self._sync_sign_ins()
+                if action in {"events", "login_start", "login_cancel"}:
+                    self._sync_sign_ins()
+                elif action == "lookup":
+                    self._sync_sign_ins(arguments["operation_id"])
                 if action == "recovery_status":
                     return _reply("known", self.core.recovery_status())
                 if action == "recovery_lookup":
@@ -621,8 +653,6 @@ class CoreService:
                     return handle(self, action, arguments)
                 if action in _ACCOUNT_MUTATIONS:
                     return self._account_command(action, arguments)
-                if action == "accounts":
-                    return self._accounts_page(arguments.get("cursor", ""))
                 if action == "account_logout":
                     return _reply("known", self.core.logout_oauth(arguments.get("account_id")))
                 if action == "connections":
@@ -668,15 +698,10 @@ class CoreService:
                 if action == "connection_bind_member":
                     return _reply("known", self.core.bind_model(
                         arguments["member_id"], arguments["connection_id"]))
-                if action == "resources":
-                    return _reply("known", self._resource_projection(
-                        self.core.resource_snapshot(arguments.get("member_id"))))
                 if action == "resource_events":
                     return self.core.resource_events(arguments["cursor"], arguments.get("member_id"))
                 if action == "login_status":
                     return self._sign_in.lookup(arguments["operation_id"], include_url=True)
-                if action == "snapshot":
-                    return self._snapshot()
                 if action == "lookup":
                     with self._database() as db:
                         row = db.execute("SELECT * FROM receipts WHERE operation_id=?",
@@ -807,57 +832,122 @@ class CoreService:
                 arguments["member_id"], operation_id=arguments["operation_id"])
 
     def _accounts_page(self, cursor):
-        snapshot = self.core.accounts_snapshot()
-        remaining = sorted((account for account in snapshot["accounts"] if account["account_id"] > cursor),
-                           key=lambda account: account["account_id"])
-        accounts = remaining[:32]
-        identifiers = {account["account_id"] for account in accounts}
-        return _reply("known", {"accounts": accounts,
-            "bindings": [binding for binding in snapshot["bindings"] if binding["account_id"] in identifiers],
-            "next_cursor": accounts[-1]["account_id"] if len(remaining) > 32 else ""})
+        snapshot = status_pages.registrations(self.core.accounts_snapshot())
+        accounts = sorted(snapshot["accounts"], key=lambda item: item["account_id"])
+        bindings = sorted(snapshot["bindings"], key=lambda item: item["member_id"])
+        version = digest([self._epoch, accounts, bindings])
+        if _ID.fullmatch(cursor):
+            # An old account-only cursor cannot safely position the binding list.
+            return _reply("unknown", reason="snapshot_changed")
+        prior, start = parse_cursor(cursor)
+        if prior and prior != version:
+            return _reply("unknown", reason="snapshot_changed")
+        if start and start >= max(len(accounts), len(bindings)):
+            raise ValueError("Invalid account offset")
+        more = max(len(accounts), len(bindings)) > start + 32
+        return _reply("known", {"accounts": accounts[start:start + 32], "bindings": bindings[start:start + 32],
+            "available": {"accounts": len(accounts), "bindings": len(bindings)}, "version": version,
+            "next_cursor": f"{version}:{start + 32}" if more else ""})
 
     @staticmethod
     def _resource_projection(snapshot):
         """Keep global status transportable; member reads give narrower detail."""
         snapshot = dict(snapshot, activities=list(snapshot.get("activities", [])),
                         observations=list(snapshot.get("observations", [])))
-        counts = {name: len(snapshot[name]) for name in ("activities", "observations")}
+        retained = dict(snapshot.get("retained_storage") or {})
+        snapshot["retained_storage"] = retained
+        retained["obligations"] = list(retained.get("obligations", []))
+        fields = {"activities": snapshot["activities"], "observations": snapshot["observations"],
+                  "obligations": retained["obligations"]}
+        upstream = snapshot.get("snapshot_truncated", {})
+        totals = {name: upstream.get(name, {}).get("available", len(rows)) for name, rows in fields.items()}
+        window = snapshot.get("member_window") or {}
+        totals["activities"] = max(totals["activities"], window.get("available_in_window", 0))
+        counts = {name: upstream.get(name, {}).get("available_in_window", len(rows))
+                  for name, rows in fields.items()}
+        for rows in fields.values():
+            del rows[128:]
         while True:
-            snapshot["snapshot_truncated"] = {name: {"available_in_window": count,
-                "returned": len(snapshot[name])} for name, count in counts.items()
-                if len(snapshot[name]) < count}
-            if len((canonical({"request_id": "0" * 32, **_reply("known", snapshot)}) + "\n").encode("ascii")) <= FRAME_BYTES:
+            snapshot["snapshot_truncated"] = {**upstream, **{name: {"available": totals[name],
+                "available_in_window": counts[name], "returned": len(rows)}
+                for name, rows in fields.items() if totals[name] > len(rows)}}
+            if len(canonical({"request_id": "0" * 32, **_reply("known", snapshot)})) + 1 <= FRAME_BYTES:
                 return snapshot
-            ended = next((item for item in reversed(snapshot["activities"]) if item["state"] == "ended"), None)
-            if ended is not None:
-                snapshot["activities"].remove(ended)
-            elif snapshot["observations"]:
-                snapshot["observations"].pop()
-            elif snapshot["activities"]:
+            if snapshot["activities"] and snapshot["activities"][-1]["state"] == "ended":
                 snapshot["activities"].pop()
             else:
-                raise ValueError("Resource metadata exceeds its transport budget")
+                largest = max(fields.values(), key=len)
+                if not largest:
+                    raise ValueError("Resource metadata exceeds its transport budget")
+                largest.pop()
 
-    def _sync_sign_ins(self):
+    def _sync_sign_ins(self, operation=None):
         """Project safe login state into the existing durable event cursor.
 
         Polling the attempt owner never opens a browser or repeats an exchange.
         Snapshot/event reads materialize changes before handing out a cursor.
         """
-        attempts = self._sign_in.snapshot()
         with self._database() as db:
-            for attempt in attempts:
-                row = db.execute("SELECT * FROM receipts WHERE operation_id=? AND action='login_start'",
-                                 (attempt["operation_id"],)).fetchone()
-                if row is None:
+            clause, args = (" AND operation_id=?", (operation,)) if operation else ("", ())
+            rows = db.execute("SELECT * FROM receipts WHERE action IN ('login_start','login_cancel') "
+                              "AND state IN ('unknown','accepted','running')" + clause, args).fetchall()
+            for row in rows:
+                if row["action"] == "login_cancel":
+                    original = self._sign_in.cancellation(row["operation_id"])
+                    if original:
+                        target, outcome = original
+                        request = {"operation_id": row["operation_id"], "target_operation_id": target}
+                        if outcome["status"] == "known" and digest(["login_cancel", request]) == row["request_hash"]:
+                            self._update(db, row["operation_id"], "", "settled", outcome)
+                    continue
+                attempt = self._sign_in.lookup(row["operation_id"]).get("result")
+                if attempt is None:
                     continue
                 outcome = _reply("known", attempt)
                 state = ("running" if attempt["state"] in {"starting", "waiting"} else
                          "unknown" if attempt["state"] == "unknown" else "settled")
-                if row["state"] == "settled" and json.loads(row["outcome"]).get("details_expired"):
-                    continue
                 if row["state"] != state or json.loads(row["outcome"]) != outcome:
                     self._update(db, row["operation_id"], "", state, outcome)
+
+    def _local_account(self, action, arguments, *, recovering=False):
+        """Only a confirmed local binding intent permits continuation after an interruption."""
+        op = arguments["operation_id"]
+        uncertain = _reply("unknown", {"operation_id": op}, "account_action_unconfirmed")
+
+        def recorded():
+            request = {"action": "register_account" if action == "account_register" else "bind_account",
+                       **{key: value for key, value in arguments.items() if key != "operation_id"}}
+            accounts = self.core._accounts
+            return accounts.receipt(accounts.read(), op, request) or _reply("unknown", reason="operation_not_found")
+
+        try:
+            if recovering:
+                original = recorded()
+                if original["status"] != "unknown":
+                    return original
+                if action != "account_bind" or original["reason"] != "account_binding_unresolved":
+                    return uncertain
+            if action == "account_register":
+                return self.core.register_account(arguments["alias"], op)
+            outcome = self.core.bind_account(arguments["member_id"], arguments["account_id"],
+                                             arguments["expected_version"], op)
+            if recovering and outcome["status"] == "rejected":
+                # A transient refusal before the binding transaction cannot
+                # resolve an earlier durable intent. Only the registry can.
+                durable = recorded()
+                return uncertain if durable["status"] == "unknown" else durable
+            return outcome
+        except (ValueError, PermissionError, OSError, sqlite3.Error) as error:
+            try:
+                durable = recorded()
+            except (ValueError, OSError, sqlite3.Error):
+                return uncertain
+            if durable["status"] != "unknown":
+                return durable
+            if (not recovering and durable["reason"] == "operation_not_found"
+                    and isinstance(error, (ValueError, PermissionError))):
+                return _reply("rejected", reason="account_action_unavailable")
+            return uncertain
 
     def _account_command(self, action, arguments):
         """Reserve a global operation identity before local account effects."""
@@ -869,6 +959,12 @@ class CoreService:
                 if row["request_hash"] != fingerprint:
                     return _reply("rejected", reason="operation_conflict")
                 prior = json.loads(row["outcome"])
+                if action in {"account_bind", "account_register"} and (
+                        row["state"] == "unknown" or prior.get("reason") == "account_action_unavailable"
+                        and self.core.account_lookup(op)["reason"] == "account_binding_unresolved"):
+                    outcome = self._local_account(action, arguments, recovering=True)
+                    self._update(db, op, member, "unknown" if outcome["status"] == "unknown" else "settled", outcome)
+                    return outcome
                 if prior.get("details_expired"):
                     return _reply(prior["status"], {"operation_id": op, "details_expired": True},
                                   prior.get("reason"))
@@ -878,13 +974,6 @@ class CoreService:
                     return self._sign_in.lookup(op, include_url=True)
                 if row["state"] == "settled":
                     return json.loads(row["outcome"])
-                if action == "account_bind" and row["state"] == "unknown":
-                    # Resume only this idempotent local binding intent, never a
-                    # member task, provider request, or replacement operation.
-                    outcome = self.core.bind_account(member, arguments["account_id"],
-                                                     arguments["expected_version"], op)
-                    self._update(db, op, member, "unknown" if outcome["status"] == "unknown" else "settled", outcome)
-                    return outcome
                 return _reply("unknown", {"operation_id": op}, "original_operation_unresolved")
             if self._closing:
                 return _reply("rejected", reason="service_stopping")
@@ -914,10 +1003,8 @@ class CoreService:
                 return _reply("known", self._view(db.execute(
                     "SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()))
         try:
-            if action == "account_register":
-                outcome = self.core.register_account(arguments["alias"], op)
-            elif action == "account_bind":
-                outcome = self.core.bind_account(member, arguments["account_id"], arguments["expected_version"], op)
+            if action in {"account_register", "account_bind"}:
+                outcome = self._local_account(action, arguments)
             elif action == "login_start":
                 outcome = self._sign_in.begin(op, arguments["account_id"])
             else:
@@ -1003,103 +1090,176 @@ class CoreService:
             },
         }
 
-    def _snapshot(self):
-        members, cursor = [], ""
+    def _member_status(self, item, bindings, evidence, keys):
+        """One failed detail read cannot hide another member or an emergency command."""
+        member = item["member_id"]
+        row = dict(item, brain_state="unavailable", habitat_state="unavailable", autonomy={"state": "unavailable"})
+        unavailable = list(item.get("unavailable", ()))
+        try:
+            observed = self.core.brain(member, "read")
+            brain = _summary(observed)
+            row["brain_state"] = brain["brain_state"] or brain["reason"] or "unavailable"
+            if observed["status"] == "known":
+                route = self.core._route(member, (observed.get("result") or {}).get("brain") or {})
+                if isinstance(route, dict):
+                    row["connection"] = {key: route[key] for key in
+                                         ("connection_id", "provider", "auth_method", "model")}
+                    if row["identity_state"] == "registered" and (row["lifecycle"] or {}).get("termination_stage") != "sealed":
+                        if brain["brain_state"] in {"held", "auth_required"} and brain["reason"]:
+                            row["model_hold_reason"] = brain["reason"]
+                        if api_key_route(route) and not keys.get(route["connection_id"]):
+                            row["model_hold_reason"] = "auth_required"
+                        elif subscription_route(route):
+                            binding = bindings.get(member, {})
+                            if binding.get("state") == "bound":
+                                proof = evidence.get((binding["account_ref"], binding["account_id"]))
+                                reason = self.core._resources.provider_reason(proof)
+                                if reason:
+                                    row["model_hold_reason"] = reason
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            unavailable.append("brain")
+        try:
+            habitat = _summary(self.core.execute("habitats", "read", {"member_id": member}))
+            row["habitat_state"] = habitat["habitat_state"] or habitat["reason"] or "unavailable"
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            unavailable.append("habitat")
+        try:
+            row["autonomy"] = self.core.autonomous_snapshot(member, habitat_state=row["habitat_state"])
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            unavailable.append("autonomy")
+        if unavailable:
+            row["unavailable"] = unavailable
+        return row
+
+    def _operation_window(self, *, start, limit, target):
+        with self._database() as db:
+            db.execute("BEGIN")
+            scope, args = (" WHERE operation_id=?", (target,)) if target else ("", ())
+            total = db.execute("SELECT count(*) FROM receipts" + scope, args).fetchone()[0]
+            rows = db.execute("SELECT operation_id,member_id,action,state,created_ns AS created_at_ns,"
+                              "updated_ns AS updated_at_ns FROM receipts" + scope +
+                              " ORDER BY state='unknown' DESC,state IN ('accepted','running') DESC,"
+                              "updated_ns DESC,operation_id LIMIT ? OFFSET ?", (*args, limit, start))
+            return [dict(row) for row in rows], total, self._event_end(db)
+
+    def _operation_status(self):
+        rows, total, sequence = self._operation_window(start=0, limit=50, target=None)
+        with self._database() as db:
+            unresolved = {row[0] for row in db.execute("SELECT DISTINCT member_id FROM receipts "
+                          "WHERE state IN ('unknown','accepted','running')")}
+        return rows, total, sequence, unresolved
+
+    def _snapshot(self, page_request=None):
+        self.core._current()
+        sections = status_pages.Sections()
+        if not page_request or page_request["section"] in {"login_attempts", "operations"}:
+            sections.read("login_attempts", self._sync_sign_ins, None)
+        if page_request:
+            section = page_request["section"]
+            if section == "connections":
+                return status_pages.page(self._epoch, page_request, self.core.connections_snapshot()["connections"])
+            if section in {"accounts", "account_bindings"}:
+                snapshot = self.core._registrations(()) if section == "accounts" else self.core.accounts_snapshot()
+                data = status_pages.registrations(snapshot)
+                return status_pages.page(self._epoch, page_request,
+                                         data["bindings" if section == "account_bindings" else "accounts"])
+            loaders = {"activities": self.core._resources.activity_window,
+                       "operations": self._operation_window, "login_attempts": self._sign_in.status_window}
+            loader = loaders.get(page_request["section"])
+            if loader:
+                rows, total, revision = loader(**status_pages.window(page_request))
+                return status_pages.page(self._epoch, page_request, rows, total=total, revision=revision)
+            if page_request["section"] == "observations":
+                observations = self.core._resources.snapshot()["observations"]
+                return status_pages.page(self._epoch, page_request, observations)
+        members = []
         now_decision = self.core._decision_clock()
         stage_a_members, sealed_members, b55_members = [], [], []
         active_controls = []
         termination_clock_active_count = 0
         state_loss_members = []
         total_state_loss_disclosures = 0
-        while True:
-            page = self.core.execute("members", "list", {"cursor": cursor, "limit": 32})
-            if page["status"] != "known":
-                return _reply(page["status"], reason=page.get("reason"))
-            for item in page["result"]["members"]:
-                member = item["member_id"]
-                observed = self.core.brain(member, "read")
-                brain = _summary(observed)
-                habitat = _summary(self.core.execute("habitats", "read", {"member_id": member}))
-                decision_reply = self.core.decision_status(member)
-                decision = (decision_reply.get("result") or {}) if decision_reply.get("status") == "known" else {}
-                termination = decision.get("termination") or {}
-                term_stage = termination.get("stage")
-                term_clock_active = bool((termination.get("reminder") or {}).get("clock_active"))
-                if term_stage == "stage_a":
-                    stage_a_members.append(member)
-                    if term_clock_active:
-                        termination_clock_active_count += 1
-                elif term_stage == "sealed":
-                    sealed_members.append(member)
-                b55_suspended = decision.get("suspension") is not None
-                if b55_suspended:
-                    b55_members.append(member)
-                member_active_controls = [
-                    ctrl for ctrl in decision.get("controls", [])
-                    if ctrl.get("effective") and type(ctrl.get("expires_at_ns")) is int
-                    and ctrl["expires_at_ns"] > now_decision
-                ]
-                for ctrl in member_active_controls:
-                    active_controls.append({
-                        "member_id": member,
-                        "operation_id": ctrl.get("operation_id"),
-                        "action": ctrl.get("action"),
-                        "actor_kind": ctrl.get("actor_kind"),
-                        "scope": ctrl.get("scope"),
-                        "effective_scope": ctrl.get("effective_scope"),
-                        "expires_at_ns": ctrl.get("expires_at_ns"),
-                        "situation": ctrl.get("situation"),
-                    })
-                disclosures = decision.get("state_loss_disclosures") or []
-                disclosure_count = len(disclosures)
-                if disclosure_count:
-                    state_loss_members.append(member)
-                    total_state_loss_disclosures += disclosure_count
-                row = {"member_id": member, "display_name": item["name"],
-                    "identity_state": item["identity_state"],
-                    "brain_state": brain["brain_state"] or brain["reason"] or "unavailable",
-                    "habitat_state": habitat["habitat_state"] or habitat["reason"] or "unavailable",
-                    "autonomy": self.core.autonomous_snapshot(member, habitat_state=habitat["habitat_state"]),
-                    "restart_recovery": dict(self._restart_recovery.get(member, {})) or None,
-                    "lifecycle": {
-                        "admissions_closed": bool(decision.get("admissions_closed")),
-                        "active_control_count": len(member_active_controls),
-                        "termination_stage": term_stage,
-                        "stage_a_id": termination.get("stage_a_id"),
-                        "termination_clock_active": term_clock_active,
-                        "b55_suspended": b55_suspended,
-                        "deletions": list(decision.get("deletions") or []),
-                        "state_loss": {
-                            "disclosure_count": disclosure_count,
-                            "continued_after_total_state_loss": bool(decision.get("continued_after_total_state_loss")),
-                            "continuation_state": decision.get("continuation_state", "birth_initial"),
-                            "latest_detected_at_ns": disclosures[-1].get("detected_at_ns") if disclosures else None,
-                        },
-                    }}
-                route = None
-                if observed["status"] == "known":
-                    route = self.core._route(member, (observed.get("result") or {}).get("brain") or {})
-                if isinstance(route, dict):
-                    row["connection"] = {key: route[key] for key in
-                                         ("connection_id", "provider", "auth_method", "model")}
-                    if brain["brain_state"] in {"held", "auth_required"} and brain["reason"]:
-                        row["model_hold_reason"] = brain["reason"]
-                members.append(row)
-            cursor = page["result"]["next_cursor"]
-            if not cursor:
-                break
-            if len(members) >= 1000:
-                return _reply("rejected", reason="snapshot_capacity_exceeded")
-        with self._database() as db:
-            rows = db.execute("SELECT * FROM receipts ORDER BY updated_ns DESC LIMIT 50").fetchall()
-            sequence = self._event_end(db)
-        accounts = self.core.accounts_snapshot()
-        resources = self.core.resource_snapshot()
+        directory = sections.read("members", self.core._visible_members, [])
+        if "members" in sections.unavailable:
+            sections.unavailable.update(("lifecycle", "account_bindings"))
+            if page_request and page_request["section"] == "members":
+                return _reply("unknown", reason="status_section_unavailable")
+        decisions = sections.read("lifecycle", lambda: self.core._decisions.visible_status(
+            item["member_id"] for item in directory), {})
+        for item in directory:
+            member = item["member_id"]
+            decision = decisions.get(member, {})
+            termination = decision.get("termination") or {}
+            term_stage = termination.get("stage")
+            term_clock_active = bool((termination.get("reminder") or {}).get("clock_active"))
+            if term_stage == "stage_a":
+                stage_a_members.append(member)
+                if term_clock_active:
+                    termination_clock_active_count += 1
+            elif term_stage == "sealed":
+                sealed_members.append(member)
+            b55_suspended = decision.get("suspension") is not None
+            if b55_suspended:
+                b55_members.append(member)
+            member_active_controls = [
+                ctrl for ctrl in decision.get("controls", [])
+                if ctrl.get("effective") and type(ctrl.get("expires_at_ns")) is int
+                and ctrl["expires_at_ns"] > now_decision
+            ]
+            for ctrl in member_active_controls:
+                active_controls.append({
+                    "member_id": member,
+                    "operation_id": ctrl.get("operation_id"),
+                    "action": ctrl.get("action"),
+                    "actor_kind": ctrl.get("actor_kind"),
+                    "scope": ctrl.get("scope"),
+                    "effective_scope": ctrl.get("effective_scope"),
+                    "expires_at_ns": ctrl.get("expires_at_ns"),
+                    "situation": ctrl.get("situation"),
+                })
+            disclosures = decision.get("state_loss_disclosures") or []
+            disclosure_count = len(disclosures)
+            if disclosure_count:
+                state_loss_members.append(member)
+                total_state_loss_disclosures += disclosure_count
+            row = {"member_id": member, "display_name": item["name"],
+                "identity_state": item["identity_state"],
+                "restart_recovery": dict(self._restart_recovery.get(member, {})) or None,
+                "lifecycle": {
+                    "admissions_closed": bool(decision.get("admissions_closed")),
+                    "active_control_count": len(member_active_controls),
+                    "termination_stage": term_stage,
+                    "stage_a_id": termination.get("stage_a_id"),
+                    "termination_clock_active": term_clock_active,
+                    "b55_suspended": b55_suspended,
+                    "deletions": list(decision.get("deletions") or []),
+                    "state_loss": {
+                        "disclosure_count": disclosure_count,
+                        "continued_after_total_state_loss": bool(decision.get("continued_after_total_state_loss")),
+                        "continuation_state": decision.get("continuation_state", "birth_initial"),
+                        "latest_detected_at_ns": disclosures[-1].get("detected_at_ns") if disclosures else None,
+                    },
+                }}
+            if "lifecycle" in sections.unavailable:
+                row.update(lifecycle=None, unavailable=["lifecycle"])
+            members.append(row)
+        rows, operation_total, sequence, unresolved = sections.read(
+            "operations", self._operation_status, ([], 0, None, set()))
+
+        accounts = sections.read("accounts", lambda: status_pages.registrations(self.core._registrations(directory)),
+                                 {"accounts": [], "bindings": []})
+        if "accounts" in sections.unavailable:
+            sections.unavailable.add("account_bindings")
+        resources = sections.read("resources", self.core.resource_snapshot, {
+            "observations": [], "activities": [], "revision": None, "occupancy": {},
+            "operation_prefix": "", "limits": {}})
         retained = resources.get("retained_storage") or {
             "capacity_bytes": None, "alert_remaining_bytes": 0,
             "occupied_bytes": 0, "pressure": False, "alert": False, "obligations": [],
         }
-        birth_reply = self.core.birth_request_status(actor=dict(_HUMAN_ACTOR))
+        birth_reply = sections.read("births", lambda: self.core.birth_request_status(actor=dict(_HUMAN_ACTOR)), {})
+        if birth_reply.get("status") != "known":
+            sections.unavailable.add("births")
         birth_data = (birth_reply.get("result") or {}) if birth_reply.get("status") == "known" else {}
         birth_items = [self._birth_snapshot_item(item) for item in birth_data.get("requests", [])]
         mailbox_configured = bool(birth_data.get("mailbox_configured"))
@@ -1158,35 +1318,69 @@ class CoreService:
             },
         }
         fault = getattr(self.core, "_conversations_fault", None)
-        connections_overview = self.core.connections_snapshot()
+        connections_overview = sections.read("connections", self.core.connections_snapshot,
+                                             {"connections": [], "default_connection": None})
         # Only project existing evidence. A model pause never changes lifecycle
         # state and does not authorize a provider probe, login or new turn.
         bindings = {item["member_id"]: item for item in accounts["bindings"]}
         evidence = {(item["account_ref"], item.get("route_id")): item for item in resources["observations"]}
         keys = {item["connection_id"]: item["credential"]["ready"] for item in connections_overview["connections"]}
-        for row in members:
-            route = row.get("connection")
-            if row["identity_state"] != "registered" or row["lifecycle"]["termination_stage"] == "sealed":
-                row.pop("model_hold_reason", None)
-                continue
-            if api_key_route(route) and not keys.get(route["connection_id"]):
-                row["model_hold_reason"] = "auth_required"
-            elif subscription_route(route):
-                binding = bindings.get(row["member_id"], {})
-                if binding.get("state") == "bound":
-                    observed = evidence.get((binding["account_ref"], binding["account_id"]))
-                    reason = self.core._resources.provider_reason(observed)
-                    if reason:
-                        row["model_hold_reason"] = reason
+        priority = unresolved | set(state_loss_members) | set(b55_members) | set(stage_a_members)
+        priority.update(row["member_id"] for row in active_controls)
+        priority.update(row["member_id"] for row in resources["activities"] if row["state"] != "ended")
+        for member, binding in bindings.items():
+            if binding["state"] == "pending" or (binding["state"] == "bound"
+                    and self.core._resources.provider_reason(evidence.get((binding["account_ref"], binding["account_id"])))):
+                priority.add(member)
+        missing = sections.unavailable.intersection({"accounts", "account_bindings", "operations",
+                                                     "resources", "connections"})
+        if missing:
+            for row in members:
+                row["unavailable"] = sorted(missing.union(row.get("unavailable", ())))
+        members.sort(key=lambda row: (not (row["member_id"] in priority or row["restart_recovery"]),
+                                      row["identity_state"] != "registered", row["member_id"]))
+
+        def enrich(item):
+            return self._member_status(item, bindings, evidence, keys)
+
+        if page_request:
+            section = page_request["section"]
+            if section == "members":
+                return status_pages.page(self._epoch, page_request, members, project=enrich)
+            collections = {"births": ("births", birth_items), "active_controls": ("lifecycle", active_controls),
+                           "obligations": ("resources", retained["obligations"])}
+            if section in collections:
+                source, items = collections[section]
+                if source in sections.unavailable:
+                    return _reply("unknown", reason="status_section_unavailable")
+                return status_pages.page(self._epoch, page_request, items)
+            return _reply("rejected", reason="invalid_service_request")
+        login_attempts, login_total, _ = sections.read("login_attempts", self._sign_in.status_window, ([], 0, None))
+        member_total = len(members)
+        registered = sum(item["identity_state"] == "registered" for item in members)
+        member_version = status_pages.section_version(self._epoch, "members", members)
+        if "members" in sections.unavailable:
+            registered = member_version = None
+        versions = {name: status_pages.section_version(self._epoch, name, values)
+                    for name, values in (("accounts", accounts["accounts"]),
+                                         ("account_bindings", accounts["bindings"]),
+                                         ("connections", connections_overview["connections"]))
+                    if name not in sections.unavailable}
+        members = [enrich(item) for item in members[:32]]
         snapshot = {"service": {"state": "stopping" if self._closing else "ready",
                       "started_at_ns": self._started_ns, "epoch": self._epoch,
                       "instance_id": self._epoch, "pid": os.getpid(), "retention": self._retention,
                       "autonomy": dict(self._autonomy_status),
+                      "subscription_evidence": dict(self._subscriptions.status),
                       "control_storage": headroom(self._path),
                       "chat_storage": {key: flag for key, flag in resources.get("history", {}).get("physical", {}).items()
                                        if key in {"alert", "admission_closed"}},
                       "reminders": dict(self._reminder_status)},
                       "members": members, "conversations": [], "conversations_available": fault is None,
+                      "registered_members": registered, "status_pages": 1, "member_version": member_version,
+                      "section_versions": versions,
+                      "totals": {"members": member_total, "operations": operation_total,
+                                 "login_attempts": login_total},
                       "accounts": accounts["accounts"], "account_bindings": accounts["bindings"],
                       "connections": connections_overview["connections"],
                       "default_connection": connections_overview["default_connection"],
@@ -1199,10 +1393,11 @@ class CoreService:
                       "births": births_summary,
                       "host_pressure": dict(self._pressure.status),
                       "lifecycle": lifecycle_summary,
-                      "recovery": self.core.recovery_status(),
-                      "login_attempts": self._sign_in.snapshot(),
-                      "operations": [self._view(row) for row in rows],
-                      "cursor": {"epoch": self._epoch, "after": sequence}}
+                      "recovery": sections.read("recovery", self.core.recovery_status, {}),
+                      "snapshot_unavailable": sorted(sections.unavailable),
+                      "login_attempts": login_attempts,
+                      "operations": rows,
+                      "cursor": {"epoch": self._epoch, "after": sequence} if sequence is not None else None}
         if fault is not None:
             snapshot["conversations_store"] = fault
         return _reply("known", self._snapshot_projection(snapshot))
@@ -1220,57 +1415,54 @@ class CoreService:
             collections = (*collections, "connections")
         result = {**snapshot, **{name: list(snapshot[name]) for name in collections}}
         counts = {name: len(result[name]) for name in collections}
-        birth_requests_count = None
-        if isinstance(result.get("births"), dict) and isinstance(result["births"].get("requests"), list):
-            active_births = [item for item in result["births"]["requests"]
-                             if item.get("state") in {"submitted", "queued"}]
-            terminal_births = [item for item in result["births"]["requests"]
-                               if item.get("state") not in {"submitted", "queued"}]
-            birth_requests_count = len(active_births) + len(terminal_births)
-            result["births"] = {**result["births"], "requests": active_births + terminal_births}
-        active_controls_count = None
-        if isinstance(result.get("lifecycle"), dict) and isinstance(result["lifecycle"].get("active_controls"), list):
-            controls = list(result["lifecycle"]["active_controls"])
-            active_controls_count = len(controls)
-            result["lifecycle"] = {**result["lifecycle"], "active_controls": controls}
         result["operations"] = [{key: value for key, value in operation.items() if key != "outcome"}
                                 for operation in result["operations"]]
         active = [item for item in result["login_attempts"] if item["state"] in {"starting", "waiting"}]
         terminal = [item for item in result["login_attempts"] if item["state"] not in {"starting", "waiting"}]
         result["login_attempts"] = active + terminal[:32]
+        windows = {name: result[name] for name in collections}
+        if "births" in result:
+            births = result["births"] = dict(result["births"])
+            births["requests"] = sorted(births.get("requests", []),
+                                        key=lambda item: item.get("state") not in {"submitted", "queued"})
+            births["queue"] = list(births.get("queue", []))
+            windows.update(births=births["requests"], birth_queue=births["queue"])
+        if "lifecycle" in result:
+            lifecycle = result["lifecycle"] = dict(result["lifecycle"])
+            lifecycle["active_controls"] = list(lifecycle.get("active_controls", []))
+            windows["active_controls"] = lifecycle["active_controls"]
+            for group in ("terminations", "state_loss"):
+                if group in lifecycle:
+                    lifecycle[group] = dict(lifecycle[group])
+                    for key, values in lifecycle[group].items():
+                        if isinstance(values, list):
+                            windows[key] = lifecycle[group][key] = list(values)
+        for key, values in windows.items():
+            counts.setdefault(key, len(values))
+            del values[128:]
+        totals = {**counts, **result.get("totals", {})}
+        result["totals"] = totals
         while True:
-            truncated = {
-                name: {"available_in_window": counts[name], "returned": len(result[name])}
-                for name in collections if len(result[name]) < counts[name]}
-            if birth_requests_count is not None and len(result["births"]["requests"]) < birth_requests_count:
-                truncated["births"] = {"available_in_window": birth_requests_count,
-                                       "returned": len(result["births"]["requests"])}
-            if (active_controls_count is not None
-                    and len(result["lifecycle"]["active_controls"]) < active_controls_count):
-                truncated["active_controls"] = {"available_in_window": active_controls_count,
-                                                "returned": len(result["lifecycle"]["active_controls"])}
-            result["snapshot_truncated"] = truncated
-            envelope = {"request_id": "0" * 32, **_reply("known", result)}
-            if len((canonical(envelope) + "\n").encode("ascii")) <= FRAME_BYTES:
+            result["snapshot_truncated"] = {name: {"available": totals[name],
+                "available_in_window": counts[name], "returned": len(rows)}
+                for name, rows in windows.items() if len(rows) < totals[name]}
+            size = len(canonical({"request_id": "0" * 32, **_reply("known", result)})) + 1
+            if size <= FRAME_BYTES:
                 return result
-            # Protect active login controls and current member observations
-            # before historical receipt summaries and account chooser entries.
-            if result["operations"]:
-                result["operations"].pop()
-            elif len(result["login_attempts"]) > len(active):
-                result["login_attempts"].pop()
-            elif birth_requests_count is not None and result["births"]["requests"]:
-                result["births"]["requests"].pop()
-            elif active_controls_count is not None and result["lifecycle"]["active_controls"]:
-                result["lifecycle"]["active_controls"].pop()
+            # Drop enough tail records to fit, then remeasure including gap metadata.
+            order = ["operations", "login_attempts", "births", "active_controls", "birth_queue",
+                     "stage_a_member_ids", "sealed_member_ids", "b55_suspended_member_ids",
+                     "affected_member_ids", "connections", "accounts", "account_bindings",
+                     "members", "login_attempts"]
+            for index, name in enumerate(order):
+                rows = windows.get(name, [])
+                minimum = min(len(active), 128) if index == 1 else 0
+                while len(rows) > minimum and size > FRAME_BYTES:
+                    size -= len(canonical(rows.pop())) + 1
+                if size <= FRAME_BYTES:
+                    break
             else:
-                trim_order = ("connections", "accounts", "members", "account_bindings", "login_attempts")
-                for name in trim_order:
-                    if name in result and result[name]:
-                        result[name].pop()
-                        break
-                else:
-                    raise ValueError("Service snapshot metadata exceeds its frame")
+                raise ValueError("Service snapshot metadata exceeds its frame")
 
     def _events(self, cursor):
         if cursor["epoch"] != self._epoch:
@@ -1513,6 +1705,48 @@ class CoreService:
                 return {"state": "stopping", "reason": "service_stopping"}
             return self._pressure.poll()
 
+    def _startup_invitations(self):
+        def fresh():
+            return {"state": "pending", "reason": None, "at_ns": self._started_ns,
+                    "operation_id": self.core._resources.fresh_id()}
+
+        members = self.core._active_member_ids()
+        if self._startup_group is None:
+            return {member: fresh() for member in members}
+        wakes = {}
+        with self._database() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS startup_notices (
+                member_id TEXT PRIMARY KEY, cohort TEXT NOT NULL, notice TEXT NOT NULL)""")
+            db.execute("DELETE FROM startup_notices WHERE cohort!=?", (self._startup_group,))
+            for member in members:
+                row = db.execute("SELECT notice FROM startup_notices WHERE member_id=?", (member,)).fetchone()
+                if row is None:
+                    wake = fresh()
+                    db.execute("INSERT INTO startup_notices VALUES (?,?,?)",
+                               (member, self._startup_group, canonical(wake)))
+                else:
+                    wake = json.loads(row[0])
+                    if wake["state"] == "accepted":
+                        # The handoff fence precedes submission. Never retry a
+                        # missing, interrupted or otherwise unconfirmed receipt.
+                        receipt = db.execute("SELECT state,outcome FROM receipts WHERE operation_id=? "
+                                             "AND member_id=?", (wake["operation_id"], member)).fetchone()
+                        outcome = json.loads(receipt["outcome"]) if receipt and receipt["state"] == "settled" else {}
+                        wake.update(state=outcome.get("operation_state") or outcome.get("status") or "unknown",
+                                    reason=outcome.get("reason") if outcome else "startup_handoff_unconfirmed")
+                wakes[member] = wake
+        return wakes
+
+    def _reserve_invitation(self, member, wake):
+        """Fence a combined timer or standalone invitation before it can reach a worker."""
+        if self._startup_group is not None:
+            with self._database() as db:
+                changed = db.execute("UPDATE startup_notices SET notice=? WHERE member_id=? AND cohort=?",
+                                     (canonical(wake), member, self._startup_group)).rowcount
+                if not changed:
+                    raise ValueError("Original startup notice unavailable")
+        self.core._startup_wakes[member] = wake
+
     def _observe_startup_wake(self, member, op, state, reason):
         """Only the original submission can resolve a service invitation."""
         with self._lock:
@@ -1557,9 +1791,12 @@ class CoreService:
                         reason = self.core._wake_block(member, op, require_guest=False)
                     if reason:
                         waiting = reason in {"account_busy", "local_capacity_busy"}
-                        wakes[member] = {**wake, "state": "pending" if waiting else "blocked", "reason": reason}
+                        if waiting:
+                            wakes[member] = {**wake, "reason": reason}
+                        else:
+                            self._reserve_invitation(member, {**wake, "state": "blocked", "reason": reason})
                         continue
-                    wakes[member] = {**wake, "state": "accepted", "reason": None}
+                    self._reserve_invitation(member, {**wake, "state": "accepted", "reason": None})
                     result = self._submit("run", {"member_id": member, "operation_id": op,
                                                   "objective": _STARTUP_INVITATION}, startup=True)
                     receipt = result.get("result") or {}
@@ -1580,12 +1817,17 @@ class CoreService:
             # Do not loop on an uncertain recovery decision.
             with self._lock:
                 self._autonomy_status = {"state": "unavailable", "reason": "restart_recovery_unavailable"}
-        while not self._autonomy_stop.wait(1.0):
+        while True:
+            self.core._next_autonomy_poll_ns = time.time_ns() + 1_000_000_000
+            if self._autonomy_stop.wait(1.0):
+                self.core._next_autonomy_poll_ns = None
+                break
             try:
                 if not headroom(self._path)["admission_closed"]:
                     with self._lock, self._database() as db:
                         self._compact_history(db)
                     self.core._autonomy.compact()
+                    self._sign_in.compact()
             except (OSError, sqlite3.Error, ValueError):
                 # A maintenance fault must not consume a pending opportunity.
                 pass
@@ -1912,8 +2154,6 @@ class CoreService:
             with self._lock:
                 if self._closing:
                     return _reply("rejected", reason="service_stopping")
-                if time.monotonic() < self._autonomy_retry_at:
-                    return _reply("known", {"selected": None, "state": "selection_cooldown"})
             observed = self.core.autonomous_candidates()
             if observed["status"] != "known":
                 return observed
@@ -1948,15 +2188,14 @@ class CoreService:
             if selected is None:
                 with self._lock:
                     self._autonomy_status = {"state": "observing", "reason": decision.get("reason")}
-                    self._autonomy_retry_at = time.monotonic() + 30
                 return decision
             member, op = selected["member_id"], selected["operation_id"]
             try:
                 with self._lock:
                     wake = wakes.get(member)
                     if wake and wake["state"] == "pending":
-                        wakes[member] = {**wake, "operation_id": op,
-                                         "state": "accepted", "reason": None}
+                        self._reserve_invitation(member, {**wake, "operation_id": op,
+                                                          "state": "accepted", "reason": None})
                     result = self._submit("run", selected)
             except Exception:
                 self._observe_startup_wake(member, op, "unknown", "autonomous_dispatch_unknown")
@@ -2002,7 +2241,7 @@ class CoreService:
         except (OSError, ValueError, sqlite3.Error):
             self._retention = {"state": "unavailable", "reason": "retention_storage_unavailable"}
 
-    def serve_forever(self, *, stop_event=None):
+    def serve_forever(self, *, stop_event=None, on_stable=None):
         """Serve same-UID Linux peers; one bounded JSON exchange per connection."""
         if not self._opened:
             raise RuntimeError("Service is not open")
@@ -2021,16 +2260,21 @@ class CoreService:
             path.unlink()
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         identity = None
-        review_pools = {"termination_stage_b": [], "habitat_suggest": []}
+        review_pools = {"termination_stage_b": [], "habitat_suggest": [], "snapshot": [],
+                        "snapshot_page": [], "resources": [], "accounts": []}
         try:
             listener.bind(str(path))
             path.chmod(0o600)
             identity = (path.stat().st_dev, path.stat().st_ino)
             listener.listen(16)
             listener.settimeout(.2)
+            stable_at = time.monotonic() + 600
             next_transcripts = time.monotonic() + 60
             next_maintenance = time.monotonic()
             while not stop_event.is_set():
+                if on_stable is not None and time.monotonic() >= stable_at:
+                    on_stable()
+                    on_stable = None
                 if time.monotonic() >= next_maintenance:
                     transcripts = time.monotonic() >= next_transcripts
                     self._maintain_chat(transcripts=transcripts)
@@ -2060,7 +2304,8 @@ class CoreService:
                         if type(action) is str and action in review_pools:
                             reviews = review_pools[action]
                             reviews[:] = [worker for worker in reviews if worker.is_alive()]
-                            limit = _MAX_STAGE_B_REVIEWS if action == "termination_stage_b" else 1
+                            limit = (_MAX_STAGE_B_REVIEWS if action == "termination_stage_b" else
+                                     1 if action == "habitat_suggest" else 2)
                             if len(reviews) < limit:
                                 channel = peer.dup()
                                 worker = threading.Thread(target=self._serve_review,
@@ -2072,8 +2317,9 @@ class CoreService:
                                 else:
                                     reviews.append(worker)
                                     continue
-                            result = _reply("unknown", reason="termination_review_busy"
-                                            if action == "termination_stage_b" else "habitat_suggestion_busy")
+                            reason = {"termination_stage_b": "termination_review_busy",
+                                      "habitat_suggest": "habitat_suggestion_busy"}.get(action, "status_read_busy")
+                            result = _reply("unknown", reason=reason)
                         else:
                             result = self.request(request["action"], **request["arguments"])
                         _send(peer, {"request_id": request["request_id"], **result})
@@ -2128,6 +2374,12 @@ class CoreServiceClient:
         self.timeout_seconds = timeout_seconds
 
     def request(self, action, /, **arguments):
+        if action in {"conversation_send", "conversation_history", "conversation_lookup", "group_read"}:
+            from . import conversation_client
+            return conversation_client.request(self._exchange, action, arguments, FRAME_BYTES // 2)
+        return self._exchange(action, **arguments)
+
+    def _exchange(self, action, /, **arguments):
         if not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED"):
             raise OSError("The protected service transport requires Linux")
         safe_directory(self.root)

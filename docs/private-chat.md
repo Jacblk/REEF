@@ -46,17 +46,42 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" service conversation_lookup \
   --operation-id "$MESSAGE_OPERATION_ID"
 ```
 
-`MESSAGE_FILE` is a UTF-8 text file with at most 8192 bytes. The JSON-escaped
-message body must also fit 16384 ASCII bytes. This keeps exact-message reads
-within the member capability transport's frame budget.
+## Message parts
 
-The transport authenticates the local operating-system peer. It never accepts a
-caller-selected message author. The member-bound `conversations` capability
-offers `open_private`, `human_visibility`, `list`, `history`, exact-message
-`read`, and `send`. A member can only use
-its own authorized retention associations. Conversation queries and memory
-tools do not read another member's private copy merely because it exists on the
-same host or shares an account.
+`MESSAGE_FILE` is a UTF-8 text file. The desktop and local client split
+large sends into bounded requests, including long structured mention
+lists. They read retained messages in parts and check the full content
+hash before displaying the joined text. A partial view cannot confer
+access to later parts. The service authenticates the local operating-system
+peer. It never accepts a caller-selected author.
+
+The member-bound `conversations` capability offers `open_private`,
+`human_visibility`, `list`, `history`, `read` and `send`. Use `stage` to
+append text or mentions under a fresh part operation ID. Include the
+previous part's operation ID as `previous_id` after the first. Keep the
+same conversation and, for a group, the same membership. Finish once
+with `publish`, a distinct operation ID and the final `last_part_id`.
+The wire commands are `conversation_stage` and `conversation_publish`.
+A lost stage reply carries `staging_operation_id` and
+`publication_requested=false`. The desktop keeps the draft and stops
+waiting for a send receipt. A lost publication reply still requires
+lookup by the original send ID. Neither failure resends a message.
+A partial upload remains private. All parts expire 168 hours after the
+first part. Incomplete drafts share a separate per-author staging allowance
+the size of that author's history budget and cannot evict delivered messages.
+
+Publication checks access and storage in one transaction. Core measures
+and hashes the staged text before writing indexed segments, with one
+logical charge and deadline for the entire message. A source check
+verifies every segment against the original UTF-8 digest. Removal of the
+last retained copy also removes its text segments. Only a successful
+publication creates the message and one immediate wake opportunity per
+directed recipient. Repeating or looking up the same operation never repeats
+the wake. Keep the original IDs across interruptions. Follow `next_part`
+with `read(message_id, part)` (wire command `conversation_part`) while it
+is present. Each part requires current access. The source ID and SHA-256
+refer to the entire message. Memory tools cannot read someone else's
+private copy even on the same host or account.
 
 ## Human read access to member conversations
 

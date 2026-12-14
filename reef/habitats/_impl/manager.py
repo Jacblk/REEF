@@ -83,7 +83,8 @@ class QemuManager:
     def __init__(self, root, *, members, authorize, image, image_sha256=None,
                  qemu_binary="qemu-system-x86_64",
                  memory_mb=1024, vcpus=1, disk_mb=20480, max_habitats=None,
-                 driver=None, checkpoint=None, clock=time.time_ns, launch_check=None, disk_floor=None):
+                 driver=None, checkpoint=None, clock=time.time_ns, launch_check=None, disk_floor=None,
+                 managed_guests=False):
         if not callable(authorize):
             raise ValueError("An explicit habitat authorization policy is required")
         if type(disk_mb) is not int or not 32 <= disk_mb <= 1048576:
@@ -103,7 +104,7 @@ class QemuManager:
         if max_habitats is not None and (type(max_habitats) is not int or max_habitats < 1):
             raise ValueError("Invalid habitat resource budget")
         self.max_habitats, self.clock = max_habitats, clock
-        self.driver = driver or LinuxQemuDriver(qemu_binary=qemu_binary)
+        self.driver = driver or LinuxQemuDriver(qemu_binary=qemu_binary, managed_guests=managed_guests)
         self.launch_check = launch_check
         self.disk_floor = disk_floor
         self.checkpoint = checkpoint or (lambda event: None)

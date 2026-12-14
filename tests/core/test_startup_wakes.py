@@ -22,6 +22,36 @@ class StartupWakeTests(unittest.TestCase):
         return self.core.workspace(member, discover=False).execute("autonomy", {
             "version": 1, "action": "read", "arguments": {}})["result"]
 
+    def test_only_a_clean_stop_or_stable_listener_ends_a_managed_fault(self):
+        from reef.core._impl.managed_start import ManagedStart
+        directory = self.folder / "private-runtime"
+        directory.mkdir(mode=0o700)
+        first = ManagedStart(directory)
+        retry = ManagedStart(directory)
+        self.assertEqual(first.group, retry.group)
+        retry.finish()
+        self.assertNotEqual(first.group, ManagedStart(directory).group)
+
+    def test_automatic_restarts_share_one_invitation_and_normal_starts_remain_independent(self):
+        member = self.member(start=False)
+        group = uuid4().hex
+        self.steps.extend([self.final("Keep resting."), self.final("Another normal start.")])
+        with CoreService(self.core, startup_group=group) as service:
+            service.poll_startup_wakes()
+            first = self.wait_for(lambda: self.read(member)["startup_wake"], lambda w: w["state"] == "completed")
+        for _ in range(2):
+            self.core = self.reopen()
+            with CoreService(self.core, startup_group=group) as service:
+                service.poll_startup_wakes()
+                self.assertEqual(self.read(member)["startup_wake"]["operation_id"], first["operation_id"])
+                self.assertEqual(len(self.model_requests), 1)
+        with CoreService(self.core, startup_group=uuid4().hex) as service:
+            service.poll_startup_wakes()
+            second = self.wait_for(lambda: self.read(member)["startup_wake"], lambda w: w["state"] == "completed")
+            self.assertNotEqual(first["operation_id"], second["operation_id"])
+        self.assertEqual(len(self.model_requests), 2)
+        self.assertEqual(self.driver.launches, [])
+
     def test_background_wake_can_power_on_only_by_member_choice(self):
         member = self.member(start=False)
         self.core.execute("habitats", "allocate", {"member_id": member}, uuid4().hex)

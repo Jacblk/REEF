@@ -35,7 +35,7 @@ class OrdinaryContextTests(unittest.TestCase):
             _current=lambda: None, memory_recipient=lambda _: recipient,
             conversation_admission=lambda member: nullcontext(),
             conversation_context=lambda member, turn: [self.message] if self.readable else [],
-            conversation_source=lambda member, identity: {
+            conversation_source=lambda member, identity, *, include_body=True: {
                 **self.source, "expires_ns": self.message["accepted_ns"] + 7 * 86400 * 10 ** 9
             } if self.readable and member == self.context.principal and identity == self.source["source_id"] else None)
         self.projector = OrdinaryMemoryContext(core)

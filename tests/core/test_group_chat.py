@@ -137,6 +137,67 @@ class GroupChatTests(unittest.TestCase):
             self.assertEqual(history["result"]["messages"][-1]["author_id"], member)
         self.assertEqual(len(self.model_requests), 1)
 
+    def test_receipt_pages_require_the_original_send_lookup_grant(self):
+        from reef.capabilities import Session
+        from reef.core._impl.chat import ConversationAdapter
+
+        member = self.member()
+        self.core.enable_conversations()
+        group = self.capability(member, "group_create", {"title": "Local"}, mutate=True)["result"]
+        sends = [uuid4().hex, uuid4().hex]
+        for original in sends:
+            outcome = self.capability(member, "send", {"conversation_id": group["conversation_id"],
+                "membership_id": group["membership_id"], "body": "Private"}, mutate=True,
+                operation_id=original)
+            self.assertEqual(outcome["status"], "known", outcome)
+        context = self.core.workspace(member, discover=False).context
+        session = Session(context, [ConversationAdapter(context, self.core)],
+                          authorize=lambda _, name, action, args, op: action != "lookup" or op != sends[0])
+        for original, expected in zip(sends, ("rejected", "known")):
+            result = session.execute("conversations", {"version": 1, "action": "receipt",
+                "arguments": {"send_id": original, "cursor": ""}})
+            self.assertEqual(result["status"], expected, result)
+            if expected == "rejected":
+                self.assertEqual(result["reason"], "not_authorized")
+
+    def test_member_draft_requires_publish_and_directed_duplicates_issue_one_wake(self):
+        member, other = self.member(), self.member("Moss")
+        with CoreService(self.core) as service:
+            group = self.create(service)
+            for target in (member, other):
+                self.join(service, group, target)
+            membership = self.capability(member, "group_read", {"conversation_id": group})["result"]["membership_id"]
+            previous = None
+            for _ in range(4):
+                args = {"conversation_id": group, "membership_id": membership, "body": "\u6d4b" * 3000,
+                        "mentions": [other]}
+                if previous:
+                    args["previous_id"] = previous
+                part = self.capability(member, "stage", args, mutate=True)
+                self.assertEqual(part["status"], "known", part)
+                previous = part["result"]["operation_id"]
+            self.assertEqual(self.capability(other, "history", {"conversation_id": group})["result"]["messages"], [])
+            self.assertFalse(self.model_requests)
+            self.steps.append(self.final("No reply needed"))
+            operation = uuid4().hex
+            for _ in range(2):
+                sent = self.capability(member, "publish", {"last_part_id": previous},
+                                       operation_id=operation, mutate=True)
+                self.assertEqual(sent["status"], "known", sent)
+                self.assertEqual(len(sent["result"]["wakes"]), 1)
+            self.completed(service, sent["result"]["wakes"][0]["operation_id"])
+            details = self.capability(member, "receipt", {"send_id": operation})
+            self.assertEqual(details["result"]["wake_count"], 1)
+            self.assertEqual(self.capability(other, "receipt", {"send_id": operation})["status"], "unknown")
+            item = self.capability(other, "history", {"conversation_id": group})["result"]["messages"][0]
+            text = item["body"]
+            while item.get("next_part") is not None:
+                item = self.capability(other, "read", {"message_id": item["message_id"],
+                                                       "part": item["next_part"]})["result"]
+                text += item["body"]
+            self.assertEqual(text, "\u6d4b" * 12000)
+        self.assertEqual(len(self.model_requests), 1)
+
     def test_peer_chat_is_bilateral_forward_only_read_only_and_revocable(self):
         with CoreService(self.core) as service:
             # A startup invitation is independent of the two sends below.

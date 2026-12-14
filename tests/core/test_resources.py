@@ -109,6 +109,30 @@ class ResourceTests(unittest.TestCase):
         reopened.stop(identity(40), identity(10), identity(1))
         self.assertEqual("activity_stopped", reopened.resume(identity(10), identity(32))["reason"])
 
+    def test_each_subscription_uses_its_own_deadline_and_strictly_newer_denial_recovery(self):
+        self.provision()
+        for route in range(128):
+            self.assertEqual(self.ledger.observe(self.account, self.observation(),
+                identity(3000 + route), route_id=identity(1000 + route))["status"], "known")
+        route = identity(2000)
+        self.assertEqual(self.ledger.provider_feedback(self.account, {"code": "subscription_expired"},
+                                                      route_id=route)["status"], "known")
+        proof = self.observation(valid_for_seconds=7200)
+        self.assertEqual(self.ledger.observe(self.account, proof, identity(11), route_id=route)["reason"],
+                         "observation_stale")
+        self.now += 1
+        proof["observed_at_ns"] = self.now
+        self.assertEqual(self.ledger.observe(self.account, proof, identity(12), route_id=route)["status"], "known")
+        self.now += 7199 * 10**9
+        view = next(o for o in self.ledger.snapshot()["observations"] if o["route_id"] == route)
+        self.assertTrue(view["renewal_due"])
+        self.assertIsNone(self.ledger.provider_reason(view))
+        self.now += 10**9
+        self.assertEqual(self.ledger.provider_reason(view), "provider_observation_expired")
+        for invalid in (0, -1, 10**200, float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError):
+                self.ledger.observe(self.account, self.observation(valid_for_seconds=invalid), identity(90))
+
     def test_unknown_or_expired_provider_observation_never_means_zero_allowance(self):
         self.provision()
         self.ledger.observe(self.account, self.observation(availability="unknown"), identity(902))
@@ -202,6 +226,67 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(1, snapshot["occupancy"]["workers"])
         self.assertEqual(1, snapshot["occupancy"]["unresolved"])
         self.assertEqual("activity_not_active", reopened.dispatch(identity(10), identity(30), kind="model")["reason"])
+
+    def test_next_transport_batch_reaches_later_eligible_members_and_forgets_expired_priority(self):
+        self.provision(slots=1)
+        pool = [{"member_id": identity(i), "operation_id": identity(2000 + i),
+                 "created_at_ns": i, "policy_version": 1} for i in range(1, 130)]
+        for turn in range(3):
+            batch = self.ledger.autonomy_batch(pool)
+            if not turn:
+                self.assertNotIn(pool[-1], batch)
+            else:
+                self.assertIn(pool[-1], batch)
+            requests = [{"member_id": c["member_id"], "operation_id": c["operation_id"],
+                         "admission": "api_key", "connection_id": "local"} for c in batch]
+            versions = {c["member_id"]: 1 for c in batch}
+            grant = self.ledger.allocate(requests, identity(600 + turn), policy_versions=versions)["result"]["grant"]
+            self.ledger.finish(grant["operation_id"], "ended")
+            pool = [c for c in pool if c["member_id"] != grant["member_id"]]
+        oldest = self.ledger.autonomy_batch(pool)[0]
+        self.ledger.autonomy_batch([c for c in pool if c != oldest])
+        self.assertNotEqual(oldest, self.ledger.autonomy_batch(pool)[0])
+
+    def test_protection_uses_continuous_ready_order_even_when_identifiers_sort_backwards(self):
+        self.provision(slots=1)
+
+        class Wait:
+            def evaluate(self, projection, candidates, **binding):
+                return {"status": "selected", "candidate_id": "wait"}
+
+        ledger = CoreResources(self.root, decision_model=Wait(), clock=lambda: self.now)
+        pool = [{"member_id": identity(i), "operation_id": identity(1000 + i),
+                 "created_at_ns": 10 - i, "policy_version": 1} for i in (2, 9)]
+        for turn in range(4):
+            batch = ledger.autonomy_batch(pool)
+            requests = [{"member_id": c["member_id"], "operation_id": c["operation_id"],
+                         "admission": "api_key", "connection_id": "local"} for c in batch]
+            result = ledger.allocate(requests, identity(500 + turn),
+                                     policy_versions={c["member_id"]: 1 for c in batch})
+            self.now += 31 * 10**9
+        self.assertEqual(result["result"]["grant"]["member_id"], identity(9))
+
+    def test_consecutive_valid_waits_protect_the_oldest_on_the_next_round(self):
+        self.provision(slots=1)
+
+        class Wait:
+            def evaluate(self, projection, candidates, **binding):
+                return {"status": "selected", "candidate_id": "wait", "reason": "prefer_wait"}
+
+        requests = [{"member_id": identity(i), "connection_id": "local", "admission": "api_key",
+                     "operation_id": identity(10 + i)} for i in (2, 3)]
+        for turn in range(3):
+            ledger = CoreResources(self.root, decision_model=Wait(), clock=lambda: self.now)
+            if turn == 1:
+                requests.append({**requests[0], "member_id": identity(1), "operation_id": identity(11)})
+            result = ledger.allocate(requests, identity(50 + turn))
+            self.assertEqual(result["result"]["state"], "deferred")
+            self.assertEqual(result, ledger.allocate(requests, identity(50 + turn)))
+        ledger = CoreResources(self.root, decision_model=Wait(), clock=lambda: self.now)
+        self.assertTrue(ledger.preview(requests)["fairness_forced"])
+        result = ledger.allocate(requests, identity(60))
+        self.assertEqual(result["result"]["grant"]["member_id"], identity(2))
+        self.assertEqual(ledger.allocate(requests, identity(61))["reason"], "no_feasible_candidate")
 
     def test_model_cannot_bypass_an_eligible_member_indefinitely(self):
         self.provision(slots=1)

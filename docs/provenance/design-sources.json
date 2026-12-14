@@ -2604,6 +2604,48 @@
       "git_blob": "eac5faea9035a754b005e12cd2d5ec619da461d5",
       "bytes": 7612,
       "sha256": "dc19b5316dfdd133955d8184119f58e8fd96d86f1a37df675133cb0112c00dcc"
+    },
+    {
+      "source_commit": "a453e0e55cd9246b83463217e62980e266c1d8a7",
+      "source_path": "REEF_Design_Documents/02_Decision_Register.md",
+      "git_blob": "f170370113acd0753c48d5fabac7b4d21af8dbdf",
+      "bytes": 514285,
+      "sha256": "a7bacd655bcc9b6b6fe56b2e0e09328728a4b8f38fba0b900b8fc0b57e960977"
+    },
+    {
+      "source_commit": "a453e0e55cd9246b83463217e62980e266c1d8a7",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H25.md",
+      "git_blob": "44e958f99d83b6c1ef20fd493d5dc48744d937f0",
+      "bytes": 3729,
+      "sha256": "12ef31d9a2c0cb0b56bf80773d0e3e1a7e8d91e509beedaa91ae7f4f125b8c97"
+    },
+    {
+      "source_commit": "a453e0e55cd9246b83463217e62980e266c1d8a7",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D03_Autonomy_Interests_and_Activity_Rhythms_H2.md",
+      "git_blob": "f7cc38d03486a1e4652c422cb3466f56a5c22634",
+      "bytes": 3080,
+      "sha256": "c10785fee13ca95d2af00538707c9a07d8cbc58be28751628857fc52c60f1e9c"
+    },
+    {
+      "source_commit": "a453e0e55cd9246b83463217e62980e266c1d8a7",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H10.md",
+      "git_blob": "1904c9a9e0dff8d81bc12833348d631401d3fa30",
+      "bytes": 3948,
+      "sha256": "6d8f8c6dba14fd04cee87d58aad5d0be79f8adc76575c8c6ce8040691f260dcc"
+    },
+    {
+      "source_commit": "a453e0e55cd9246b83463217e62980e266c1d8a7",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H6.md",
+      "git_blob": "4c50d1461b81bf083ec12391cc82cccbb19ec644",
+      "bytes": 3273,
+      "sha256": "80797a07fc32e1045153161458e2e2a32df4e0930a8064725202c41214e6cfb8"
+    },
+    {
+      "source_commit": "a453e0e55cd9246b83463217e62980e266c1d8a7",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H12.md",
+      "git_blob": "68bb2bd4bfaa00637da5285214c123fe60fd15a7",
+      "bytes": 3664,
+      "sha256": "8c21a1db994332ba39a233140bf75ddd19c01fcbc51b011009b5c6f4cb7e03dc"
     }
   ]
 }
