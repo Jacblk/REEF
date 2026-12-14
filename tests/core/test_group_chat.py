@@ -161,8 +161,9 @@ class GroupChatTests(unittest.TestCase):
                 self.assertEqual(result["reason"], "not_authorized")
 
     def test_member_draft_requires_publish_and_directed_duplicates_issue_one_wake(self):
-        member, other = self.member(), self.member("Moss")
         with CoreService(self.core) as service:
+            # Register after startup so independent startup notices cannot count as mentions.
+            member, other = self.member(), self.member("Moss")
             group = self.create(service)
             for target in (member, other):
                 self.join(service, group, target)
