@@ -2,8 +2,22 @@
   "name": "reef-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "Cross-platform human-centered desktop client for REEF Core",
+  "description": "Desktop client for local and remote REEF Core services",
+  "author": {
+    "name": "Jacblk",
+    "email": "299012456+Jacblk@users.noreply.github.com"
+  },
+  "homepage": "https://github.com/Jacblk/REEF",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jacblk/REEF.git",
+    "directory": "desktop"
+  },
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
   "main": "dist-electron/main.cjs",
+  "desktopName": "reef-desktop.desktop",
   "scripts": {
     "dev": "vite",
     "dev:electron": "npm run build:electron && concurrently -k \"vite\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
@@ -13,7 +27,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "package": "npm run build && electron-builder"
+    "package": "npm run build && node scripts/package.cjs --publish never",
+    "package:linux": "npm run package -- --linux --x64"
+  },
+  "overrides": {
+    "tar": "8.1.8"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",
@@ -33,15 +51,15 @@
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.3",
-    "electron": "^35.0.0",
-    "electron-builder": "^25.1.8",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.1",
     "esbuild": "^0.25.0",
     "jsdom": "^26.0.0",
     "postcss": "^8.5.3",
     "tailwindcss": "^4.0.9",
     "typescript": "^5.7.3",
     "vite": "^6.2.0",
-    "vitest": "^3.0.7",
+    "vitest": "5.1.2",
     "wait-on": "^8.0.2"
   }
 }

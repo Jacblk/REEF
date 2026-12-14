@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Clock,
@@ -38,7 +38,7 @@ export const OnboardingView: React.FC = () => {
   const births = snapshot?.births ?? [];
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [proposeOpen, setProposeOpen] = useState(false);
-  const [approveConfirm, setApproveConfirm] = useState(false);
+  const [approveConfirm, setApproveConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Proposal form state (reuses draftRequestId across retries; reset explicitly)
@@ -58,32 +58,26 @@ export const OnboardingView: React.FC = () => {
     }
   }, [births, selectedId]);
 
-  // Privacy red line: wipe reviewer note from memory immediately on disconnect, blur, or unmount.
-  const clearReviewerNote = () => {
-    setEphemeralReviewerNote(null);
-    setNoteModalOpen(false);
-  };
-
-  useEffect(() => {
-    if (!connection.connected) {
-      clearReviewerNote();
-    }
-  }, [connection.connected]);
-
-  useEffect(() => {
-    const onBlur = () => {
-      setEphemeralReviewerNote(null);
-      setNoteModalOpen(false);
-    };
-    window.addEventListener("blur", onBlur);
-    return () => {
-      window.removeEventListener("blur", onBlur);
-      setEphemeralReviewerNote(null);
-    };
-  }, []);
-
   const selected: BirthRequestSummary | null =
     births.find((b) => b.request_id === selectedId) ?? births[0] ?? null;
+
+  const noteRevision = useRef(0);
+  const clearReviewerNote = useCallback(() => {
+    noteRevision.current++;
+    setLoadingNote(false);
+    setEphemeralReviewerNote(null);
+    setNoteModalOpen(false);
+  }, []);
+
+  useEffect(() => {
+    clearReviewerNote();
+    setApproveConfirm(null);
+    window.addEventListener("blur", clearReviewerNote);
+    return () => {
+      window.removeEventListener("blur", clearReviewerNote);
+      noteRevision.current++;
+    };
+  }, [clearReviewerNote, connection.connected, selected?.request_id]);
 
   const handleSubmitProposal = async () => {
     setBusy(true);
@@ -140,6 +134,7 @@ export const OnboardingView: React.FC = () => {
 
   const handleOpenReviewerNote = async () => {
     if (!selected) return;
+    const revision = ++noteRevision.current;
     setNoteModalOpen(true);
     setLoadingNote(true);
     setEphemeralReviewerNote(null);
@@ -147,6 +142,7 @@ export const OnboardingView: React.FC = () => {
       const reply = await request<{ reviewer_note?: string | null }>("birth_reviewer_note_read", {
         request_id: selected.request_id,
       });
+      if (noteRevision.current !== revision) return;
       if (reply.status === "known" && reply.result) {
         setEphemeralReviewerNote(
           typeof reply.result.reviewer_note === "string" ? reply.result.reviewer_note : null
@@ -156,7 +152,7 @@ export const OnboardingView: React.FC = () => {
         clearReviewerNote();
       }
     } finally {
-      setLoadingNote(false);
+      if (noteRevision.current === revision) setLoadingNote(false);
     }
   };
 
@@ -290,7 +286,7 @@ export const OnboardingView: React.FC = () => {
                   </Button>
                 )}
                 {isPending(selected.state) && (
-                  <Button variant="primary" disabled={busy} onClick={() => setApproveConfirm(true)}>
+                  <Button variant="primary" disabled={busy} onClick={() => setApproveConfirm(selected.request_id)}>
                     <CheckCircle2 className="h-4 w-4" />
                     <span>{t.onboarding.finalApprove}</span>
                   </Button>
@@ -561,10 +557,11 @@ export const OnboardingView: React.FC = () => {
       </Modal>
 
       <ConfirmDialog
-        open={approveConfirm}
-        onClose={() => setApproveConfirm(false)}
+        open={approveConfirm === selected?.request_id && isPending(selected.state)}
+        onClose={() => setApproveConfirm(null)}
         onConfirm={() => {
-          setApproveConfirm(false);
+          setApproveConfirm(null);
+          if (approveConfirm !== selected?.request_id || !isPending(selected.state)) return;
           void runBirthAction(
             "birth_approve",
             {},

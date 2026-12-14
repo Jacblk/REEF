@@ -340,7 +340,7 @@ export class DemoCoreBackend {
       title: "Memory Review Circle",
       inviter_name: "Fern",
       state: "pending",
-      created_at_ns: minsAgo(15),
+      created_ns: minsAgo(15),
     },
   ];
 
@@ -420,20 +420,23 @@ export class DemoCoreBackend {
         status: "known",
         reason: null,
         result: {
-          instance_epoch: "demo-epoch-001",
           registered_members: this.members.length,
           totals: { members: this.members.length },
           default_connection: "anthropic-main",
           decision_model_configured: true,
           status_pages: 1,
-          host_pressure: { state: "normal", reason: null, admissions_frozen: false },
+          host_pressure: {
+            state: "normal", reason: null,
+            memory_available_bytes: 11264 * 1048576, storage_available_bytes: 48200 * 1048576,
+          },
           service: {
+            epoch: "demo-epoch-001",
             control_storage: {
               free_bytes: 18_400_000_000,
               reserve_bytes: 8_388_608,
-              margin_bytes: 262_144,
+              write_margin_bytes: 262_144,
               alert: false,
-              routine_admissions_open: true,
+              admission_closed: false,
             },
           },
           members: this.members.map(({ habitat: _h, ...rest }) => rest),
@@ -443,7 +446,7 @@ export class DemoCoreBackend {
           },
           lifecycle: {
             active_controls: this.activeControls,
-            terminations: { stage_a_count: stageA, sealed_count: sealed, b55_suspended_count: 0 },
+            terminations: { counts: { stage_a: stageA, sealed, b55_suspended: 0 } },
             state_loss: { affected_member_count: stateLoss },
             reminders: { configured: false, state: "paused_unconfigured" },
             retained_storage: {
@@ -453,17 +456,18 @@ export class DemoCoreBackend {
               alert: false,
               pressure: false,
               obligation_count: sealed,
-              host_admission_frozen: false,
+              admission_frozen: false,
             },
           },
           accounts: this.accounts,
           account_bindings: this.bindings,
-          connections: this.connections,
+          connections: this.connections.map(({ ready, ...c }) => ({ ...c, credential: { ready } })),
           recovery: {
-            state: "local_only",
-            latest_local_capture_at_ns: minsAgo(55),
-            latest_external_verified_at_ns: null,
-            external_backup_configured: false,
+            state: "local_staging_only",
+            last_local_capture_ns: minsAgo(55),
+            last_external_capture_ns: null,
+            external_backup_required: false,
+            external_coverage: "not_attached",
             export_blocked: null,
             storage_alert: false,
             checkpoint_age_alert: false,
@@ -471,12 +475,12 @@ export class DemoCoreBackend {
             recovery_readiness: "not_established",
           },
           resources: {
-            workers: {
-              active: this.members.filter((m) => m.activity !== null).length,
-              limit: 4,
-            },
-            host_memory_available_mb: 11264,
-            host_storage_free_mb: 48200,
+            occupancy: { workers: this.members.filter((m) => m.activity !== null).length },
+            capacity: { usable_slots: 4 },
+            activities: this.members.flatMap((m) => m.activity ? [{
+              member_id: m.member_id, operation_id: m.activity.operation_id,
+              created_at_ns: m.activity.started_at_ns, state: "running", stop_state: "none",
+            }] : []),
             observations: [
               {
                 route_id: "anthropic-main",
@@ -502,7 +506,7 @@ export class DemoCoreBackend {
       return {
         status: "known",
         reason: null,
-        result: { items: this.conversations, next_cursor: "" },
+        result: { conversations: this.conversations, human_id: "human", next_cursor: null },
       };
     }
 
@@ -514,7 +518,8 @@ export class DemoCoreBackend {
         result: {
           conversation_id: id,
           messages: this.messages[id] ?? [],
-          has_older: false,
+          human_id: "human",
+          next_cursor: 0,
         },
       };
     }
@@ -570,8 +575,9 @@ export class DemoCoreBackend {
         conv.last_message_at_ns = msg.accepted_ns;
         conv.last_preview = body.slice(0, 120);
       }
-      this.receipts.set(opId, { operation_id: opId, action, state: "settled", message_id: msg.message_id });
-      return { status: "known", reason: null, result: { operation_id: opId, message_id: msg.message_id, saved: true } };
+      const receipt = { operation_id: opId, conversation_id: convId, message_id: msg.message_id, saved: true };
+      this.receipts.set(opId, receipt);
+      return { status: "known", reason: null, result: receipt };
     }
 
     if (action === "conversation_lookup" || action === "lookup") {
@@ -642,7 +648,7 @@ export class DemoCoreBackend {
     }
 
     if (action === "invitations") {
-      return { status: "known", reason: null, result: { items: this.invitations } };
+      return { status: "known", reason: null, result: { invitations: this.invitations, human_id: "human", next_cursor: null } };
     }
 
     if (action === "invitation_respond") {
@@ -675,8 +681,10 @@ export class DemoCoreBackend {
         member.autonomy = { state: "resting", reason: null };
       }
       const opId = String(args.operation_id ?? generateOperationId());
-      this.receipts.set(opId, { operation_id: opId, action, state: "settled" });
-      return { status: "known", reason: null, result: { operation_id: opId } };
+      const receipt = { operation_id: opId, member_id: args.member_id, action, state: "settled",
+        outcome: { status: "known", target_operation_id: args.target_operation_id } };
+      this.receipts.set(opId, receipt);
+      return { status: "known", reason: null, result: receipt };
     }
 
     if (action === "habitat") {
@@ -691,7 +699,8 @@ export class DemoCoreBackend {
           memory_mb: member.habitat.memory_mb,
           disk_bytes: member.habitat.disk_bytes,
           data_disk_bytes: member.habitat.data_disk_bytes,
-          port_range: member.habitat.port_range,
+          host_port_start: member.habitat.port_range?.[0],
+          host_port_end: member.habitat.port_range?.[1],
           decision_model_configured: true,
           defaults: { vcpus: 1, memory_mb: 1024, disk_mb: 20480 },
         },
@@ -702,7 +711,7 @@ export class DemoCoreBackend {
       return {
         status: "known",
         reason: null,
-        result: { vcpus: 2, memory_mb: 4096, append_disk_mb: 4096 },
+        result: { settings: { vcpus: 2, memory_mb: 4096, append_disk_mb: 4096 } },
       };
     }
 
@@ -720,8 +729,10 @@ export class DemoCoreBackend {
         member.habitat_state = "ready";
       }
       const opId = String(args.operation_id ?? generateOperationId());
-      this.receipts.set(opId, { operation_id: opId, action, state: "settled" });
-      return { status: "known", reason: null, result: { operation_id: opId, operation_state: "completed" } };
+      const receipt = { operation_id: opId, member_id: member.member_id, action, state: "settled",
+        outcome: { status: "known", operation_state: "completed" } };
+      this.receipts.set(opId, receipt);
+      return { status: "known", reason: null, result: receipt };
     }
 
     if (action === "lifecycle_status") {
@@ -1058,7 +1069,7 @@ export class DemoCoreBackend {
         state: "waiting",
         url,
       });
-      return { status: "known", reason: null, result: { operation_id: opId, state: "waiting", public_login_url: url } };
+      return { status: "known", reason: null, result: { operation_id: opId, state: "starting" } };
     }
 
     if (action === "login_status") {
@@ -1068,7 +1079,7 @@ export class DemoCoreBackend {
       return {
         status: "known",
         reason: null,
-        result: { operation_id: opId, state: attempt.state, public_login_url: attempt.url },
+        result: { operation_id: opId, state: attempt.state, public_url: attempt.state === "waiting" ? attempt.url : undefined },
       };
     }
 

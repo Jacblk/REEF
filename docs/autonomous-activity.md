@@ -232,6 +232,6 @@ inferred from this projection.
 Offline checks exercise real policy, conversation, resource and service stores
 with substituted external model and Habitat I/O. They do not establish native
 Linux graphical/IME behavior, live provider execution, enforcement of the 15%
-weekly subscription experiment, or the H2 encrypted external backup and
+weekly subscription experiment, or the optional H2 encrypted external backup and
 restricted restore scheme. No additional provider-spend or deployment
 authorization follows from these tests.

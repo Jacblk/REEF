@@ -65,6 +65,13 @@ sign-in links, tokens, or provider bodies into them.
 
 ## Result summary
 
+Off-host backup is optional for first release and local deployment. For a
+local-only installation, record **Not applicable** for the off-host restore
+row and skip external repository measurements. Keep local disk, receipt and
+staging checks. If off-host protection is selected, record its evidence
+separately and leave untested checks **Not run**. Neither result establishes
+host-loss recovery. The collector reports `external_backup_required: false`.
+
 | Item | Result |
 | --- | --- |
 | Core starts at boot before login | Not run |
@@ -89,7 +96,7 @@ sign-in links, tokens, or provider bodies into them.
 | Worker preflight and staged host pressure | Not run |
 | Per-member 1 GiB / 168 h history limits | Not run |
 | Physical disk occupancy and recovery peaks | Not run |
-| Isolated read-only restore and old-instance isolation | Not run |
+| Optional off-host backup, isolated read-only restore and old-instance isolation | Not run |
 | Birth request two-step submission, global queue, and serial approval | Not run |
 | Human-only `reviewer_note` on-demand read and explicit delete | Not run |
 | Birth voluntary withdrawal and human emergency containment | Not run |
@@ -617,7 +624,8 @@ pool. A worker-permit ledger is not a cgroup or memory reservation. See
 ### Steps
 
 1. Run `--confirm-live` with `--disk-path` for the Core root and, if they
-   exist, the external recovery directory and the Habitat disk directory.
+   exist, local recovery staging and the Habitat disk directory. Include the
+   external repository only for deployments using off-host backup.
 2. Read `headroom` in the JSON. Leave null fields null.
 3. Repeat during contention when that run exists.
 
@@ -753,11 +761,13 @@ and [custody handoff](restricted-recovery.md#custody-handoff-and-copy-disposal).
    `habitats` for the directories that exist. `df` is already in the report.
 2. Record `disk_usage` bytes and `filesystem_available_bytes`.
 3. When a later export is authorized, sample `du` of the staging destination
-   and the external repository before the write, during the write, and after
-   it returns. Include any temporary directory left beside the repository if
+   before, during and after the write. For optional off-host publication,
+   take the same measurements for the repository. Include any temporary
+   directory left beside the repository if
    verify is interrupted. The peak is the maximum of those samples, not the
    final size alone.
-4. Do not treat a handoff as a size change. After a handoff, sample `du` again
+4. For an existing external copy, keep custody records separate from disk
+   usage. After a handoff, sample `du` again
    and expect the checkpoint directory to remain. Dispose is a separate
    authorized action; only a completed dispose reports `bytes_reclaimed`.
 
@@ -775,14 +785,17 @@ reserve (default 256 MiB), outstanding commitments, an 8 MiB closeout margin
 and the estimated write and rollback space. Check that an ordinary write
 refused for pressure leaves the previous message visible. Exercise an actual
 exit or revocation while the disk still has space for a transaction.
-The external checkpoint count has no fixed ceiling. Compare measured storage
+Measure guest disks separately.
+
+For the optional off-host backup path, the external checkpoint count has
+no fixed ceiling. Compare measured storage
 with `repository_storage_bytes`, `next_publication_peak_bytes` and
 `verification_scratch_bytes`. Check that inadequate space stops publication.
 Selection of 24 hourly, seven daily and four weekly points by itself cannot
 delete a copy. For prospective rotation verify the grant, enrollment time,
-current authority, preserving evidence and completed disposition. Measure
-guest disks separately. Acceptance still requires a timed recovery exercise
-on the intended infrastructure.
+current authority, preserving evidence and completed disposition. A timed
+recovery exercise on the intended infrastructure is needed to claim off-host
+recovery coverage.
 
 ### Evidence
 
@@ -797,7 +810,8 @@ Not run
 
 ## Isolated read-only restore and old-instance isolation
 
-Follow the [pre-deployment recovery drill](restricted-recovery.md#pre-deployment-recovery-drill)
+Skip this item for local-only operation. For optional off-host backup,
+follow the [pre-deployment recovery drill](restricted-recovery.md#pre-deployment-recovery-drill)
 on a separate recovery host with authorized off-host copies. Keep the former
 executor isolated and verify that the restored view cannot dispatch work.
 Retain the report with the independent control sequence, attestation source,

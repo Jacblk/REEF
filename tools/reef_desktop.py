@@ -1333,10 +1333,11 @@ def recovery_view(value):
     state = value.get("local_export", value.get("state"))
     if state not in {"not_configured", "local_staging_only"}:
         state = "unknown"
-    external = value.get("external_coverage")
-    if external not in {"not_attached", "none", "incomplete", "verified", "damaged",
+    # Older local-only replies may only contain state=not_configured.
+    external = value.get("external_coverage", "not_attached" if state == "not_configured" else "unknown")
+    if type(external) is not str or external not in {"not_attached", "none", "incomplete", "verified", "damaged",
                         "expired", "unavailable", "multiple_scopes"}:
-        external = "not_attached"
+        external = "unknown"
     stamp = _timestamp(value.get("last_local_capture_ns"))
     attempt = _timestamp(value.get("last_attempt_ns"))
     verified = _timestamp(value.get("last_external_capture_ns")) if external == "verified" else None
@@ -1377,15 +1378,18 @@ def recovery_view(value):
                 *(("The last capture timed out waiting for a busy store.",) if timed_out else ()),
                 *(("Recovery receipt space is low or unavailable.",) if receipt_alert else ()),
                 *((f"{count} local exports unconfirmed. Check the original receipts.",) if count else ()),
-                f"External coverage: {external}",
+                *(("Off-host backup is optional. No repository attached.",) if external == "not_attached"
+                  else (f"External coverage: {external}",)),
                 *((f"Repository storage: {_bytes_label(repository)}",) if repository is not None else ()),
                 *((f"{estimate}: {_bytes_label(peak)}",) if peak is not None else ()),
                 *(("Check repository and verification space before publication.",) if pressure else ()),
-                f"Verified external capture: {chat_time_label(verified)}",
+                *((f"Verified external capture: {chat_time_label(verified)}",) if verified is not None else ()),
                 *(("The verified checkpoint is older than one hour.",) if stale else ()),
                 "Recovery readiness: not established",
-                "External encrypted backup: not operational. Guest disks: uncovered.",
-                "A verified repository copy is not key custody, an old-owner fence, or restore readiness."))}
+                *(("Guest disks are outside local exports. Host loss can also destroy local copies.",)
+                  if external == "not_attached" else (
+                      "External encrypted backup: not operational. Guest disks: uncovered.",
+                      "A verified repository copy alone cannot establish restore readiness."))))}
 
 
 def login_view(item, *, include_url=False):

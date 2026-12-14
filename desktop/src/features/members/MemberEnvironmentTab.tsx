@@ -6,7 +6,10 @@ import { generateOperationId, HabitatDetail } from "../../types/reef";
 import { Button, Card, ConfirmDialog, StatusPill, TechnicalDetails } from "../../components/ui/Primitives";
 
 export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId }) => {
-  const { t, lang, request, pushToast, copyText, refreshSnapshot } = useApp();
+  const {
+    t, lang, request, pushToast, copyText, refreshSnapshot, connection,
+    uncertainOps, recordUncertainOp, clearUncertainOp,
+  } = useApp();
   const [habitat, setHabitat] = useState<HabitatDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [vcpus, setVcpus] = useState("1");
@@ -14,7 +17,9 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
   const [diskField, setDiskField] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [pendingOpId, setPendingOpId] = useState<string | null>(null);
+  const pendingOpId = uncertainOps.find((op) =>
+    op.profileId === connection.profileId && op.kind === "hardware" && op.targetId === memberId
+  )?.operationId;
   const [advisorNote, setAdvisorNote] = useState<string | null>(null);
 
   const loadHabitat = useCallback(async () => {
@@ -23,7 +28,7 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
       const reply = await request<Record<string, unknown>>("habitat", { member_id: memberId });
       if (reply.status === "known" && reply.result) {
         const r = reply.result;
-        const state = (String(r.habitat_state || "unavailable") as HabitatDetail["state"]);
+        const state = (String(r.habitat_state || "unknown") as HabitatDetail["state"]);
         const initial = state === "unavailable";
         const defaults = (r.defaults && typeof r.defaults === "object"
           ? r.defaults
@@ -44,8 +49,8 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
             ? r.data_disk_bytes.map((b) => Math.floor(Number(b) / mib))
             : [],
           port_range:
-            Array.isArray(r.port_range) && r.port_range.length === 2
-              ? [Number(r.port_range[0]), Number(r.port_range[1])]
+            typeof r.host_port_start === "number" && typeof r.host_port_end === "number"
+              ? [r.host_port_start, r.host_port_end]
               : null,
         };
         setHabitat(parsed);
@@ -62,7 +67,6 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
   }, [lang, memberId, pushToast, request]);
 
   useEffect(() => {
-    setPendingOpId(null);
     void loadHabitat();
   }, [loadHabitat]);
 
@@ -112,12 +116,13 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
   const handleAskAdvisor = async () => {
     setBusy(true);
     try {
-      const reply = await request<Record<string, unknown>>("habitat_suggest", { member_id: memberId });
-      if (reply.status === "known" && reply.result) {
-        if (typeof reply.result.vcpus === "number") setVcpus(String(reply.result.vcpus));
-        if (typeof reply.result.memory_mb === "number") setMemoryMb(String(reply.result.memory_mb));
-        if (typeof reply.result.append_disk_mb === "number") setDiskField(String(reply.result.append_disk_mb));
-        if (typeof reply.result.disk_mb === "number") setDiskField(String(reply.result.disk_mb));
+      const reply = await request<{ settings: Record<string, number> }>("habitat_suggest", { member_id: memberId });
+      if (reply.status === "known" && reply.result?.settings) {
+        const settings = reply.result.settings;
+        if (typeof settings.vcpus === "number") setVcpus(String(settings.vcpus));
+        if (typeof settings.memory_mb === "number") setMemoryMb(String(settings.memory_mb));
+        if (typeof settings.append_disk_mb === "number") setDiskField(String(settings.append_disk_mb));
+        if (typeof settings.disk_mb === "number") setDiskField(String(settings.disk_mb));
         setAdvisorNote(
           lang === "zh"
             ? "已载入建议配置预览，你可以自由调整后再点击保存。"
@@ -132,7 +137,7 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
   };
 
   const handleApply = async () => {
-    if (!habitat) return;
+    if (!habitat || busy || pendingOpId) return;
     const changes = computeChanges();
     if (!changes) {
       setConfirmOpen(false);
@@ -148,33 +153,42 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
         ...changes,
       });
       setConfirmOpen(false);
-      if (reply.status === "known") {
-        setPendingOpId(null);
-        pushToast("success", lang === "zh" ? "硬件变更已应用。" : "Hardware settings saved.");
-        await loadHabitat();
-        await refreshSnapshot();
-      } else if (reply.status === "unknown") {
-        setPendingOpId(opId);
+      if (reply.status === "rejected") {
         pushToast("warning", translateReason(reply.reason, lang));
       } else {
-        pushToast("warning", translateReason(reply.reason, lang));
+        await checkOutcome(opId, reply.status === "known" ? reply.result : null);
       }
     } finally {
       setBusy(false);
     }
   };
 
+  // A known receipt can still describe an accepted or running worker.
+  const checkOutcome = async (operationId: string, receipt: Record<string, unknown> | null) => {
+    const outcome = receipt?.outcome as Record<string, unknown> | undefined;
+    if (receipt?.operation_id !== operationId || receipt.member_id !== memberId ||
+        (receipt.action !== "allocate" && receipt.action !== "habitat_configure") ||
+        (receipt.state !== "settled" && receipt.state !== "refused") ||
+        (outcome?.status !== "known" && outcome?.status !== "rejected")) {
+      recordUncertainOp({ kind: "hardware", targetId: memberId, profileId: connection.profileId, operationId });
+      return;
+    }
+    clearUncertainOp(operationId);
+    if (outcome.status === "known" && outcome.operation_state === "completed") {
+      pushToast("success", lang === "zh" ? "硬件变更已应用。" : "Hardware settings saved.");
+    } else {
+      pushToast("warning", typeof outcome.reason === "string" ? translateReason(outcome.reason, lang)
+        : lang === "zh" ? "未能确认硬件变更已应用。" : "Hardware changes could not be confirmed.");
+    }
+    await loadHabitat();
+    await refreshSnapshot();
+  };
+
   const handleCheckReceipt = async () => {
     if (!pendingOpId) return;
     const reply = await request("lookup", { operation_id: pendingOpId }, "priority");
-    if (reply.status === "known") {
-      setPendingOpId(null);
-      pushToast("success", lang === "zh" ? "操作回执已确认。" : "Hardware operation confirmed.");
-      await loadHabitat();
-      await refreshSnapshot();
-    } else {
-      pushToast("info", translateReason(reply.reason, lang));
-    }
+    if (reply.status === "known") await checkOutcome(pendingOpId, reply.result);
+    else pushToast("info", translateReason(reply.reason, lang));
   };
 
   return (
@@ -226,7 +240,7 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
               <code className="font-mono">{pendingOpId}</code>
             </span>
             <Button size="sm" variant="primary" onClick={() => void handleCheckReceipt()}>
-              {t.chat.checkReceipt}
+              {t.settings.lookupAction}
             </Button>
           </div>
         )}

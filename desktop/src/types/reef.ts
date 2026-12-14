@@ -31,6 +31,7 @@ export interface MemberSummary {
   connection_provider: string | null;
   connection_model: string | null;
   connection_auth_method: string | null;
+  can_stop: boolean;
   active_operation_id: string | null;
   active_started_at_ns: number | null;
   restart_recovery: string | null;
@@ -120,16 +121,19 @@ export interface ControlStorageInfo {
   routine_admissions_open: boolean;
 }
 
+const COVERAGE_STATES = [
+  "not_attached", "none", "incomplete", "verified", "damaged", "expired", "unavailable", "multiple_scopes",
+] as const;
+
 export interface RecoverySummary {
   state: string;
   latest_local_capture_at_ns: number | null;
   latest_external_verified_at_ns: number | null;
-  external_backup_configured: boolean;
+  external_coverage: (typeof COVERAGE_STATES)[number] | "unknown";
   export_blocked: string | null;
   storage_alert: boolean;
   checkpoint_age_alert: boolean;
   unconfirmed_exports: number;
-  readiness: string;
 }
 
 export interface SnapshotData {
@@ -161,6 +165,7 @@ export interface SnapshotData {
   control_storage: ControlStorageInfo;
   recovery: RecoverySummary;
   resources: {
+    operation_prefix: string;
     workers_active: number | null;
     workers_limit: number | null;
     host_memory_available_mb: number | null;
@@ -181,33 +186,29 @@ export interface SnapshotData {
   unavailable_sections: string[];
 }
 
+// Core returns identities, not display names. Preview-only labels are optional.
 export interface ConversationItem {
   conversation_id: string;
-  kind: "private" | "group";
-  title: string;
-  member_id: string | null;
-  membership_id: string | null;
-  version: number | null;
-  member_count: number;
-  last_message_at_ns: number | null;
-  last_preview: string | null;
-  state: string;
+  kind: "private" | "group" | "peer";
+  title?: string;
+  member_id?: string | null;
+  membership_id?: string | null;
+  version?: number | null;
+  member_count?: number;
+  last_message_at_ns?: number | null;
+  last_preview?: string | null;
+  state?: string;
 }
 
 export interface ChatMessage {
   message_id: string;
   conversation_id: string;
   author_id: string;
-  author_name: string;
-  is_human: boolean;
+  author_name?: string;
   body: string;
-  sequence: number;
-  accepted_ns: number | null;
-  expires_ns: number | null;
-  mentions: string[];
-  wakes: Array<{ member_id: string; status: string; reason?: string | null }>;
-  retention_saved: boolean;
-  pending_operation_id?: string;
+  accepted_ns: number;
+  expires_ns: number;
+  retention_saved?: boolean;
 }
 
 export interface GroupDetail {
@@ -216,18 +217,11 @@ export interface GroupDetail {
   membership_id: string;
   version: number;
   state: string;
+  permitted_actions?: string[];
   members: Array<{
     member_id: string;
-    name: string;
+    name?: string;
     role: string;
-    is_human: boolean;
-  }>;
-  invitations: Array<{
-    invitation_id: string;
-    member_id: string;
-    member_name: string;
-    state: string;
-    created_at_ns: number | null;
   }>;
 }
 
@@ -235,9 +229,10 @@ export interface InvitationItem {
   invitation_id: string;
   conversation_id: string;
   title: string;
-  inviter_name: string;
+  inviter_id?: string;
+  inviter_name?: string;
   state: string;
-  created_at_ns: number | null;
+  created_ns?: number;
 }
 
 export interface HabitatDetail {
@@ -339,10 +334,20 @@ export function formatElapsed(startedNs: number | null | undefined): string {
   return `${hrs}h ${mins % 60}m`;
 }
 
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? value as Record<string, unknown> : {};
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 /** Normalize raw CoreService `snapshot_bundle` JSON into clean strongly-typed UI data. */
 export function normalizeSnapshot(raw: Record<string, unknown> | null): SnapshotData | null {
   if (!raw || typeof raw !== "object") return null;
 
+  const rawRes = raw.resources && typeof raw.resources === "object" ? record(raw.resources) : null;
+  const activities = Array.isArray(rawRes?.activities) ? rawRes.activities.map(record) : [];
   const rawMembers = Array.isArray(raw.members) ? raw.members : [];
   const rawConnections = Array.isArray(raw.connections) ? raw.connections : [];
   const connById = new Map<string, Record<string, unknown>>();
@@ -364,7 +369,8 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
           ? m.connection_id
           : null;
       const connMeta = connId ? connById.get(connId) : undefined;
-      const activity = (m.activity && typeof m.activity === "object" ? m.activity : {}) as Record<string, unknown>;
+      const current = activities.filter((item) => item.member_id === m.member_id && item.state !== "ended");
+      const activity = current.length === 1 ? current[0] : {};
       const autonomy = (m.autonomy && typeof m.autonomy === "object" ? m.autonomy : {}) as Record<string, unknown>;
 
       return {
@@ -395,14 +401,9 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
             : typeof connMeta?.auth_method === "string"
               ? (connMeta.auth_method as string)
               : null,
-        active_operation_id:
-          typeof activity.operation_id === "string"
-            ? activity.operation_id
-            : typeof m.active_operation_id === "string"
-              ? m.active_operation_id
-              : null,
-        active_started_at_ns:
-          typeof activity.started_at_ns === "number" ? activity.started_at_ns : null,
+        active_operation_id: typeof activity.operation_id === "string" ? activity.operation_id : null,
+        active_started_at_ns: numberOrNull(activity.created_at_ns),
+        can_stop: activity.stop_state === "none" && typeof activity.operation_id === "string",
         restart_recovery: typeof m.restart_recovery === "string" ? m.restart_recovery : null,
         lifecycle: {
           admissions_closed: Boolean(lc.admissions_closed),
@@ -440,7 +441,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
         request_id: String(b.request_id ?? ""),
         state: String(b.state ?? "submitted"),
         display_name: typeof b.display_name === "string" && b.display_name ? b.display_name : null,
-        queue_position: typeof b.queue_position === "number" ? b.queue_position : idx + 1,
+        queue_position: numberOrNull(b.queue_order ?? b.queue_position) ?? idx + 1,
         member_id: typeof b.member_id === "string" ? b.member_id : null,
         initial_note_present: Boolean(b.initial_note_present),
         initial_note_sha256: typeof b.initial_note_sha256 === "string" ? b.initial_note_sha256 : null,
@@ -449,12 +450,12 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
         reviewer_note_sha256: typeof b.reviewer_note_sha256 === "string" ? b.reviewer_note_sha256 : null,
         reviewer_note_discarded: Boolean(b.reviewer_note_discarded),
         fallback_used: Boolean(b.fallback_used),
-        created_at_ns: typeof b.created_at_ns === "number" ? b.created_at_ns : null,
+        created_at_ns: numberOrNull(b.submitted_at_ns ?? b.created_at_ns),
         updated_at_ns: typeof b.updated_at_ns === "number" ? b.updated_at_ns : null,
         reminder_state: typeof rem.state === "string" ? rem.state : null,
-        clock_started: Boolean(rem.timeout_clock_started || b.clock_started),
-        clock_stopped: Boolean(rem.clock_stopped || b.clock_stopped),
-        clock_deadline_ns: typeof rem.deadline_at_ns === "number" ? rem.deadline_at_ns : null,
+        clock_started: Boolean(rem.clock_active || rem.timeout_clock_started || b.clock_started),
+        clock_stopped: Boolean(rem.clock_stopped_at_ns || rem.clock_stopped || b.clock_stopped),
+        clock_deadline_ns: numberOrNull(rem.timeout_due_at_ns ?? rem.deadline_at_ns),
         events: Array.isArray(b.events)
           ? (b.events as Array<Record<string, unknown>>).map((ev) => ({
               stage: String(ev.stage ?? ev.event ?? "event"),
@@ -533,11 +534,12 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       model: typeof c.model === "string" ? c.model : null,
       auth_method: String(c.auth_method ?? "api_key"),
       endpoint: typeof c.endpoint === "string" ? c.endpoint : null,
-      ready: c.ready !== false,
+      ready: record(c.credential).ready === true,
     }));
 
-  const rawRes = raw.resources && typeof raw.resources === "object" ? (raw.resources as Record<string, unknown>) : null;
-  const workers = (rawRes?.workers && typeof rawRes.workers === "object" ? rawRes.workers : {}) as Record<string, unknown>;
+  const counts = record(termBlock.counts);
+  const occupancy = record(rawRes?.occupancy);
+  const capacity = record(rawRes?.capacity);
   const rawObs = Array.isArray(rawRes?.observations) ? rawRes.observations : [];
 
   const memberPage = (raw.member_page && typeof raw.member_page === "object"
@@ -545,23 +547,29 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
     : {}) as Record<string, unknown>;
   const totals = (raw.totals && typeof raw.totals === "object" ? raw.totals : {}) as Record<string, unknown>;
 
+  const version = memberPage.version ?? raw.member_version;
+  const pageVersion = typeof version === "string" && /^[a-f0-9]{64}$/.test(version) ? version : null;
+  const available = numberOrNull(totals.members ?? memberPage.available) ?? members.length;
+  const offset = numberOrNull(memberPage.offset) ?? 0;
+  const end = offset + members.length;
+  const coverage = COVERAGE_STATES.find((state) => state === recBlock.external_coverage) ?? "unknown";
   return {
-    instance_epoch: typeof raw.instance_epoch === "string" ? raw.instance_epoch : null,
+    instance_epoch: typeof serviceBlock.epoch === "string" ? serviceBlock.epoch : null,
     registered_members: typeof raw.registered_members === "number" ? raw.registered_members : members.length,
     total_members: typeof totals.members === "number" ? totals.members : members.length,
     default_connection: typeof raw.default_connection === "string" ? raw.default_connection : null,
-    host_pressure_state: String(pressure.state || "normal"),
+    host_pressure_state: String(pressure.state || "unknown"),
     host_pressure_reason: typeof pressure.reason === "string" ? pressure.reason : null,
     decision_model_configured: Boolean(raw.decision_model_configured),
     mailbox_configured: Boolean(birthsBlock.mailbox_configured || remindersBlock.configured),
     members,
     member_page: {
       supported: raw.status_pages === 1,
-      available: Number(memberPage.available ?? members.length),
-      returned: Number(memberPage.returned ?? members.length),
-      offset: Number(memberPage.offset ?? 0),
-      next_cursor: typeof memberPage.next_cursor === "string" ? memberPage.next_cursor : "",
-      version: typeof memberPage.version === "string" ? memberPage.version : null,
+      available,
+      returned: members.length,
+      offset,
+      next_cursor: pageVersion && end < available && !raw.member_selected ? `${pageVersion}:${end}` : "",
+      version: pageVersion,
       selected_single: Boolean(raw.member_selected),
       failed: Boolean(raw.member_page_failed),
     },
@@ -578,53 +586,54 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       alert: Boolean(retBlock.alert),
       pressure: Boolean(retBlock.pressure),
       obligation_count: Number(retBlock.obligation_count ?? 0),
-      host_admission_frozen: Boolean(retBlock.host_admission_frozen || pressure.admissions_frozen),
+      host_admission_frozen: Boolean(retBlock.admission_frozen || rawRes?.admission_frozen),
     },
     control_storage: {
       free_bytes: typeof ctrlStorage.free_bytes === "number" ? ctrlStorage.free_bytes : null,
       reserve_bytes: typeof ctrlStorage.reserve_bytes === "number" ? ctrlStorage.reserve_bytes : null,
-      margin_bytes: typeof ctrlStorage.margin_bytes === "number" ? ctrlStorage.margin_bytes : null,
+      margin_bytes: numberOrNull(ctrlStorage.write_margin_bytes),
       alert: Boolean(ctrlStorage.alert),
-      routine_admissions_open: ctrlStorage.routine_admissions_open !== false,
+      routine_admissions_open: ctrlStorage.admission_closed === false,
     },
     recovery: {
       state: String(recBlock.state ?? "unverified"),
       latest_local_capture_at_ns:
-        typeof recBlock.latest_local_capture_at_ns === "number" ? recBlock.latest_local_capture_at_ns : null,
+        typeof recBlock.last_local_capture_ns === "number" ? recBlock.last_local_capture_ns : null,
       latest_external_verified_at_ns:
-        typeof recBlock.latest_external_verified_at_ns === "number"
-          ? recBlock.latest_external_verified_at_ns
+        coverage === "verified" && typeof recBlock.last_external_capture_ns === "number"
+          ? recBlock.last_external_capture_ns
           : null,
-      external_backup_configured: Boolean(recBlock.external_backup_configured),
+      external_coverage: coverage,
       export_blocked: typeof recBlock.export_blocked === "string" ? recBlock.export_blocked : null,
       storage_alert: Boolean(recBlock.storage_alert || recBlock.receipt_storage_alert),
-      checkpoint_age_alert: Boolean(recBlock.checkpoint_age_alert),
+      checkpoint_age_alert: coverage === "verified" && recBlock.checkpoint_age_alert === true,
       unconfirmed_exports: Number(recBlock.unconfirmed_exports ?? 0),
-      readiness: String(recBlock.recovery_readiness ?? "not_established"),
     },
     resources: rawRes
       ? {
-          workers_active: typeof workers.active === "number" ? workers.active : null,
-          workers_limit: typeof workers.limit === "number" ? workers.limit : null,
+          operation_prefix: typeof rawRes.operation_prefix === "string" && /^[a-f0-9]{12}$/.test(rawRes.operation_prefix)
+            ? rawRes.operation_prefix : "",
+          workers_active: numberOrNull(occupancy.workers),
+          workers_limit: numberOrNull(capacity.usable_slots),
           host_memory_available_mb:
-            typeof rawRes.host_memory_available_mb === "number" ? rawRes.host_memory_available_mb : null,
+            typeof pressure.memory_available_bytes === "number" ? pressure.memory_available_bytes / 1048576 : null,
           host_storage_free_mb:
-            typeof rawRes.host_storage_free_mb === "number" ? rawRes.host_storage_free_mb : null,
+            typeof pressure.storage_available_bytes === "number" ? pressure.storage_available_bytes / 1048576 : null,
           observations: rawObs
             .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
             .map((o) => ({
               route_id: String(o.route_id ?? ""),
               account_ref: typeof o.account_ref === "string" ? o.account_ref : null,
-              status: String(o.status ?? "unknown"),
+              status: String(o.availability ?? o.status ?? "unknown"),
               reason: typeof o.reason === "string" ? o.reason : null,
               observed_at_ns: typeof o.observed_at_ns === "number" ? o.observed_at_ns : null,
             })),
         }
       : null,
     state_loss_affected_count: Number(slBlock.affected_member_count ?? 0),
-    stage_a_count: Number(termBlock.stage_a_count ?? 0),
-    sealed_count: Number(termBlock.sealed_count ?? 0),
-    b55_suspended_count: Number(termBlock.b55_suspended_count ?? 0),
+    stage_a_count: Number(counts.stage_a ?? 0),
+    sealed_count: Number(counts.sealed ?? 0),
+    b55_suspended_count: Number(counts.b55_suspended ?? 0),
     truncated_sections:
       raw.snapshot_truncated && typeof raw.snapshot_truncated === "object"
         ? Object.keys(raw.snapshot_truncated as Record<string, unknown>)

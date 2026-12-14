@@ -104,6 +104,7 @@ class ExternalBackupTests(unittest.TestCase):
         status = self.backup.status(local={"local_export": "local_staging_only"})
         self.assertEqual(status["local_export"], "local_staging_only")
         self.assertEqual(status["external_coverage"], "verified")
+        self.assertIs(status["external_backup_required"], False)
         self.assertEqual(status["recovery_readiness"], "not_established")
         self.assertFalse(status["backup_operational"])
         self.assertEqual(status["checkpoint_age_target"], "not_claimed")

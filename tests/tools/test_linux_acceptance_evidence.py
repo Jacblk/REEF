@@ -412,6 +412,7 @@ class ReportTests(unittest.TestCase):
 
         self.assertIsNone(contract["external_checkpoint_cap"])
         self.assertEqual(contract["external_rotation"], "prospective_preauthorization_required")
+        self.assertIs(report["contract"]["external_backup_required"], False)
         self.assertEqual(report["contract"]["external_coverage_points"], {"hourly": 24, "daily": 7, "weekly": 4})
         self.assertEqual(report["contract"]["custody_window_seconds"], 2592000)
         self.assertFalse(report["contract"]["handoff_frees_capacity"])

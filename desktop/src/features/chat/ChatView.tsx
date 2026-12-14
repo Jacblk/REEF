@@ -51,17 +51,21 @@ export const ChatView: React.FC = () => {
     openMemberWorkspace,
     pushToast,
     copyText,
+    uncertainOps,
+    recordUncertainOp,
+    clearUncertainOp,
   } = useApp();
 
-  const [conversations, setConversations] = useState<ConversationItem[]>([]);
+  const [humanId, setHumanId] = useState("");
+  const [conversationPage, setConversations] = useState<ConversationItem[]>([]);
   const [nextConvCursor, setNextConvCursor] = useState("");
   const [search, setSearch] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [hasOlder, setHasOlder] = useState(false);
+  const [history, setMessages] = useState<ChatMessage[]>([]);
+  const [olderCursor, setOlderCursor] = useState(0);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [groupDetail, setGroupDetail] = useState<GroupDetail | null>(null);
+  const [group, setGroupDetail] = useState<GroupDetail | null>(null);
   const [invitations, setInvitations] = useState<InvitationItem[]>([]);
 
   // Modals
@@ -79,7 +83,12 @@ export const ChatView: React.FC = () => {
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [sending, setSending] = useState(false);
-  const [uncertainSendOp, setUncertainSendOp] = useState<string | null>(null);
+  const uncertainSendOp = uncertainOps.find((op) =>
+    op.profileId === connection.profileId && op.kind === "message" && op.targetId === selectedConversationId
+  )?.operationId;
+  const activeId = useRef(selectedConversationId);
+  const historyRevision = useRef(0);
+  const listRevision = useRef(0);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
 
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -91,104 +100,135 @@ export const ChatView: React.FC = () => {
     return map;
   }, [members]);
 
-  const activeConversation = useMemo(
-    () => conversations.find((c) => c.conversation_id === selectedConversationId) ?? null,
-    [conversations, selectedConversationId]
-  );
+  const displayName = (id: string) => memberById.get(id)?.name || id.slice(0, 12);
+  const conversations = conversationPage.map((item) => ({
+    ...item, title: item.title || displayName(item.member_id || item.conversation_id),
+  }));
+  const messages = history.filter((msg) => msg.conversation_id === selectedConversationId).map((msg) => ({
+    ...msg,
+    author_name: msg.author_name || displayName(msg.author_id),
+    is_human: msg.author_id === humanId,
+    retention_saved: msg.retention_saved ?? true,
+  }));
+  const groupDetail = group && group.conversation_id === selectedConversationId ? {
+    ...group,
+    members: group.members.map((m) => ({
+      ...m, is_human: m.member_id === humanId, name: m.name || displayName(m.member_id),
+    })),
+  } : null;
+
+  const activeConversation = conversations.find((c) => c.conversation_id === selectedConversationId);
+  const isGroup = activeConversation?.kind === "group";
+  const canSend = !!activeConversation && (!isGroup || (groupDetail?.state === "open" && !!groupDetail.membership_id));
 
   const loadConversations = useCallback(
-    async (cursor = "", append = false) => {
-      if (!connection.connected) return;
-      const reply = await request<{ items?: ConversationItem[]; next_cursor?: string }>(
-        "conversations",
-        cursor ? { cursor } : {}
-      );
-      if (reply.status === "known" && reply.result) {
-        const incoming = Array.isArray(reply.result.items) ? reply.result.items : [];
-        setConversations((prev) => {
-          if (!append) return incoming;
-          const seen = new Set(prev.map((c) => c.conversation_id));
-          return [...prev, ...incoming.filter((c) => !seen.has(c.conversation_id))];
-        });
-        setNextConvCursor(reply.result.next_cursor || "");
-        if (!selectedConversationId && incoming.length > 0) {
-          setSelectedConversationId(incoming[0].conversation_id);
-        }
+    async (cursor = "", target = activeId.current) => {
+      const revision = ++listRevision.current;
+      const reply = await request<{
+        conversations: ConversationItem[]; human_id: string; next_cursor: string | null;
+      }>("conversations", { cursor });
+      if (revision !== listRevision.current || reply.status !== "known" || !reply.result) return;
+      const page = reply.result;
+      const incoming = page.conversations.filter((c) => c.kind === "group" || c.kind === "private");
+      setHumanId(page.human_id);
+      setConversations((previous) => {
+        const seen = new Set(incoming.map((c) => c.conversation_id));
+        if (cursor) return [...previous.filter((c) => !seen.has(c.conversation_id)), ...incoming];
+        // A selected chat may belong to a later page.
+        const current = previous.find((c) => c.conversation_id === target);
+        return current && page.next_cursor && !seen.has(current.conversation_id)
+          ? [...incoming, current] : incoming;
+      });
+      setNextConvCursor(page.next_cursor || "");
+      if (!cursor && !target && !activeId.current && incoming.length) {
+        setSelectedConversationId(incoming[0].conversation_id);
       }
     },
-    [connection.connected, request, selectedConversationId, setSelectedConversationId]
+    [request, setSelectedConversationId]
   );
 
   const loadInvitations = useCallback(async () => {
-    if (!connection.connected) return;
-    const reply = await request<{ items?: InvitationItem[] }>("invitations", { cursor: "" });
-    if (reply.status === "known" && reply.result && Array.isArray(reply.result.items)) {
-      setInvitations(reply.result.items.filter((i) => i.state === "pending"));
+    const reply = await request<{ invitations: InvitationItem[] }>("invitations", { cursor: "" });
+    if (reply.status === "known" && reply.result) {
+      setInvitations(reply.result.invitations.filter((i) => i.state === "pending"));
     }
-  }, [connection.connected, request]);
+  }, [request]);
 
   const loadHistory = useCallback(
-    async (convId: string, before?: number, prepend = false) => {
-      if (!connection.connected || !convId) return;
+    async (convId: string, before = 0) => {
+      if (activeId.current !== convId) return;
+      const revision = ++historyRevision.current;
       setLoadingHistory(true);
       try {
-        const reply = await request<{ messages?: ChatMessage[]; has_older?: boolean }>(
-          "conversation_history",
-          {
-            conversation_id: convId,
-            before: before ?? 0,
-            limit: 40,
-          }
-        );
-        if (reply.status === "known" && reply.result) {
-          const list = Array.isArray(reply.result.messages) ? reply.result.messages : [];
-          setMessages((prev) => (prepend ? [...list, ...prev] : list));
-          setHasOlder(Boolean(reply.result.has_older));
+        const reply = await request<{
+          conversation_id: string; human_id: string; messages: ChatMessage[]; next_cursor: number;
+        }>("conversation_history", { conversation_id: convId, before, limit: 32 });
+        if (revision !== historyRevision.current || activeId.current !== convId) return;
+        if (reply.status !== "known" || reply.result?.conversation_id !== convId) {
+          setMessages([]);
+          setOlderCursor(0);
+          setGroupDetail(null);
+          return;
         }
+        const page = reply.result;
+        setHumanId(page.human_id);
+        const list = page.messages.filter((msg) => msg.expires_ns > Date.now() * 1e6);
+        setMessages((prev) => before ? [...list, ...prev] : list);
+        setOlderCursor(page.next_cursor);
       } finally {
-        setLoadingHistory(false);
+        if (revision === historyRevision.current) setLoadingHistory(false);
       }
     },
-    [connection.connected, request]
+    [request]
   );
 
   const loadGroupDetail = useCallback(
     async (convId: string) => {
       const reply = await request<GroupDetail>("group_read", { conversation_id: convId });
-      if (reply.status === "known" && reply.result) {
+      if (convId !== activeId.current) return;
+      if (reply.status === "known" && reply.result?.conversation_id === convId) {
         setGroupDetail(reply.result);
-        setRenameDraft(reply.result.title || "");
+        setRenameDraft(reply.result.title);
+      } else {
+        setGroupDetail(null);
       }
     },
     [request]
   );
 
   useEffect(() => {
-    if (!connection.connected) {
-      setConversations([]);
-      setMessages([]);
-      setInvitations([]);
-      return;
-    }
     void loadConversations();
     void loadInvitations();
-  }, [connection.connected, loadConversations, loadInvitations]);
+    return () => { listRevision.current++; };
+  }, [loadConversations, loadInvitations]);
 
   useEffect(() => {
-    if (!selectedConversationId || !connection.connected) {
-      setMessages([]);
-      setGroupDetail(null);
-      return;
+    activeId.current = selectedConversationId;
+    setMessages([]);
+    setOlderCursor(0);
+    setGroupDetail(null);
+    setDraft("");
+    setMentions([]);
+    setMentionQuery(null);
+    setInviteMemberId("");
+    setShowJumpLatest(false);
+    if (selectedConversationId) {
+      void loadHistory(selectedConversationId);
+      if (isGroup) void loadGroupDetail(selectedConversationId);
     }
-    setUncertainSendOp(null);
-    void loadHistory(selectedConversationId);
-    const conv = conversations.find((c) => c.conversation_id === selectedConversationId);
-    if (conv?.kind === "group") {
-      void loadGroupDetail(selectedConversationId);
-    } else {
-      setGroupDetail(null);
-    }
-  }, [selectedConversationId, connection.connected, conversations, loadHistory, loadGroupDetail]);
+    return () => {
+      activeId.current = null;
+      historyRevision.current++;
+    };
+  }, [selectedConversationId, isGroup, loadHistory, loadGroupDetail]);
+
+  useEffect(() => {
+    if (!selectedConversationId || showJumpLatest || loadingHistory || sending) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void loadHistory(selectedConversationId);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [selectedConversationId, showJumpLatest, loadingHistory, sending, loadHistory]);
 
   useEffect(() => {
     const el = transcriptRef.current;
@@ -198,7 +238,7 @@ export const ChatView: React.FC = () => {
   }, [messages.length, showJumpLatest]);
 
   const mentionCandidates = useMemo(() => {
-    if (mentionQuery === null) return [];
+    if (mentionQuery === null || !groupDetail) return [];
     const pool =
       activeConversation?.kind === "group" && groupDetail
         ? groupDetail.members
@@ -231,36 +271,32 @@ export const ChatView: React.FC = () => {
   };
 
   const handleSend = async () => {
-    if (!activeConversation || sending) return;
+    if (!activeConversation || !canSend || sending || uncertainSendOp) return;
     const trimmed = draft.trim();
     if (!trimmed) return;
-    setSending(true);
-    const opId = generateOperationId();
+    const conversationId = activeConversation.conversation_id;
+    const operationId = generateOperationId();
     const args: Record<string, unknown> = {
-      conversation_id: activeConversation.conversation_id,
-      body: trimmed,
-      operation_id: opId,
+      conversation_id: conversationId, body: trimmed, operation_id: operationId,
     };
-    if (mentions.length > 0) {
+    if (isGroup && groupDetail) {
       args.mentions = mentions.map((m) => m.memberId);
+      args.membership_id = groupDetail.membership_id;
     }
-    if (activeConversation.kind === "group" && (groupDetail?.membership_id || activeConversation.membership_id)) {
-      args.membership_id = groupDetail?.membership_id || activeConversation.membership_id;
-    }
-
+    setSending(true);
     try {
       const reply = await request("conversation_send", args, "normal");
-      if (reply.status === "known") {
+      if (reply.status === "unknown") {
+        recordUncertainOp({ operationId, kind: "message", targetId: conversationId, profileId: connection.profileId });
+      } else if (reply.status === "rejected") {
+        pushToast("warning", translateReason(reply.reason, lang));
+      } else if (reply.result?.saved !== true) {
+        pushToast("warning", lang === "zh" ? "消息未保存。" : "Message was not saved.");
+      } else if (activeId.current === conversationId) {
         setDraft("");
         setMentions([]);
-        setUncertainSendOp(null);
-        await loadHistory(activeConversation.conversation_id);
+        await loadHistory(conversationId);
         await loadConversations();
-      } else if (reply.status === "unknown") {
-        // Preserve original operation ID for lookup — never invent a replacement ID!
-        setUncertainSendOp(opId);
-      } else {
-        pushToast("warning", translateReason(reply.reason, lang));
       }
     } finally {
       setSending(false);
@@ -268,22 +304,26 @@ export const ChatView: React.FC = () => {
   };
 
   const handleCheckUncertainReceipt = async () => {
-    if (!uncertainSendOp) return;
+    if (!uncertainSendOp || !activeConversation) return;
+    const conversationId = activeConversation.conversation_id;
     const reply = await request("conversation_lookup", { operation_id: uncertainSendOp }, "priority");
-    if (reply.status === "known") {
-      pushToast("success", lang === "zh" ? "原消息已确认送达。" : "Original message delivery confirmed.");
-      setUncertainSendOp(null);
+    const receipt = reply.result;
+    if (reply.status !== "known" || receipt?.operation_id !== uncertainSendOp ||
+        receipt.conversation_id !== conversationId || typeof receipt.saved !== "boolean") {
+      pushToast("warning", translateReason(reply.reason ?? "service_reply_unknown", lang));
+      return;
+    }
+    clearUncertainOp(uncertainSendOp);
+    if (!receipt.saved) {
+      pushToast("warning", lang === "zh" ? "消息未保存。" : "Message was not saved.");
+      return;
+    }
+    pushToast("success", t.chat.savedTooltip);
+    if (activeId.current === conversationId) {
       setDraft("");
       setMentions([]);
-      if (activeConversation) {
-        await loadHistory(activeConversation.conversation_id);
-        await loadConversations();
-      }
-    } else if (reply.status === "rejected") {
-      pushToast("info", translateReason(reply.reason, lang));
-      setUncertainSendOp(null);
-    } else {
-      pushToast("warning", translateReason(reply.reason, lang));
+      await loadHistory(conversationId);
+      await loadConversations();
     }
   };
 
@@ -295,7 +335,7 @@ export const ChatView: React.FC = () => {
     });
     if (reply.status === "known" && reply.result?.conversation_id) {
       setNewPrivateOpen(false);
-      await loadConversations();
+      await loadConversations("", reply.result.conversation_id);
       setSelectedConversationId(reply.result.conversation_id);
     } else {
       pushToast("warning", translateReason(reply.reason, lang));
@@ -311,7 +351,7 @@ export const ChatView: React.FC = () => {
     if (reply.status === "known" && reply.result?.conversation_id) {
       setNewGroupTitle("");
       setNewGroupOpen(false);
-      await loadConversations();
+      await loadConversations("", reply.result.conversation_id);
       setSelectedConversationId(reply.result.conversation_id);
     } else {
       pushToast("warning", translateReason(reply.reason, lang));
@@ -486,7 +526,7 @@ export const ChatView: React.FC = () => {
                           </span>
                         </div>
                         <p className="truncate text-xs text-[var(--text-muted)]">
-                          {conv.last_preview || `${conv.member_count} members`}
+                          {conv.last_preview || (conv.member_count ? `${t.app.navMembers} · ${conv.member_count}` : t.chat.groups)}
                         </p>
                       </div>
                     </button>
@@ -498,7 +538,7 @@ export const ChatView: React.FC = () => {
 
           {nextConvCursor && (
             <div className="pt-1 text-center">
-              <Button size="sm" variant="ghost" onClick={() => void loadConversations(nextConvCursor, true)}>
+              <Button size="sm" variant="ghost" onClick={() => void loadConversations(nextConvCursor)}>
                 {t.chat.loadMore}
               </Button>
             </div>
@@ -597,14 +637,14 @@ export const ChatView: React.FC = () => {
               }}
               className="relative flex-1 overflow-y-auto px-6 py-5 space-y-4"
             >
-              {hasOlder && (
+              {olderCursor > 0 && (
                 <div className="text-center">
                   <Button
                     size="sm"
                     variant="secondary"
                     disabled={loadingHistory}
                     onClick={() =>
-                      void loadHistory(activeConversation.conversation_id, messages[0]?.sequence, true)
+                      void loadHistory(activeConversation.conversation_id, olderCursor)
                     }
                   >
                     {t.chat.loadOlder}
@@ -693,9 +733,6 @@ export const ChatView: React.FC = () => {
                   <Button size="sm" variant="primary" onClick={() => void handleCheckUncertainReceipt()}>
                     {t.chat.checkReceipt}
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setUncertainSendOp(null)}>
-                    {t.chat.dismiss}
-                  </Button>
                 </div>
               </div>
             )}
@@ -750,8 +787,10 @@ export const ChatView: React.FC = () => {
                   ref={composerRef}
                   rows={2}
                   value={draft}
+                  disabled={!canSend || sending || Boolean(uncertainSendOp)}
                   onChange={(e) => handleDraftChange(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
                     if (mentionQuery !== null && mentionCandidates.length > 0) {
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
@@ -777,8 +816,7 @@ export const ChatView: React.FC = () => {
                     const isPlainEnter =
                       store.preferences.sendShortcut === "enter" &&
                       e.key === "Enter" &&
-                      !e.shiftKey &&
-                      !e.nativeEvent.isComposing;
+                      !e.shiftKey;
                     if (isModEnter || isPlainEnter) {
                       e.preventDefault();
                       void handleSend();
@@ -795,7 +833,7 @@ export const ChatView: React.FC = () => {
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={!draft.trim() || sending || Boolean(uncertainSendOp)}
+                    disabled={!canSend || !draft.trim() || sending || Boolean(uncertainSendOp)}
                     onClick={() => void handleSend()}
                   >
                     <Send className="h-3.5 w-3.5" />
@@ -1046,7 +1084,7 @@ export const ChatView: React.FC = () => {
                 <div>
                   <div className="text-sm font-medium">{inv.title}</div>
                   <div className="text-xs text-[var(--text-muted)]">
-                    {inv.inviter_name} · {formatTimestamp(inv.created_at_ns, lang)}
+                    {inv.inviter_name || displayName(inv.inviter_id || "")} · {formatTimestamp(inv.created_ns, lang)}
                   </div>
                 </div>
                 <div className="flex gap-1.5">

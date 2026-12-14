@@ -95,6 +95,7 @@ export function validatePublicLoginUrl(value: unknown): { url: string; port: num
     keys.length !== 1 ||
     keys[0] !== "state" ||
     stateValues.length !== 1 ||
+    value !== `http://127.0.0.1:${portNum}/auth/start?state=${stateValues[0]}` ||
     !/^[A-Za-z0-9_-]{32,128}$/.test(stateValues[0])
   ) {
     throw new Error("Invalid public login URL");

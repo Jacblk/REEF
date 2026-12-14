@@ -12,22 +12,25 @@ python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 ```
 
-GitHub Actions runs both commands on every pull request and on every push to
-`main`. The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
-It uses Python 3.11, the oldest version these commands require, and Python 3.14,
-the version family named in the current validation notes. The runner is an
-unprivileged Linux account. It fetches the `design` branch so the repository
-checker can read pinned source objects, and it installs BusyBox because the
-guest-shell tests call that executable. It does not install QEMU, KVM, or the
-optional CPU inference packages in `tools/laya-cpu.requirements.txt`. Tests that
-already require root, Windows, or a missing tool skip themselves; the workflow
-does not add a second skip list. A green check means both commands passed on
-both Python versions.
+[CI](../.github/workflows/ci.yml) runs both commands on pull requests and
+pushes to `main` on unprivileged Linux with Python 3.11 and 3.14. The default
+checker is structural. The default `product` suite covers the packages and tools.
+The desktop job runs `npm ci`, type checking, tests and a build with Node 22 in
+`desktop/`. See [Linux packaging](desktop-release.md) for a local installer build.
 
-The offline runner also supports `--suite core`, `experiments`, `verification`,
-or `repository`; `all` is the default. `--list` lists discovered test IDs without
-running them. `--report <OUTPUT_PATH>` writes a JSON result to a task-owned output
-path. It does not start remote acceptance runs. For example:
+The Monday 07:00 UTC and manual archive job fetches `design`, installs
+`busybox-static` and runs the additional full gate.
+
+```sh
+git fetch --no-tags origin refs/heads/design:refs/remotes/origin/design
+python -I -B tools/verify_repository.py --provenance
+python -B tools/run_tests.py --suite all
+```
+
+The jobs omit QEMU, KVM and the optional CPU inference packages. Tests that need
+root, Windows or other unavailable tools can skip. The runner also accepts
+`--suite archive`, `core`, `experiments`, `verification` and `repository`. Use
+`--list` to see test IDs and `--report <OUTPUT_PATH>` to write a JSON report.
 
 ```sh
 python -B tools/run_tests.py --suite core
@@ -114,7 +117,7 @@ unchanged. The experiment source seal in
 
 `docs/provenance/design-sources.json` pins every referenced source to a complete
 Git commit and blob identity, with its SHA-256 and byte count. The repository
-checker reads Git objects without checking out or executing historical code.
+checker with `--provenance` reads Git objects without checking out or executing historical code.
 A shallow checkout may omit those objects. Fetch the maintained source branch
 before verification if necessary:
 

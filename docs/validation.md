@@ -34,6 +34,14 @@ creation/use, revocation, interruption and process-loss recovery; production
 isolation, live script/network/installation autonomy and host-loss recovery are
 not established by that run.
 
+## Optional off-host backup
+
+The base release can operate without a second machine. The Linux checklist
+tracks [off-host recovery](linux-acceptance.md#isolated-read-only-restore-and-old-instance-isolation)
+separately. Local staging and offline tests provide no host-loss guarantee.
+A deployment relying on off-host backup needs independent keys, an authorized
+copy and a timed, isolated recovery drill.
+
 ## Member QEMU
 
 Offline product tests exercise the Debian build recipe and source allowlist,

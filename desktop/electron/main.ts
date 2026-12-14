@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, ipcMain, shell } from "electron";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { BridgeManager } from "./bridge";
 import { OAuthTunnelManager } from "./oauthTunnel";
 import { ProfileStore } from "./profiles";
@@ -11,12 +12,15 @@ import {
   RequestLane,
 } from "./shared";
 
+// Keep Chromium's process sandbox enabled when launched via the AppImage wrapper.
+app.enableSandbox();
+
 let mainWindow: BrowserWindow | null = null;
-const localRepoRoot = path.resolve(__dirname, "..", "..");
+// A packaged AppImage can mount at a different path on each launch.
+const localRepoRoot = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "..", "..");
 const bridge = new BridgeManager(localRepoRoot);
 const oauthTunnel = new OAuthTunnelManager();
 let profileStore: ProfileStore;
-let activeProfile: ConnectionProfile | null = null;
 
 function parseCliRoot(argv: string[]): string | null {
   const idx = argv.indexOf("--root");
@@ -39,7 +43,6 @@ function ensureCliProfile(store: ProfileStoreData, cliRoot: string | null): Prof
     name: "Local Core",
     mode: "local",
     coreRoot: cliRoot,
-    repoPath: localRepoRoot,
   };
   return {
     ...store,
@@ -71,7 +74,7 @@ function createWindow(): void {
     event.preventDefault();
   });
 
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const devUrl = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
   } else {
@@ -79,22 +82,31 @@ function createWindow(): void {
   }
 
   mainWindow.on("closed", () => {
+    // A disconnect emits a final state event after the WebContents is gone.
+    mainWindow = null;
     oauthTunnel.close();
     bridge.disconnect();
-    mainWindow = null;
   });
 }
 
 function registerIpc(): void {
   bridge.onStateChange((event: BridgeStateEvent) => {
-    mainWindow?.webContents.send("reef:bridge:state-changed", event);
+    if (!event.connected) oauthTunnel.close();
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send("reef:bridge:state-changed", event);
+    }
   });
 
   ipcMain.handle("reef:profiles:get", () => profileStore.load());
 
   ipcMain.handle("reef:profiles:save", (_event, data: ProfileStoreData) => {
+    const { profileId } = bridge.getState();
+    const original = profileStore.load().profiles.find((p) => p.id === profileId);
     const saved = profileStore.save(data);
-    activeProfile = saved.profiles.find((p) => p.id === saved.activeProfileId) ?? null;
+    const current = saved.profiles.find((p) => p.id === profileId);
+    if (profileId && (saved.activeProfileId !== profileId || !isDeepStrictEqual(current, original))) {
+      bridge.disconnect();
+    }
     return saved;
   });
 
@@ -108,6 +120,7 @@ function registerIpc(): void {
     const current = profileStore.load();
     const target = current.profiles.find((p) => p.id === profileId);
     if (!target) {
+      bridge.disconnect();
       return {
         connected: false,
         profileId: null,
@@ -116,7 +129,6 @@ function registerIpc(): void {
       } satisfies BridgeStateEvent;
     }
     profileStore.save({ ...current, activeProfileId: target.id });
-    activeProfile = target;
     return bridge.connect(target);
   });
 
@@ -143,6 +155,11 @@ function registerIpc(): void {
   ipcMain.handle(
     "reef:oauth:open",
     async (_event, payload: { url: string; options?: { useSshTunnel?: boolean } }) => {
+      const connected = bridge.getState();
+      const activeProfile = profileStore.load().profiles.find((p) => p.id === connected.profileId);
+      if (!connected.connected || !activeProfile || connected.mode === "demo" || connected.mode !== activeProfile.mode) {
+        return { opened: false, tunneled: false, error: "service_unavailable" };
+      }
       try {
         return await oauthTunnel.openLoginUrl(
           payload.url,
@@ -173,9 +190,10 @@ function registerIpc(): void {
 
 app.whenReady().then(async () => {
   profileStore = new ProfileStore(app.getPath("userData"));
-  const initial = ensureCliProfile(profileStore.load(), parseCliRoot(process.argv));
-  profileStore.save(initial);
-  activeProfile = initial.profiles.find((p) => p.id === initial.activeProfileId) ?? null;
+  const stored = profileStore.load();
+  const root = process.platform === "linux" ? parseCliRoot(process.argv) : null;
+  const initial = root ? profileStore.save(ensureCliProfile(stored, root)) : stored;
+  const activeProfile = initial.profiles.find((p) => p.id === initial.activeProfileId);
 
   registerIpc();
   createWindow();
