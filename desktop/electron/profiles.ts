@@ -1,26 +1,49 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ConnectionProfile, DesktopPreferences, ProfileStoreData } from "./shared";
+import { ConnectionProfile, ProfileStoreData } from "./shared";
 
-const DEFAULT_PREFERENCES: DesktopPreferences = {
-  theme: "system",
-  language: "en",
-  sendShortcut: "enter",
-};
+function readProfile(value: unknown): ConnectionProfile | null {
+  if (!value || typeof value !== "object") return null;
+  const p = value as Partial<ConnectionProfile>;
+  const { id, name, mode, coreRoot } = p;
+  if (typeof id !== "string" || !id || typeof name !== "string" || !name ||
+      typeof coreRoot !== "string" || (mode !== "local" && mode !== "ssh" && mode !== "demo")) {
+    return null;
+  }
+  // Copy only the known, non-secret fields applicable to this connection.
+  const profile: ConnectionProfile = { id, name, mode, coreRoot };
+  if (mode === "demo") return profile;
+  if (typeof p.repoPath === "string") profile.repoPath = p.repoPath;
+  if (typeof p.pythonExecutable === "string") profile.pythonExecutable = p.pythonExecutable;
+  if (mode === "ssh") {
+    if (typeof p.sshHost === "string") profile.sshHost = p.sshHost;
+    if (typeof p.sshUser === "string") profile.sshUser = p.sshUser;
+    if (p.sshPort !== undefined) {
+      if (!Number.isInteger(p.sshPort) || p.sshPort < 1 || p.sshPort > 65535) return null;
+      profile.sshPort = p.sshPort;
+    }
+    if (typeof p.sshIdentityFile === "string") profile.sshIdentityFile = p.sshIdentityFile;
+  }
+  return profile;
+}
 
-function defaultStore(): ProfileStoreData {
+function sanitize(data: Partial<ProfileStoreData>): ProfileStoreData {
+  const profiles = Array.isArray(data.profiles)
+    ? data.profiles.map(readProfile).filter((p): p is ConnectionProfile => !!p)
+    : [];
+  const prefs = data.preferences;
   return {
-    activeProfileId: null,
-    profiles: [],
-    preferences: { ...DEFAULT_PREFERENCES },
+    activeProfileId: profiles.find((p) => p.id === data.activeProfileId)?.id ?? null,
+    profiles,
+    preferences: {
+      theme: prefs?.theme === "light" || prefs?.theme === "dark" ? prefs.theme : "system",
+      language: prefs?.language === "zh" || prefs?.language === "auto" ? prefs.language : "en",
+      sendShortcut: prefs?.sendShortcut === "mod-enter" ? "mod-enter" : "enter",
+    },
   };
 }
 
-/**
- * Persists non-secret connection profiles and UI preferences in Electron's
- * userData directory with owner-only permissions. Never stores credentials,
- * tokens, message text, or reviewer notes.
- */
 export class ProfileStore {
   private readonly filePath: string;
 
@@ -30,63 +53,28 @@ export class ProfileStore {
 
   load(): ProfileStoreData {
     try {
-      const raw = fs.readFileSync(this.filePath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<ProfileStoreData>;
-      const profiles = Array.isArray(parsed.profiles)
-        ? parsed.profiles.filter((item): item is ConnectionProfile => this.isValidProfile(item))
-        : [];
-      const prefs = parsed.preferences ?? DEFAULT_PREFERENCES;
-      const activeProfileId =
-        typeof parsed.activeProfileId === "string" && profiles.some((p) => p.id === parsed.activeProfileId)
-          ? parsed.activeProfileId
-          : profiles[0]?.id ?? null;
-      return {
-        activeProfileId,
-        profiles,
-        preferences: {
-          theme: prefs.theme === "light" || prefs.theme === "dark" ? prefs.theme : "system",
-          language: prefs.language === "zh" || prefs.language === "auto" ? prefs.language : "en",
-          sendShortcut: prefs.sendShortcut === "mod-enter" ? "mod-enter" : "enter",
-        },
-      };
+      return sanitize(JSON.parse(fs.readFileSync(this.filePath, "utf8")));
     } catch {
-      return defaultStore();
+      return sanitize({});
     }
   }
 
   save(data: ProfileStoreData): ProfileStoreData {
-    const dir = path.dirname(this.filePath);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const sanitized: ProfileStoreData = {
-      activeProfileId: data.activeProfileId,
-      profiles: data.profiles.filter((item) => this.isValidProfile(item)),
-      preferences: {
-        theme: data.preferences.theme,
-        language: data.preferences.language,
-        sendShortcut: data.preferences.sendShortcut,
-      },
-    };
-    const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(sanitized, null, 2) + "\n", {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    fs.renameSync(tmp, this.filePath);
-    return sanitized;
-  }
-
-  private isValidProfile(value: unknown): value is ConnectionProfile {
-    if (!value || typeof value !== "object") {
-      return false;
+    const sanitized = sanitize(data);
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
+    const tmp = `${this.filePath}.${randomUUID()}.tmp`;
+    const fd = fs.openSync(tmp, "wx", 0o600);
+    try {
+      try {
+        fs.writeFileSync(fd, JSON.stringify(sanitized, null, 2) + "\n", "utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmp, this.filePath);
+    } catch (error) {
+      fs.rmSync(tmp, { force: true });
+      throw error;
     }
-    const candidate = value as Partial<ConnectionProfile>;
-    return (
-      typeof candidate.id === "string" &&
-      candidate.id.length > 0 &&
-      typeof candidate.name === "string" &&
-      candidate.name.length > 0 &&
-      (candidate.mode === "local" || candidate.mode === "ssh" || candidate.mode === "demo") &&
-      typeof candidate.coreRoot === "string"
-    );
+    return sanitized;
   }
 }

@@ -347,7 +347,8 @@ def recovery_status(core):
                    "last_attempt_ns": None, "last_attempt_reason": None,
                    "receipt_storage_bytes": None, "receipt_storage_alert": True}
         blocked, state = "recovery_receipt_unavailable", "unknown"
-    return {"state": state, "local_export": state, "external_coverage": "not_attached",
+    return {"state": state, "local_export": state, "external_backup_required": False,
+            "external_coverage": "not_attached",
             **history, "export_blocked": blocked, "recovery_readiness": "not_established",
             "last_external_capture_ns": None, "checkpoint_age_alert": None,
             "backup_operational": False, "external_checkpoint_age_ns": None,

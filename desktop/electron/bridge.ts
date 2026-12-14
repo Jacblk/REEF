@@ -113,7 +113,7 @@ export type SpawnFn = (command: string, args: string[]) => ChildProcessWithoutNu
  */
 export class BridgeManager {
   private child: ChildProcessWithoutNullStreams | null = null;
-  private activeProfile: ConnectionProfile | null = null;
+  private state: BridgeStateEvent = { connected: false, profileId: null, mode: null, detail: null };
   private buffer = "";
   private pending = new Map<string, PendingCall>();
   private stateListener: ((event: BridgeStateEvent) => void) | null = null;
@@ -136,103 +136,69 @@ export class BridgeManager {
   }
 
   getState(): BridgeStateEvent {
-    return {
-      connected: this.child !== null && !this.child.killed,
-      profileId: this.activeProfile?.id ?? null,
-      mode: this.activeProfile?.mode ?? null,
-      detail: this.child ? "Bridge ready" : null,
-    };
+    return this.state;
   }
 
-  private emitState(event: BridgeStateEvent): void {
-    this.stateListener?.(event);
+  private changeState(profile: ConnectionProfile | null, connected: boolean, detail: string | null) {
+    this.state = { connected, profileId: profile?.id ?? null, mode: profile?.mode ?? null, detail };
+    this.stateListener?.(this.state);
+    return this.state;
   }
 
   async connect(profile: ConnectionProfile): Promise<BridgeStateEvent> {
     this.disconnect();
     if (profile.mode === "demo") {
-      this.activeProfile = profile;
-      const state: BridgeStateEvent = {
-        connected: true,
-        profileId: profile.id,
-        mode: "demo",
-        detail: "Preview workspace",
-      };
-      this.emitState(state);
-      return state;
+      return this.changeState(profile, true, "Preview workspace");
     }
 
-    const spec = buildSpawnSpec(profile, this.localRepoRoot);
-    const child = this.spawnFn(spec.command, spec.args);
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      const spec = buildSpawnSpec(profile, this.localRepoRoot);
+      child = this.spawnFn(spec.command, spec.args);
+    } catch {
+      return this.changeState(profile, false, "invalid_connection_profile");
+    }
     this.child = child;
-    this.activeProfile = profile;
-    this.buffer = "";
+    this.changeState(profile, false, null);
 
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => this.handleStdout(chunk));
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", () => {
-      // Intentionally ignore raw stderr lines to avoid leaking paths or host details.
+    child.stdout.on("data", (chunk: string) => {
+      if (this.child === child) this.handleStdout(chunk);
     });
-    child.on("error", () => {
-      if (this.child === child) {
-        this.failAllPending("service_unavailable", false);
-        this.child = null;
-        this.emitState({
-          connected: false,
-          profileId: profile.id,
-          mode: profile.mode,
-          detail: "bridge_spawn_failed",
-        });
-      }
-    });
-    child.on("close", () => {
-      if (this.child === child) {
-        this.failAllPending("service_reply_unknown", true);
-        this.child = null;
-        this.emitState({
-          connected: false,
-          profileId: profile.id,
-          mode: profile.mode,
-          detail: "bridge_disconnected",
-        });
-      }
-    });
-
-    const ping = await this.request("bridge_ping", {}, "priority");
-    if (ping.status !== "known") {
-      this.disconnect();
-      const failed: BridgeStateEvent = {
-        connected: false,
-        profileId: profile.id,
-        mode: profile.mode,
-        detail: ping.reason || "bridge_handshake_failed",
-      };
-      this.emitState(failed);
-      return failed;
-    }
-
-    const connected: BridgeStateEvent = {
-      connected: true,
-      profileId: profile.id,
-      mode: profile.mode,
-      detail: null,
+    // Drain diagnostics without sending private paths or host details to the UI.
+    child.stderr.resume();
+    const lost = (reason: string) => {
+      if (this.child !== child) return;
+      this.stopChild();
+      this.changeState(profile, false, reason);
     };
-    this.emitState(connected);
-    return connected;
+    child.on("error", () => lost("bridge_spawn_failed"));
+    child.stdin.on("error", () => lost("bridge_disconnected"));
+    child.on("close", () => lost("bridge_disconnected"));
+
+    // A running bridge alone says nothing about the target profile or Core socket.
+    const ping = await this.send("bridge_ping", {}, "priority");
+    if (this.child !== child) return this.state;
+    if (ping.status !== "known" || ping.result?.bridge_version !== 1) {
+      lost("bridge_handshake_failed");
+      return this.state;
+    }
+    const snapshot = await this.send("snapshot", {}, "normal");
+    if (this.child !== child) return this.state;
+    if (snapshot.status !== "known" || !snapshot.result) {
+      lost(snapshot.status === "rejected" && snapshot.reason ? snapshot.reason : "service_unavailable");
+      return this.state;
+    }
+    return this.changeState(profile, true, null);
   }
 
   async testConnection(profile: ConnectionProfile): Promise<ServiceReply> {
-    if (profile.mode === "demo") {
-      return { status: "known", result: { mode: "demo" }, reason: null };
-    }
     const probe = new BridgeManager(this.localRepoRoot, this.spawnFn);
     try {
       const state = await probe.connect(profile);
-      if (!state.connected) {
-        return { status: "rejected", result: null, reason: state.detail || "bridge_handshake_failed" };
-      }
-      return await probe.request("snapshot", {}, "normal");
+      return state.connected
+        ? { status: "known", result: { mode: state.mode }, reason: null }
+        : { status: "rejected", result: null, reason: state.detail || "bridge_handshake_failed" };
     } finally {
       probe.disconnect();
     }
@@ -242,6 +208,17 @@ export class BridgeManager {
     action: string,
     args: Record<string, unknown> = {},
     lane: RequestLane = "normal"
+  ): Promise<ServiceReply> {
+    if (!this.state.connected) {
+      return Promise.resolve({ status: "rejected", result: null, reason: "service_unavailable" });
+    }
+    return this.send(action, args, lane);
+  }
+
+  private send(
+    action: string,
+    args: Record<string, unknown>,
+    lane: RequestLane
   ): Promise<ServiceReply> {
     const child = this.child;
     if (!child || child.killed || !child.stdin.writable) {
@@ -253,6 +230,11 @@ export class BridgeManager {
     }
 
     const id = randomUUID();
+    // The Python bridge cannot recover a request ID from an oversized line.
+    const frame = JSON.stringify({ id, lane, action, arguments: args }) + "\n";
+    if (Buffer.byteLength(frame, "utf8") > 2 * 1024 * 1024) {
+      return Promise.resolve({ status: "rejected", result: null, reason: "bridge_frame_too_large" });
+    }
     const operationId = typeof args.operation_id === "string" ? args.operation_id : undefined;
     const timeoutMs = SLOW_ACTIONS.has(action) ? SLOW_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
 
@@ -270,7 +252,6 @@ export class BridgeManager {
 
       this.pending.set(id, { resolve, timer, operationId });
 
-      const frame = JSON.stringify({ id, lane, action, arguments: args }) + "\n";
       child.stdin.write(frame, "utf8", (err) => {
         if (err && this.pending.delete(id)) {
           clearTimeout(timer);
@@ -285,11 +266,16 @@ export class BridgeManager {
   }
 
   disconnect(): void {
+    this.stopChild();
+    if (this.state.profileId !== null) this.changeState(null, false, null);
+  }
+
+  private stopChild(): void {
     const child = this.child;
     this.child = null;
     this.buffer = "";
     this.failAllPending("service_reply_unknown", true);
-    if (child && !child.killed) {
+    if (child && !child.killed && child.exitCode == null) {
       try {
         child.stdin.end();
       } catch {

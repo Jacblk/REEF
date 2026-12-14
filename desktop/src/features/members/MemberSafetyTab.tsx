@@ -32,7 +32,7 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
 
   // Termination & deletion confirmations
   const [stageAConfirm, setStageAConfirm] = useState(false);
-  const [stageBConfirm, setStageBConfirm] = useState(false);
+  const [stageBConfirm, setStageBConfirm] = useState<string | null>(null);
   const [stageBBusy, setStageBBusy] = useState(false);
   const [continueConfirm, setContinueConfirm] = useState(false);
   const [deletionScope, setDeletionScope] = useState("sealed_member");
@@ -52,7 +52,12 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
         const term = (r.termination && typeof r.termination === "object"
           ? r.termination
           : {}) as Record<string, unknown>;
-        const stage = typeof term.stage === "string" ? term.stage : member.lifecycle.termination_stage;
+        const stage = typeof term.stage === "string" ? term.stage : null;
+        const reminder = (term.reminder ?? {}) as Record<string, unknown>;
+        const suspended = Boolean(r.suspension || r.b55_suspended);
+        const controls = Array.isArray(r.controls)
+          ? r.controls.filter((c) => c.effective && c.expires_at_ns > Date.now() * 1e6)
+          : Array.isArray(r.active_controls) ? r.active_controls : [];
         const disclosures =
           slReply.status === "known" && Array.isArray(slReply.result?.disclosures)
             ? slReply.result.disclosures
@@ -60,25 +65,25 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
         const isSealedOrRemoved = stage === "sealed" || member.identity_state === "sealed" || member.identity_state === "removed";
         setDetail({
           member_id: member.member_id,
-          control_state: String(r.control_state || "normal"),
+          control_state: stage === "sealed" || stage === "stage_a" ? stage
+            : suspended || controls.length || r.admissions_closed ? "blocked"
+            : r.admissions_closed === false ? "normal" : "unknown",
           admissions_closed: Boolean(r.admissions_closed),
-          active_controls: Array.isArray(r.active_controls)
-            ? (r.active_controls as MemberLifecycleDetail["active_controls"])
-            : [],
+          active_controls: controls,
           termination: {
             stage,
-            stage_a_id: typeof term.stage_a_id === "string" ? term.stage_a_id : member.lifecycle.stage_a_id,
+            stage_a_id: typeof term.stage_a_id === "string" ? term.stage_a_id : null,
             decided_at_ns: typeof term.decided_at_ns === "number" ? term.decided_at_ns : null,
             execution_confirmed_stopped:
               typeof term.execution_confirmed_stopped === "boolean"
                 ? term.execution_confirmed_stopped
                 : null,
-            clock_started: Boolean(term.clock_started),
-            clock_stopped: Boolean(term.clock_stopped),
-            clock_deadline_ns: typeof term.clock_deadline_ns === "number" ? term.clock_deadline_ns : null,
+            clock_started: Boolean(reminder.clock_active ?? term.clock_started),
+            clock_stopped: Boolean(reminder.clock_stopped_at_ns || term.clock_stopped),
+            clock_deadline_ns: typeof reminder.timeout_due_at_ns === "number" ? reminder.timeout_due_at_ns : null,
             sealed_at_ns: typeof term.sealed_at_ns === "number" ? term.sealed_at_ns : null,
           },
-          b55_suspended: Boolean(r.b55_suspended),
+          b55_suspended: suspended,
           deletions: Array.isArray(r.deletions) ? (r.deletions as MemberLifecycleDetail["deletions"]) : [],
           retained_bytes: typeof r.retained_bytes === "number" ? r.retained_bytes : null,
           disclosures,
@@ -87,6 +92,8 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
             disclosures.length > 0 &&
             !member.lifecycle.state_loss.continued_after_total_state_loss,
         });
+      } else {
+        setDetail(null);
       }
     } finally {
       setLoading(false);
@@ -177,8 +184,8 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
   };
 
   const handleStageB = async () => {
-    const stageAId = detail?.termination.stage_a_id;
-    if (!stageAId) return;
+    const stageAId = stageBConfirm;
+    if (!stageAId || stageAId !== detail?.termination.stage_a_id || stageBBusy) return;
     setStageBBusy(true);
     try {
       const reply = await request("termination_stage_b", {
@@ -187,7 +194,7 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
         operation_id: generateOperationId(),
         intent: "terminate",
       });
-      setStageBConfirm(false);
+      setStageBConfirm(null);
       if (reply.status === "known") {
         pushToast("danger", lang === "zh" ? "成员已永久封存。" : "Member permanently sealed.");
         await loadLifecycle();
@@ -258,7 +265,7 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
     }
   };
 
-  const stage = detail?.termination.stage ?? member.lifecycle.termination_stage;
+  const stage = detail ? detail.termination.stage : member.lifecycle.termination_stage;
   const isStageA = stage === "stage_a";
   const isSealed = stage === "sealed" || member.identity_state === "sealed";
 
@@ -271,10 +278,10 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
             <ShieldCheck className="h-4 w-4 text-indigo-500" />
             <h3 className="text-sm font-semibold">{t.members.safetyStatusTitle}</h3>
             <StatusPill
-              tone={isSealed ? "danger" : isStageA || (detail?.active_controls.length ?? 0) > 0 ? "warning" : "success"}
+              tone={isSealed ? "danger" : detail?.control_state === "normal" ? "success" : "warning"}
               dot
             >
-              {translateState(detail?.control_state ?? (isSealed ? "sealed" : "normal"), lang)}
+              {translateState(isSealed ? "sealed" : detail?.control_state, lang)}
             </StatusPill>
           </div>
           <Button size="sm" variant="ghost" disabled={loading} onClick={() => void loadLifecycle()}>
@@ -463,7 +470,8 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
             <div className="text-xs font-semibold">{t.members.step2Title}</div>
             {isStageA && (
               <>
-                <Button size="sm" variant="danger" loading={stageBBusy} onClick={() => setStageBConfirm(true)}>
+                <Button size="sm" variant="danger" loading={stageBBusy} disabled={!detail?.termination.stage_a_id}
+                  onClick={() => setStageBConfirm(detail?.termination.stage_a_id ?? null)}>
                   {t.members.confirmStep2}
                 </Button>
                 <p className="text-[11px] text-[var(--text-muted)]">{t.members.step2EmergencyNote}</p>
@@ -550,8 +558,8 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
       />
 
       <ConfirmDialog
-        open={stageBConfirm}
-        onClose={() => setStageBConfirm(false)}
+        open={isStageA && !!stageBConfirm && stageBConfirm === detail?.termination.stage_a_id}
+        onClose={() => setStageBConfirm(null)}
         onConfirm={() => void handleStageB()}
         title={t.members.step2ConfirmTitle}
         body={t.members.step2ConfirmBody}

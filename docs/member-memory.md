@@ -56,7 +56,7 @@ removing expired bodies. It does not authorize replay of unknown effects.
 Ordinary ChatGPT turns retain the no-total-token-budget policy and do not add the
 unsupported transport output-token cap. Synthetic profiles continue to use the
 explicit input/output budget contract described below. Native desktop/provider
-acceptance and H2 external encrypted backup/restore coverage remain unverified.
+acceptance and optional H2 external encrypted backup/restore coverage remain unverified.
 
 The remaining sections document the preserved synthetic contract unless they
 explicitly say otherwise.

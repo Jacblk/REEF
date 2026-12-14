@@ -38,7 +38,10 @@ export class OAuthTunnelManager {
   ): Promise<OAuthOpenResult> {
     const { url, port } = validatePublicLoginUrl(rawUrl);
 
-    if (!profile || profile.mode === "local" || profile.mode === "demo") {
+    if (!profile || profile.mode === "demo") {
+      return { opened: false, tunneled: false, error: "service_unavailable" };
+    }
+    if (profile.mode === "local") {
       await openExternal(url);
       return { opened: true, tunneled: false };
     }
@@ -83,14 +86,20 @@ export class OAuthTunnelManager {
     const proc = spawn("ssh", args, { stdio: "ignore", windowsHide: true });
     this.tunnel = proc;
     this.activePort = port;
-    proc.on("exit", () => {
+    const clear = () => {
       if (this.tunnel === proc) {
         this.tunnel = null;
         this.activePort = null;
       }
-    });
-
-    await waitForLocalPort(port, 5000, () => proc.exitCode !== null || proc.killed);
+    };
+    proc.once("error", clear);
+    proc.once("exit", clear);
+    try {
+      await waitForLocalPort(port, 5000, () => this.tunnel !== proc || proc.exitCode !== null || proc.killed);
+    } catch (error) {
+      if (this.tunnel === proc) this.close();
+      throw error;
+    }
   }
 }
 
@@ -105,7 +114,8 @@ function waitForLocalPort(port: number, timeoutMs: number, aborted: () => boolea
       const socket = net.createConnection({ host: "127.0.0.1", port });
       socket.once("connect", () => {
         socket.end();
-        resolve();
+        if (aborted()) reject(new Error("SSH OAuth tunnel closed"));
+        else resolve();
       });
       socket.once("error", () => {
         socket.destroy();

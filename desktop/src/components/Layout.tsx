@@ -67,7 +67,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         },
       });
     }
-    if (snapshot.control_storage.alert || snapshot.retained_storage.alert || snapshot.retained_storage.pressure) {
+    if (snapshot.control_storage.alert || snapshot.retained_storage.alert || snapshot.retained_storage.pressure || snapshot.recovery.storage_alert) {
       list.push({
         id: "storage-low",
         tone: "warning",
@@ -83,6 +83,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         id: "recovery-blocked",
         tone: "warning",
         text: t.alerts.recoveryBlocked,
+        action: () => {
+          setSettingsSection("health");
+          setRoute("settings");
+        },
+      });
+    }
+    if (snapshot.recovery.unconfirmed_exports > 0) {
+      list.push({
+        id: "unconfirmed-exports",
+        tone: "warning",
+        text: t.alerts.exportUnconfirmed.replace("{count}", String(snapshot.recovery.unconfirmed_exports)),
         action: () => {
           setSettingsSection("health");
           setRoute("settings");

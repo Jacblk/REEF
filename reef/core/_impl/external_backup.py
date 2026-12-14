@@ -313,7 +313,8 @@ class ExternalBackup:
             return None
 
     def status(self, local=None):
-        report = {"local_export": self._local_export(local), "external_coverage": "damaged",
+        report = {"local_export": self._local_export(local), "external_backup_required": False,
+                  "external_coverage": "damaged",
                   "last_external_capture_ns": None, "checkpoint_age_alert": None,
                   "repository_storage_bytes": allocated_storage(self.repository),
                   "repository_free_bytes": None, "next_publication_peak_bytes": None,

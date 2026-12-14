@@ -332,6 +332,13 @@ class RecoverySummaryTests(unittest.TestCase):
         absent = desktop.recovery_view({"state": "not_configured"})
         self.assertEqual(absent["external_coverage"], "not_attached")
         self.assertEqual(absent["recovery_readiness"], "not_established")
+        self.assertIn("Off-host backup is optional", absent["summary"])
+        alerts = desktop.system_alerts_view({"recovery": absent})["alerts"]
+        self.assertFalse(any(item["code"].startswith("recovery_") for item in alerts))
+        for payload in ({}, {"external_coverage": "unrecognized"}, {"external_coverage": []}):
+            unknown = desktop.recovery_view(payload)
+            self.assertEqual(unknown["external_coverage"], "unknown")
+            self.assertNotIn("No repository attached", unknown["summary"])
 
 
 class ConnectionAndFallbackViewTests(unittest.TestCase):

@@ -774,6 +774,19 @@ os._exit(75)
         result = command("recovery-view")
         self.assertEqual(result["result"]["state"], "restricted")
 
+    def test_service_admits_local_work_without_an_external_repository(self):
+        with CoreService(self.core) as service:
+            status = service.request("snapshot")["result"]["recovery"]
+            self.assertIs(status["external_backup_required"], False)
+            self.assertEqual(status["external_coverage"], "not_attached")
+            self.assertEqual(status["local_export"], "not_configured")
+            self.assertIsNone(status["export_blocked"])
+            self.assertIsNone(status["checkpoint_age_alert"])
+            self.assertFalse(status["backup_operational"])
+            self.assertEqual(status["recovery_readiness"], "not_established")
+            reply = service.request("group_create", title="Local group", operation_id=uuid4().hex)
+            self.assertEqual(reply["status"], "known", reply)
+
     def test_service_metadata_export_and_status_preserve_separate_coverage(self):
         operation = uuid4().hex
         with CoreService(self.core) as service:
@@ -784,6 +797,7 @@ os._exit(75)
             status = service.request("recovery_status")["result"]
             self.assertEqual(status["state"], "local_staging_only")
             self.assertEqual(status["local_export"], "local_staging_only")
+            self.assertIs(status["external_backup_required"], False)
             self.assertEqual(status["external_coverage"], "not_attached")
             self.assertEqual(status["recovery_readiness"], "not_established")
             self.assertEqual(status["checkpoint_age_target"], "not_claimed")

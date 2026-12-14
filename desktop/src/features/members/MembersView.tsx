@@ -31,11 +31,15 @@ export const MembersView: React.FC = () => {
     request,
     pushToast,
     copyText,
+    connection,
+    uncertainOps,
+    recordUncertainOp,
+    clearUncertainOp,
   } = useApp();
 
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterMode>("all");
-  const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
+  const [stopTarget, setStopTarget] = useState<{ member: string; operation: string } | null>(null);
   const [stopping, setStopping] = useState(false);
 
   const members = snapshot?.members ?? [];
@@ -68,20 +72,52 @@ export const MembersView: React.FC = () => {
 
   const selected = members.find((m) => m.member_id === selectedMemberId) ?? filtered[0] ?? null;
 
+  const pendingStop = uncertainOps.find((op) => op.kind === "stop" && op.profileId === connection.profileId
+    && op.targetId === selected?.member_id);
+
+  const checkStop = async () => {
+    if (!pendingStop || !selected) return;
+    const reply = await request("lookup", { operation_id: pendingStop.operationId }, "priority");
+    const receipt = reply.result;
+    const outcome = receipt?.outcome as Record<string, unknown> | undefined;
+    if (reply.status === "known" && receipt?.operation_id === pendingStop.operationId &&
+        receipt.action === "activity_stop" && receipt.member_id === selected.member_id &&
+        (receipt.state === "settled" || receipt.state === "refused") &&
+        (outcome?.status === "rejected" || outcome?.status === "known")) {
+      clearUncertainOp(pendingStop.operationId);
+      if (outcome.status === "rejected") pushToast("warning", translateReason(String(outcome.reason), lang));
+      await refreshSnapshot();
+    } else {
+      pushToast("info", translateReason(reply.reason ?? "service_reply_unknown", lang));
+    }
+  };
+
+  const stopMatches = !pendingStop && !!stopTarget && !!selected?.can_stop &&
+    stopTarget.member === selected.member_id && stopTarget.operation === selected.active_operation_id;
+
+  useEffect(() => {
+    if (!stopMatches) setStopTarget(null);
+  }, [stopMatches]);
+
   const handleStopActivity = async () => {
-    if (!selected?.active_operation_id) return;
+    if (!stopTarget || !stopMatches || stopping) return;
+    const prefix = snapshot?.resources?.operation_prefix ?? "";
+    const operationId = prefix + generateOperationId().slice(prefix.length);
     setStopping(true);
     try {
       const reply = await request(
         "activity_stop",
         {
-          member_id: selected.member_id,
-          operation_id: generateOperationId(),
-          target_operation_id: selected.active_operation_id,
+          member_id: stopTarget.member,
+          operation_id: operationId,
+          target_operation_id: stopTarget.operation,
         },
         "priority"
       );
-      setStopConfirmOpen(false);
+      setStopTarget(null);
+      if (reply.status !== "rejected") {
+        recordUncertainOp({ kind: "stop", operationId, profileId: connection.profileId, targetId: stopTarget.member });
+      }
       if (reply.status === "known") {
         pushToast("info", lang === "zh" ? "已发送停止当前活动的请求。" : "Stop request submitted.");
         await refreshSnapshot();
@@ -202,7 +238,7 @@ export const MembersView: React.FC = () => {
           })}
         </div>
 
-        {snapshot?.member_page.supported && (snapshot.member_page.offset > 0 || snapshot.member_page.next_cursor) && (
+        {snapshot?.member_page.supported && (snapshot.member_page.selected_single || snapshot.member_page.offset > 0 || snapshot.member_page.next_cursor) && (
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3 py-2">
             <Button size="sm" variant="ghost" onClick={() => void refreshSnapshot({ memberCursor: "" })}>
               {t.members.firstPage}
@@ -264,8 +300,14 @@ export const MembersView: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
-                {selected.active_operation_id && (
-                  <Button variant="danger" size="sm" onClick={() => setStopConfirmOpen(true)}>
+                {pendingStop ? (
+                  <Button size="sm" variant="secondary" onClick={() => void checkStop()}>
+                    {t.settings.lookupAction}
+                  </Button>
+                ) : selected.can_stop && selected.active_operation_id && (
+                  <Button variant="danger" size="sm" onClick={() => setStopTarget({
+                    member: selected.member_id, operation: selected.active_operation_id!,
+                  })}>
                     <Square className="h-3.5 w-3.5" />
                     <span>{t.members.stopActivity}</span>
                   </Button>
@@ -364,6 +406,7 @@ export const MembersView: React.FC = () => {
                       { key: "member_id", value: selected.member_id },
                       { key: "connection_id", value: selected.connection_id },
                       { key: "active_operation_id", value: selected.active_operation_id },
+                      { key: "stop_operation_id", value: pendingStop?.operationId },
                       { key: "restart_recovery", value: selected.restart_recovery },
                     ]}
                   />
@@ -373,18 +416,18 @@ export const MembersView: React.FC = () => {
 
             {/* Tab 2: Embedded VM Hardware */}
             {selectedMemberTab === "environment" && (
-              <MemberEnvironmentTab memberId={selected.member_id} />
+              <MemberEnvironmentTab key={selected.member_id} memberId={selected.member_id} />
             )}
 
             {/* Tab 3: Safety & Lifecycle */}
-            {selectedMemberTab === "safety" && <MemberSafetyTab member={selected} />}
+            {selectedMemberTab === "safety" && <MemberSafetyTab key={selected.member_id} member={selected} />}
           </div>
         )}
       </section>
 
       <ConfirmDialog
-        open={stopConfirmOpen}
-        onClose={() => setStopConfirmOpen(false)}
+        open={stopMatches}
+        onClose={() => setStopTarget(null)}
         onConfirm={() => void handleStopActivity()}
         title={t.members.stopActivityConfirmTitle}
         body={t.members.stopActivityConfirmBody}

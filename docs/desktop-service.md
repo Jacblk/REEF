@@ -1,6 +1,7 @@
 # Core service and local desktop
 
-Core runs independently of graphical login. [Open Reef manually](#open-reef-manually)
+Core runs independently of graphical login. Open the [Linux desktop package](desktop-release.md)
+or [run the legacy client manually](#open-reef-manually)
 on the host, in a remote desktop or over SSH. Each window connects to the same
 private control interface. Conversations is the home screen with continuing
 private chats and authorized mixed groups.
@@ -14,8 +15,11 @@ The sixth adds [member-authorized autonomous activity](autonomous-activity.md).
 latest admitted attempt, last complete local capture and latest externally
 verified capture separately. The desktop reports source timeouts, space
 pressure and verified points older than one hour when evidence is available.
-The service has no attached encrypted repository or backup schedule.
-Operational recovery readiness remains unverified. The optional
+Off-host backup is optional. The service starts without a repository, a
+backup schedule or a second machine. The desktop shows an unattached repository
+as unconfigured. An unavailable status remains unknown. Local export failures
+and stale or damaged repository copies still need attention. Operational
+recovery readiness remains unverified. The optional
 [Core reminder mailbox](reminder-mailbox.md) remains paused unless an operator
 explicitly supplies an owner-private configuration.
 
@@ -35,7 +39,7 @@ controls. It communicates with `CoreService` exclusively through
 public `CoreServiceClient` Unix socket transport (`SO_PEERCRED` authenticated)
 and never opens a network listening port:
 
-- **Local Linux mode:** Electron launches `python3 -B tools/reef_desktop_bridge.py --root "$REEF_CORE_ROOT"` directly.
+- On Linux, Electron launches `python3 -B tools/reef_desktop_bridge.py --root "$REEF_CORE_ROOT"` directly. The [Linux installer](desktop-release.md) includes the script and the Python package. Leave the local checkout field blank to use them. A successful connection requires a Core snapshot from the selected profile.
 - **Remote SSH mode (Windows / macOS / remote Linux):** Electron invokes `ssh -T -o BatchMode=yes ... python3 -B <checkout>/tools/reef_desktop_bridge.py --root <core_root>` over stdio. Credentials, SQLite stores, and `control.sock` stay on the Linux host.
 - **Dual-lane safety dispatch:** Direct human containment (`lifecycle_control`), activity stop, interrupt, and receipt lookup run on a dedicated priority worker pool so a slow Stage B termination review cannot block urgent controls.
 - **OAuth browser sign-in over SSH:** Users can either copy the validated `http://127.0.0.1:<port>/auth/start?state=...` link to a host browser, or opt in to a temporary single-port SSH loopback forward (`-L 127.0.0.1:<port>:127.0.0.1:<port>`) scoped strictly to that login attempt and closed automatically on completion, cancellation, or window close.
@@ -43,11 +47,11 @@ and never opens a network listening port:
 
 ```sh
 cd desktop
-npm install
+npm ci
 npm run typecheck
 npm run test
 npm run build
-npm run dev:electron -- --root "$REEF_CORE_ROOT"
+npx --no-install electron . --root "$REEF_CORE_ROOT"
 ```
 
 The execution service began with Stage 1 of the accepted
@@ -486,9 +490,10 @@ wrapping:
 
 ## Boot startup
 
-Before deployment, preview [worker capacity](activity-admission.md#local-capacity-and-laya),
-calibrate [host pressure protection](activity-admission.md#host-pressure-and-the-b49-stop-path),
-and run the [isolated recovery drill](restricted-recovery.md#pre-deployment-recovery-drill).
+Before deployment, preview [worker capacity](activity-admission.md#local-capacity-and-laya)
+and calibrate [host pressure protection](activity-admission.md#host-pressure-and-the-b49-stop-path).
+If you choose off-host backup, run the [isolated recovery drill](restricted-recovery.md#pre-deployment-recovery-drill)
+before relying on that protection. A local-only deployment can skip this drill.
 Every normal service start offers [one wake per member](autonomous-activity.md#one-wake-per-service-start),
 including resting members. Members decide whether to act or start their own QEMU.
 The activity panel distinguishes rest, offline guests, startup wake results and

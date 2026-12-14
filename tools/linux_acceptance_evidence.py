@@ -621,6 +621,7 @@ def published_contract():
         "recovery_free_headroom_bytes": RECOVERY_FREE_HEADROOM_BYTES,
         "recovery_staging_free_for_maximum_plaintext_bytes": None,
         "recovery_staging_base_bytes": RECOVERY_HEADER_BYTES + RECOVERY_FREE_HEADROOM_BYTES,
+        "external_backup_required": False,
         "external_checkpoint_cap": None,
         "external_rotation": "prospective_preauthorization_required",
         "external_coverage_points": {"hourly": 24, "daily": 7, "weekly": 4},

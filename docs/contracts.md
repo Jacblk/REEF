@@ -622,7 +622,10 @@ native acceptance.
 [Scoped recovery](restricted-recovery.md) adds public journal capture
 interfaces, an inert `RecoveryView`, a local `RecoveryControls` ledger, and
 `ExternalBackup` for a caller-sealed repository directory outside the live
-profile. Current authority is required for private archive reads. The ledger
+profile. Off-host backup is optional for installation and normal operation.
+Core reports `external_backup_required: false` independently of observed
+coverage. An unattached repository leaves host-loss protection unverified.
+Current authority is required for private archive reads. The ledger
 does not make that authority durable or fence the previous owner. The sealed
 directory alone provides no off-host durability or proof of readiness.
 New bundles stream all covered domains from one cut. Only a busy source

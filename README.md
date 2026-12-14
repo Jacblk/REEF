@@ -4,21 +4,28 @@ The smallest runnable path is the member registry. `init` creates a private stor
 
 ## Open the Reef UI
 
-### Cross-platform Desktop App (Windows, macOS, Linux)
+### Reef Desktop
 
-The modern Reef desktop client (`desktop/`) runs natively on Windows, macOS, and
-Linux without X11 or RDP. On Linux it connects locally to `control.sock` via
-`tools/reef_desktop_bridge.py`; from Windows or macOS it connects securely over
-OpenSSH stdio with zero open host ports.
+The first installer targets Linux x64. See the [Linux desktop release guide](docs/desktop-release.md)
+for the Debian package, portable AppImage, checksums and local build instructions.
+Both include the Python bridge. Local connections need Python 3.11 or later and a
+running Core service owned by the same user. You can also open the interactive
+preview with synthetic data or connect to a Linux host over OpenSSH.
+
+**Off-host backup is optional.** You can install and run Reef without a second
+machine, remote repository or backup keys. Losing the host may destroy local
+copies too. See [recovery scope and optional off-host protection](docs/restricted-recovery.md).
+
+To run the Electron client from source with Node.js 22.12 or later in the 22.x series, use
 
 ```sh
 cd desktop
-npm install
-npm run dev:electron -- --root "$REEF_CORE_ROOT"
+npm ci
+npm run dev:electron
 ```
 
-See [cross-platform desktop setup](docs/desktop-service.md#cross-platform-electron-desktop)
-for SSH remote profiles, OAuth sign-in, and packaging (`npm run package`).
+The [desktop setup guide](docs/desktop-service.md#cross-platform-electron-desktop)
+covers local and SSH profiles, sign-in and connection requirements.
 
 ### Legacy Tk UI on Linux
 
@@ -138,15 +145,12 @@ python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 ```
 
-GitHub Actions runs these same two commands on every pull request and on every
-push to `main`, on Python 3.11 and Python 3.14. The
-[development commands](docs/development.md#current-commands) describe that run,
-including the BusyBox package it installs and the tests that still skip.
-
-The repository checker needs the pinned Git source objects described in
-[development](docs/development.md). Local checks do not launch native Habitat
-experiments or establish live provider support. See the validation page for the
-limits of recorded evidence and the migration verification record.
+Pull requests and pushes to `main` run the structural checker and the product
+suite on Python 3.11 and 3.14. A separate job runs desktop checks on Node 22.
+The weekly and on-demand archive job installs BusyBox and fetches pinned
+`design` objects for the provenance check and full suite. See
+[development commands](docs/development.md#current-commands) and
+[validation scope](docs/validation.md) for skips and limits of the offline evidence.
 
 ## Design and historical evidence
 

@@ -34,6 +34,7 @@ describe("Electron bridge & security validation", () => {
     const valid = "http://127.0.0.1:43210/auth/start?state=" + "A".repeat(40);
     expect(validatePublicLoginUrl(valid)).toEqual({ url: valid, port: 43210 });
 
+    expect(() => validatePublicLoginUrl(valid.replace("127.0.0.1", "127.1"))).toThrow();
     expect(() => validatePublicLoginUrl("https://evil.example/auth/start?state=" + "A".repeat(40))).toThrow();
     expect(() => validatePublicLoginUrl("http://127.0.0.1:43210/other?state=" + "A".repeat(40))).toThrow();
     expect(() => validatePublicLoginUrl("http://127.0.0.1:43210/auth/start?state=short")).toThrow();
@@ -82,6 +83,33 @@ describe("Electron bridge & security validation", () => {
     ).toThrow();
   });
 
+  it("requires a responding Core, even when the Python bridge can answer ping", async () => {
+    const proc = makeFakeChild();
+    proc.stdin.on("data", (chunk) => {
+      const { id, action } = JSON.parse(String(chunk));
+      const reply = action === "bridge_ping"
+        ? { status: "known", result: { bridge_version: 1 } }
+        : { status: "rejected", result: null, reason: "service_unavailable" };
+      proc.stdout.write(JSON.stringify({ id, reply }) + "\n");
+    });
+    const manager = new BridgeManager("/repo", () => proc);
+    const connecting = manager.connect({ id: "local", name: "Local", mode: "local", coreRoot: "/core" });
+    expect(manager.getState().connected).toBe(false);
+    expect(await connecting).toMatchObject({ connected: false, detail: "service_unavailable" });
+    expect(proc.killed).toBe(true);
+  });
+
+  it("does not tear down the new profile when an older handshake finishes late", async () => {
+    const proc = makeFakeChild();
+    const manager = new BridgeManager("/repo", () => proc);
+    const first = manager.connect({ id: "local", name: "Local", mode: "local", coreRoot: "/core" });
+    const second = await manager.connect({ id: "demo", name: "Preview", mode: "demo", coreRoot: "" });
+    await first;
+    expect(manager.getState()).toEqual(second);
+    manager.disconnect();
+    expect(manager.getState()).toMatchObject({ connected: false, profileId: null, mode: null });
+  });
+
   it("preserves operation_id as unknown on disconnect without retrying mutations", async () => {
     const proc = makeFakeChild();
     const sentLines: string[] = [];
@@ -91,7 +119,7 @@ describe("Electron bridge & security validation", () => {
         if (!line.trim()) continue;
         sentLines.push(line);
         const frame = JSON.parse(line);
-        if (frame.action === "bridge_ping") {
+        if (frame.action === "bridge_ping" || frame.action === "snapshot") {
           proc.stdout.write(
             JSON.stringify({ id: frame.id, reply: { status: "known", result: { bridge_version: 1 }, reason: null } }) +
               "\n"
@@ -112,6 +140,11 @@ describe("Electron bridge & security validation", () => {
     expect(state.connected).toBe(true);
 
     const opId = "f".repeat(32);
+    const tooLarge = await mgr.request("conversation_send", {
+      conversation_id: "a".repeat(32), body: "界".repeat(700_000), operation_id: "e".repeat(32),
+    });
+    expect(tooLarge).toMatchObject({ status: "rejected", reason: "bridge_frame_too_large" });
+    expect(sentLines).toHaveLength(2);
     const reply = await mgr.request("conversation_send", {
       conversation_id: "a".repeat(32),
       body: "hello",

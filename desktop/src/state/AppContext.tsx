@@ -9,7 +9,7 @@ import type {
   ServiceReply,
 } from "../../electron/shared";
 import { getDemoBackend, getReefClient } from "../api/client";
-import { MESSAGES, resolveLanguage, ResolvedLang } from "../i18n/translations";
+import { MESSAGES, resolveLanguage, ResolvedLang, translateReason } from "../i18n/translations";
 import { normalizeSnapshot, SnapshotData } from "../types/reef";
 
 export type MainRoute = "chat" | "members" | "onboarding" | "settings";
@@ -23,10 +23,9 @@ export interface ToastItem {
 
 export interface PendingOperation {
   operationId: string;
-  action: string;
-  label: string;
-  startedAt: number;
-  status: "pending" | "unknown";
+  profileId: string | null;
+  kind: "message" | "hardware" | "stop";
+  targetId: string;
 }
 
 interface AppContextValue {
@@ -103,6 +102,24 @@ export const AppProvider: React.FC<{
 
   const memberPageQueryRef = useRef<{ memberCursor?: string; memberItemId?: string }>({});
 
+  const currentConnection = useRef(connection);
+  const snapshotRevision = useRef(0);
+  const changeConnection = useCallback((next: BridgeStateEvent) => {
+    const previous = currentConnection.current;
+    if (previous.profileId !== next.profileId || previous.connected !== next.connected) {
+      snapshotRevision.current++;
+      memberPageQueryRef.current = {};
+      setSnapshot(null);
+      setLoadingSnapshot(false);
+      setSelectedMemberId(null);
+      setSelectedMemberTab("overview");
+      setSelectedConversationId(null);
+      setQuickJumpOpen(false);
+    }
+    currentConnection.current = next;
+    setConnection(next);
+  }, []);
+
   const lang = resolveLanguage(store.preferences.language);
   const t = MESSAGES[lang];
 
@@ -171,12 +188,16 @@ export const AppProvider: React.FC<{
       args: Record<string, unknown> = {},
       lane: RequestLane = "normal"
     ): Promise<ServiceReply<T>> => {
-      if (activeProfile?.mode === "demo" && typeof window !== "undefined" && window.reef) {
+      if (!connection.connected || currentConnection.current.profileId !== connection.profileId ||
+          !currentConnection.current.connected) {
+        return { status: "rejected", result: null, reason: "service_unavailable" };
+      }
+      if (connection.mode === "demo" && typeof window !== "undefined" && window.reef) {
         return (await getDemoBackend().request(action, args, lane)) as ServiceReply<T>;
       }
       return client.request<T>(action, args, lane);
     },
-    [activeProfile?.mode, client]
+    [connection.connected, connection.mode, connection.profileId, client]
   );
 
   const refreshSnapshot = useCallback(
@@ -184,7 +205,8 @@ export const AppProvider: React.FC<{
       if (opts !== undefined) {
         memberPageQueryRef.current = opts;
       }
-      if (!connection.connected) return;
+      if (!connection.connected || currentConnection.current.profileId !== connection.profileId) return;
+      const revision = ++snapshotRevision.current;
       setLoadingSnapshot(true);
       try {
         const args: Record<string, unknown> = {};
@@ -195,21 +217,22 @@ export const AppProvider: React.FC<{
           args.member_item_id = memberPageQueryRef.current.memberItemId;
         }
         const reply = await request<Record<string, unknown>>("snapshot_bundle", args, "normal");
-        if (reply.status === "known" && reply.result) {
-          setSnapshot(normalizeSnapshot(reply.result));
-        }
+        if (revision !== snapshotRevision.current) return;
+        setSnapshot(reply.status === "known" ? normalizeSnapshot(reply.result) : null);
       } finally {
-        setLoadingSnapshot(false);
+        if (revision === snapshotRevision.current) setLoadingSnapshot(false);
       }
     },
-    [connection.connected, request]
+    [connection.connected, connection.profileId, request]
   );
 
   // Bootstrap profiles and live connection state.
   useEffect(() => {
     let mounted = true;
+    let receivedEvent = false;
     const unsub = client.onConnectionState((ev) => {
-      if (mounted) setConnection(ev);
+      receivedEvent = true;
+      if (mounted) changeConnection(ev);
     });
     void (async () => {
       const [loadedStore, state] = await Promise.all([
@@ -218,13 +241,13 @@ export const AppProvider: React.FC<{
       ]);
       if (!mounted) return;
       setStore(loadedStore);
-      setConnection(state);
+      if (!receivedEvent) changeConnection(state);
     })();
     return () => {
       mounted = false;
       unsub();
     };
-  }, [client]);
+  }, [client, changeConnection]);
 
   // Poll snapshot while connected.
   useEffect(() => {
@@ -242,21 +265,20 @@ export const AppProvider: React.FC<{
   const connectProfile = useCallback(
     async (profileId: string) => {
       const next = await client.connectProfile(profileId);
-      setConnection(next);
+      changeConnection(next);
       const updated = await client.getProfiles();
       setStore(updated);
       if (!next.connected && next.detail) {
-        pushToast("danger", next.detail);
+        pushToast("danger", translateReason(next.detail, lang));
       }
     },
-    [client, pushToast]
+    [client, changeConnection, lang, pushToast]
   );
 
   const disconnect = useCallback(async () => {
     const next = await client.disconnect();
-    setConnection(next);
-    setSnapshot(null);
-  }, [client]);
+    changeConnection(next);
+  }, [client, changeConnection]);
 
   const saveProfiles = useCallback(
     async (next: ProfileStoreData) => {

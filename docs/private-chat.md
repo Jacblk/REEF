@@ -275,7 +275,7 @@ clocks exercise the exact history boundary. They do not establish a real OAuth
 session, usable subscription allowance, native Linux graphical delivery, actual
 VM contention, or the experiment's 15% enforcement.
 
-The adopted H2 external encrypted backups, destination/key custody, consistent
-capture, one-hour checkpoint-age target and four-hour restricted restore target
-remain operational acceptance work. Local retention and replay protection do not
+For deployments choosing [off-host backup](restricted-recovery.md), verify
+destination and key custody, consistent capture, the one-hour checkpoint-age
+target and the four-hour restricted restore target separately. Local retention and replay protection do not
 establish backup coverage or secure disposal of external copies.

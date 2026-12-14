@@ -2,6 +2,7 @@ import React from "react";
 import { Plug, Sparkles } from "lucide-react";
 import type { ReefDesktopAPI } from "../electron/preload";
 import { AppProvider, useApp } from "./state/AppContext";
+import { translateReason } from "./i18n/translations";
 import { AppShell } from "./components/Layout";
 import { Button, EmptyState } from "./components/ui/Primitives";
 import { ChatView } from "./features/chat/ChatView";
@@ -10,8 +11,14 @@ import { OnboardingView } from "./features/onboarding/OnboardingView";
 import { SettingsView } from "./features/settings/SettingsView";
 
 const MainContent: React.FC = () => {
+  const { connection } = useApp();
+  return <Workspace key={connection.profileId ?? "disconnected"} />;
+};
+
+const Workspace: React.FC = () => {
   const {
     t,
+    lang,
     route,
     setRoute,
     setSettingsSection,
@@ -50,8 +57,8 @@ const MainContent: React.FC = () => {
       <div className="flex flex-1 items-center justify-center bg-[var(--bg-app)]">
         <EmptyState
           icon={<Plug className="h-6 w-6 text-indigo-500" />}
-          title={t.app.noConnectionTitle}
-          body={t.app.noConnectionBody}
+          title={connection.profileId && !connection.detail ? t.app.connecting : t.app.noConnectionTitle}
+          body={connection.detail ? translateReason(connection.detail, lang) : t.app.noConnectionBody}
           action={
             <div className="flex flex-wrap justify-center gap-2">
               <Button

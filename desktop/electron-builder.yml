@@ -1,5 +1,9 @@
 appId: org.reef.desktop
 productName: Reef
+icon: dist/installer-icon.svg
+publish: null
+toolsets:
+  appimage: "1.0.3"
 directories:
   output: release
 files:
@@ -15,6 +19,21 @@ win:
     - nsis
 linux:
   category: Network
+  syncDesktopName: true
+  synopsis: Desktop client for REEF Core
+  extraResources:
+    - from: ../tools/reef_desktop_bridge.py
+      to: tools/reef_desktop_bridge.py
+    - from: ../reef
+      to: reef
+      filter:
+        - "**/*.py"
+    - from: ../THIRD_PARTY_NOTICES.md
+      to: THIRD_PARTY_NOTICES.md
   target:
     - AppImage
     - deb
+deb:
+  recommends:
+    - python3 (>= 3.11)
+    - openssh-client

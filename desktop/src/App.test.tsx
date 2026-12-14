@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -29,6 +29,88 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     // Switch language to Simplified Chinese
     await user.click(screen.getByLabelText("Toggle language"));
     expect(await screen.findByText("新成员审批")).toBeInTheDocument();
+  });
+
+  it("shows an unattached off-host backup as optional without claiming recovery readiness", async () => {
+    const user = userEvent.setup();
+    render(<App clientOverride={createBrowserClient(new DemoCoreBackend())} />);
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "System Health" }));
+    expect(await screen.findByText("Off-host backup (optional)")).toBeInTheDocument();
+    expect(screen.getByText("Not configured")).toBeInTheDocument();
+    expect(screen.getByText("Recovery has not been verified.")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Toggle language"));
+    expect(await screen.findByText("异机备份（可选）")).toBeInTheDocument();
+    expect(screen.getByText("未配置")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["damaged", "No verified copy for the current scope. Check the repository."],
+    ["verified", "The last verified copy is over an hour old."],
+  ])("keeps warnings for a %s repository", async (external_coverage, warning) => {
+    const user = userEvent.setup();
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action !== "snapshot_bundle") return request(action, args, lane);
+      const recovery = {
+        external_coverage, external_backup_required: false,
+        last_external_capture_ns: 1700000000000000000, checkpoint_age_alert: true,
+      };
+      const reply = await request(action, args, lane);
+      return { ...reply, result: { ...reply.result, recovery } };
+    });
+    render(<App clientOverride={client} />);
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "System Health" }));
+    expect(await screen.findByText(warning)).toBeInTheDocument();
+    expect(screen.queryByText("Not configured")).not.toBeInTheDocument();
+    if (external_coverage === "damaged") {
+      expect(screen.queryByText("Last verified repository copy")).not.toBeInTheDocument();
+    }
+  });
+
+  it("reads Core list, invitation and history pages without demo-only display fields", async () => {
+    const user = userEvent.setup();
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    const member = "1".repeat(32);
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      const base = { human_id: "viewer", next_cursor: null };
+      const known = (result: Record<string, unknown>) => ({ status: "known" as const, reason: null, result });
+      if (action === "conversations") {
+        return known({ ...base, conversations: [{ kind: "private", member_id: member, conversation_id: "chat" }] });
+      }
+      if (action === "conversation_history") {
+        return known({
+          ...base, conversation_id: "chat", next_cursor: args?.before ? 0 : 18,
+          messages: [{
+            conversation_id: "chat", author_id: args?.before ? "viewer" : member,
+            message_id: args?.before ? "m1" : "m2", sequence: args?.before ? 12 : 21,
+            body: args?.before ? "A previous message" : "Incoming from Core",
+            expires_ns: (Date.now() + 60000) * 1e6,
+          }],
+        });
+      }
+      if (action === "invitations") {
+        return known({ ...base, invitations: [
+          { invitation_id: "inv", title: "Design", inviter_id: member, state: "pending" },
+        ] });
+      }
+      return request(action, args, lane);
+    });
+    render(<App clientOverride={client} />);
+    expect(await screen.findByText("Incoming from Core")).toBeInTheDocument();
+    expect(screen.getAllByText("Fern").length).toBeGreaterThanOrEqual(2);
+    expect(calls).toHaveBeenCalledWith("conversations", { cursor: "" }, "normal");
+    await user.click(screen.getByRole("button", { name: "Load older messages" }));
+    expect(await screen.findByText("A previous message")).toBeInTheDocument();
+    expect(calls).toHaveBeenCalledWith("conversation_history", {
+      conversation_id: "chat", before: 18, limit: 32,
+    }, "normal");
+    expect(screen.getByText("You")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Invitations"));
+    expect(await screen.findByText("Design")).toBeInTheDocument();
   });
 
   it("preserves original operation_id and offers lookup when conversation_send returns unknown", async () => {
@@ -69,6 +151,17 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
 
     // Send button is disabled while original receipt is unresolved
     expect(screen.getByRole("button", { name: /^Send$/i })).toBeDisabled();
+    await user.keyboard("{Enter}{Control>}{Enter}{/Control}");
+    expect(seenOps).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Check original receipt" }));
+    await user.click(screen.getByText("Linden"));
+    expect(screen.getByPlaceholderText(/Write a message/i)).toHaveValue("");
+    await user.click(screen.getAllByText("Fern")[0]);
+    expect(await screen.findByText(new RegExp(seenOps[0]))).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "Conversations" }));
+    expect(await screen.findByText(new RegExp(seenOps[0]))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Send$/i })).toBeDisabled();
   });
 
   it("loads private reviewer note on demand and wipes it immediately on modal close", async () => {
@@ -93,6 +186,101 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     });
   });
 
+  it("ignores a reviewer note that returns after blur, including when a new request is open", async () => {
+    const user = userEvent.setup();
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    const pending: Array<(value: string) => void> = [];
+    vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action !== "birth_reviewer_note_read") return request(action, args, lane);
+      const reviewer_note = await new Promise<string>((resolve) => pending.push(resolve));
+      return { status: "known", reason: null, result: { reviewer_note } };
+    });
+    render(<App clientOverride={client} />);
+    await user.click(await screen.findByRole("button", { name: /New Members/ }));
+    const open = await screen.findByRole("button", { name: "View private reviewer note" });
+    await user.click(open);
+    act(() => { window.dispatchEvent(new Event("blur")); });
+    await user.click(open);
+    await act(async () => pending[1]("Current private note"));
+    await act(async () => pending[0]("Expired private note"));
+    expect(screen.queryByText("Expired private note")).not.toBeInTheDocument();
+    expect(screen.getByText("Current private note")).toBeInTheDocument();
+  });
+
+  it("uses the waiting login_status public_url only for the original attempt", async () => {
+    const user = userEvent.setup();
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    const url = "http://127.0.0.1:4444/auth/start?state=" + "x".repeat(40);
+    const open = vi.spyOn(client, "openLoginUrl");
+    const copy = vi.spyOn(client, "copyToClipboard").mockResolvedValue(undefined);
+    vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action !== "login_status" && action !== "login_start") return request(action, args, lane);
+      const state = action === "login_start" ? "starting" : "waiting";
+      return { status: "known", reason: null, result: {
+        state, operation_id: args?.operation_id, public_url: state === "waiting" ? url : undefined,
+      } };
+    });
+    render(<App clientOverride={client} />);
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "Models & Accounts" }));
+    await user.click(await screen.findByRole("button", { name: "Sign in via browser" }));
+    await user.click(await screen.findByRole("button", { name: "Copy sign-in link" }));
+    expect(copy).toHaveBeenCalledWith(url);
+    expect(open).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    expect(screen.queryByRole("button", { name: "Copy sign-in link" })).not.toBeInTheDocument();
+  });
+
+  it("checks the original stop receipt across navigation without submitting another stop", async () => {
+    const user = userEvent.setup();
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action === "activity_stop") return { status: "unknown", result: null, reason: "service_reply_unknown" };
+      return request(action, args, lane);
+    });
+    render(<App clientOverride={client} />);
+    await user.click(await screen.findByRole("button", { name: /^Members(?: \d+)?$/ }));
+    await user.click(await screen.findByRole("button", { name: "Stop current activity" }));
+    await user.click(screen.getAllByRole("button", { name: "Stop current activity" }).at(-1)!);
+    const stop = calls.mock.calls.find(([action]) => action === "activity_stop");
+    expect(stop?.[1]).toMatchObject({ target_operation_id: "aa000000000000000000000000000001" });
+    expect(stop?.[2]).toBe("priority");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: /^Members(?: \d+)?$/ }));
+    await user.click(await screen.findByRole("button", { name: "Look up receipt" }));
+    expect(calls).toHaveBeenCalledWith("lookup", { operation_id: stop?.[1]?.operation_id }, "priority");
+    expect(screen.queryByRole("button", { name: "Stop current activity" })).not.toBeInTheDocument();
+  });
+
+  it("keeps pending hardware changes blocked until the original operation settles", async () => {
+    const user = userEvent.setup();
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action === "habitat_configure") {
+        return { status: "known", reason: null, result: { action, state: "running", operation_id: args?.operation_id } };
+      }
+      return request(action, args, lane);
+    });
+    render(<App clientOverride={client} />);
+    await user.click(await screen.findByRole("button", { name: /^Members(?: \d+)?$/ }));
+    await user.click(await screen.findByRole("button", { name: /Linden/ }));
+    await user.click(screen.getByRole("button", { name: /Environment \(VM\)/ }));
+    await user.click(await screen.findByRole("button", { name: "Preview advisor suggestion" }));
+    expect(await screen.findAllByDisplayValue("4096")).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Save hardware changes" }));
+    await user.click(screen.getAllByRole("button", { name: "Save hardware changes" }).at(-1)!);
+    const change = calls.mock.calls.find(([action]) => action === "habitat_configure");
+    expect(change?.[1]).toMatchObject({ memory_mb: 4096, append_disk_mb: 4096 });
+    await user.click(await screen.findByRole("button", { name: "Look up receipt" }));
+    expect(calls).toHaveBeenCalledWith("lookup", { operation_id: change?.[1]?.operation_id }, "priority");
+    expect(screen.getByRole("button", { name: "Save hardware changes" })).toBeDisabled();
+    expect(screen.queryByText("Hardware settings saved.")).not.toBeInTheDocument();
+  });
+
   it("dispatches direct containment on priority lane and embeds VM hardware inside Members", async () => {
     const user = userEvent.setup();
     const backend = new DemoCoreBackend();
@@ -100,7 +288,7 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     const requestSpy = vi.spyOn(baseClient, "request");
 
     render(<App clientOverride={baseClient} />);
-    await user.click(await screen.findByRole("button", { name: /^Members$/i }));
+    await user.click(await screen.findByRole("button", { name: /^Members(?: \d+)?$/i }));
 
     // Open embedded Environment (VM) tab for Linden (stopped)
     await user.click(await screen.findByRole("button", { name: /Linden/i }));

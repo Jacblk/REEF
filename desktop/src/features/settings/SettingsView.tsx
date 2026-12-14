@@ -13,7 +13,7 @@ import {
   Server,
   Trash2,
 } from "lucide-react";
-import type { ConnectionMode, ConnectionProfile } from "../../../electron/shared";
+import { type ConnectionMode, type ConnectionProfile, validatePublicLoginUrl, validateSshHost, validateSshUser } from "../../../electron/shared";
 import { SettingsSection, useApp } from "../../state/AppContext";
 import { translateReason, translateState } from "../../i18n/translations";
 import { formatBytes, formatTimestamp, generateOperationId } from "../../types/reef";
@@ -26,7 +26,6 @@ export const SettingsView: React.FC = () => {
     settingsSection,
     setSettingsSection,
     store,
-    activeProfile,
     connection,
     snapshot,
     client,
@@ -40,6 +39,8 @@ export const SettingsView: React.FC = () => {
     copyText,
   } = useApp();
 
+  const recovery = snapshot?.recovery;
+  const coverage = recovery?.external_coverage ?? "unknown";
   // Add profile modal
   const [addOpen, setAddOpen] = useState(false);
   const [pName, setPName] = useState("");
@@ -74,30 +75,45 @@ export const SettingsView: React.FC = () => {
     }
   }, [snapshot, selectedAccountId, bindMemberId]);
 
-  // Poll active OAuth login attempt status while waiting.
+  // The durable login receipt omits the URL. Only the live waiting attempt
+  // can supply a short-lived public link for the user's browser.
+  const loginPending = loginState === "starting" || loginState === "waiting";
   useEffect(() => {
-    if (!loginOpId || loginState === "succeeded" || loginState === "cancelled" || loginState === "failed" || loginState === "timed_out") {
+    if (!loginOpId || !loginPending || !connection.connected || settingsSection !== "accounts") {
+      setLoginUrl(null);
       return;
     }
-    const timer = setInterval(() => {
-      void (async () => {
-        const reply = await request<Record<string, unknown>>("login_status", { operation_id: loginOpId });
-        if (reply.status === "known" && reply.result) {
-          const st = String(reply.result.state || "waiting");
-          setLoginState(st);
-          if (typeof reply.result.public_login_url === "string") {
-            setLoginUrl(reply.result.public_login_url);
-          }
-          if (st === "succeeded" || st === "cancelled" || st === "failed" || st === "timed_out") {
-            await client.closeLoginTunnel();
-            setLoginUrl(null);
-            await refreshSnapshot();
-          }
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const reply = await request("login_status", { operation_id: loginOpId });
+      if (!active) return;
+      const result = reply.status === "known" && reply.result?.operation_id === loginOpId ? reply.result : null;
+      const state = String(result?.state ?? "unknown");
+      setLoginState(state);
+      let url: string | null = null;
+      if (state === "waiting" && result?.public_url) {
+        try {
+          url = validatePublicLoginUrl(result.public_url).url;
+        } catch {
+          // Never display, copy or open a link that fails validation.
+          setLoginState("failed");
         }
-      })();
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [loginOpId, loginState, request, client, refreshSnapshot]);
+      }
+      setLoginUrl(url);
+      if (state === "starting" || state === "waiting") {
+        timer = setTimeout(poll, 2000);
+      } else {
+        void refreshSnapshot();
+      }
+    };
+    void poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      void client.closeLoginTunnel();
+    };
+  }, [loginOpId, loginPending, connection.connected, settingsSection, request, client, refreshSnapshot]);
 
   const sections: Array<{ id: SettingsSection; label: string; icon: React.ReactNode }> = [
     { id: "profiles", label: t.settings.navProfiles, icon: <Plug className="h-4 w-4" /> },
@@ -109,6 +125,19 @@ export const SettingsView: React.FC = () => {
 
   const handleAddProfile = async () => {
     if (!pName.trim() || (!pCoreRoot.trim() && pMode !== "demo")) return;
+    try {
+      if (pMode !== "demo" && (!pCoreRoot.trim().startsWith("/") ||
+          (pRepoPath.trim() && !pRepoPath.trim().startsWith("/")))) throw new Error();
+      if (pMode === "ssh") {
+        validateSshHost(pSshHost);
+        if (pSshUser.trim()) validateSshUser(pSshUser);
+        if (!pRepoPath.trim() || (pSshPort.trim() &&
+            (!/^\d+$/.test(pSshPort.trim()) || Number(pSshPort) < 1 || Number(pSshPort) > 65535))) throw new Error();
+      }
+    } catch {
+      pushToast("warning", t.reasons.invalid_connection_profile);
+      return;
+    }
     const created: ConnectionProfile = {
       id: `prof-${Date.now()}`,
       name: pName.trim(),
@@ -171,31 +200,27 @@ export const SettingsView: React.FC = () => {
       account_id: selectedAccountId,
       operation_id: opId,
     });
-    if (reply.status === "known" && reply.result) {
+    if (reply.status !== "rejected") {
       setLoginOpId(opId);
-      setLoginState(String(reply.result.state || "waiting"));
-      const url = typeof reply.result.public_login_url === "string" ? reply.result.public_login_url : null;
-      setLoginUrl(url);
-      if (url && activeProfile?.mode === "local") {
-        await client.openLoginUrl(url, { useSshTunnel: false });
-      }
+      setLoginUrl(null);
+      setLoginState("starting");
     } else {
       pushToast("warning", translateReason(reply.reason, lang));
     }
   };
 
   const handleCancelOAuth = async () => {
-    if (!loginOpId) return;
-    await client.closeLoginTunnel();
+    if (!loginOpId || !loginPending) return;
+    setLoginState("unknown");
+    setLoginUrl(null);
     const reply = await request(
       "login_cancel",
       { operation_id: generateOperationId(), target_operation_id: loginOpId },
       "priority"
     );
-    setLoginUrl(null);
     if (reply.status === "known") {
-      setLoginState("cancelled");
-      pushToast("info", lang === "zh" ? "登录尝试已取消。" : "Sign-in cancelled.");
+      setLoginState(String(reply.result?.state ?? "cancelled"));
+      pushToast("info", lang === "zh" ? "已处理取消登录请求。" : "Sign-in cancellation processed.");
     } else {
       pushToast("warning", translateReason(reply.reason, lang));
     }
@@ -323,6 +348,7 @@ export const SettingsView: React.FC = () => {
                           onClick={() =>
                             void saveProfiles({
                               ...store,
+                              activeProfileId: store.activeProfileId === p.id ? null : store.activeProfileId,
                               profiles: store.profiles.filter((item) => item.id !== p.id),
                             })
                           }
@@ -418,7 +444,7 @@ export const SettingsView: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap gap-2">
-                      <Button size="sm" variant="primary" onClick={() => void handleStartOAuth()}>
+                      <Button size="sm" variant="primary" disabled={loginPending || !selectedAccountId} onClick={() => void handleStartOAuth()}>
                         <ExternalLink className="h-3.5 w-3.5" />
                         <span>{t.settings.signInBrowser}</span>
                       </Button>
@@ -452,16 +478,18 @@ export const SettingsView: React.FC = () => {
                       <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs space-y-2 dark:border-indigo-500/30 dark:bg-indigo-500/10">
                         <div className="flex items-center justify-between">
                           <span className="font-semibold">{translateState(loginState, lang)}</span>
-                          <Button size="sm" variant="ghost" onClick={() => void handleCancelOAuth()}>
-                            {t.settings.cancelSignIn}
-                          </Button>
+                          {loginPending && (
+                            <Button size="sm" variant="ghost" onClick={() => void handleCancelOAuth()}>
+                              {t.settings.cancelSignIn}
+                            </Button>
+                          )}
                         </div>
-                        {activeProfile?.mode === "ssh" && (
+                        {connection.mode === "ssh" && (
                           <p className="text-[var(--text-secondary)]">{t.settings.sshOAuthHint}</p>
                         )}
                         {loginUrl && (
                           <div className="flex flex-wrap gap-2">
-                            {activeProfile?.mode === "ssh" ? (
+                            {connection.mode === "ssh" ? (
                               <Button
                                 size="sm"
                                 variant="primary"
@@ -474,6 +502,7 @@ export const SettingsView: React.FC = () => {
                               <Button
                                 size="sm"
                                 variant="primary"
+                                disabled={connection.mode !== "local"}
                                 onClick={() => void client.openLoginUrl(loginUrl, { useSshTunnel: false })}
                               >
                                 <ExternalLink className="h-3.5 w-3.5" />
@@ -526,7 +555,7 @@ export const SettingsView: React.FC = () => {
                 <Card className="p-4 space-y-1">
                   <div className="text-xs text-[var(--text-muted)]">{t.settings.workersLabel}</div>
                   <div className="text-2xl font-semibold">
-                    {snapshot?.resources?.workers_active ?? 0}
+                    {snapshot?.resources?.workers_active ?? "—"}
                     <span className="text-sm font-normal text-[var(--text-muted)]">
                       {" "}
                       / {snapshot?.resources?.workers_limit ?? "—"}
@@ -536,7 +565,7 @@ export const SettingsView: React.FC = () => {
                 <Card className="p-4 space-y-1">
                   <div className="text-xs text-[var(--text-muted)]">{t.settings.hostMemoryLabel}</div>
                   <div className="text-2xl font-semibold">
-                    {snapshot?.resources?.host_memory_available_mb
+                    {snapshot?.resources?.host_memory_available_mb != null
                       ? `${(snapshot.resources.host_memory_available_mb / 1024).toFixed(1)} GiB`
                       : "—"}
                   </div>
@@ -544,7 +573,7 @@ export const SettingsView: React.FC = () => {
                 <Card className="p-4 space-y-1">
                   <div className="text-xs text-[var(--text-muted)]">{t.settings.hostStorageLabel}</div>
                   <div className="text-2xl font-semibold">
-                    {snapshot?.resources?.host_storage_free_mb
+                    {snapshot?.resources?.host_storage_free_mb != null
                       ? `${(snapshot.resources.host_storage_free_mb / 1024).toFixed(1)} GiB`
                       : formatBytes(snapshot?.control_storage.free_bytes)}
                   </div>
@@ -565,7 +594,7 @@ export const SettingsView: React.FC = () => {
                             {obs.reason ? translateReason(obs.reason, lang) : formatTimestamp(obs.observed_at_ns, lang)}
                           </div>
                         </div>
-                        <StatusPill tone={obs.status === "ready" ? "success" : "neutral"}>
+                        <StatusPill tone={obs.status === "available" || obs.status === "ready" ? "success" : "neutral"}>
                           {translateState(obs.status, lang)}
                         </StatusPill>
                       </div>
@@ -625,29 +654,32 @@ export const SettingsView: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-[var(--border-subtle)]">
-                  <span className="text-[var(--text-muted)]">{t.settings.externalCapture}</span>
+                  <span className="text-[var(--text-muted)]">{t.settings.externalBackup}</span>
                   <span className="font-medium">
-                    {snapshot?.recovery.latest_external_verified_at_ns
-                      ? formatTimestamp(snapshot.recovery.latest_external_verified_at_ns, lang)
-                      : "—"}
+                    {t.settings.coverage[coverage]}
                   </span>
                 </div>
-                <div className="flex justify-between py-1">
-                  <span className="text-[var(--text-muted)]">{t.settings.recoveryReadiness}</span>
-                  <span className="font-medium text-amber-700 dark:text-amber-300">
-                    {snapshot?.recovery.readiness === "established"
-                      ? lang === "zh"
-                        ? "已建立"
-                        : "Established"
-                      : t.settings.notEstablished}
-                  </span>
-                </div>
+                {coverage === "verified" && (
+                  <div className="flex justify-between py-1">
+                    <span>{t.settings.externalCapture}</span>
+                    <span>{formatTimestamp(recovery?.latest_external_verified_at_ns, lang)}</span>
+                  </div>
+                )}
+                {coverage === "not_attached" && <p className="text-[var(--text-muted)]">{t.settings.externalRisk}</p>}
+                {coverage && !["not_attached", "verified", "unknown"].includes(coverage) && (
+                  <p role="alert" className="text-amber-700 dark:text-amber-300">{t.settings.externalIncomplete}</p>
+                )}
+                {recovery?.checkpoint_age_alert && (
+                  <p role="alert" className="text-amber-700 dark:text-amber-300">{t.settings.externalStale}</p>
+                )}
+                <p className="text-[var(--text-muted)]">{t.settings.notEstablished}</p>
                 <TechnicalDetails
                   label={t.app.technicalDetails}
                   onCopy={(v) => void copyText(v)}
                   entries={[
                     { key: "instance_epoch", value: snapshot?.instance_epoch },
-                    { key: "recovery_state", value: snapshot?.recovery.state },
+                    { key: "recovery_state", value: recovery?.state },
+                    { key: "external_coverage", value: coverage },
                     { key: "truncated_sections", value: snapshot?.truncated_sections.join(", ") },
                   ]}
                 />
@@ -827,12 +859,12 @@ export const SettingsView: React.FC = () => {
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--text-secondary)]">{t.settings.repoPath}</span>
+                <span className="text-xs font-medium text-[var(--text-secondary)]">{pMode === "local" ? t.settings.localRepoPath : t.settings.repoPath}</span>
                 <input
                   type="text"
                   value={pRepoPath}
                   onChange={(e) => setPRepoPath(e.target.value)}
-                  placeholder="/home/reef-admin/REEF"
+                  placeholder={pMode === "local" ? t.settings.bundledBridge : "/home/reef-admin/REEF"}
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 font-mono text-xs"
                 />
               </label>

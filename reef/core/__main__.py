@@ -45,7 +45,7 @@ def parser():
     restore.add_argument("--digest", required=True, help="Independently retained manifest SHA-256")
     restore.add_argument("--operation-id", required=True)
     commands.add_parser("recovery-view", help="Inspect restricted archive coverage without opening Core")
-    commands.add_parser("recovery-status", help="Inspect local staging separately from external backup coverage")
+    commands.add_parser("recovery-status", help="Inspect local staging and optional off-host backup coverage")
     lookup_recovery = commands.add_parser("recovery-lookup", help="Read an original export receipt")
     lookup_recovery.add_argument("--operation-id", required=True)
     export = commands.add_parser("recovery-export-metadata", help="Capture control metadata without member memory bodies")

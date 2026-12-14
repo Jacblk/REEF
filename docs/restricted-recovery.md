@@ -6,6 +6,18 @@ read-only archive. It does not create a runnable Core profile or an operational
 backup. The [desktop service](desktop-service.md) reports local staging
 separately from external encrypted coverage.
 
+**Off-host backup is optional.** You can install the desktop, start Core,
+run local work and export a scoped local bundle without a second machine,
+remote repository, backup key, schedule or restore drill. Losing that host
+can destroy both the live data and any local copies. Local export permissions,
+receipt tracking, storage reserves and custody rules still apply.
+
+For deployments that opt in, arrange storage and key custody independently
+and complete the [isolated drill](#pre-deployment-recovery-drill) before
+relying on host-loss protection. The repository adapter only verifies the
+copies supplied to it. It cannot determine whether storage is on another host.
+Choosing local operation never authorizes deleting or ignoring prior copies.
+
 ## Capture scope and consistency
 
 `Core.export_recovery(destination, operation_id, members=..., authorize=...)`
@@ -269,6 +281,7 @@ deletion. `status(local=...)` distinguishes the following observations.
 
 | Field | Meaning in this slice |
 | --- | --- |
+| `external_backup_required` | `false` for the base installation, including when an operator checks a separate repository |
 | `local_export` | `not_configured`, `local_staging_only`, or `not_supplied` when no local status was passed |
 | `external_coverage` | `none`, `incomplete`, `verified`, `damaged`, `expired`, `unavailable`, `multiple_scopes` or the Core status value `not_attached` |
 | `recovery_readiness` | Always `not_established` |
@@ -297,8 +310,8 @@ delete snapshots and unreferenced data. Restic's own append-only guidance is
 that a hostile or merely careless forget policy can cause good snapshots to
 be dropped. This slice does not install restic, schedule it, or invoke it.
 
-Operational use still needs a destination and human key custody that this
-checkout does not have. Until those exist, the integration to prepare is:
+If you opt in to off-host backup, prepare a destination and human key custody
+outside the checkout.
 
 - Install restic outside the Reef VM. The `reef` package does not depend on
   it and does not shell out to it.
@@ -320,7 +333,8 @@ restore targets stay unclaimed.
 
 ## Pre-deployment recovery drill
 
-Rehearse on an isolated recovery host before deployment. Keep Core and all
+This drill applies only to the optional off-host backup path. Rehearse on
+an isolated recovery host before claiming that coverage. Keep Core and all
 guests stopped there. Have the infrastructure operator isolate the former
 executor and confirm it can no longer write shared state, reach providers,
 or dispatch guest work. The drill never contacts that executor or changes
@@ -467,7 +481,7 @@ physical media outside the scope of this operation.
 
 ## Remaining H2 work and acceptance
 
-The full adopted package still needs current controls that are durable beyond
+Claiming full off-host recovery requires current controls that are durable beyond
 this host, an old-owner fence a local record cannot prove, physical disposal
 of every retained copy, the off-VM encrypted repository and key custody above,
 and a successful drill on the actual recovery host with independent evidence.
@@ -479,7 +493,7 @@ repository tools distinguish [integrity checks](https://restic.readthedocs.io/en
 from [restoring snapshots](https://restic.readthedocs.io/en/stable/050_restore.html);
 neither alone establishes Reef's current rights or an executable recovery.
 
-The accepted starting cadence is hourly, with at most 24 hourly, seven daily
+For opt-in deployments, the starting cadence is hourly, with at most 24 hourly, seven daily
 and four weekly points, a 30-day maximum snapshot age and earlier object rights
 as applicable. The latest complete externally verified point has a one-hour
 age target. Management and authorized read-only critical data have a four-hour
