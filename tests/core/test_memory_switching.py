@@ -5,6 +5,7 @@ real ChatGPT compatibility with the hard memory-admission budget.
 """
 
 import json
+import time
 import unittest
 from uuid import uuid4
 
@@ -238,7 +239,11 @@ class MemorySwitchingTests(unittest.TestCase):
                                   target_operation_id=original)
         self.assertEqual(refused["reason"], "no_allowance", refused)
         self.assertEqual(len(self.wire_requests), 1)
-        self.core.observe_resources(evidence["route_id"], observation, self.core.resource_operation_id())
+        stale = self.core.observe_resources(evidence["route_id"], observation, self.core.resource_operation_id())
+        self.assertEqual(stale["reason"], "observation_stale", stale)
+        renewed = self.core.observe_resources(evidence["route_id"], dict(observation, observed_at_ns=time.time_ns()),
+                                              self.core.resource_operation_id())
+        self.assertEqual(renewed["status"], "known", renewed)
         self.steps.append(self.final("Completed the repaired original turn."))
         resumed = self.core.brain(member, "resume", operation_id=self.core.resource_operation_id(),
                                   target_operation_id=original)

@@ -308,7 +308,7 @@ class Core:
     def _ordinary_source_authority(self, context, reference):
         if not self.conversations_enabled:
             return False
-        observed = self.conversation_source(context.principal, reference["source_id"])
+        observed = self.conversation_source(context.principal, reference["source_id"], include_body=False)
         return isinstance(observed, dict) and all(observed.get(key) == value
                                                  for key, value in reference.items())
 
@@ -464,7 +464,7 @@ class Core:
         if not self.conversations_enabled:
             raise ValueError("An isolated synthetic profile cannot accept ordinary chat")
 
-    def conversation_source(self, member_id, source_id):
+    def conversation_source(self, member_id, source_id, *, include_body=True):
         """Read an exact authorized chat source, never another retained copy."""
         from .chat import store
 
@@ -473,7 +473,7 @@ class Core:
                 or re.fullmatch(r"conversation:[0-9a-f]{32}:[0-9a-f]{32}", source_id) is None):
             return None
         _, conversation, message = source_id.split(":")
-        result = store(self).source(member_id, message)
+        result = store(self).source(member_id, message, include_body=include_body)
         if (result.get("result") or {}).get("conversation_id") != conversation:
             return None
         value = result["result"]
@@ -530,7 +530,7 @@ class Core:
             reference = OrdinaryMemoryContext.chat_reference(token)
             if reference is None:
                 return True
-            source = self.conversation_source(member_id, reference["source_id"])
+            source = self.conversation_source(member_id, reference["source_id"], include_body=False)
             return source is not None and all(source.get(key) == value for key, value in reference.items())
 
         expired = ReefAgentBackend.expire_transcripts(self.root / "harness", source_valid=source_valid)
@@ -624,8 +624,8 @@ class Core:
         if member_id is not None:
             binding = self.member_account(member_id)
             own_reference = binding.get("account_ref")
-            result["observations"] = [item for item in self._resources.snapshot()["observations"]
-                if item["account_ref"] == own_reference and item.get("route_id") == binding["account_id"]]
+            item = self._resources.observation(own_reference, binding["account_id"])
+            result["observations"] = [item] if item else []
             result["account_binding"] = binding
             if result["supply"]:
                 result["supply"].pop("peaks", None)
@@ -752,7 +752,8 @@ class Core:
             objective=selected["objective"], wait_seconds=None)
         return account_reply("known", {"allocation": allocated["result"], "activity": activity})
 
-    def _select_activities(self, requests, operation_id, *, commit_guard=None, source_guard=None, commit_claim=None):
+    def _select_activities(self, requests, operation_id, *, commit_guard=None, source_guard=None,
+                           commit_claim=None, policy_versions=None):
         """Commit one grant without running it; an original retry has no handoff."""
         identifier(operation_id)
         if type(requests) is not list or not 1 <= len(requests) <= 128:
@@ -837,12 +838,13 @@ class Core:
                             and account["version"] == chosen["binding_version"]
                             and account["account_ref"] == chosen["account_ref"]
                             and account["account_id"] == chosen["route_id"])
-                except (PermissionError, OSError, ValueError):
+                except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
                     allowed = False
                 yield allowed
 
         allocated = self._resources.allocate(candidates, operation_id,
-            commit_guard=authority_guard, request_hash=request_hash, commit_claim=commit_claim)
+            commit_guard=authority_guard, request_hash=request_hash, commit_claim=commit_claim,
+            policy_versions=policy_versions)
         if allocated["status"] != "known" or not (allocated.get("result") or {}).get("grant"):
             return allocated, None
         grant = allocated["result"]["grant"]
@@ -853,7 +855,7 @@ class Core:
         if not self._member_available(member_id):
             return {"state": "blocked", "next_at_ns": None, "reason": "member_unavailable",
                     "operation_id": None, "updated_at_ns": None}
-        value = self._autonomy.read(member_id)["result"]
+        value = self.autonomy_status(member_id)["result"]
         state = {"claimed": "eligible", "admitted": "running", "held": "recovery_needed",
                  "unknown": "recovery_needed", "pending": "eligible", "ready": "eligible"}.get(
                      value["state"], value["state"])
@@ -875,7 +877,21 @@ class Core:
         return {"state": state, "rest_reason": rest,
             "habitat_reason": self._habitat_block(habitat_state),
             "startup_wake": self.startup_wake(member_id), **{key: value[key]
-            for key in ("next_at_ns", "reason", "operation_id", "updated_at_ns")}}
+            for key in ("next_at_ns", "next_check_ns", "reason", "operation_id", "updated_at_ns")}}
+
+    def autonomy_status(self, member_id):
+        response = self._autonomy.read(member_id)
+        value = response["result"]
+        value["next_check_ns"] = None
+        if value["state"] == "ready":
+            retry = self._resources.next_review(member_id, value["version"])
+            if retry:
+                value.update(next_check_ns=retry[0], reason=retry[1], state="blocked")
+        elif value["state"] == "blocked" and value["operation_id"]:
+            scheduled = getattr(self, "_next_autonomy_poll_ns", None)
+            if scheduled and scheduled > time.time_ns():
+                value["next_check_ns"] = scheduled
+        return response
 
     @staticmethod
     def _habitat_block(state):
@@ -941,54 +957,75 @@ class Core:
                     and self._autonomous_source_valid(member_id, value["source"], admitted=True)):
                 self._autonomy.resume(member_id, operation_id)
 
-    @owned_mutation
-    def autonomous_candidates(self):
-        """Coalesce metadata under adopted rules, then read current feasibility.
-
-        Polls do not call a model, start a Habitat, or accept a task. Human wake
-        receipts never enter this feed, and original uncertain claims stay held.
-        """
-        self._current()
-        for member in self._autonomy.configured_members():
-            if not self._member_available(member):
-                continue
-            adopted = self._autonomy.read(member)["result"]["adopted_at_ns"] or 0
-            events = []
-            if self.conversations_enabled:
-                from .chat import store
-                feed = store(self).autonomous_sources(member)
-                events.extend(item for item in feed["messages"]
-                              if item["expires_ns"] - 604800 * 1_000_000_000 > adopted)
-                events.extend(item for item in feed["invitations"] if int(item["version"]) > adopted)
-            account = self.member_account(member)
-            observed_brain = self._read_brain(member)
-            observed_connection = None
-            if observed_brain["status"] == "known":
-                observed_connection = self._route(member, observed_brain["result"]["brain"])
-            if not direct_route(observed_connection):
+    def _observe_autonomy(self, member):
+        if not self._member_available(member):
+            return
+        settings = self._autonomy.read(member)["result"]
+        adopted = settings["adopted_at_ns"] or 0
+        selected = set(settings["policy"]["wake_on"])
+        events = []
+        if self.conversations_enabled and selected.intersection({"message", "invitation"}):
+            from .chat import store
+            feed = store(self).autonomous_sources(member)
+            events.extend(item for item in feed["messages"]
+                          if item["expires_ns"] - 604800 * 1_000_000_000 > adopted)
+            events.extend(item for item in feed["invitations"] if int(item["version"]) > adopted)
+        if "resource" in selected:
+            observed = self._read_brain(member)
+            if observed["status"] != "known":
+                raise ValueError("Member observation unavailable")
+            connection = self._route(member, observed["result"]["brain"])
+            if not direct_route(connection):
+                account = self.member_account(member)
                 resource = self._resources.opportunity(account.get("account_ref"), account["account_id"])
                 if resource is not None:
                     events.append(resource)
+        if events:
             self._autonomy.observe(member, events)
+        if settings["reason"] == "member_observation_unavailable" and not settings["operation_id"]:
+            self._autonomy.block(member, None)
+
+    def _candidate_block(self, candidate):
+        member, operation = candidate["member_id"], candidate["operation_id"]
+        if self._decisions.blocks_admission(member):
+            return "member_execution_held"
+        if not self._autonomous_source_valid(member, candidate["source"]):
+            self._autonomy.reconcile(member, operation, "refused", reason="autonomous_source_unavailable")
+            return "autonomous_source_unavailable"
+        return self._wake_block(member, operation, require_guest=True)
+
+    @owned_mutation
+    def autonomous_candidates(self):
+        """Coalesce selected signals without consuming a blocked or unconfirmed opportunity."""
+        self._current()
+        unavailable = set()
+        for member in self._autonomy.configured_members():
+            try:
+                self._observe_autonomy(member)
+            except (KeyError, ValueError, TypeError, OSError, sqlite3.Error):
+                unavailable.add(member)
+                self._autonomy.block(member, "member_observation_unavailable")
         current = self._autonomy.candidates()
         if current["status"] != "known":
             return current
-        result = []
+        result, waiting = [], []
         for candidate in current["result"]["candidates"]:
             member = candidate["member_id"]
-            if self._decisions.blocks_admission(member):
-                self._autonomy.block(member, "member_execution_held")
+            if member in unavailable:
                 continue
-            if not self._autonomous_source_valid(member, candidate["source"]):
-                self._autonomy.reconcile(member, candidate["operation_id"], "refused",
-                                         reason="autonomous_source_unavailable")
+            try:
+                reason = self._candidate_block(candidate)
+            except (KeyError, ValueError, TypeError, OSError, sqlite3.Error):
+                reason = "member_observation_unavailable"
+            if reason == "autonomous_source_unavailable":
                 continue
-            reason = self._wake_block(member, candidate["operation_id"], require_guest=True)
             self._autonomy.block(member, reason)
             if reason is None:
                 result.append(candidate)
-        result.sort(key=lambda item: (item["created_at_ns"], item["member_id"]))
-        return account_reply("known", {"candidates": result[:128]})
+            elif reason in {"local_capacity_busy", "account_busy", "worker_supply",
+                            "host_cpu_capacity", "host_memory_capacity"}:
+                waiting.append(candidate)
+        return account_reply("known", {"candidates": self._resources.autonomy_batch(result, waiting=waiting)})
 
     def _wake_block(self, member, operation_id, *, require_guest):
         """Check member access and current supply without making a reservation."""
@@ -1083,7 +1120,8 @@ class Core:
 
         try:
             allocation, selected = self._select_activities(requests, operation_id,
-                commit_guard=commit_guard, source_guard=guard, commit_claim=commit_claim)
+                commit_guard=commit_guard, source_guard=guard, commit_claim=commit_claim,
+                policy_versions={c["member_id"]: c["policy_version"] for c in candidates})
         except BaseException:
             for member, original in claimed:
                 self._autonomy.reconcile(member, original, "unknown", reason="autonomous_allocation_unknown")
@@ -2221,7 +2259,8 @@ class Core:
         """Non-secret overview of registered connections, readiness, and available presets."""
         self._current()
         default_id = self._default_connection_id()
-        oauth_accounts = self.accounts_snapshot().get("accounts", [])
+        # Connection readiness does not depend on listing every member binding.
+        oauth_accounts = self._accounts.read()["accounts"].values()
         oauth_verified = any(item.get("state") == "verified" for item in oauth_accounts)
         items = []
         for connection_id in self._connection_ids():
@@ -2331,8 +2370,8 @@ class Core:
             prior = self._accounts.receipt(value, operation_id, arguments)
             if prior is not None:
                 return prior
-            if len(value["accounts"]) >= 128:
-                return account_reply("rejected", reason="account_capacity_exceeded")
+            if not self._accounts.can_admit(value):
+                return account_reply("rejected", reason="account_storage_headroom")
             account_id = uuid4().hex
             account = {"account_id": account_id, "alias": alias, "state": "unverified",
                        "account_ref": None, "canonical_account_id": account_id}
@@ -2384,21 +2423,30 @@ class Core:
         return self._accounts.receipt(self._accounts.read(), operation_id) or account_reply(
             "unknown", reason="operation_not_found")
 
-    def accounts_snapshot(self):
-        """Read local registration metadata without opening credentials or the network."""
-        self._current()
-        value = self._accounts.read()
-        bindings, cursor = [], ""
+    def _visible_members(self):
+        """Require a complete authorized directory before projecting any member counts."""
+        directory, cursor = [], ""
         while True:
             page = self.execute("members", "list", {"cursor": cursor, "limit": 32})
             if page["status"] != "known":
-                raise PermissionError("Member account bindings unavailable")
-            for member in page["result"]["members"]:
-                bindings.append(self._accounts.binding(value, member["member_id"]))
-            cursor = page["result"]["next_cursor"]
-            if not cursor:
-                break
-        return {"accounts": list(value["accounts"].values()), "bindings": bindings}
+                raise PermissionError("Member directory unavailable")
+            directory.extend(page["result"]["members"])
+            following = page["result"]["next_cursor"]
+            if not following:
+                return directory
+            if following <= cursor:
+                raise ValueError("Member directory changed")
+            cursor = following
+
+    def _registrations(self, members):
+        self._current()
+        value = self._accounts.read()
+        return {"accounts": list(value["accounts"].values()),
+                "bindings": [self._accounts.binding(value, member["member_id"]) for member in members]}
+
+    def accounts_snapshot(self):
+        """Read local registration metadata without opening credentials or the network."""
+        return self._registrations(self._visible_members())
 
     @owned_mutation
     def bind_account(self, member_id, account_id, expected_version, operation_id):
@@ -2451,6 +2499,8 @@ class Core:
                         return account_reply("rejected", reason="model_not_configured")
                     if configured["auth_method"] != "oauth":
                         return account_reply("rejected", reason="account_requires_oauth_model")
+                    if not self._accounts.can_admit(value):
+                        return account_reply("rejected", reason="account_storage_headroom")
                     intent = {"previous": binding, "generation": brain["generation"],
                               "connection_id": connection_id, "brain_operation_id": uuid4().hex}
                     value["bindings"][member_id] = {
@@ -2493,10 +2543,6 @@ class Core:
                     binding = {"member_id": member_id, "account_id": account_id,
                                "version": expected_version + 1, "state": "bound"}
                     value["bindings"][member_id] = binding
-                    value["history"].append({"operation_id": operation_id,
-                        "previous": intent["previous"], "binding": binding,
-                        "previous_generation": intent["generation"],
-                        "generation": outcome["result"]["brain"]["generation"] if outcome else 0})
                     response = account_reply("known", {"binding": self._accounts.binding(value, member_id),
                         "previous_binding": intent["previous"], "previous_generation": intent["generation"],
                         "generation": outcome["result"]["brain"]["generation"] if outcome else 0})
@@ -2760,6 +2806,7 @@ class Core:
                         and action in {"invite", "inbox", "status", "decide", "lookup", "contact", "publish"}
                      or capability == "conversations" and self.conversations_enabled
                         and action in {"list", "directory", "history", "read", "send", "lookup", "group_create",
+                                       "stage", "publish", "receipt",
                                        "open_private", "human_visibility",
                                        "group_read", "group_manage", "invitations", "invitation_respond"}
                      or capability == "memories" and self.memories is not None

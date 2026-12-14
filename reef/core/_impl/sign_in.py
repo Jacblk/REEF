@@ -14,8 +14,10 @@ import sqlite3
 import stat
 import threading
 import time
+import zlib
 
-from reef._foundation import safe_directory
+from reef._foundation import safe_directory, check_sqlite_sidecars
+from .control_storage import RESERVE, headroom
 from reef.brains import AuthRequired, RefreshUnknown
 
 
@@ -80,22 +82,54 @@ class CoreSignIn:
             db.execute("""CREATE TABLE IF NOT EXISTS cancellations (
                 operation_id TEXT PRIMARY KEY, target_operation_id TEXT NOT NULL,
                 result TEXT NOT NULL)""")
-            db.execute("UPDATE attempts SET state='unknown',reason='core_restarted',updated_at_ns=? "
-                       "WHERE state IN ('starting','waiting')", (self._clock(),))
+            db.execute("""CREATE TABLE IF NOT EXISTS login_receipts (
+                operation_id TEXT PRIMARY KEY, account_id TEXT NOT NULL,
+                state TEXT NOT NULL, reason TEXT, created_at_ns INTEGER NOT NULL,
+                updated_at_ns INTEGER NOT NULL, expires_at_ns INTEGER NOT NULL) WITHOUT ROWID""")
+            db.execute("CREATE TABLE IF NOT EXISTS status_revision (revision INTEGER NOT NULL)")
+            db.execute("INSERT INTO status_revision SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM status_revision)")
+            db.execute("CREATE INDEX IF NOT EXISTS open_logins ON attempts(account_id) "
+                       "WHERE state IN ('starting','waiting')")
+            db.execute("CREATE INDEX IF NOT EXISTS recent_logins ON login_receipts(created_at_ns DESC,operation_id)")
+            db.execute("""CREATE INDEX IF NOT EXISTS unpacked_cancellations ON cancellations(operation_id)
+                          WHERE typeof(result)='text' AND instr(result,'"known"')>0""")
+            db.execute("CREATE INDEX IF NOT EXISTS settled_attempts ON attempts(operation_id) "
+                       "WHERE state NOT IN ('starting','waiting','unknown')")
+            if db.execute("UPDATE attempts SET state='unknown',reason='core_restarted',updated_at_ns=? "
+                          "WHERE state IN ('starting','waiting')", (self._clock(),)).rowcount:
+                db.execute("UPDATE status_revision SET revision=revision+1")
+
+        self.compact()
+
+    def compact(self):
+        """Pack settled rows in small transactions. Unknown attempts retain their original state."""
+        if headroom(self.root)["admission_closed"]:
+            return
+        with self._lock, self._database() as db:
+            settled = db.execute("SELECT operation_id FROM attempts "
+                                 "WHERE state NOT IN ('starting','waiting','unknown') LIMIT 128").fetchall()
+            db.executemany("INSERT INTO login_receipts SELECT * FROM attempts WHERE operation_id=?", settled)
+            db.executemany("DELETE FROM attempts WHERE operation_id=?", settled)
+            rows = db.execute("SELECT operation_id,result FROM cancellations WHERE typeof(result)='text' "
+                              """AND instr(result,'"known"')>0 LIMIT 128""").fetchall()
+            for row in rows:
+                if json.loads(row["result"])["status"] == "known":
+                    db.execute("UPDATE cancellations SET result=? WHERE operation_id=?",
+                               (zlib.compress(row["result"].encode("ascii")), row["operation_id"]))
+
+    @staticmethod
+    def _attempt(db, operation_id):
+        return db.execute("SELECT * FROM attempts WHERE operation_id=? UNION ALL "
+                          "SELECT * FROM login_receipts WHERE operation_id=?", (operation_id, operation_id)).fetchone()
 
     @contextmanager
     def _database(self):
         _private(self._path)
-        for suffix in ("-journal", "-wal", "-shm"):
-            sidecar = Path(str(self._path) + suffix)
-            if sidecar.exists() or sidecar.is_symlink():
-                _private(sidecar)
+        check_sqlite_sidecars(self._path)
         database = sqlite3.connect(self._path, timeout=5)
         database.row_factory = sqlite3.Row
         try:
             database.execute("PRAGMA synchronous=FULL")
-            size = database.execute("PRAGMA page_size").fetchone()[0]
-            database.execute("PRAGMA max_page_count=" + str(4 * 1024 * 1024 // size))
             with database:
                 yield database
         finally:
@@ -112,22 +146,35 @@ class CoreSignIn:
         if not _identifier(operation_id):
             return _reply("rejected", reason="invalid_operation_id")
         with self._lock, self._database() as db:
-            row = db.execute("SELECT * FROM attempts WHERE operation_id=?", (operation_id,)).fetchone()
+            row = self._attempt(db, operation_id)
             return (_reply("known", self._view(row, include_url=include_url)) if row else
                     _reply("unknown", reason="login_attempt_not_found"))
 
-    def snapshot(self):
+    def status_window(self, *, start=0, limit=128, target=None):
         with self._lock, self._database() as db:
-            rows = db.execute("SELECT * FROM attempts ORDER BY "
-                              "state IN ('starting','waiting') DESC,created_at_ns DESC LIMIT 128").fetchall()
-            return [self._view(row) for row in rows]
+            db.execute("BEGIN")
+            if target:
+                item = self._attempt(db, target)
+                rows = [dict(item)] if item else []
+                total = len(rows)
+            else:
+                total = db.execute("SELECT (SELECT count(*) FROM attempts)+"
+                                   "(SELECT count(*) FROM login_receipts)").fetchone()[0]
+                rows = [dict(row) for row in db.execute(
+                    "SELECT * FROM (SELECT * FROM attempts UNION ALL SELECT * FROM login_receipts) "
+                    "ORDER BY state IN ('starting','waiting') DESC,state='unknown' DESC,"
+                    "created_at_ns DESC,operation_id LIMIT ? OFFSET ?", (limit, start))]
+            return rows, total, db.execute("SELECT revision FROM status_revision").fetchone()[0]
+
+    def snapshot(self):
+        return self.status_window()[0]
 
     def begin(self, operation_id, account_id):
         if not _identifier(operation_id) or not _identifier(account_id):
             return _reply("rejected", reason="invalid_identifier")
         with self._lock:
             with self._database() as db:
-                prior = db.execute("SELECT * FROM attempts WHERE operation_id=?", (operation_id,)).fetchone()
+                prior = self._attempt(db, operation_id)
                 if prior:
                     if prior["account_id"] != account_id:
                         return _reply("rejected", reason="operation_id_conflict")
@@ -140,9 +187,10 @@ class CoreSignIn:
                         or db.execute("SELECT 1 FROM attempts WHERE account_id=? AND state IN "
                                       "('starting','waiting')", (account_id,)).fetchone()):
                     return _reply("rejected", reason="login_already_pending")
-                if db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] >= 1024:
-                    return _reply("rejected", reason="login_history_full")
+                if headroom(self.root, reserve=RESERVE + 65536 * (len(self._workers) + 1))["admission_closed"]:
+                    return _reply("rejected", reason="login_storage_headroom")
                 now = self._clock()
+                db.execute("UPDATE status_revision SET revision=revision+1")
                 db.execute("INSERT INTO attempts VALUES (?,?,'starting',NULL,?,?,?)",
                            (operation_id, account_id, now, now, now + int(self._timeout * 1_000_000_000)))
             worker = threading.Thread(target=self._run, args=(operation_id, account_id),
@@ -155,6 +203,19 @@ class CoreSignIn:
                 self._record(operation_id, "failed", "login_start_failed")
             return self.lookup(operation_id, include_url=True)
 
+    @staticmethod
+    def _cancel_receipt(row):
+        raw = row["result"]
+        return json.loads(zlib.decompress(raw) if isinstance(raw, bytes) else raw)
+
+    def cancellation(self, operation_id):
+        """Inspect an existing cancellation without attempting any login effect."""
+        with self._lock, self._database() as db:
+            row = db.execute("SELECT * FROM cancellations WHERE operation_id=?", (operation_id,)).fetchone()
+            if row:
+                return row["target_operation_id"], self._cancel_receipt(row)
+            return None
+
     def cancel(self, operation_id, target_operation_id):
         if not _identifier(operation_id) or not _identifier(target_operation_id):
             return _reply("rejected", reason="invalid_identifier")
@@ -162,15 +223,14 @@ class CoreSignIn:
             with self._database() as db:
                 prior = db.execute("SELECT * FROM cancellations WHERE operation_id=?", (operation_id,)).fetchone()
                 if prior:
-                    return (json.loads(prior["result"]) if prior["target_operation_id"] == target_operation_id else
-                            _reply("rejected", reason="operation_id_conflict"))
-                if db.execute("SELECT 1 FROM attempts WHERE operation_id=?", (operation_id,)).fetchone():
+                    if prior["target_operation_id"] != target_operation_id:
+                        return _reply("rejected", reason="operation_id_conflict")
+                    return self._cancel_receipt(prior)
+                if self._attempt(db, operation_id):
                     return _reply("rejected", reason="operation_id_conflict")
-                row = db.execute("SELECT * FROM attempts WHERE operation_id=?", (target_operation_id,)).fetchone()
+                row = self._attempt(db, target_operation_id)
                 if row is None:
                     return _reply("unknown", reason="login_attempt_not_found")
-                if db.execute("SELECT COUNT(*) FROM cancellations").fetchone()[0] >= 1024:
-                    return _reply("rejected", reason="login_history_full")
                 # Record the cancellation identity before making its live effect.
                 provisional = _reply("unknown", reason="cancellation_unconfirmed")
                 db.execute("INSERT INTO cancellations VALUES (?,?,?)",
@@ -188,13 +248,17 @@ class CoreSignIn:
             reply = _reply("known", result, reason)
             with self._database() as db:
                 db.execute("UPDATE cancellations SET result=? WHERE operation_id=?",
-                           (json.dumps(reply, separators=(",", ":")), operation_id))
+                           (zlib.compress(json.dumps(reply, separators=(",", ":")).encode("ascii")), operation_id))
             return reply
 
     def _record(self, operation_id, state, reason=None):
         with self._database() as db:
+            db.execute("UPDATE status_revision SET revision=revision+1")
             db.execute("UPDATE attempts SET state=?,reason=?,updated_at_ns=? WHERE operation_id=?",
                        (state, reason, self._clock(), operation_id))
+            if state not in _PENDING and state != "unknown":
+                db.execute("INSERT INTO login_receipts SELECT * FROM attempts WHERE operation_id=?", (operation_id,))
+                db.execute("DELETE FROM attempts WHERE operation_id=?", (operation_id,))
 
     def _run(self, operation_id, account_id):
         attempt = None

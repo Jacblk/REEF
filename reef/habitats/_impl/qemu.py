@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -112,7 +113,10 @@ class LinuxQemuDriver:
 
     socket_path_limit = 107  # Linux sockaddr_un.sun_path includes the trailing NUL.
 
-    def __init__(self, *, qemu_binary="qemu-system-x86_64", timeout_seconds=5):
+    def __init__(self, *, qemu_binary="qemu-system-x86_64", timeout_seconds=5, managed_guests=False):
+        if type(managed_guests) is not bool:
+            raise ValueError("Invalid guest management mode")
+        self.managed_guests = managed_guests
         self.qemu_binary = qemu_binary
         self.timeout = timeout_seconds
 
@@ -192,17 +196,58 @@ class LinuxQemuDriver:
         except (OSError, ValueError) as exc:
             raise ValueError("habitat_binding_changed") from exc
         check_ports_free(allocation.host_port_start)
+        if self.managed_guests:
+            try:
+                version = self._manager(["/usr/bin/systemctl", "--user", "show", "--property=Version", "--value"])
+                major = re.match(r"([0-9]+)\b", version)
+                if not major or int(major[1]) < 254 or not os.access("/usr/bin/systemd-run", os.X_OK):
+                    raise ValueError("guest_manager_unavailable")
+                linger = self._manager(["/usr/bin/loginctl", "show-user", str(os.geteuid()),
+                                        "--property=Linger", "--value"])
+                if linger != "yes":
+                    raise ValueError("guest_manager_unavailable")
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise ValueError("guest_manager_unavailable") from exc
         return command
+
+    def _manager(self, command):
+        return subprocess.run(command, check=True, stdin=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                              close_fds=True, timeout=self.timeout,
+                              env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+                                   "XDG_RUNTIME_DIR": "/run/user/" + str(os.geteuid())}).stdout.strip()
+
+    def _managed_launch(self, start_id, command):
+        # Use the independent, lingering user manager. No automatic guest
+        # restart, inherited host secrets, or fallback into Core's cgroup.
+        if not re.fullmatch("[a-f0-9]{32}", start_id):
+            raise ValueError("Invalid original guest start")
+        unit = "reef-guest-" + start_id + ".service"
+        self._manager(["/usr/bin/systemd-run", "--user", "--no-ask-password", "--quiet", "--collect",
+                       "--unit=" + unit, "--service-type=exec", "--expand-environment=no",
+                       "--property=Restart=no", "--property=LimitNOFILE=4096:524288",
+                       "--property=NoNewPrivileges=yes", "--property=UMask=0077",
+                       "--property=LimitCORE=0", "--property=StandardOutput=null",
+                       "--property=StandardError=null", "--", "/usr/bin/env", "-i",
+                       "PATH=/usr/bin:/bin", "LANG=C.UTF-8", *command])
+        pid = self._manager(["/usr/bin/systemctl", "--user", "show", "--property=MainPID", "--value", unit])
+        if not pid.isdecimal() or int(pid) <= 1:
+            raise RuntimeError("Original guest manager process unavailable")
+        return int(pid)
 
     def launch(self, allocation, *, authorize):
         command = self._prepare(allocation)
         if authorize() is not True:
             raise PermissionError("Current habitat start authority unavailable")
-        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
-                                 env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, umask=0o077)
-        _CHILDREN[allocation.start_id] = child
-        identity = process_identity(child.pid)
+        if self.managed_guests:
+            pid = self._managed_launch(allocation.start_id, command)
+        else:
+            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
+                                     env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, umask=0o077)
+            _CHILDREN[allocation.start_id] = child
+            pid = child.pid
+        identity = process_identity(pid)
         if identity is None:
             raise RuntimeError("Original QEMU process identity unavailable")
         return identity

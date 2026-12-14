@@ -22,6 +22,30 @@ def response(name="Aster"):
 
 
 class SnapshotPollingTests(unittest.TestCase):
+    def test_member_navigation_separates_visible_registered_and_returned_counts(self):
+        version = "b" * 64
+        reply = response()
+        reply["result"].update(status_pages=1, registered_members=81, member_version=version,
+            totals={"members": 99, "operations": 108}, snapshot_unavailable=["accounts", "private note"],
+            snapshot_truncated={"members": {"returned": 1, "available": 99}})
+        first = desktop.snapshot_view(reply)
+        self.assertEqual((first["registered_members"], first["totals"]["members"], first["operation_count"]),
+                         (81, 99, 108))
+        self.assertEqual(first["member_page"]["next_cursor"], version + ":1")
+        self.assertEqual(first["snapshot_unavailable"], ["accounts"])
+
+        class Changed:
+            def request(self, *args, **kwargs):
+                return {"status": "unknown", "reason": "snapshot_changed"}
+
+        poller = desktop.SnapshotPoller("unused")
+        poller.select_members(cursor=version + ":1")
+        poller._fill_windows(Changed(), reply["result"])
+        after = desktop.snapshot_view(reply)
+        self.assertTrue(after["member_page"]["failed"])
+        self.assertEqual(after["members"], first["members"])
+        self.assertFalse(poller.member_request)
+
     def test_account_pages_restore_a_bounded_snapshot_without_mutations(self):
         calls = []
         first, second = "a" * 32, "b" * 32
@@ -50,6 +74,48 @@ class SnapshotPollingTests(unittest.TestCase):
         self.assertEqual(update["snapshot"]["snapshot_truncated"], {})
         self.assertEqual(calls, [("snapshot", {}), ("accounts", {"cursor": ""}),
                                  ("accounts", {"cursor": first})])
+
+    def test_more_than_four_pages_and_an_isolated_failure_preserve_member_status(self):
+        for failed in (False, True):
+            class Client:
+                def request(self, action, **arguments):
+                    if action == "snapshot":
+                        reply = response()
+                        reply["result"].update(status_pages=1, accounts=[],
+                            snapshot_truncated={"accounts": {"available": 6, "returned": 0}})
+                        return reply
+                    if failed:
+                        raise ValueError("private account error")
+                    page = int(arguments.get("cursor") or 0)
+                    return {"status": "known", "result": {"version": "v1", "offset": page,
+                        "available": 6, "items": [{"account_id": f"{page:032x}", "alias": "Local",
+                                                    "state": "unverified"}],
+                        "next_cursor": str(page + 1) if page < 5 else ""}}
+
+            poller = desktop.SnapshotPoller("unused", client_factory=lambda root: Client(), interval_seconds=60)
+            self.addCleanup(poller.close)
+            poller.start()
+            update = poller.updates.get(timeout=2)
+            poller.close()
+            poller.thread.join(timeout=2)
+            self.assertTrue(update["connected"])
+            self.assertEqual(update["snapshot"]["members"][0]["display_name"], "Aster")
+            self.assertEqual(len(update["snapshot"]["accounts"]), 0 if failed else 6)
+            self.assertEqual("accounts" in update["snapshot"]["snapshot_truncated"], failed)
+
+    def test_refilling_a_window_cannot_mix_different_versions(self):
+        view = response()["result"]
+        view.update(accounts=[], status_pages=1, section_versions={"accounts": "a" * 64},
+                    snapshot_truncated={"accounts": {"available": 1, "returned": 0}})
+
+        class Newer:
+            def request(self, action, **arguments):
+                return {"status": "known", "result": {"version": "b" * 64, "available": 1, "offset": 0,
+                    "items": [{"account_id": "b" * 32, "alias": "Changed"}], "next_cursor": ""}}
+
+        desktop.SnapshotPoller("unused")._fill_windows(Newer(), view)
+        self.assertEqual(view["accounts"], [])
+        self.assertIn("accounts", view["snapshot_truncated"])
 
     def test_disconnect_reconnect_reads_only_snapshots(self):
         calls = []

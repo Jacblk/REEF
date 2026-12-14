@@ -1,4 +1,4 @@
-"""Bounded member wake rules and metadata-only autonomous opportunities.
+"""Member wake rules and metadata-only autonomous opportunities.
 
 The caller authenticates the member and supplies authoritative source metadata.
 This module never calls a model, selects resources, or reads conversation bodies.
@@ -96,7 +96,7 @@ class AutonomyStore:
     operations survive compaction. Reads do not schedule model activity.
     """
 
-    def __init__(self, root, *, clock=time.time_ns, max_members=4096,
+    def __init__(self, root, *, clock=time.time_ns, max_members=None,
                  headroom_bytes=RESERVE, disk_free=None, fresh_id=None):
         self.root = safe_directory(root)
         if not callable(clock):
@@ -104,9 +104,8 @@ class AutonomyStore:
         if fresh_id is not None and not callable(fresh_id):
             raise ValueError("Invalid autonomous operation ID issuer")
         self._fresh_id = fresh_id
-        for value, minimum in ((max_members, 1), (headroom_bytes, 0)):
-            if not _integer(value, minimum):
-                raise ValueError("Invalid autonomy capacity")
+        if (max_members is not None and not _integer(max_members, 1)) or not _integer(headroom_bytes):
+            raise ValueError("Invalid autonomy capacity")
         self.clock, self.max_members = clock, max_members
         self.headroom_bytes = headroom_bytes
         self.disk_free = disk_free or (lambda: shutil.disk_usage(self.root).free)
@@ -124,13 +123,14 @@ class AutonomyStore:
             os.close(descriptor)
         with self._database() as db:
             db.execute("CREATE TABLE IF NOT EXISTS settings (value TEXT NOT NULL)")
-            settings = canonical({"version": 2, "max_members": max_members, "headroom_bytes": headroom_bytes})
-            legacy = canonical({"version": 1, "max_members": max_members, "max_receipts": 65536,
+            settings = canonical({"version": 3, "max_members": max_members, "headroom_bytes": headroom_bytes})
+            previous = canonical({"version": 2, "max_members": max_members or 4096, "headroom_bytes": headroom_bytes})
+            legacy = canonical({"version": 1, "max_members": max_members or 4096, "max_receipts": 65536,
                                 "physical_bytes": 32 * 1024**2, "headroom_bytes": headroom_bytes})
             old = db.execute("SELECT value FROM settings").fetchone()
             if old is None:
                 db.execute("INSERT INTO settings VALUES (?)", (settings,))
-            elif old[0] == legacy:
+            elif old[0] in (legacy, previous):
                 db.execute("UPDATE settings SET value=?", (settings,))
             elif old[0] != settings:
                 raise ValueError("Autonomy custody settings differ from their original store")
@@ -141,6 +141,9 @@ class AutonomyStore:
             db.execute("""CREATE TABLE IF NOT EXISTS streams (
                 member_id TEXT NOT NULL, kind TEXT NOT NULL, watermark INTEGER NOT NULL,
                 source TEXT, last_version TEXT NOT NULL, PRIMARY KEY(member_id,kind))""")
+            if "ready_ns" not in {row["name"] for row in db.execute("PRAGMA table_info(streams)")}:
+                db.execute("ALTER TABLE streams ADD COLUMN ready_ns INTEGER")
+                db.execute("UPDATE streams SET ready_ns=? WHERE source IS NOT NULL", (self.clock(),))
             db.execute("""CREATE TABLE IF NOT EXISTS operations (
                 operation_id TEXT PRIMARY KEY, member_id TEXT NOT NULL, kind TEXT NOT NULL,
                 fingerprint TEXT NOT NULL, policy_version INTEGER NOT NULL,
@@ -218,7 +221,7 @@ class AutonomyStore:
         row = db.execute("SELECT * FROM policies WHERE member_id=?", (member_id,)).fetchone()
         if row is not None:
             return row
-        if db.execute("SELECT count(*) FROM policies").fetchone()[0] >= self.max_members:
+        if self.max_members is not None and db.execute("SELECT count(*) FROM policies").fetchone()[0] >= self.max_members:
             return None
         now = self.clock()
         db.execute("INSERT INTO policies VALUES (?,0,?,?,?,NULL)",
@@ -314,7 +317,7 @@ class AutonomyStore:
                 version = expected_version + 1
                 db.execute("UPDATE policies SET version=?,policy=?,adopted_ns=?,updated_ns=?,reason=NULL WHERE member_id=?",
                            (version, canonical(policy), now, now, member_id))
-                db.execute("UPDATE streams SET source=NULL WHERE member_id=?", (member_id,))
+                db.execute("UPDATE streams SET source=NULL,ready_ns=NULL WHERE member_id=?", (member_id,))
                 db.execute("UPDATE operations SET state='refused',reason='policy_changed',updated_ns=? "
                            "WHERE member_id=? AND kind='attempt' AND state='pending'", (now, member_id))
                 result = _reply("known", {"member_id": member_id, "operation_id": operation_id,
@@ -361,9 +364,15 @@ class AutonomyStore:
                         source = None
                     elif old["last_version"] == event["version"]:
                         source = old["source"]
-                db.execute("INSERT INTO streams VALUES (?,?,?,?,?) ON CONFLICT(member_id,kind) DO UPDATE "
-                           "SET watermark=excluded.watermark,source=excluded.source,last_version=excluded.last_version",
-                           (member_id, event["kind"], event["sequence"], source, event["version"]))
+                # A newer sample replaces the payload of a live signal, not its place in line.
+                now = self.clock()
+                pending = old is not None and old["source"] and json.loads(old["source"])["expires_ns"] > now
+                ready = old["ready_ns"] if pending else now
+                db.execute("INSERT INTO streams VALUES (?,?,?,?,?,?) ON CONFLICT(member_id,kind) DO UPDATE "
+                           "SET watermark=excluded.watermark,source=excluded.source,last_version=excluded.last_version,"
+                           "ready_ns=excluded.ready_ns",
+                           (member_id, event["kind"], event["sequence"], source, event["version"],
+                            ready if source else None))
                 changed += 1
             return _reply("known", {"observed": changed})
 
@@ -394,12 +403,16 @@ class AutonomyStore:
                 now = self.clock()
                 if now < policy["not_before_ns"]:
                     continue
-                sources = [json.loads(item[0]) for item in db.execute(
-                    "SELECT source FROM streams WHERE member_id=? AND source IS NOT NULL ORDER BY watermark", (member,))]
-                sources = [item for item in sources if item["kind"] in policy["wake_on"] and item["expires_ns"] > now]
+                sources = []
+                for ready, raw in db.execute(
+                        "SELECT ready_ns,source FROM streams WHERE member_id=? AND source IS NOT NULL", (member,)):
+                    event = json.loads(raw)
+                    if event["kind"] in policy["wake_on"] and event["expires_ns"] > now:
+                        sources.append((ready, event))
                 if policy["wake_at_ns"] is not None and policy["wake_at_ns"] <= now:
-                    sources.append(_timer(member, row["version"]))
-                for source in sources:
+                    sources.append((policy["wake_at_ns"], _timer(member, row["version"])))
+                for _, source in sorted(sources, key=lambda item: (item[0], item[1]["kind"] != "timer",
+                                                                   item[1]["sequence"], item[1]["kind"])):
                     if self._prior_attempt(db, member, row["version"], source) is not None:
                         continue
                     operation = _operation(member, row["version"], source)
@@ -467,7 +480,7 @@ class AutonomyStore:
     def _consume(self, db, row):
         source = json.loads(row["source"])
         if source["kind"] != "timer":
-            db.execute("UPDATE streams SET source=NULL WHERE member_id=? AND kind=? AND source=?",
+            db.execute("UPDATE streams SET source=NULL,ready_ns=NULL WHERE member_id=? AND kind=? AND source=?",
                        (row["member_id"], source["kind"], row["source"]))
 
     def claim(self, member_id, candidate_id):
@@ -576,7 +589,7 @@ class AutonomyAdapter:
         if not self.core._member_available(member):
             return Outcome("rejected", reason="member_unavailable")
         if action == "read":
-            value = self.core._autonomy.read(member)
+            value = self.core.autonomy_status(member)
             value["result"]["startup_wake"] = self.core.startup_wake(member)
         else:
             value = self.core._autonomy.configure(member, arguments["policy"],

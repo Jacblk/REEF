@@ -279,6 +279,17 @@ class DecisionExecutor:
             with self._database() as db:
                 return self._blocked(db, member_id)
 
+    def visible_status(self, members):
+        """Read only decision records for the already-authorized member directory."""
+        if not self.path.exists():
+            return {}
+        with self._database() as db:
+            affected = set()
+            for table in ("terminations", "controls", "deletions", "state_loss_disclosures"):
+                if self._has_table(db, table):
+                    affected.update(row[0] for row in db.execute(f"SELECT DISTINCT member_id FROM {table}"))
+            return {member: self._status(db, member, overview=True) for member in members if member in affected}
+
     def status(self, member_id=None):
         """Read controls and the termination record without asking a backend."""
         if member_id is not None:
@@ -1213,8 +1224,8 @@ class DecisionExecutor:
                           continuation_state="birth_initial")
         return result
 
-    def _status(self, db, member_id):
-        has_births = self._has_table(db, "birth_requests")
+    def _status(self, db, member_id, *, overview=False):
+        has_births = not overview and self._has_table(db, "birth_requests")
         queued = [row["request_id"] for row in self.births._queued_rows(db)] if has_births else []
         result = {"queued_births": queued}
         if member_id is None:

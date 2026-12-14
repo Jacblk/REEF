@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
+import sqlite3
 import stat
 from types import SimpleNamespace
 import tempfile
@@ -81,6 +82,37 @@ class AutonomyStoreTests(unittest.TestCase):
         self.store.observe(self.member, [self.event()])
         self.assertEqual([], self.store.candidates()["result"]["candidates"])
         self.assertEqual("unknown", self.store.lookup(ident(99), operation)["status"])
+
+    def test_full_legacy_policy_table_allows_new_rules_and_preserves_originals(self):
+        prior = self.store.configure(self.member, self.policy(), 0, ident(2))
+        with sqlite3.connect(self.store.path) as db:
+            db.execute('UPDATE settings SET value=?',
+                       ('{"headroom_bytes":8388608,"max_members":4096,"version":2}',))
+            db.executemany("INSERT INTO policies SELECT ?,version,policy,adopted_ns,updated_ns,reason "
+                           "FROM policies WHERE member_id=?", ((ident(i), self.member) for i in range(2, 4097)))
+        store = self.open_store()
+        self.assertEqual(prior, store.lookup(self.member, ident(2)))
+        self.assertEqual("known", store.configure(ident(4097), self.policy(), 0, ident(5001))["status"])
+        self.assertEqual("known", store.observe(ident(4098), [self.event()])["status"])
+        self.assertEqual(4097, len(self.open_store().configured_members()))
+
+    def test_stream_updates_keep_their_place_without_starving_an_older_due_timer(self):
+        self.store.configure(self.member, self.policy(wake_on=("invitation", "message"),
+                             wake_at_ns=self.now + 3), 0, ident(2))
+        self.store.observe(self.member, [self.event()])
+        self.now += 1
+        self.store.observe(self.member, [self.event(2, kind="invitation")])
+        self.now += 4
+        order = []
+        for sequence in range(10, 14):
+            self.store = self.open_store()
+            self.store.observe(self.member, [self.event(sequence)])
+            pending = self.store.candidates()["result"]["candidates"][0]
+            order.append((pending["source"]["kind"], pending["source"]["sequence"]))
+            self.assertTrue(self.store.claim(self.member, pending["operation_id"])["result"]["claimed"])
+            self.store.reconcile(self.member, pending["operation_id"], "ended")
+            self.now += 1
+        self.assertEqual(order, [("message", 10), ("invitation", 2), ("timer", 1), ("message", 13)])
 
     def test_coalescing_and_expiry_invalidate_unclaimed_candidates(self):
         self.store.configure(self.member, self.policy(), 0, ident(2))

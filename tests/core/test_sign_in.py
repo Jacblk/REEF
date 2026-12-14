@@ -1,6 +1,8 @@
 """Core owns login attempts across desktop reconnects without sharing secrets."""
 
 import json
+import shutil
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
@@ -9,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.brains import AuthRequired, RefreshUnknown
@@ -130,6 +133,41 @@ class SignInTests(unittest.TestCase):
         self.wait(operation, "timed_out")
         self.assertEqual(self.verified, [])
         self.assertNotIn("public_url", self.manager.lookup(operation, include_url=True)["result"])
+
+    def test_legacy_full_histories_do_not_block_a_new_login_or_cancellation(self):
+        with sqlite3.connect(self.root / "attempts.sqlite3") as db:
+            db.executemany("INSERT INTO attempts VALUES (?,?,'cancelled','login_cancelled',1,2,3)",
+                           ((f"{i:032x}", self.account) for i in range(1024)))
+            db.executemany("INSERT INTO cancellations VALUES (?,?,?)",
+                           ((f"{2000+i:032x}", f"{i:032x}", '{"status":"known"}') for i in range(1024)))
+        self.manager = self.open()
+        op, cancel = uuid4().hex, uuid4().hex
+        self.assertEqual(self.manager.begin(op, self.account)["status"], "known")
+        self.wait(op, "waiting")
+        result = self.manager.cancel(cancel, op)
+        self.assertEqual(result["result"]["state"], "cancelled")
+        self.manager.close()
+        self.manager = self.open()
+        self.assertEqual(self.manager.cancel(cancel, op), result)
+        self.assertEqual(self.manager.begin("0" * 32, self.account)["result"]["state"], "cancelled")
+        self.assertEqual(len(self.access.attempts), 1)
+
+    def test_growth_past_four_mib_preserves_cancel_and_lookup_during_admission_pressure(self):
+        with sqlite3.connect(self.root / "attempts.sqlite3") as db:
+            db.executemany("INSERT INTO login_receipts VALUES (?,?,'cancelled','login_cancelled',1,2,3)",
+                           ((f"{i:032x}", self.account) for i in range(34000)))
+        self.assertGreater((self.root / "attempts.sqlite3").stat().st_size, 4 * 1024**2)
+        op, cancel = uuid4().hex, uuid4().hex
+        self.assertEqual(self.manager.begin(op, self.account)["status"], "known")
+        self.wait(op, "waiting")
+        low = shutil.disk_usage(self.root)._replace(free=8 * 1024**2 + 288 * 1024)
+        with patch("shutil.disk_usage", return_value=low):
+            self.assertEqual(self.manager.begin(uuid4().hex, uuid4().hex)["reason"], "login_storage_headroom")
+            settled = self.manager.cancel(cancel, op)
+            self.assertEqual(settled["result"]["state"], "cancelled")
+            self.assertEqual(self.manager.lookup("0" * 32)["result"]["state"], "cancelled")
+        self.assertEqual(self.open().cancel(cancel, op), settled)
+        self.assertEqual(len(self.access.attempts), 1)
 
     def test_cancel_is_idempotent_and_old_cancel_cannot_cancel_new_attempt(self):
         operation, cancellation = uuid4().hex, uuid4().hex

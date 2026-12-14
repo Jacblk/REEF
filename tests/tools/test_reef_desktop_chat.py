@@ -89,6 +89,24 @@ class ConversationControllerTests(unittest.TestCase):
         self.assertIn("member busy", controller.notice)
         self.assertEqual([name for name, _ in actions.calls].count("conversation_send"), 1)
 
+    def test_interrupted_draft_does_not_poll_for_an_unsent_publication(self):
+        actions = Actions()
+        controller = desktop.ConversationController(actions)
+        controller.set_connected(True)
+        controller.select(CONVERSATION)
+        self.assertTrue(controller.send("long" * 20000))
+        action, arguments = actions.calls[-1]
+        controller.apply_result({"action": action, "arguments": arguments, "reply": {
+            "status": "unknown", "reason": "message_part_unconfirmed",
+            "result": {"operation_id": arguments["operation_id"], "staging_operation_id": "d" * 32,
+                       "publication_requested": False}}})
+        self.assertIsNone(controller.pending)
+        self.assertFalse(controller.clear_draft)
+        self.assertIn("draft", controller.notice.lower())
+        controller.tick(now=10)
+        self.assertNotIn("conversation_lookup", [call[0] for call in actions.calls])
+        self.assertEqual([call[0] for call in actions.calls].count("conversation_send"), 1)
+
     def test_switched_chat_discards_late_history_and_disconnect_clears_body(self):
         controller = desktop.ConversationController(Actions())
         controller.set_connected(True)
@@ -110,15 +128,17 @@ class ConversationControllerTests(unittest.TestCase):
         controller.apply_result(event)
         self.assertEqual(controller.messages, [])
 
-    def test_body_and_encoded_size_bounds_refuse_without_transport(self):
+    def test_empty_or_invalid_text_is_local_but_long_unicode_uses_one_send(self):
         actions = Actions()
         controller = desktop.ConversationController(actions)
         controller.set_connected(True)
         controller.select(CONVERSATION)
-        for body in (" ", "a" * 8193, "\U0001f642" * 1400, "\ud800"):
+        for body in (" ", "a\x00b", "\ud800"):
             with self.subTest(size=len(body)):
                 self.assertFalse(controller.send(body))
         self.assertEqual(actions.calls, [])
+        self.assertTrue(controller.send("\U0001f642" * 20000))
+        self.assertEqual(len(actions.calls), 1)
 
     def test_expiry_and_close_do_not_send_another_wake(self):
         actions = Actions()

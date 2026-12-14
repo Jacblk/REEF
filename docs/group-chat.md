@@ -17,10 +17,11 @@ These retention windows are disclosed before accepting an invitation. An
 invitation alone gives no membership, history or execution permission. The
 invited member must accept it. No automatic acceptance rule is installed by
 default, and sending an invitation does not wake its target.
-The first implementation admits at most 32 active members and 32 pending
-invitations per group, with at most 256 pending invitations across the profile.
-Group titles are bounded to 128 UTF-8 bytes. These finite control limits do not
-enlarge any member's history allowance.
+
+Admission checks current storage, including recipient associations and
+original receipts. Group size and pending invitations have no fixed count
+ceiling. Group titles still fit 128 UTF-8 bytes. Each member keeps an
+independent history allowance.
 
 | Role | Available management |
 | --- | --- |
@@ -53,14 +54,26 @@ arguments conflict. Lookup is not a request to repeat a send, invitation or wake
 | Local service command | Inputs | Effect |
 | --- | --- | --- |
 | `group_create` | Title and operation ID | Create a group owned by the authenticated human |
-| `group_read` | Conversation ID | Read the current authorized roster, roles and actions |
+| `group_read` | Conversation ID, optional cursor | Read authorized roster and invitation pages, roles and actions |
 | `group_manage` | Conversation ID, command, operation ID and applicable target/version fields | Apply an authorized membership or group change |
 | `invitations` | Cursor | Read the human's bounded invitation page |
 | `invitation_respond` | Invitation ID, accept/decline decision and operation ID | Resolve that invitation as its target |
 | `conversations` | Cursor | List currently authorized private conversations and groups |
 | `conversation_history` | Conversation ID, before cursor and limit | Read that principal's current retained interval |
 | `conversation_send` | Conversation ID, current membership ID, body, structured mentions and operation ID | Store one message and record each directed wake separately |
-| `conversation_lookup` | Original operation ID | Observe the original mutation and its outcomes |
+| `conversation_lookup` | Original operation ID, optional cursor | Observe the original mutation and its outcomes |
+
+The service returns up to 32 entries per list and a `next_cursor`. For
+an explicit first page use `--cursor ''` and continue until the cursor
+is empty. If the version changes, discard the partial view and begin
+again. Without a cursor, the local client assembles the complete view.
+Member capabilities use `conversations.group_read` for membership and
+`conversations.receipt` with `send_id` for paged delivery and wake outcomes.
+The receipt describes the original recipients. It cannot recreate lost
+history access or trigger a new wake. Large [messages and mention
+lists](private-chat.md#message-parts) use one final send operation.
+The roster, membership interval and mention targets are checked again
+at publication. Draft parts never notify a recipient.
 
 Management commands are `invite`, `revoke`, `remove`, `promote`, `demote`,
 `transfer`, `rename`, `leave` and `close`. The corresponding member-bound

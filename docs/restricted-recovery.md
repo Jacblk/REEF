@@ -60,6 +60,12 @@ bundle cannot restore a QEMU disk.
 
 Configuration also records a secrets-free connection manifest and the default connection id. Each row has the provider, model, endpoint, auth method, and connection id. `oauth_tokens` and `provider_secrets` stay excluded, so a restored root still needs keys and tokens to be entered again.
 
+The account projection reads original operations from current state and
+compressed history. Conversation metadata includes the per-recipient
+retention outcomes of large group sends. Unpublished parts, the content
+of completed messages and subscription evidence files stay outside the
+projection. Treat an incomplete operation as unresolved after recovery.
+
 The private receipt index links an exported revision digest to its original
 operation. Review finds complete and unconfirmed copies by the same member
 and exact revision. The first writer imports earlier receipt files in

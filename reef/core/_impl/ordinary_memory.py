@@ -77,7 +77,7 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             member, reference["invitation_id"], reference["expires_ns"]) is True)
 
     def _source_available(self, member, reference):
-        observed = self.core.conversation_source(member, reference["source_id"])
+        observed = self.core.conversation_source(member, reference["source_id"], include_body=False)
         return (type(observed) is dict
                 and all(observed.get(key) == value for key, value in reference.items()))
 
@@ -94,7 +94,7 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
                 reference = self.chat_reference(token)
                 if reference is None:
                     continue
-                observed = self.core.conversation_source(call.member_id, reference["source_id"])
+                observed = self.core.conversation_source(call.member_id, reference["source_id"], include_body=False)
                 if (type(observed) is not dict or any(observed.get(key) != value for key, value in reference.items())
                         or type(observed.get("expires_ns")) is not int):
                     return 0
@@ -198,6 +198,9 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             if type(body) is not str:
                 raise ValueError("Conversation context requires message text")
             projected = {key: message[key] for key in ("body", "author_id", "accepted_ns", "created_ns") if key in message}
+            if message.get("next_part") is not None:
+                projected.update(message_id=message["message_id"], next_part=message["next_part"],
+                                 continuation="Use conversations.read with message_id and part for the rest.")
             projected["source"] = reference
             prepared["items"].append({"role": "user", "content": json.dumps(
                 {"type": "conversation_message", **projected}, sort_keys=True)})

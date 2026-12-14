@@ -1,8 +1,8 @@
 [Unit]
 Description=REEF Core execution owner and local desktop interface
 After=local-fs.target
-StartLimitIntervalSec=60
-StartLimitBurst=3
+# Requires systemd 254 or newer and a lingering user manager for reef-admin.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
@@ -11,7 +11,11 @@ Group=reef-admin
 # Replace every /REPLACE/... path for the existing private profile and checkout.
 # Use a Python executable with access to the reef package or the checkout below.
 WorkingDirectory=/REPLACE/REEF_CHECKOUT
-ExecStart=/REPLACE/REEF_PYTHON -B -m reef.core --root /REPLACE/REEF_CORE_ROOT serve
+RuntimeDirectory=reef-core
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+ExecStart=/REPLACE/REEF_PYTHON -B -m reef.core --root /REPLACE/REEF_CORE_ROOT serve --managed-systemd
+ExecStopPost=-/bin/sh -c 'if [ "$$SERVICE_RESULT" != success ]; then echo "<3>REEF Core failed ($$SERVICE_RESULT, $$EXIT_CODE, $$EXIT_STATUS). Check service logs."; fi'
 Environment=PYTHONUNBUFFERED=1
 # Environment=REEF_REMINDER_MAILBOX_CONFIG=/REPLACE/REEF_REMINDER_MAILBOX_CONFIG
 UMask=0077
@@ -22,8 +26,11 @@ NoNewPrivileges=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 Restart=on-failure
 RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=5min
+RestartPreventExitStatus=2 78 200 203 216 217
 TimeoutStopSec=120
-KillMode=mixed
+KillMode=control-group
 
 [Install]
 WantedBy=multi-user.target

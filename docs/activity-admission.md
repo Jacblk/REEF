@@ -219,15 +219,58 @@ disk allocation and snapshot requirements.
 verified facts in the observation schema, not credentials or a generated proof.
 An imported assertion does not itself verify the provider. Do not mark
 included-only or experiment enforcement verified when that evidence is missing.
-Observation validity is bounded to at most one hour and is rechecked before
-dispatch. There is no built-in provider policy refresh.
+Use the source's actual validity interval. The duration must be finite,
+at least one nanosecond and yield a signed 64-bit nanosecond deadline.
+Core rechecks the proof before admission. `expires_at_ns` is the original
+deadline. `renewal_due` covers the last tenth of the interval, up to five
+minutes. Reading an old file cannot move that deadline. A later restriction
+or exhausted allowance requires newer evidence before access resumes.
+
+### Subscription evidence during service
+
+An operator can authorize a trusted verifier to refresh observations while
+Core runs. Supply `serve --subscription-evidence-dir "$EVIDENCE_DIR"` at
+startup. Use a canonical, private directory owned by the service user
+(mode 0700 on Linux). The verifier should atomically replace a regular
+single-link file `<account_id>.json` (0600, UTF-8, at most 16 KiB) with
+exactly the following fields.
+
+| Key | Value |
+| --- | --- |
+| `account_id` | Current verified registration ID |
+| `account_ref` | Verified provider identity for this registration |
+| `observation` | The dated observation described below |
+
+Use a printable `source`, `observed_at_ns` from the check, the source's
+`valid_for_seconds`, `authorization` (`authorized`, `required` or `unknown`),
+`availability` (`available`, `limited`, `restricted` or `unknown`), `included_only`
+(`verified` or `unverified`) and `experiment`. The experiment fields are
+`configured_fraction` and `measured_fraction` (each null or between zero
+and one) and `enforcement` (`verified` or `unverified`). Keep credentials
+out of these files. The trusted program must independently verify the
+source and identity. Core checks the file and applies the existing policy.
+It does not install the verifier or contact a provider to create evidence.
+
+Core checks verified subscription registrations in the background, waiting
+five seconds between scans. To check one configured source immediately, use
+`python -B -m reef.core --root "$REEF_CORE_ROOT" service subscription_check --account "$ACCOUNT_ID"`.
+A client cannot provide the file, a new deadline or a substitute account
+reference. A missing or untrusted file cannot extend an existing proof.
+Expired or insufficient evidence holds the affected route until a current
+check succeeds. A check cannot authorize a paid fallback, change a binding
+or impose a subscription allowance on a local model. The independent
+host-capacity measurement and token-maintenance rules still apply.
+
+### Worker selection
 
 `Core.allocate_activities(requests, operation_id)` accepts independently
 preauthorized work for running Habitats. Core derives the effective bindings and
 feasible opportunities; clients do not supply authoritative account availability.
 The allocator compares supported one-worker arrangements, with persistent member
-rotation and bounded bypass. One eligible arrangement uses the deterministic
-path. Where a choice remains, the injected `DecisionModel` selects among the
+rotation and bounded bypass. [Autonomous selection](autonomous-activity.md)
+also rotates through candidates beyond the current batch and counts
+deliberate waits for the candidates shown. One eligible arrangement
+uses the deterministic path. Where a choice remains, the injected `DecisionModel` selects among the
 feasible candidates and Core commits that grant directly when the ledger is
 still current. `LocalDecisionAdapter` is the local Laya backend; another
 backend uses the same commit path. Unavailable or invalid selection uses the

@@ -4,11 +4,13 @@ from contextlib import contextmanager
 import json
 import os
 import socket
+import sqlite3
 import stat
 import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.core import CoreService, CoreServiceClient
@@ -56,6 +58,65 @@ class CoreServiceTransportTests(unittest.TestCase):
                 self.assertFalse(worker.is_alive(), "Service listener did not stop")
                 self.assertEqual(errors, [], "Service listener failed")
 
+    def test_long_send_uses_bounded_frames_and_reassembles_only_the_authorized_original(self):
+        from tools.reef_desktop import conversation_history_view
+        body = "Long message \U0001f642\u6d4b\n" * 5000
+        op = uuid4().hex
+        sizes, send = [], socket.socket.sendall
+
+        def checked(peer, frame):
+            sizes.append(len(frame))
+            return send(peer, frame)
+
+        with self.serving() as client, patch.object(socket.socket, "sendall", checked):
+            group = client.request("group_create", title="Private test", operation_id=uuid4().hex)["result"]
+            args = dict(conversation_id=group["conversation_id"], membership_id=group["membership_id"],
+                        operation_id=op, body=body)
+            first = client.request("conversation_send", **args)
+            self.assertEqual(first["status"], "known", first)
+            self.assertGreater(len(sizes), 6)
+            second = client.request("conversation_send", **args)
+            self.assertEqual(second["result"]["message_id"], first["result"]["message_id"])
+            history = client.request("conversation_history", conversation_id=group["conversation_id"],
+                                     before=0, limit=32)
+            self.assertEqual(history["status"], "known", history.get("reason"))
+            page = conversation_history_view(history, group["conversation_id"])
+            self.assertEqual([item["body"] for item in page["messages"]], [body])
+            self.assertLessEqual(max(sizes), 131072)
+            self.assertEqual(client.request("conversation_send", **{**args, "body": body + "!"})["reason"],
+                             "operation_conflict")
+        self.assertFalse(self.model_requests)
+
+    def test_interrupted_stage_reports_its_own_id_without_publishing_or_retrying(self):
+        body, op = "a" * 71000, uuid4().hex
+        with self.serving() as client:
+            group = client.request("group_create", title="Draft test", operation_id=uuid4().hex)["result"]
+            args = dict(conversation_id=group["conversation_id"], membership_id=group["membership_id"],
+                        operation_id=op, body=body)
+            reader, recv, replies = threading.current_thread(), socket.socket.recv, []
+
+            def disconnect(peer, *arguments):
+                data = recv(peer, *arguments)
+                if threading.current_thread() is reader:
+                    replies.append(data)
+                    if len(replies) == 2:
+                        raise ConnectionError("Lost part acknowledgement")
+                return data
+
+            with patch.object(socket.socket, "recv", disconnect):
+                interrupted = client.request("conversation_send", **args)
+            self.assertEqual(interrupted["status"], "unknown")
+            self.assertIs(interrupted["result"]["publication_requested"], False)
+            part_id = interrupted["result"]["staging_operation_id"]
+            self.assertNotEqual(part_id, op)
+            self.assertEqual(client.request("conversation_lookup", operation_id=part_id)["status"], "known")
+            self.assertEqual(client.request("conversation_lookup", operation_id=op)["status"], "unknown")
+            self.assertEqual(len(replies), 2)
+            self.assertEqual(client.request("conversation_send", **args)["status"], "known")
+            history = client.request("conversation_history", conversation_id=group["conversation_id"],
+                                     before=0, limit=32)
+            self.assertEqual([row["body"] for row in history["result"]["messages"]], [body])
+
     def exchange_raw(self, payload):
         received = bytearray()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
@@ -82,6 +143,30 @@ class CoreServiceTransportTests(unittest.TestCase):
                 return result["result"]
             time.sleep(.01)
         self.fail("Receipt did not reach " + state + ": " + str(result))
+
+    def test_a_slow_status_page_does_not_block_an_original_stop(self):
+        member = self.member(start=False)
+        entered, release = threading.Event(), threading.Event()
+        connect = sqlite3.connect
+
+        def slow(path, *args, **kwargs):
+            if threading.current_thread().name == "reef-snapshot_page" and "registry.sqlite" in str(path):
+                entered.set()
+                release.wait(5)
+            return connect(path, *args, **kwargs)
+
+        with self.serving() as client, patch("sqlite3.connect", slow):
+            worker = threading.Thread(target=client.request, args=("snapshot_page",), kwargs={"section": "members"})
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                response = client.request("activity_stop", member_id=member, operation_id=uuid4().hex,
+                                          target_operation_id=uuid4().hex)
+                self.assertIn(response["status"], {"known", "rejected"}, response)
+                self.assertTrue(worker.is_alive())
+            finally:
+                release.set()
+                worker.join(5)
 
     def test_same_uid_client_reads_an_owner_private_socket_without_model_calls(self):
         member_id = self.member(start=False)

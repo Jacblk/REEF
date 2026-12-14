@@ -327,17 +327,87 @@ class GroupConversationTests(unittest.TestCase):
         for actor in (self.human, self.alice, self.bob):
             self.assertLessEqual(self.store.snapshot_usage(actor)["result"]["used_bytes"], 10000)
 
-    def test_pending_invitation_pool_is_bounded_and_group_read_returns_every_admitted_invitation(self):
+    def test_participation_and_invites_use_storage_and_authorized_pages(self):
         group = self.create()
-        self.available.update(ident(number) for number in range(1000, 1033))
-        for index in range(32):
-            self.invite(group, ident(1000 + index), operation=200 + index)
-        refused = self.store.manage_group(self.human, group, "invite", ident(232), member_id=ident(1032))
-        self.assertEqual("invitation_capacity_unavailable", refused["reason"])
-        visible = self.store.group(self.human, group)["result"]["invitations"]
-        self.assertEqual(32, len(visible))
-        self.assertEqual([], self.store.invitations(ident(1032))["result"]["invitations"])
-        self.assertEqual("refused", self.store.lookup(self.human, ident(232))["result"]["state"])
+        targets = [ident(i) for i in range(1000, 1258)]
+        self.available.update(targets)
+        invitations = [self.invite(group, target, operation=2000 + i) for i, target in enumerate(targets)]
+        first = self.store.group(self.human, group)["result"]
+        self.assertEqual(len(first["invitations"]), 32)
+        self.assertEqual(first["invitation_count"], 258)
+        cursor = first["next_cursor"]
+        self.assertTrue(cursor)
+        self.assertEqual(self.store.group(targets[0], group, cursor=cursor)["status"], "rejected")
+        for index, target in enumerate(targets[:40]):
+            self.assertEqual("known", self.store.respond_invitation(target, invitations[index], "accept",
+                                                                   ident(3000 + index))["status"])
+        self.assertEqual("group_changed", self.store.group(self.human, group, cursor=cursor)["reason"])
+        members, pending, cursor = [], [], ""
+        while True:
+            page = self.store.group(self.human, group, cursor=cursor)["result"]
+            members.extend(item["member_id"] for item in page["members"])
+            pending.extend(item["invitation_id"] for item in page["invitations"])
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+        self.assertEqual(members, sorted([self.human, *targets[:40]]))
+        self.assertEqual(pending, sorted(invitations[40:]))
+        self.assertEqual(self.store.group(targets[0], group)["result"]["invitations"], [])
+        message = self.send(group, "\U0001f642" * 30000, mentions=targets[:40])
+        self.assertEqual(message["status"], "known")
+        recipients, wakes, cursor = [], [], ""
+        while True:
+            page = self.store.lookup(self.human, ident(500), cursor=cursor)["result"]
+            self.assertLess(len(json.dumps(page)), 26000)
+            wakes.extend(wake["member_id"] for wake in page["wakes"])
+            recipients.extend(item["member_id"] for item in page["recipients"])
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+        self.assertEqual(recipients, members)
+        self.assertEqual(wakes, targets[:40])
+        self.assertEqual(self.store.lookup(targets[0], ident(500))["status"], "unknown")
+        self.assertEqual(len(list(self.store.pending_wakes(message["result"]["message_id"]))), 40)
+        self.assertEqual(self.store.lookup(self.human, ident(500))["result"]["wake_count"], 40)
+        from reef.core._impl.chat import dispatch_wakes
+
+        attempts = []
+
+        class BusyService:
+            def _submit(self, action, arguments):
+                attempts.append((action, arguments["member_id"], arguments["operation_id"]))
+                return {"status": "rejected", "reason": "busy"}
+
+        for _ in range(2):
+            dispatch_wakes(BusyService(), self.store, self.human, message)
+        self.assertEqual([(action, target) for action, target, _ in attempts],
+                         [("run", target) for target in targets[:40]])
+        self.assertEqual(len({op for _, _, op in attempts}), 40)
+        self.assertFalse(list(self.store.pending_wakes(message["result"]["message_id"])))
+        self.store.disk_free = lambda: 0
+        self.assertEqual("known", self.store.respond_invitation(targets[-1], invitations[-1],
+                                                               "decline", ident(4000))["status"])
+        self.assertEqual("known", self.store.manage_group(targets[0], group, "leave", ident(4001))["status"])
+        self.assertEqual("known", self.store.manage_group(self.human, group, "revoke", ident(4002),
+                                                          invitation_id=invitations[-2])["status"])
+
+    def test_parts_are_private_and_a_different_membership_cannot_finish_or_read_them(self):
+        group = self.create()
+        joined = self.join(group, self.alice)
+        draft = self.store.stage(self.alice, group, "confidential", ident(601),
+                                 membership_id=joined["membership_id"])
+        self.assertEqual(draft["status"], "known")
+        self.assertNotIn("confidential", str(self.store.lookup(self.alice, ident(601))))
+        self.assertEqual("rejected", self.store.publish(self.human, ident(601), ident(602))["status"])
+        self.assertEqual([], self.store.history(self.human, group)["result"]["messages"])
+        self.store.manage_group(self.human, group, "remove", ident(603), member_id=self.alice)
+        self.join(group, self.alice, operation=604)
+        self.assertEqual("membership_conflict", self.store.publish(self.alice, ident(601), ident(606))["reason"])
+        self.assertEqual([], self.store.history(self.human, group)["result"]["messages"])
+        self.now += 168 * 3600 * 10**9
+        self.store.maintenance()
+        with self.store._database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM message_parts").fetchone()[0], 0)
 
     def test_frame_limits_preserve_bodies_and_scope_other_targets_wake_details(self):
         group = self.create()
@@ -356,8 +426,10 @@ class GroupConversationTests(unittest.TestCase):
         self.assertNotIn("operation_id", member["result"]["messages"][0]["wakes"][0])
         self.assertLessEqual(len(json.dumps(human, ensure_ascii=True, separators=(",", ":")).encode("ascii")), 24000)
         crowded = self.send(group, "\x01" * 2700, operation=501, mentions=[ident(number) for number in range(1000, 1032)])
-        self.assertEqual("message_frame_too_large", crowded["reason"])
-        self.assertEqual(1, len(self.store.history(self.human, group)["result"]["messages"]))
+        self.assertEqual("known", crowded["status"], crowded)
+        self.assertEqual(len(crowded["result"]["wakes"]), 32)
+        self.assertEqual(self.store.history(self.human, group)["result"]["messages"][-1]["message_id"],
+                         crowded["result"]["message_id"])
 
     def test_expired_original_does_not_expose_title_behind_a_cleanup_backlog(self):
         for i in range(64):

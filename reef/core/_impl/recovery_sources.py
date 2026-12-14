@@ -70,8 +70,8 @@ def _projected(db, query, project):
         yield _pick(item, tuple(item)) if project is None else project(item)
 
 
-def _account_operations(value):
-    for operation_id, receipt in sorted(value["receipts"].items()):
+def _account_operations(receipts):
+    for operation_id, receipt in receipts:
         def result(payload):
             projected = _pick(payload, ("member_id", "operation_id", "state", "reason",
                                         "generation", "previous_generation"))
@@ -106,7 +106,7 @@ def _accounts(core, projection):
 
     return {"state": "captured", "accounts": collect("accounts", _ACCOUNT),
             "bindings": collect("bindings", _BINDING),
-            "operations": recovery_rows("operations", _account_operations(value), projection.emit)}
+            "operations": recovery_rows("operations", _account_operations(core._accounts.operations(value)), projection.emit)}
 
 
 def _wake(value):
@@ -118,7 +118,8 @@ def _chat_result(value):
         "invitation_id", "member_id", "owner_id", "recipient_id", "inviter_id", "kind", "state",
         "reason", "version", "membership_id", "membership_generation", "generation", "role",
         "created_ns", "joined_ns", "accepted_ns", "expires_ns", "decision_ns", "logical_bytes",
-        "created", "expired", "payload_retention_seconds", "receipt_minimum_seconds"))
+        "created", "expired", "recipient_count", "wake_count", "author_retained",
+        "payload_retention_seconds", "receipt_minimum_seconds"))
     for field, project in (("recipients", lambda item: _pick(item, ("member_id", "retention", "reason"))),
                            ("wakes", _wake)):
         if field in value:
@@ -148,6 +149,9 @@ def _conversations(db, projection):
             result["member_id"] = identifier(row["target_id"])
         return result
     social = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_delivery'").fetchone():
+        social["group_delivery"] = collect("group_delivery", "SELECT send_operation_id,member_id,retention,reason "
+            "FROM group_delivery WHERE retention IS NOT NULL ORDER BY send_operation_id,member_id")
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='offers'").fetchone():
         social["peer_chats"] = collect("peer_chats", "SELECT conversation_id,first_id,second_id,created_ns,"
             "first_allows,second_allows FROM peer_chats ORDER BY conversation_id")
@@ -208,7 +212,7 @@ def _autonomy(db, projection):
         result["response"] = None if row["response"] is None else _response(configuration_response(row), response)
         return result
     def stream(row):
-        return {**_pick(row, ("member_id", "kind", "watermark", "last_version")),
+        return {**_pick(row, ("member_id", "kind", "watermark", "last_version", "ready_ns")),
                 "source": None if row["source"] is None else _source(_json(row["source"]))}
     settings = db.execute("SELECT value FROM settings").fetchone()
     if settings is None:
@@ -217,8 +221,7 @@ def _autonomy(db, projection):
                 ("version", "max_members", "max_receipts", "physical_bytes", "headroom_bytes")),
         "policies": projection.rows("policies", db, "SELECT member_id,version,policy,adopted_ns,updated_ns,reason "
                                 "FROM policies ORDER BY member_id", policy),
-        "streams": projection.rows("streams", db, "SELECT member_id,kind,watermark,source,last_version "
-                               "FROM streams ORDER BY member_id,kind", stream),
+        "streams": projection.rows("streams", db, "SELECT * FROM streams ORDER BY member_id,kind", stream),
         "operations": projection.rows("operations", db, "SELECT operation_id,member_id,kind,fingerprint,policy_version,"
             "source,response,state,reason,created_ns,updated_ns FROM operations ORDER BY operation_id", operation)}
 
@@ -258,7 +261,9 @@ def _resources(db, projection):
             "ORDER BY d.operation_id,d.dispatch_id", dispatch),
         "operations": projection.rows("operations", db, "SELECT operation_id,fingerprint,response FROM receipts "
                                   "ORDER BY operation_id", operation),
-        "rotation": projection.rows("rotation", db, "SELECT member_id,last_granted,bypasses FROM rotation ORDER BY member_id")}
+        "rotation": projection.rows("rotation", db, "SELECT * FROM rotation ORDER BY member_id",
+            lambda row: _pick(row, ("member_id", "last_granted", "bypasses", "waiting_since",
+                                    "last_review", "deferrals", "policy_version", "retry_ns", "recheck")))}
 
 
 def _service(db, projection):

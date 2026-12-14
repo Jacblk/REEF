@@ -1,9 +1,8 @@
 """Account aliases and member routes preserve identity through the public Core API."""
 
-import unittest
-import os
 import json
 import os
+import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import threading
@@ -75,6 +74,58 @@ class AccountTests(unittest.TestCase):
                 finally:
                     release.join()
                     reader.close()
+
+    def test_registration_and_old_receipts_survive_the_former_account_limits(self):
+        original = uuid4().hex
+        response = self.core.register_account("Original alias", original)
+        for index in range(128):
+            result = self.core.register_account("Account " + str(index), uuid4().hex)
+            self.assertEqual(result["status"], "known", result)
+        self.core = self.reopen()
+        self.assertEqual(len(self.core.accounts_snapshot()["accounts"]), 130)
+        self.assertEqual(self.core.register_account("Original alias", original), response)
+        self.assertEqual(self.core.register_account("Another alias", original)["reason"], "operation_conflict")
+        self.assertEqual(self.core.account_lookup(original), response)
+
+    def test_legacy_history_moves_only_after_publication_and_crash_duplicates_fold(self):
+        from reef.core._impl.accounts import AccountStore
+        from reef._foundation import canonical
+        folder = self.folder / "legacy-accounts"
+        folder.mkdir(mode=0o700)
+        registry = AccountStore(folder)
+        original, second, third = (uuid4().hex for _ in range(3))
+        value = registry.read()
+        value["history"] = [{"version": i, "member_id": "a" * 32, "reason": "x" * 504} for i in range(3530)]
+        registry.record(value, original, {"test": 1}, {"status": "known", "result": {"completed": True}})
+        with os.fdopen(os.open(registry.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w",
+                       encoding="ascii") as stream:
+            stream.write(canonical(value))
+        self.assertGreater(registry.path.stat().st_size, 2_000_000)
+        self.assertLess(registry.path.stat().st_size, 2 * 1024**2)
+        registry.record(value, second, {"test": 2}, {"status": "known", "result": {"completed": True}})
+        registry.write(value)
+        self.assertLess(registry.path.stat().st_size, 4096)
+        self.assertTrue(registry.receipt(registry.read(), original)["result"]["completed"])
+        value = registry.read()
+        registry.record(value, third, {"test": 3}, {"status": "known", "result": {"completed": True}})
+        with mock.patch("os.replace", side_effect=OSError("interruption")):
+            with self.assertRaises(OSError):
+                registry.write(value)
+        registry = AccountStore(folder)
+        self.assertIsNone(registry.receipt(registry.read(), third))
+        self.assertEqual([op for op, _ in registry.operations(registry.read())], sorted([original, second]))
+        registry.write(value)
+        self.assertEqual([op for op, _ in registry.operations(registry.read())], sorted([original, second, third]))
+
+    def test_missing_live_registry_cannot_reset_a_durable_account_history(self):
+        self.core.register_account("One", uuid4().hex)
+        self.core.register_account("Two", uuid4().hex)
+        registry = self.core._accounts
+        self.assertTrue(registry.archive.exists())
+        registry.path.rename(self.root / "preserved-registry")
+        with self.assertRaises(ValueError):
+            self.core.register_account("Three", uuid4().hex)
+        self.assertFalse(registry.path.exists())
 
     def test_registration_is_idempotent_without_changing_existing_route(self):
         from tests.core._resource_fixture import default_account_id

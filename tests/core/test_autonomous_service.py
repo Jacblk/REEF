@@ -119,6 +119,56 @@ class AutonomousServiceTests(unittest.TestCase):
                           lambda value: value["result"]["state"] == "settled")
         self.assertEqual(len(self.model_requests), 2)
 
+    def test_failed_final_authority_check_does_not_keep_selecting_the_same_member(self):
+        driver = self.driver
+
+        class Decision:
+            def evaluate(self, projection, candidates, **bindings):
+                driver.runtimes.clear()
+                return {"status": "selected", "candidate_id": "admit_0"}
+
+        self.factories["decision_model"] = Decision()
+        self.core = self.reopen()
+        members = [self.member(), self.member("Moss")]
+        for member in members:
+            self.configure(member, wake_at_ns=time.time_ns())
+        self.steps.append(self.final("The other member is eligible"))
+        with CoreService(self.core) as service:
+            running = dict(driver.runtimes)
+            denied = service.poll_autonomy()
+            driver.runtimes.update(running)
+            self.assertEqual(denied["reason"], "allocation_authority_changed", denied)
+            blocked = [member for member in members if
+                       self.core.autonomous_snapshot(member)["reason"] == "allocation_authority_changed"]
+            self.assertEqual(len(blocked), 1)
+            self.assertGreater(self.core.autonomous_snapshot(blocked[0])["next_check_ns"], time.time_ns())
+            result = service.poll_autonomy()
+            self.assertEqual(result["result"]["member_id"], next(m for m in members if m not in blocked))
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_deferred_selection_cools_only_the_offered_opportunities(self):
+        class Decision:
+            def evaluate(self, projection, candidates, **bindings):
+                return {"status": "selected", "candidate_id": "wait"}
+
+        self.factories["decision_model"] = Decision()
+        self.core = self.reopen()
+        first, second = self.member(), self.member("Moss")
+        for member in (first, second):
+            self.configure(member, wake_at_ns=time.time_ns())
+        self.steps.append(self.final("A newly eligible timer runs."))
+        with CoreService(self.core) as service:
+            wait = service.poll_autonomy()
+            self.assertEqual(wait["result"]["allocation"]["state"], "deferred")
+            view = self.core.autonomous_snapshot(first)
+            self.assertEqual(view["reason"], "selection_deferred")
+            self.assertGreater(view["next_check_ns"], time.time_ns())
+            self.assertIsNone(service.poll_autonomy()["result"]["selected"])
+            self.configure(second, version=1, wake_at_ns=time.time_ns())
+            selected = service.poll_autonomy()
+            self.assertEqual(selected["result"]["member_id"], second, selected)
+        self.assertEqual(len(self.model_requests), 1)
+
     def test_laya_selection_does_not_block_status_or_override_a_new_human_activity(self):
         entered, release, model_entered, model_release = (threading.Event() for _ in range(4))
 
