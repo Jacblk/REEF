@@ -6,6 +6,13 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Snapshot replacement](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H23.md),
+[connection storage](REEF_Design_Documents/Topic_Conclusions/D09_Core_Control_Storage_H8.md)
+and [per-connection inference](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H8.md)
+cover items 23–26. B124–B127 define when a guest can remain running,
+how Core preserves the chosen model and when a live inference may retry
+despite possible duplicate charges.
+
 [Enrollment](REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H11.md),
 [host port capacity and deployment changes](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H22.md)
 and [interrupted allocation](REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H16.md)
