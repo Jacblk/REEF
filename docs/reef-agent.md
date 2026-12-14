@@ -174,10 +174,14 @@ The guest's journal is under the member's control and gives only the guest's
 account of the operation. These rules leave host tools and model calls unchanged.
 
 An unresolved effect stays `unknown` and never receives a replacement ID.
-An interrupted or lost model response also stays unknown when completion cannot
-be established. The stateless HTTP route offers no persistent response lookup
-for recovering such a step. This is an explicit limitation, not an automatic
-retry opportunity. Read/events/inspect do not resume work or refresh credentials.
+The stateless HTTP route offers no persistent lookup for a lost response.
+An operator-provided `ModelRequestPolicy` allows bounded live retries of
+pure inference after the local attempt ends with no output. The same
+dispatch covers the original and its retries. The harness records retry
+intent, reason and possible duplicate billing. See the
+[timeout and retry rules](model-authentication.md#inference-timeouts-and-retry).
+A partial or unresolved result stays unknown after the live call ends.
+Read, events and inspect never resume work or refresh credentials.
 
 Initial credential expiry can report `auth_required` before task effects.
 Confirmed credential, subscription and usage refusals between steps leave the
@@ -237,15 +241,15 @@ turn uses its saved policy rather than current settings. A new turn may compact
 history inherited from a completed turn; this does not rewrite that completed
 turn or reuse an uncertain turn's context. Connection revisions, fingerprints,
 model selection and reasoning effort remain unchanged.
-Setting or clearing one model's window selection preserves other saved
-selections. Configuration still refreshes catalog-derived policies for all
-registered models. Changes affect subsequent new turns, while active or resumed
-turns retain their original policy and execution-limit snapshots. See the
+Each registered connection keeps its own window. Core can refresh one,
+independently refresh available catalogs or request an atomic all-route
+update. Changes affect subsequent turns. See the
 [core window-selection commands](core-habitats.md#configure-context-compaction).
 
 For new Core-managed turns, trusted `execution_limits` replace the
-legacy 256 KiB input ceiling with a separate 32 MiB transport safety cap and
-remove the legacy 32,768-token cumulative input/output budget. These resolved
+legacy 256 KiB input ceiling with a configurable transport budget that
+starts at 32 MiB. Ordinary turns also remove the legacy 32,768-token
+cumulative input/output budget. These resolved
 settings are also snapshotted. Existing turns without policy or resolved settings
 retain their original limits. New Core turns explicitly use no total elapsed-time
 or model-step ceiling. Individual request timeouts, tool safeguards, bounded

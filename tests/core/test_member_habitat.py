@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from tests.core import test_runtime as fixtures
@@ -20,6 +21,18 @@ class MemberHabitatTests(unittest.TestCase):
     member = fixtures.CoreRuntimeTests.member
     choose = staticmethod(fixtures.CoreRuntimeTests.choose)
     final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def test_member_sees_only_the_shortfall_when_the_host_cannot_fit_a_copy(self):
+        member = self.member()
+        session = self.core.workspace(member)
+        with patch("shutil.disk_usage") as space:
+            space.return_value.free = 32 * 1024**2
+            for action in ("snapshot", "restore"):
+                refused = session.execute("habitat", command(action))
+                self.assertEqual(refused["reason"], "habitat_disk_space_insufficient", refused)
+                self.assertEqual(set(refused["result"]), {"shortfall_bytes"})
+                self.assertGreater(refused["result"]["shortfall_bytes"], 0)
+        self.assertEqual(session.execute("habitat", command("read"))["result"]["habitat"]["state"], "running")
 
     def test_member_replaces_own_slot_and_core_restores_only_on_request(self):
         first, second = self.member("One"), self.member("Two")

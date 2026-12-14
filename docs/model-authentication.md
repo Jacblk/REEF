@@ -68,6 +68,105 @@ By default, API-key connections read only Core's private `api-key.json`. Pass
 preset's host environment variable on the Core host (host environment variables
 are still never forwarded into member guests).
 
+## Connection records and upgrades
+
+A new profile can start without any model. On its first connection write
+Core moves the growing records out of `core.json`. The small version 2
+bootstrap selects an owner-private `connections-<id>.sqlite` store.
+Keep it with its matching profile. Connection IDs, creation intents, member
+bindings, context windows and request policies live there. API keys and
+OAuth tokens stay in their existing stores. Restoring the bootstrap alone
+cannot restore those records.
+
+To verify and migrate an existing installation explicitly, stop other Core
+owners and use the operator account on the original host.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" migrate-connections
+python -m reef.core --root "$CORE_ROOT" connections
+python -m reef.core --root "$CORE_ROOT" compaction-status
+```
+
+The migration reads legacy inline records, including formerly rejected
+slash-qualified model names and more than 129 policies or overrides. It
+requires no provider access. It reads back the staged data before switching
+the bootstrap. If interrupted, reopen the profile and check the published
+reference. Never attach an unreferenced file, overwrite a missing store
+or create a substitute connection. A legacy window shared by several
+connections stays visible under `legacy_windows`. The model appears in
+`unresolved_legacy_models` until each connection has its own policy. Resolve
+the choices using the [connection-specific commands](core-habitats.md#configure-context-compaction).
+Custom Responses routes query only a sibling `/models` path on the same
+origin. If the configured path does not end in `/responses`, discovery stops
+before credential acquisition. Enter a manual window if needed.
+
+Core records the original request and reserves a binding before registering
+a new member. If registration succeeds and binding is interrupted, repeat
+`create` with the original operation ID and original arguments. The same
+identity keeps the original model even after a default change. A newly
+generated ID would represent another creation.
+
+## Inference timeouts and retry
+
+Use the offline operator CLI on one registered connection. Local servers,
+subscription routes and API-key services can each have different waits
+and byte budgets. The examples assume a local connection named
+`local-ollama`. Changing these settings leaves the connection identity,
+credentials and existing turn snapshots intact.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" request-status --connection local-ollama
+python -m reef.core --root "$CORE_ROOT" configure-request --connection local-ollama \
+  --first-response-seconds 300 --idle-seconds 90 --total-seconds 900 \
+  --max-request-bytes 41943040 --max-response-bytes 12582912 \
+  --max-retries 2 --backoff-seconds 1
+python -m reef.core --root "$CORE_ROOT" configure-request --connection local-ollama \
+  --no-total-timeout --max-retries 0
+```
+
+Omitted fields retain their values. `Core.request_policy(connection_id)`
+and `Core.configure_request(connection_id, **changes)` expose the same fields
+using underscores. Set `total_seconds=None` to clear the optional deadline.
+
+| Setting | Initial value | Meaning |
+| --- | --- | --- |
+| First response | Profile timeout, normally 90 s | One attempt from DNS through the first response data. Headers and SSE comment lines alone do not count. |
+| Idle | Profile timeout, normally 90 s | Renewed by response data. A progressing stream can outlive the initial wait. |
+| Total | Unset | One monotonic deadline for an inference across attempts and backoff. Existing turn deadlines still apply. |
+| Request | 32 MiB | Enforced on the input envelope and serialized body. |
+| Response | 1 MiB | Counts the entire stream, including framing, and bounds the returned observation. |
+| Retries | 2 | Up to three attempts including the first. Zero disables automatic retries. |
+| Initial backoff | 1 s | Doubles after each retry, to 60 s or the selected starting delay if greater. |
+
+These are operator settings. Higher byte budgets need real memory and
+journal space. They cannot enlarge a provider's window or output allowance.
+Laya has its own request budgets. Catalog queries, authentication operations
+and standalone adapters do not acquire this inference retry policy.
+
+**A second attempt can be billed again.** Closing the local socket does
+not confirm cancellation at the service. Only a live, pure inference can
+retry without cancellation confirmation and only while no output has
+arrived. This applies to both a member step and a compaction summary.
+Any content, partial frame or tool-call fragment stops automatic resends.
+SSE comment lines and blank separators do not constitute output.
+
+After closing the attempt, Core checks for a temporary condition and
+rechecks authorization, disclosure, interruption and resource admission
+before resending on the same connection. Examples include a transient
+resolver failure, a refused connection, a first-response timeout and
+empty HTTP 408 or 504 replies. An empty 503 needs an explicit short
+`Retry-After`. Honor a numeric delay of up to 60 seconds and decline
+automatic retry if the header is too long or cannot be interpreted. A
+gateway timeout can still be billable. A generic 429 follows the access
+hold path. Human interruption, quota or subscription denial, invalid
+input, a byte-limit failure and uncertain partial output do not retry.
+
+The harness records retry intent, the safe reason and possible duplicate
+billing under the original dispatch. It does not estimate unreported usage.
+Tool effects are never repeated by this loop. A restart, lookup or explicit
+resume cannot replenish an exhausted or uncertain inference. Check the
+original outcome before making another decision.
+
 ## Model access interruptions
 
 Core keeps the member registered when a credential fails, a subscription ends
@@ -95,8 +194,8 @@ remaining balance.
 An existing turn waits in `auth_required` or `held` after a confirmed access
 refusal. Restore credentials or entitlement, update independent provider
 evidence where required, and explicitly resume the original turn. Already
-settled tools are preserved. An uncertain model send remains `unknown` and
-cannot be retried as a confirmed refusal. An activity refused before admission
+settled tools are preserved. After any permitted live retry, an unresolved
+model send remains `unknown` and cannot be resumed as a confirmed refusal. An activity refused before admission
 has no saved turn to resume. Its original refusal stands.
 
 ## Optional OpenAI OAuth sign-in

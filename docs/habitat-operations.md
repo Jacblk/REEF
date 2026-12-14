@@ -24,6 +24,35 @@ Check current CPU, RAM, Laya and worker supply separately in
 [activity admission](activity-admission.md). No inventory read holds a
 place, promises future host capacity or authorizes a guest launch.
 
+### Snapshot staging space
+
+Saving or restoring a guest disk can need one more full logical disk
+on the destination filesystem. A 20 GiB working disk and an existing
+20 GiB snapshot can therefore need another 20 GiB temporarily. Do not
+assume sparse files or a successful reflink. Attachments are outside
+this single boot-disk operation.
+
+The host operator's existing private `/var/lib/reef-qemu-ports` directory
+also holds short-lived locked copy reservations. They are shared across
+profiles and network namespaces by destination filesystem. Distinct
+filesystems have independent space. A live reservation is counted at
+its full size even during copying. An unlocked receipt left by a dead
+worker can be reclaimed on the next check. Any remaining file data
+already reduces the available bytes.
+
+Core protects the host storage floor and outstanding control writes.
+A preflight refusal with `habitat_disk_space_insufficient` reports
+`shortfall_bytes`. An unknown measurement or unsafe reservation directory
+yields `habitat_disk_space_unavailable`. Both leave a running guest alone.
+Recheck available space or repair the catalog before issuing a new request.
+
+Core checks again before stopping and before copying. Space can still
+disappear after admission. A confirmed late shortage leaves an already
+stopped guest stopped and records a failed original operation without
+publishing a new disk. If publication is uncertain, inspect the original
+operation and both disks. Never issue a second replacement to discover
+the outcome of the first.
+
 ### Enrollment policy
 
 New profiles default to no enrollment ceiling. An existing profile

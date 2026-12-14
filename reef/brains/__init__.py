@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from .contracts import (BackendCall, BackendResult, BrainConnection, ContextCompactionPolicy,
-                        InputBudgetPolicy, ModelStepError, ProtocolRegistry)
+                        InputBudgetPolicy, ModelRequestPolicy, ModelStepError, ProtocolRegistry)
 from ._impl.acp import ACPBackend
 from ._impl.anthropic_messages import AnthropicMessagesModel
 from ._impl.auth import AuthRequired, CredentialBroker, CredentialLease, RefreshUnknown
@@ -46,6 +46,6 @@ __all__ = [
     "ACPBackend", "AnthropicMessagesModel", "AuthRequired", "BackendCall", "BackendResult", "BrainConnection",
     "BrainManager", "BrainsAdapter", "ChatCompletionsBackend", "ChatToolsModel", "CredentialBroker",
     "CredentialLease", "ContextCompactionPolicy", "InputBudgetPolicy", "ProtocolRegistry", "RefreshUnknown",
-    "DeepSeekResponsesModel", "ModelStepError", "OpenAIPlanOAuth", "OpenAIResponsesModel", "ReefAgentBackend",
+    "DeepSeekResponsesModel", "ModelRequestPolicy", "ModelStepError", "OpenAIPlanOAuth", "OpenAIResponsesModel", "ReefAgentBackend",
     "opt_in_member_stores",
 ]

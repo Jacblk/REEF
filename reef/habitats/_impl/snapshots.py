@@ -10,6 +10,7 @@ import stat
 import tempfile
 
 from reef._foundation import safe_directory
+from . import copy_space
 
 
 def data_volumes(profile):
@@ -123,9 +124,10 @@ def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, aut
     with source.open("rb", buffering=0) as reader:
         if not os.path.samestat(original, os.fstat(reader.fileno())):
             raise ValueError("Disk source changed")
-        fd, name = tempfile.mkstemp(prefix=".disk-", dir=target.parent)
+        with copy_space.staging():
+            fd, name = tempfile.mkstemp(prefix=".disk-", dir=target.parent)
         try:
-            with os.fdopen(fd, "wb") as writer:
+            with copy_space.staging(), os.fdopen(fd, "wb") as writer:
                 os.fchmod(fd, 0o600)
                 _copy_sparse(reader, writer, disk_bytes)
                 if birth_bytes is not None:

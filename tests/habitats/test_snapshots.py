@@ -7,10 +7,12 @@ import stat
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
 from reef.capabilities import Context
+from reef.habitats import QemuManager
 from reef.habitats._impl.snapshots import copy_disk
 from tests.habitats.test_manager import HabitatFixture
 
@@ -138,6 +140,86 @@ class SnapshotTests(HabitatFixture):
                 self.assertEqual(self.issue(action, session=session)["status"], "rejected")
         self.assertEqual(self.contents(), b"later")
 
+    def test_space_is_checked_for_both_actions_before_stopping_a_running_guest(self):
+        self.start()
+        self.change(b"later")
+        with patch("shutil.disk_usage") as space:
+            space.return_value.free = self.disk.stat().st_size - 1
+            for action in ("snapshot", "restore"):
+                refusal = self.issue(action)
+                self.assertEqual(refusal["status"], "rejected", refusal)
+                self.assertEqual(refusal["reason"], "habitat_disk_space_insufficient")
+                self.assertGreater(refusal["result"]["shortfall_bytes"], 0)
+            space.side_effect = OSError("No space observation")
+            self.assertEqual(self.issue("snapshot")["reason"], "habitat_disk_space_unavailable")
+        self.assertEqual(self.driver.stops, [])
+        self.assertEqual(self.contents(), b"later")
+        self.complete("restore")
+        self.assertEqual(self.contents(), self.birth)
+
+    def test_other_guest_cannot_spend_the_same_free_space_while_copy_is_outstanding(self):
+        other = self.create_member()
+        second_root = self.root / "second-profile"
+        QemuManager.provision(second_root)
+        second_host = self.make_session(QemuManager(second_root, members=self.members, authorize=self.authorize,
+            image=self.image, disk_mb=32, driver=self.driver, disk_floor=lambda directory: (256 * 1024**2, 8192)))
+        for action in ("allocate", "start"):
+            value = second_host.execute("habitats", self.command(action, other))
+            self.assertEqual(value["result"]["operation_state"], "completed", value)
+        answers = []
+
+        def save_before_first_copy(event):
+            if event == "snapshot_intent":
+                answers.append(second_host.execute("habitats", self.command("snapshot", other)))
+
+        first = self.make_session(self.make_manager(checkpoint=save_before_first_copy,
+                                                    disk_floor=lambda directory: (300 * 1024**2, 16384)))
+        with patch("shutil.disk_usage") as space:
+            space.return_value.free = 300 * 1024**2 + 2 * self.disk.stat().st_size + 8192 + 16384 - 1
+            self.complete("snapshot", session=first)
+            self.assertEqual(len(answers), 1)
+            self.assertEqual(answers[0]["reason"], "habitat_disk_space_insufficient", answers)
+            self.assertEqual(answers[0]["result"]["shortfall_bytes"], 1)
+            self.assertEqual(self.driver.stops, [])
+            second = second_host.execute("habitats", self.command("snapshot", other))
+            self.assertEqual(second["result"]["operation_state"], "completed", second)
+            self.assertEqual(len(self.driver.stops), 1)
+
+    def test_recheck_publishes_increased_commitments_and_counts_a_profile_once(self):
+        from reef.habitats._impl import copy_space
+
+        margin, pending = 256 * 1024**2, 4096
+        size, directory = self.disk.stat().st_size, self.disk.parent
+        with patch("shutil.disk_usage") as space:
+            space.return_value.free = margin + 2 * size + 8192
+            with copy_space.reserve(directory, size, self.root, lambda path: (margin, pending)) as recheck:
+                pending = 8192
+                recheck()
+                with copy_space.reserve(directory, size, self.root, lambda path: (margin, pending)):
+                    pass
+                with self.assertRaises(copy_space.SpaceUnavailable) as refused:
+                    with copy_space.reserve(directory, size, directory, lambda path: (margin, 1)):
+                        self.fail("Independent commitments must add up")
+                self.assertEqual(refused.exception.details["shortfall_bytes"], 1)
+
+    def test_late_space_loss_does_not_publish_or_repeat_a_failed_restore(self):
+        self.change(b"later")
+        self.start()
+        for while_running in (True, False):
+            with self.subTest(while_running=while_running), patch("shutil.disk_usage") as space:
+                enough = SimpleNamespace(free=1024**3)
+                space.side_effect = [enough] * (1 if while_running else 2) + [SimpleNamespace(free=0)]
+                operation = uuid4().hex
+                refusal = self.issue("restore", operation=operation)
+                self.assertEqual(refusal["status"], "known", refusal)
+                self.assertEqual(refusal["result"]["operation_state"], "failed", refusal)
+                self.assertEqual(refusal["result"]["reason"], "habitat_disk_space_insufficient")
+                self.assertEqual(len(self.driver.stops), 0 if while_running else 1)
+            self.assertEqual(self.issue("restore", operation=operation, session=self.connect()), refusal)
+            self.assertEqual(self.contents(), b"later")
+        self.complete("restore")
+        self.assertEqual(self.contents(), self.birth)
+
     def test_authority_loss_after_intent_preserves_both_disks_and_running_guest(self):
         self.start()
         self.change(b"later")
@@ -179,6 +261,21 @@ class SnapshotTests(HabitatFixture):
         self.assertEqual(fresh.lookup(outcome["operation"])["status"], "unknown")
         self.assertEqual(self.issue("restore", session=fresh, operation=operation)["status"], "unknown")
         self.assertEqual(self.contents(), b"after")
+
+    def test_unavailable_staging_space_is_a_known_failure_before_any_publication(self):
+        self.change(b"later")
+        self.start()
+        for action in ("restore", "snapshot"):
+            operation = uuid4().hex
+            with patch("tempfile.mkstemp", side_effect=OSError(errno.ENOSPC, "No space")):
+                result = self.issue(action, operation=operation)
+            self.assertEqual(result["status"], "known", result)
+            self.assertEqual(result["result"]["operation_state"], "failed")
+            self.assertEqual(result["result"]["reason"], "habitat_disk_space_insufficient")
+            self.assertEqual(self.issue(action, session=self.connect(), operation=operation), result)
+            self.assertEqual(self.contents(), b"later")
+        self.complete("restore")
+        self.assertEqual(self.contents(), self.birth)
 
     def test_failed_atomic_publish_preserves_slot_and_removes_temporary_copy(self):
         self.change(b"later")

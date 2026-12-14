@@ -6,6 +6,7 @@ The embedding Reef coordinator owns session history and durable operation claims
 This adapter performs one request, without redirects, retries, or automatic login.
 """
 
+from contextlib import closing
 import hashlib
 import http.client
 import ipaddress
@@ -15,9 +16,10 @@ import queue
 import socket
 import ssl
 import threading
-import time
 from urllib.parse import urlsplit
 
+from reef.brains._impl import inference
+from reef.brains._impl.request_clock import RequestClock
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains.contracts import BackendResult, MODEL_REQUEST_MAX_BYTES, ModelStepError
 from reef.capabilities.contracts import json_copy
@@ -35,7 +37,7 @@ def _allowed(guard, arguments):
 
 
 def _payload_guard(guard, *, model, endpoint, input_items, tools,
-                   request_bytes=None, max_output_tokens=None):
+                   request_bytes=None, max_output_tokens=None, max_bytes=MODEL_REQUEST_MAX_BYTES):
     """Opt in to exact serializer output without changing legacy callables."""
     try:
         bind = getattr(guard, "for_request", None)
@@ -44,7 +46,7 @@ def _payload_guard(guard, *, model, endpoint, input_items, tools,
             bind = getattr(guard, "for_payload", None)
         if bind is None:
             return guard
-        payload = json_copy({"input_items": input_items, "tools": tools}, MODEL_REQUEST_MAX_BYTES)
+        payload = json_copy({"input_items": input_items, "tools": tools}, max_bytes)
         if complete:
             payload.update(request_bytes=request_bytes, max_output_tokens=max_output_tokens)
         bound = bind(model=model, endpoint=endpoint, **payload)
@@ -138,18 +140,25 @@ def _loopback(host):
         return False
 
 
-def _resolve(host, port, remaining):
-    """Bound DNS waiting; a late daemon resolver cannot send the model request."""
+def _resolve(host, port, clock):
+    """A late resolver has no socket, credentials or authority to send."""
     result = queue.Queue(maxsize=1)
 
     def resolve():
         try:
             result.put(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
-        except Exception:
-            result.put(None)
+        except Exception as error:
+            result.put(error)
 
     threading.Thread(target=resolve, daemon=True).start()
-    addresses = result.get(timeout=max(.001, remaining))
+    while True:
+        try:
+            addresses = result.get(timeout=min(.05, clock.remaining()))
+            break
+        except queue.Empty:
+            continue
+    if isinstance(addresses, Exception):
+        raise addresses
     if not addresses:
         raise OSError("Endpoint resolution failed")
     return addresses[0]
@@ -157,105 +166,85 @@ def _resolve(host, port, remaining):
 
 def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, method="POST", interrupted=None,
               read_error_body=False, response_info=None, stop_body=None):
-    """One bounded socket attempt; the watchdog also bounds slow response headers."""
-    deadline = time.monotonic() + settings["timeout_seconds"]
-    family, kind, protocol, _, address = _resolve(endpoint.hostname, endpoint.port or
-                                                  (443 if endpoint.scheme == "https" else 80),
-                                                  deadline - time.monotonic())
-    if (endpoint.scheme == "http" or _loopback(endpoint.hostname)) and not ipaddress.ip_address(address[0]).is_loopback:
-        raise ValueError("Local endpoint resolved outside loopback")
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("Request deadline exceeded")
-    state = {"socket": None, "expired": False}
-    lock = threading.Lock()
-
-    def expire():
-        with lock:
-            state["expired"] = True
-            current = state["socket"]
-            if current is not None:
-                try:
-                    current.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                current.close()
-
-    def track(current):
-        with lock:
-            if state["expired"] or time.monotonic() >= deadline:
-                current.close()
-                raise TimeoutError("Request deadline exceeded")
-            state["socket"] = current
-        return current
-
-    watchdog = threading.Timer(remaining, expire)
-    watchdog.daemon = True
-    watchdog.start()
-    finished = threading.Event()
-
-    def watch_interruption():
-        while not finished.wait(.05):
-            if interrupted():
-                expire()
-                return
-
-    if interrupted is not None:
-        threading.Thread(target=watch_interruption, daemon=True).start()
-    connection = None
+    """Exactly one socket. Only a live inference harness may act on a transient failure."""
+    attempt = settings.get("attempt") if method == "POST" else None
+    clock = RequestClock(settings["timeout_seconds"], attempt, interrupted)
+    sent, status, total = False, None, 0
+    stream = inference.StreamProgress() if attempt and stop_body is not None else None
     try:
-        transport = track(socket.socket(family, kind, protocol))
-        transport.settimeout(max(.001, deadline - time.monotonic()))
-        transport.connect(address)
-        if endpoint.scheme == "https":
-            transport = track(ssl.create_default_context().wrap_socket(
-                transport, server_hostname=endpoint.hostname, do_handshake_on_connect=False))
-            transport.do_handshake()
-        if not _allowed(guard, guard_arguments):
-            raise _Denied()
-        if time.monotonic() >= deadline:
-            raise TimeoutError("Request deadline exceeded")
-        connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port)
-        connection.sock = transport
-        # HTTPConnection receives the already connected (and, for HTTPS, verified) socket.
-        connection.request(method, endpoint.path or "/", body=body, headers=headers)
-        response = connection.getresponse()
-        if response_info is not None:
-            response_info.update(status=response.status, request_id=response.getheader("x-request-id"))
-        if response.status != 200 and not read_error_body:
-            return response.status, b""
-        if response.getheader("Content-Encoding", "identity").lower() != "identity":
-            raise ValueError("Unsupported response compression")
-        limit = settings["max_response_bytes"]
-        if response.length is not None and response.length > limit:
-            raise ValueError("Response limit exceeded")
-        chunks = []
-        total = 0
-        terminal = False
-        while True:
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Request deadline exceeded")
-            chunk = response.read1(min(65536, limit + 1 - total))
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > limit:
-                raise ValueError("Response limit exceeded")
-            chunks.append(chunk)
-            if stop_body is not None and stop_body(chunk):
-                terminal = True
-                break
-        if (not terminal and response.length not in (None, 0)) or state["expired"]:
-            raise ValueError("Incomplete response")
-        return response.status, b"".join(chunks)
-    finally:
-        finished.set()
-        watchdog.cancel()
-        if connection is not None:
-            connection.close()
-        with lock:
-            if state["socket"] is not None:
-                state["socket"].close()
+        with clock:
+            family, kind, protocol, _, address = _resolve(endpoint.hostname, endpoint.port or
+                                                          (443 if endpoint.scheme == "https" else 80), clock)
+            if ((endpoint.scheme == "http" or _loopback(endpoint.hostname))
+                    and not ipaddress.ip_address(address[0]).is_loopback):
+                raise ValueError("Local endpoint resolved outside loopback")
+            transport = clock.track(socket.socket(family, kind, protocol))
+            transport.settimeout(max(.001, clock.remaining()))
+            transport.connect(address)
+            if endpoint.scheme == "https":
+                transport = clock.track(ssl.create_default_context().wrap_socket(
+                    transport, server_hostname=endpoint.hostname, do_handshake_on_connect=False))
+                transport.do_handshake()
+            if not _allowed(guard, guard_arguments) or interrupted is not None and interrupted():
+                raise _Denied()
+            clock.remaining()
+            # The watchdog bounds every phase, including slowly dripped headers.
+            # Do not leave a shorter connect timeout on later streaming reads.
+            transport.settimeout(None)
+            with closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port)) as connection:
+                connection.sock = transport
+                sent = True
+                connection.request(method, endpoint.path or "/", body=body, headers=headers)
+                response = connection.getresponse()
+                status = response.status
+                if response_info is not None:
+                    response_info.update(status=status, request_id=response.getheader("x-request-id"))
+                temporary = attempt and status in (408, 503, 504)
+                if status != 200 and not read_error_body and not temporary:
+                    return status, b""
+                if response.getheader("Content-Encoding", "identity").lower() != "identity":
+                    raise ValueError("Unsupported response compression")
+                limit = settings["max_response_bytes"]
+                if response.length is not None and response.length > limit:
+                    raise ValueError("Response limit exceeded")
+                chunks = []
+                terminal = False
+                while True:
+                    clock.remaining()
+                    chunk = response.read1(min(65536, limit + 1 - total))
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > limit:
+                        raise ValueError("Response limit exceeded")
+                    if stream is None or stream.observe(chunk):
+                        clock.progress()
+                    chunks.append(chunk)
+                    if stop_body is not None and stop_body(chunk):
+                        terminal = True
+                        break
+                clock.remaining()
+                if not terminal and response.length not in (None, 0):
+                    raise ValueError("Incomplete response")
+                if temporary and not total:
+                    inference.check_transient_status(status, response.getheader("Retry-After"))
+                return status, b"".join(chunks) if status == 200 or read_error_body else b""
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        # Socket shutdown can surface as EOF, a TLS error or an incomplete read.
+        # Check the clock and bytes consumed instead of matching error messages.
+        if attempt is None:
+            raise
+        if clock.cancelled or interrupted is not None and interrupted():
+            raise ModelStepError("model_interrupted", uncertain=sent) from None
+        if isinstance(error, TimeoutError) or clock.expired:
+            received = stream.received if stream is not None else total
+            if received or getattr(error, "partial", None) or status not in (None, 200):
+                raise ModelStepError("model_response_timeout", uncertain=sent) from None
+            raise inference.Transient("model_first_response_timeout", sent=sent) from None
+        if not sent and (isinstance(error, (ConnectionRefusedError, ConnectionResetError))
+                         or isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN):
+            raise inference.Transient("model_connection_unavailable", sent=False) from None
+        raise
 
 
 class ChatCompletionsBackend:

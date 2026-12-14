@@ -5,7 +5,10 @@ Adapters must not retry uncertain effects or turn credentials into public events
 """
 
 from dataclasses import dataclass, field
+import math
 import re
+import sys
+import threading
 
 from reef.capabilities.contracts import json_copy
 from reef.capabilities import Context
@@ -15,6 +18,38 @@ CAPABILITIES = frozenset({"resume", "interrupt", "permissions", "usage", "stream
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
 STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", "held", "unknown"}
 MODEL_REQUEST_MAX_BYTES = 32 * 1024 * 1024
+
+
+def valid_model_name(model, *, allow_slash=False):
+    """Use identical spelling rules at registration, discovery and dispatch."""
+    return (type(model) is str and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,200}", model) is not None
+            and ".." not in model and not model.startswith("/") and not model.endswith("/")
+            and (allow_slash or "/" not in model))
+
+
+@dataclass(frozen=True)
+class ModelRequestPolicy:
+    """Operator-owned limits for a single inference including any live retries."""
+
+    first_response_seconds: float = 90
+    idle_seconds: float = 90
+    total_seconds: float | None = None
+    max_request_bytes: int = MODEL_REQUEST_MAX_BYTES
+    max_response_bytes: int = 1024**2
+    max_retries: int = 2
+    backoff_seconds: float = 1
+
+    def __post_init__(self):
+        for duration in (self.first_response_seconds, self.idle_seconds, self.backoff_seconds,
+                         *(() if self.total_seconds is None else (self.total_seconds,))):
+            if (type(duration) not in (int, float) or not .05 <= duration <= threading.TIMEOUT_MAX
+                    or not math.isfinite(duration)):
+                raise ValueError("Invalid inference duration")
+        for size in (self.max_request_bytes, self.max_response_bytes):
+            if type(size) is not int or not 1024 <= size < sys.maxsize:
+                raise ValueError("Invalid inference byte limit")
+        if type(self.max_retries) is not int or not 0 <= self.max_retries < sys.maxsize:
+            raise ValueError("Invalid inference retry limit")
 
 
 class ModelStepError(Exception):
@@ -157,6 +192,8 @@ class BackendCall:
     original_operation_id: str | None = None
     memory_topics: tuple = ()
     memory_input_bytes: int | None = None
+    # The harness pins the trusted byte envelope for disclosure checks during this turn.
+    request_limit_bytes: int = MODEL_REQUEST_MAX_BYTES
 
 
 @dataclass(frozen=True)

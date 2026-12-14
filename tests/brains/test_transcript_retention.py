@@ -214,6 +214,30 @@ class HarnessTranscriptTests(unittest.TestCase):
         self.assertEqual(backend.inspect(self.call)["steps"][0]["dispatch_state"], "unknown")
         self.assertEqual(len(model.requests), 1)
 
+    def test_local_deadline_during_a_long_reply_stops_emission_after_the_first_chunk(self):
+        model = memory_fixtures.GuardedModel(harness_fixtures.final("x" * 12000))
+        backend = self.backend(model)
+
+        def expire(event):
+            self.events.append(event)
+            self.now[0] = 21
+
+        backend.submit(self.call, "Private", expire, lambda *args: True)
+        self.assertEqual(len(self.events), 1)
+        self.assertTrue(backend.inspect(self.call)["transcript_expired"])
+
+    def test_committed_source_revocation_during_emission_blocks_the_next_chunk(self):
+        model = memory_fixtures.GuardedModel(harness_fixtures.final("y" * 12000))
+        backend = self.backend(model)
+
+        def revoke(event):
+            self.events.append(event)
+            ReefAgentBackend.expire_transcripts(self.root, now=11, source_valid=lambda *args: False)
+
+        backend.submit(self.call, "Private", revoke, lambda *args: True)
+        self.assertEqual(len(self.events), 1)
+        self.assertTrue(backend.inspect(self.call)["transcript_expired"])
+
     def test_independent_turns_share_disk_without_claiming_whole_future_journals(self):
         self.memory.expiry = None
         model = memory_fixtures.GuardedModel(harness_fixtures.final("History"),

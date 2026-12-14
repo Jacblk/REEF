@@ -23,10 +23,9 @@ from reef.brains import (
     DeepSeekResponsesModel,
     OpenAIResponsesModel,
 )
+from reef.brains.contracts import valid_model_name
 
 
-_MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
-_SLASH_MODEL_NAME = re.compile(r"[A-Za-z0-9_.:/-]{1,200}")
 _PROVIDER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 _SERVICE_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
@@ -72,12 +71,12 @@ class ApiKeyProvider:
                 raise ValueError("Unauthenticated local provider must use a loopback endpoint")
         elif not _official_endpoint(self.endpoint):
             raise ValueError("Invalid official API endpoint")
-        if self.default_model is not None and not _well_formed_model(self.default_model, allow_slash=self.allow_slash):
+        if self.default_model is not None and not valid_model_name(self.default_model, allow_slash=self.allow_slash):
             raise ValueError("Invalid API model name")
         if self.models is not None:
             if (type(self.models) is not tuple or not self.models or len(set(self.models)) != len(self.models)
                     or (self.default_model is not None and self.default_model not in self.models)
-                    or any(not _well_formed_model(model, allow_slash=self.allow_slash) for model in self.models)):
+                    or any(not valid_model_name(model, allow_slash=self.allow_slash) for model in self.models)):
                 raise ValueError("Invalid API model list")
         if (type(self.reasoning_efforts) is not tuple or not self.reasoning_efforts
                 or len(set(self.reasoning_efforts)) != len(self.reasoning_efforts)
@@ -92,13 +91,6 @@ class ApiKeyProvider:
             raise ValueError("Invalid API key variable name")
         if self.auth_method == "none" and self.api_key_env:
             raise ValueError("Unauthenticated local provider cannot name an API key variable")
-
-
-def _well_formed_model(model, *, allow_slash=False):
-    pattern = _SLASH_MODEL_NAME if allow_slash else _MODEL_NAME
-    if type(model) is not str or pattern.fullmatch(model) is None:
-        return False
-    return ".." not in model and not model.startswith("/") and not model.endswith("/")
 
 
 def _official_endpoint(value):
@@ -140,7 +132,7 @@ def custom_endpoint_valid(value, auth_method="api_credentials"):
 
 def model_accepted(row, model):
     """True when ``model`` is stored as itself. Never rewrites it to a default."""
-    if not _well_formed_model(model, allow_slash=getattr(row, "allow_slash", False)):
+    if not valid_model_name(model, allow_slash=getattr(row, "allow_slash", False)):
         return False
     return row.models is None or model in row.models
 

@@ -29,6 +29,37 @@ fixtures. The new partitioning applies only to chat metadata. These checks
 do not establish that writes will succeed on a full disk or that a profile
 can recover after complete host loss.
 
+## Snapshot replacement and connection policies
+
+The [decision register at H125](https://github.com/Jacblk/REEF/blob/4c8bb836736ea62ab9448955d8a17ba7b431d1e0/REEF_Design_Documents/02_Decision_Register.md)
+records B124–B127. See [D04/H23](https://github.com/Jacblk/REEF/blob/4c8bb836736ea62ab9448955d8a17ba7b431d1e0/REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H23.md)
+for disk space, [D09/H8](https://github.com/Jacblk/REEF/blob/4c8bb836736ea62ab9448955d8a17ba7b431d1e0/REEF_Design_Documents/Topic_Conclusions/D09_Core_Control_Storage_H8.md)
+for member bindings and [D02/H8](https://github.com/Jacblk/REEF/blob/4c8bb836736ea62ab9448955d8a17ba7b431d1e0/REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H8.md)
+for context windows and inference retries.
+
+Before stopping a guest for a snapshot or restore, protect the volume's
+host margin, outstanding control writes and concurrent temporary copies.
+Recheck before the offline copy. A failure while staging leaves the
+original disks in place. Inspect an uncertain publication by its original
+operation ID. See [snapshot operation](habitat-operations.md).
+
+The [connection store](model-authentication.md#connection-records-and-upgrades)
+separates growing records from the startup file. Verify a migration before
+publishing its reference. Reserve the selected connection before issuing a
+member identity. A replay with the same arguments can complete a missing
+binding even after a change to the default. Context choices and inference
+budgets belong to the selected connection. Only live, output-free inference
+is eligible for the [limited retry policy](model-authentication.md#inference-timeouts-and-retry).
+
+**Verification scope for B124–B127.** Offline tests exercise competing
+[snapshot operations](../tests/habitats/test_snapshots.py), configuration
+[migration and repeated enrollment](../tests/core/test_connection_persistence.py),
+[provider routing and resume](../tests/core/test_provider_routing.py) and
+[request cancellation and retry](../tests/brains/test_inference.py).
+Fixtures replace QEMU and provider accounts. Loopback responses exercise
+the HTTP client. These checks cannot establish remote cancellation,
+actual billing, production disk headroom or recovery after host loss.
+
 ## Capability sessions
 
 Import `Context` and `Session` from `reef.capabilities`. A trusted embedding
@@ -427,20 +458,23 @@ context usage combines the latest confirmed provider count with an estimate of
 new context, separately from cumulative inference usage. It is not an exact
 tokenizer. A new turn snapshots the policy; existing turns
 without a snapshot retain their behavior, and resume uses the original snapshot.
-Core resolves and records each model's catalog limits separately from immutable
-connection options. Explicit per-model window overrides are stored independently
-and persist across catalog refresh and disable/re-enable. Each refresh validates
-the selected window against current provider maxima, preserving catalog metadata
-alongside operator provenance. A newly incompatible maximum rejects the refresh
-without altering saved configuration; it does not silently reset an override.
-Setting or clearing one model's override preserves other saved overrides while
-refreshing catalog-derived policies for all registered models. Active turns
-retain their existing snapshots. Without an override, the current
-catalog window remains the default rather than its advertised maximum.
-For newly configured turns, trusted execution limits replace
-the legacy context-byte and cumulative-token caps with an independent 32 MiB
-transport cap. Existing turns without these snapshots keep their prior behavior;
-tool-call, request-timeout and evidence-storage safeguards remain independent.
+Core records context and request policies against the selected immutable
+connection. Each route keeps its own catalog limits and manual choices,
+even when names coincide. An independent refresh preserves previous
+choices on failures. The original all-route operation remains atomic.
+The [configuration commands](core-habitats.md#configure-context-compaction)
+apply to subsequent turns.
+
+For new Core turns, `ModelRequestPolicy` sets the serialized request and
+response budgets, first-response wait, idle wait, optional total time and
+bounded retry settings. The initial transport budgets are 32 MiB outbound
+and 1 MiB inbound. A confirmed temporary refusal, transient pre-send
+failure or a timeout before any inference output may lead to another
+live attempt after cancellation and exponential backoff. A previous
+attempt can still be billed. Keep the same dispatch and recipient,
+recheck authority and never replay a tool, partial stream or uncertain
+operation on restart. See [retry eligibility](model-authentication.md#inference-timeouts-and-retry).
+Existing turns without these snapshots keep their prior behavior.
 New Core-managed turns explicitly remove the total elapsed-time and model-step
 ceilings and the default cumulative journal limit. Existing durable turns
 preserve their saved policy. Members plan their own work using the advisory

@@ -44,6 +44,20 @@ class ActivityAdmissionTests(unittest.TestCase):
             self.assertEqual(same["reason"], "account_busy")
         self.assertEqual(len(self.model_requests), 1)
 
+    def test_resource_view_exposes_only_the_members_own_next_turn_request_policy(self):
+        self.core.register_local("loop", model="lab/private")
+        member = self.member(start=False, bind_account=False)
+        self.core.bind_model(member, "loop")
+        self.core.configure_request("reef-core", first_response_seconds=600)
+        expected = self.core.configure_request("loop", first_response_seconds=210, max_retries=0)
+        session = self.core.workspace(member, discover=False)
+        value = session.execute("resources", {"version": 1, "action": "read", "arguments": {}})
+        policy = value["result"]["turn_policy"]
+        self.assertEqual(policy["request_timeout_seconds"], 210)
+        self.assertEqual(policy["next_turn_request"], expected)
+        self.assertEqual(self.model_requests, [])
+        self.assertEqual(self.driver.launches, [])
+
     def test_scoped_resource_capability_reads_without_inference(self):
         member = self.member()
         session = self.core.workspace(member, discover=False)

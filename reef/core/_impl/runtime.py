@@ -2,7 +2,7 @@
 
 import hashlib
 from contextlib import contextmanager, ExitStack, nullcontext
-from dataclasses import asdict, replace
+from dataclasses import asdict
 import json
 import logging
 import math
@@ -17,9 +17,9 @@ from uuid import uuid4
 
 from reef._foundation import allocated_storage, canonical, digest, safe_directory
 from reef.brains import (BrainConnection, BrainManager, BrainsAdapter,
-                        ContextCompactionPolicy, InputBudgetPolicy, ProtocolRegistry, ReefAgentBackend,
+                        InputBudgetPolicy, ModelRequestPolicy, ProtocolRegistry, ReefAgentBackend,
                         opt_in_member_stores)
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, valid_model_name
 from reef.capabilities import Context, Session
 from reef.capabilities.contracts import json_copy
 from reef.habitats import HabitatsAdapter, QemuManager
@@ -28,7 +28,9 @@ from reef.memories import MemoryStore, RevisionKeys, MemoriesAdapter, SyntheticM
 from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, api_key_adapter,
                            build_adapter_factory, custom_endpoint_valid, effort_accepted,
                            find_provider, find_service, model_accepted, preset_catalog,
-                           protocol_for, validate_catalog, _well_formed_model)
+                           protocol_for, validate_catalog)
+from . import context_policies
+from .profile_store import FORMAT, LEGACY, POLICIES, ProfileStore, validate_routes
 from .guest import GuestChannel, GuestWorkspaceAdapter
 from .member_habitat import MemberHabitatAdapter, disk_request_allowed
 from .model_access import CoreModelAccess
@@ -38,13 +40,10 @@ from .accounts import AccountStore, account_directory, identifier, reply as acco
 from .routes import api_key_route, direct_route, subscription_route
 
 
-FORMAT = "reef-core-v1"
 _HABITAT_OFFLINE = {"configure", "snapshot", "restore", "migrate_ports", "migrate_deployment", "rollback_deployment"}
 _HABITAT_ADMISSIONS = _HABITAT_OFFLINE | {"allocate", "start"}
 _HABITAT_MUTATIONS = _HABITAT_ADMISSIONS | {"stop", "release_ports"}
 _BIRTH_BYTES = 1048576
-_AUTO_COMPACTION = object()
-_MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 _CONNECTION_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 _CUSTOM_PROTOCOLS = frozenset({"openai-chat", "anthropic", "openai-responses"})
 _VALID_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
@@ -72,18 +71,6 @@ def linux_identity():
     if not sys.platform.startswith("linux") or os.geteuid() == 0:
         raise PermissionError("Core requires a non-root Linux operator")
     return "uid:" + str(os.getuid()), Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-
-
-def _profile(root):
-    safe_directory(root)
-    path = root / "core.json"
-    if path.is_symlink() or path.resolve() != path or path.stat().st_size > 65536:
-        raise ValueError("Invalid core profile")
-    if os.name == "posix":
-        for item in (root, path):
-            if item.stat().st_uid != os.geteuid() or item.stat().st_mode & 0o077:
-                raise PermissionError("Core state must be private to its operator")
-    return json.loads(path.read_text(encoding="ascii"))
 
 
 @contextmanager
@@ -156,7 +143,7 @@ class Core:
             if oauth_root.stat().st_uid != os.geteuid() or oauth_root.stat().st_mode & 0o077:
                 raise PermissionError("Reused OAuth must belong to the private core account")
         root.mkdir(mode=0o700)
-        profile = {"format": FORMAT, "principal": principal, "enabled": True,
+        profile = {"format": LEGACY, "principal": principal, "enabled": True,
             "profile_id": uuid4().hex, "image": str(image), "image_sha256": image_sha256,
             "oauth_profile": str(oauth_root),
             "max_members": max_members, "memory_slots": min(8, max_members or 8),
@@ -212,8 +199,9 @@ class Core:
         self._conversation_lock = threading.RLock()
         self._chat_service = None
         self._accounts = AccountStore(self.root)
-        self.profile = _profile(self.root)
-        if (self.profile.get("format") != FORMAT or self.profile.get("enabled") is not True
+        self._profiles = ProfileStore(self.root)
+        self.profile = self._profiles.open()
+        if (self.profile.get("format") not in (FORMAT, LEGACY) or self.profile.get("enabled") is not True
                 or self.profile.get("principal") != principal):
             raise PermissionError("Core operator or profile unavailable")
         if "image" in self.profile or "image_sha256" in self.profile:
@@ -222,9 +210,7 @@ class Core:
                 raise ValueError("Missing Debian template binding")
         if "model" in self.profile:
             raise ValueError("Legacy top-level model field is unsupported; register connections instead")
-        self._default_connection_id(self.profile)
-        self._compaction_policies()
-        self._compaction_overrides()
+        self._validate_connections(self.profile)
         self._principal, self._channel_factory = principal, channel_factory
         self._builtin_api_access = api_model_access_factory is None
         if api_model_access_factory is None:
@@ -677,6 +663,16 @@ class Core:
         result["turn_policy"] = {"max_elapsed_seconds": None, "max_model_steps": None,
                                   "request_timeout_seconds": self.profile["budgets"]["timeout_seconds"]}
         if member_id is not None:
+            # A configured default can differ from a member's current binding.
+            # Report new-turn settings without claiming to change a live turn.
+            observed = self._read_brain(member_id)
+            if observed["status"] == "known":
+                brain = observed["result"]["brain"]
+                key = (brain.get("connection") or {}).get("connection_id") or self._member_connection(member_id)
+                if key is not None:
+                    policy = self._request_policy(self._current(), key)
+                    result["turn_policy"].update(request_timeout_seconds=policy.first_response_seconds,
+                                                 next_turn_request=asdict(policy))
             count = len(result["activities"])
             while len(canonical(result).encode("ascii")) > 30000 and len(result["activities"]) > 1:
                 result["activities"].pop()
@@ -1106,11 +1102,17 @@ class Core:
             self._current(exact=True)
             yield self
 
+    def _disk_floor(self, directory):
+        from .chat import storage_reserve
+
+        floor, pending, frozen = storage_reserve(self, directory)
+        return None if frozen or pending is None else (floor, pending)
+
     def _new_habitat_manager(self, profile):
         return self._habitat_factory(self.root / "h", members=self.members, authorize=self._operator_authority,
             image=profile.get("image"), image_sha256=profile.get("image_sha256"),
             qemu_binary=profile.get("qemu_binary", "qemu-system-x86_64"),
-            memory_mb=profile["memory_mb"], launch_check=self._check_launch_capacity,
+            memory_mb=profile["memory_mb"], launch_check=self._check_launch_capacity, disk_floor=self._disk_floor,
             vcpus=profile["vcpus"], disk_mb=profile["disk_mb"])
 
     def _install_habitat_manager(self, manager):
@@ -1814,6 +1816,9 @@ class Core:
 
     def _register_member(self, arguments, operation_id):
         """Run only inside the final birth or direct registration gate."""
+        intent = self._current().get("creation_intents", {}).get(operation_id)
+        if intent and intent["arguments_hash"] not in self.members.creation_hashes(arguments):
+            return account_reply("rejected", reason="operation_conflict")
         return self._operator.execute("members", {"version": 1, "action": "create",
             "arguments": arguments, "operation_id": operation_id})
 
@@ -1854,15 +1859,14 @@ class Core:
         return watched and self._decisions.blocks_admission(member_id)
 
     def _current(self, *, exact=False):
-        current = _profile(self.root)
+        current = self._profiles.read()
         if exact and current != self.profile:
             raise PermissionError("Core configuration changed")
         # Context policy is pinned by each new turn; changing it does not revoke
         # already delegated model or tool work. Every other profile field still
         # participates in the original execution authority check.
-        policy_keys = {"context_compaction", "context_compaction_overrides"}
-        if ({key: value for key, value in current.items() if key not in policy_keys}
-                != {key: value for key, value in self.profile.items() if key not in policy_keys}):
+        if ({key: value for key, value in current.items() if key not in POLICIES}
+                != {key: value for key, value in self.profile.items() if key not in POLICIES}):
             raise PermissionError("Core delegation changed")
         return current
 
@@ -1899,149 +1903,108 @@ class Core:
         from .recovery import recovery_status
         return recovery_status(self)
 
-    def _save_profile(self, updated):
-        """Caller holds the configuration lock; never overwrite another edit."""
-        self._current(exact=True)
-        encoded = (canonical(updated) + "\n").encode("ascii")
-        if len(encoded) > 65536:
-            raise ValueError("Core configuration exceeds its budget")
-        temporary = self.root / (".configuration-" + uuid4().hex)
+    def _validate_connections(self, profile):
+        validate_routes(profile)
+        self._default_connection_id(profile)
+        context_policies.validate(profile)
+        for key, entry in profile.get("request_policies", {}).items():
+            if key not in profile.get("connections", {}) or type(entry) is not dict:
+                raise ValueError("Invalid connection request policy")
+            self._request_policy(profile, key)
+
+    def _save_profile(self, updated, *, migrate=False):
+        """Caller holds the configuration lock. Validate before publication."""
+        current = self._current(exact=True)
+        self.profile = self._profiles.save(current, updated, self._validate_connections, migrate=migrate)
+
+    def migrate_connections(self):
+        """Verify and import legacy connection state with exclusive offline ownership."""
+        with self.execution_owner(), _configuration_lock(self.root):
+            self._save_profile(self.profile, migrate=True)
+            return {"connections": len(self._connection_ids()),
+                    "bindings": len(self.profile.get("member_connections", {})),
+                    "unresolved_legacy_models": context_policies.unresolved(self.profile)}
+
+    @staticmethod
+    def _request_policy(profile, connection_id):
+        entry = profile.get("request_policies", {}).get(connection_id)
+        if entry is None:
+            initial = profile["budgets"]["timeout_seconds"]
+            return ModelRequestPolicy(first_response_seconds=initial, idle_seconds=initial)
+        if type(entry) is not dict:
+            raise ValueError("Invalid stored request policy")
         try:
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(encoded)
-                stream.flush()
-                os.fsync(stream.fileno())
-            from .accounts import replace_metadata
-            replace_metadata(temporary, self.root / "core.json")
-            if os.name == "posix":
-                descriptor = os.open(self.root, os.O_RDONLY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
-            self.profile = json.loads(encoded)
-        finally:
-            temporary.unlink(missing_ok=True)
+            return ModelRequestPolicy(**entry)
+        except TypeError:
+            raise ValueError("Invalid model request settings") from None
 
-    def _compaction_overrides(self, *, profile=None):
-        profile = self.profile if profile is None else profile
-        overrides = profile.get("context_compaction_overrides", {})
-        if type(overrides) is not dict or len(overrides) > 129:
-            raise ValueError("Invalid context window overrides")
-        registered = [profile.get("model"), *(connection.get("model")
-            for connection in profile.get("connections", {}).values() if type(connection) is dict)]
-        for model, window in overrides.items():
-            if (type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
-                    or model not in registered):
-                raise ValueError("A context window override requires a registered model")
-            ContextCompactionPolicy(context_window_tokens=window)
-        return dict(overrides)
+    def request_policy(self, connection_id):
+        """Read effective inference limits without resolving credentials."""
+        self.connection(connection_id)
+        return asdict(self._request_policy(self._current(), connection_id))
 
-    def _compaction_policies(self, *, fresh=False, profile=None):
-        profile = (self._current() if fresh else self.profile) if profile is None else profile
-        configured = profile.get("context_compaction")
-        if configured is None:
-            return {}
-        if (type(configured) is not dict or set(configured) != {"version", "models"}
-                or type(configured["version"]) is not int or configured["version"] != 2
-                or type(configured["models"]) is not dict
-                or not 1 <= len(configured["models"]) <= 129):
-            raise ValueError("Invalid core context compaction configuration")
-        policies = {}
-        for model, entry in configured["models"].items():
-            if (type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
-                    or type(entry) is not dict or set(entry) != {"policy", "metadata"}
-                    or type(entry["policy"]) is not dict or type(entry["metadata"]) is not dict
-                    or type(entry["metadata"].get("source")) is not str
-                    or not entry["metadata"]["source"]):
-                raise ValueError("Invalid model context policy")
-            policies[model] = (ContextCompactionPolicy(**entry["policy"]), json_copy(entry["metadata"]))
-        return policies
+    @owned_mutation
+    def configure_request(self, connection_id, **changes):
+        """Patch a single route for new inferences without changing its binding."""
+        with _configuration_lock(self.root):
+            original = self._current(exact=True)
+            self.connection(connection_id)
+            current = asdict(self._request_policy(original, connection_id))
+            if not changes or changes.keys() - current.keys():
+                raise ValueError("Select request policy fields to update")
+            policy = ModelRequestPolicy(**{**current, **changes})
+            policies = dict(original.get("request_policies", {}))
+            policies[connection_id] = asdict(policy)
+            self._save_profile({**original, "request_policies": policies})
+        return asdict(policy)
+
+    def _request_limits(self, connection_id):
+        policy = self._request_policy(self._current(), connection_id)
+        limits = {"timeout_seconds": policy.first_response_seconds}
+        if policy.max_request_bytes != MODEL_REQUEST_MAX_BYTES:
+            limits["max_context_bytes"] = policy.max_request_bytes
+        if policy.max_response_bytes != 1024**2:
+            limits["max_response_bytes"] = policy.max_response_bytes
+        return limits
 
     def compaction_status(self):
         """Read trusted context policy without opening credentials or a guest."""
-        profile = self._current()
-        policies = self._compaction_policies(profile=profile)
-        overrides = self._compaction_overrides(profile=profile)
-        saved = {"context_window_overrides": overrides} if overrides else {}
-        if not policies:
-            return {"enabled": False, **saved}
-        return {"enabled": True, "version": 2, **saved, "models": {
-            model: {**asdict(policy), "trigger_tokens": policy.trigger_tokens,
-                "usable_tokens": policy.usable_tokens, "metadata": metadata}
-            for model, (policy, metadata) in policies.items()}}
+        return context_policies.status(self._current())
+
+    def _discover_context(self, key):
+        return self.model_access(key).context_limits(self.profile["connections"][key]["model"])
 
     @owned_mutation
-    def configure_compaction(self, *, policy=_AUTO_COMPACTION, context_window_overrides=None):
-        """Refresh policies while retaining explicit per-model window choices.
-
-        The optional override mapping patches saved choices; None values remove
-        only the named choices. Disabling compaction does not erase them.
-        """
-        if policy is not _AUTO_COMPACTION and policy is not None and type(policy) is not ContextCompactionPolicy:
-            raise ValueError("A trusted context compaction policy is required")
+    def refresh_compaction(self):
+        """Discover each connection separately, retaining previously verified choices."""
         original = self._current(exact=True)
-        overrides = self._compaction_overrides(profile=original)
-        if context_window_overrides is not None:
-            if type(context_window_overrides) is not dict or len(context_window_overrides) > 129:
-                raise ValueError("A context window override patch must be a mapping")
-            registered = {self.connection(connection_id)["model"]
-                          for connection_id in self._connection_ids(original)}
-            for model, window in context_window_overrides.items():
-                if type(model) is not str or model not in registered:
-                    raise ValueError("A context window override requires a registered model")
-                if window is None:
-                    overrides.pop(model, None)
-                else:
-                    ContextCompactionPolicy(context_window_tokens=window)
-                    overrides[model] = window
-        configured = None
-        if policy is not None and not self._connection_ids(original):
+        if not self._connection_ids(original):
             raise ModelNotConfigured()
-        if policy is not None:
-            models = {}
-            fields = {"context_window_tokens", "auto_compact_token_limit", "effective_context_window_percent",
-                      "max_input_tokens", "retained_history_tokens"}
-            for connection_id in self._connection_ids(original):
-                model = self.connection(connection_id)["model"]
-                if model in models:
-                    continue
-                if policy is _AUTO_COMPACTION:
-                    metadata = json_copy(self.model_access(connection_id).context_limits(model))
-                    if type(metadata) is not dict or type(metadata.get("source")) is not str or not metadata["source"]:
-                        raise ValueError("Model context metadata is unavailable")
-                    selected = ContextCompactionPolicy(**{name: value for name, value in metadata.items()
-                                                          if name in fields})
-                else:
-                    selected = policy
-                    metadata = {"source": "trusted_operator", **asdict(policy)}
-                if model in overrides:
-                    window = overrides[model]
-                    if policy is _AUTO_COMPACTION:
-                        maximum = metadata.get("max_context_window_tokens", selected.context_window_tokens)
-                        if type(maximum) is not int or window > maximum:
-                            raise ValueError("The context window override exceeds the model catalog maximum")
-                    selected = replace(selected, context_window_tokens=window,
-                        max_input_tokens=min(selected.max_input_tokens, window)
-                            if selected.max_input_tokens is not None else None,
-                        auto_compact_token_limit=min(selected.auto_compact_token_limit, window)
-                            if selected.auto_compact_token_limit is not None else None)
-                    metadata = {"source": "trusted_operator", "catalog": metadata,
-                                "selected_context_window_tokens": window}
-                models[model] = {"policy": asdict(selected), "metadata": metadata}
-            configured = {"version": 2, "models": models}
+
+        updated, report = context_policies.refresh(original, self._discover_context)
+        self._publish_context(original, updated)
+        return report
+
+    def _publish_context(self, original, updated):
         with _configuration_lock(self.root):
-            # A concurrent call can also replace this instance's self.profile.
-            # Compare against this call's immutable read, not the mutable facade.
             if self._current(exact=True) != original:
                 raise PermissionError("Core configuration changed during context discovery")
-            updated = {**original, "context_compaction": configured}
-            if overrides:
-                updated["context_compaction_overrides"] = overrides
-            else:
-                updated.pop("context_compaction_overrides", None)
             self._save_profile(updated)
+
+    @owned_mutation
+    def configure_compaction(self, *, policy=context_policies.AUTO, context_window_overrides=None,
+                             connection_id=None):
+        """Update only selected connections. The legacy all-route update stays atomic."""
+        original = self._current(exact=True)
+        keys = self._connection_ids(original)
+        if connection_id is not None:
+            self.connection(connection_id)
+            keys = [connection_id]
+        if policy is not None and not keys:
+            raise ModelNotConfigured()
+
+        updated = context_policies.update(original, policy, context_window_overrides, keys, self._discover_context)
+        self._publish_context(original, updated)
         return self.compaction_status()
 
     @owned_mutation
@@ -2112,7 +2075,7 @@ class Core:
                 raise ApiKeyRegistrationError("invalid_api_auth", "Unauthenticated local routes require openai-chat")
             if not custom_endpoint_valid(endpoint, resolved_auth):
                 raise ApiKeyRegistrationError("invalid_api_endpoint", "Invalid custom endpoint URL")
-            if not _well_formed_model(model, allow_slash=True):
+            if not valid_model_name(model, allow_slash=True):
                 raise ApiKeyRegistrationError("invalid_api_model", "Invalid API model name")
             if type(reasoning_effort) is not str or reasoning_effort not in _VALID_EFFORTS:
                 raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning effort")
@@ -2237,11 +2200,11 @@ class Core:
             and (configured.get("auth_method") != "none"
                  or (configured.get("protocol") == "openai-chat" and not allow_env))
             and custom_endpoint_valid(configured.get("endpoint"), configured.get("auth_method"))
-            and _well_formed_model(configured.get("model"), allow_slash=True)
+            and valid_model_name(configured.get("model"), allow_slash=True)
             and configured.get("reasoning_effort") in _VALID_EFFORTS)
         openai = (subscription_route(configured)
             and configured.get("endpoint") == "" and type(configured.get("model")) is str
-            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", configured["model"]) is not None
+            and valid_model_name(configured["model"])
             and configured.get("reasoning_effort") in _VALID_EFFORTS
             and not allow_env)
         if not (preset_ok or custom_ok or openai):
@@ -2333,7 +2296,7 @@ class Core:
         """Register an immutable OpenAI OAuth profile; account availability is separate."""
         if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
                 or type(model) is not str
-                or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None
+                or not valid_model_name(model)
                 or type(reasoning_effort) is not str
                 or reasoning_effort not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}):
             raise ValueError("Invalid OAuth model configuration")
@@ -2546,7 +2509,7 @@ class Core:
         options = {"reasoning_effort": configured["reasoning_effort"]} if "reasoning_effort" in configured else {}
         access = self._model_access_factory(account_directory(self.root, account_id),
             members=self.members, context=self.context, models=(configured["model"],),
-            timeout_seconds=self.profile["budgets"]["timeout_seconds"], **options)
+            **self._request_limits(connection_id), **options)
         return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
 
     def model_access(self, connection_id):
@@ -2554,8 +2517,7 @@ class Core:
         if configured["auth_method"] == "oauth":
             return self._model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
                 members=self.members, context=self.context, models=(configured["model"],),
-                timeout_seconds=self.profile["budgets"]["timeout_seconds"],
-                reasoning_effort=configured["reasoning_effort"])
+                reasoning_effort=configured["reasoning_effort"], **self._request_limits(connection_id))
         protocol = protocol_for(configured, self._api_key_providers)
         adapter = build_adapter_factory(protocol, configured["endpoint"],
                                         auth_method=configured["auth_method"]) if protocol else None
@@ -2563,8 +2525,7 @@ class Core:
             raise PermissionError("API provider request adapter is not registered")
         arguments = {"members": self.members, "context": self.context,
             "models": (configured["model"],),
-            "timeout_seconds": self.profile["budgets"]["timeout_seconds"],
-            "reasoning_effort": configured["reasoning_effort"]}
+            **self._request_limits(connection_id), "reasoning_effort": configured["reasoning_effort"]}
         # Injected test factories choose their own client. The built-in factory
         # uses the protocol adapter and explicit auth/env settings.
         if self._builtin_api_access:
@@ -2607,18 +2568,17 @@ class Core:
                 record_exit(member_id, self._exit_storage(member_id) or 0)
             return outcome
 
-    def _creation_connection(self, member_id):
-        # Resolve through the original registry receipt, so a crash after
-        # registration cannot temporarily route a new API-key member to OAuth.
-        for operation_id, intent in self.profile.get("creation_intents", {}).items():
-            observed = self.members.lookup(self.context, operation_id)
-            if (observed.status == "known"
-                    and observed.result.get("member", {}).get("member_id") == member_id):
-                return intent["connection_id"]
-        return None
+    def _creation_route(self, member_id):
+        """Join the immutable creation receipt to its original provider intent."""
+        intents = self.profile.get("creation_intents", {})
+        if not intents:
+            return None, None
+        original = self.members.creation_operation(self.context, member_id)
+        intent = intents.get(original)
+        return original, intent["connection_id"] if intent is not None else None
 
     def _member_connection(self, member_id):
-        intended = self._creation_connection(member_id)
+        _, intended = self._creation_route(member_id)
         assigned = self.profile.get("member_connections", {}).get(member_id)
         if assigned is not None and intended is not None and assigned != intended:
             raise PermissionError("Member connection differs from its original creation")
@@ -2631,7 +2591,7 @@ class Core:
             configured = self.connection(connection_id)
             if not self._member_available(member_id):
                 raise PermissionError("Registered member unavailable")
-            intended = self._creation_connection(member_id)
+            original, intended = self._creation_route(member_id)
             if intended is not None and intended != connection_id:
                 raise PermissionError("Original member creation selected another connection")
             routes = dict(self.profile.get("member_connections", {}))
@@ -2640,13 +2600,16 @@ class Core:
                     raise PermissionError("Member model assignment is immutable")
                 return {"member_id": member_id, **configured}
             observed = self.brain(member_id, "read")
-            if observed["status"] != "known" or observed["result"]["brain"]["state"] != "unbound":
-                if (intended == connection_id and observed["status"] == "known"
-                        and observed["result"]["brain"].get("connection", {}).get("connection_id") == connection_id):
-                    return {"member_id": member_id, **configured}
+            bound = (observed.get("result") or {}).get("brain", {})
+            if (observed["status"] != "known" or bound.get("state") != "unbound"
+                    and not (intended == connection_id
+                             and (bound.get("connection") or {}).get("connection_id") == connection_id)):
                 raise PermissionError("An existing brain cannot change model assignment")
             routes[member_id] = connection_id
-            self._save_profile({**self.profile, "member_connections": routes})
+            reservations = dict(self.profile.get("binding_reservations", {}))
+            reservations.pop(original, None)
+            self._save_profile({**self.profile, "member_connections": routes,
+                                "binding_reservations": reservations})
         return {"member_id": member_id, **configured}
 
     @owned_mutation
@@ -2657,8 +2620,10 @@ class Core:
             self._current()
             if reason is not None:
                 return {"status": "rejected", "reason": reason, "operation": None, "result": None}
+            intents = dict(self.profile.get("creation_intents", {}))
             if connection_id is None:
-                connection_id = self._default_connection_id()
+                connection_id = (intents[operation_id]["connection_id"] if operation_id in intents
+                                 else self._default_connection_id())
             if connection_id is None:
                 return {"status": "rejected", "reason": "model_not_configured", "operation": None, "result": None}
             try:
@@ -2667,27 +2632,32 @@ class Core:
                 return {"status": "rejected", "reason": "model_not_configured", "operation": None, "result": None}
             requests = tuple({"connection_id": connection_id, "arguments_hash": value}
                              for value in self.members.creation_hashes(arguments))
-            intents = dict(self.profile.get("creation_intents", {}))
             original = self.members.lookup(self.context, operation_id)
             known_member = (original.result or {}).get("member", {}) if original.status == "known" else {}
             prior_route = self._member_connection(known_member["member_id"]) if known_member else None
             if (operation_id in intents and intents[operation_id] not in requests
                     or known_member and prior_route != connection_id):
                 return {"status": "rejected", "reason": "operation_conflict", "operation": None, "result": None}
-            if operation_id not in intents and not known_member:
-                intents[operation_id] = requests[0]
-                # The provider selection belongs to the original registry
-                # operation, including a crash before registration or binding.
-                self._save_profile({**self.profile, "creation_intents": intents})
+            reservations = dict(self.profile.get("binding_reservations", {}))
+            if not known_member and operation_id not in reservations:
+                from .control_storage import headroom
+                if headroom(self.root)["admission_closed"]:
+                    return account_reply("rejected", reason="connection_storage_unavailable")
+                # Publish an operation-keyed slot before the registry can issue
+                # the equal-length member ID. Binding consumes it in one commit.
+                intents.setdefault(operation_id, requests[0])
+                reservations[operation_id] = connection_id
+                self._save_profile({**self.profile, "creation_intents": intents,
+                                    "binding_reservations": reservations})
             created = self._register_member(arguments, operation_id)
         if created["status"] == "known":
             if created["result"]["member"]["identity_state"] == "removed":
                 return created
             member_id = created["result"]["member"]["member_id"]
-            if known_member and member_id not in self.profile.get("member_connections", {}):
+            if known_member and operation_id not in intents and member_id not in self.profile.get("member_connections", {}):
                 observed = self.brain(member_id, "read")
                 if (observed["status"] == "known" and observed["result"]["brain"]["state"] != "unbound"
-                        and observed["result"]["brain"].get("connection", {}).get("connection_id") == connection_id):
+                        and (observed["result"]["brain"].get("connection") or {}).get("connection_id") == connection_id):
                     created["result"]["model_connection"] = {"member_id": member_id, **self.connection(connection_id)}
                     return created
             created["result"]["model_connection"] = self.bind_model(member_id, connection_id)
@@ -2975,8 +2945,8 @@ class Core:
         current = self._current()
         account_binding = self.member_account(member_id)
         key = digest([connection_id, account_binding["account_id"], account_binding["version"],
-                      account_binding["state"], current.get("context_compaction"),
-                      current.get("context_compaction_overrides")])
+                      account_binding["state"], current.get("context_policies", {}).get(connection_id),
+                      current.get("request_policies", {}).get(connection_id)])
         with self._brain_sessions_lock:
             active = self._brain_sessions.get(member_id)
             if active is None:
@@ -3030,8 +3000,8 @@ class Core:
                 raise PermissionError("Member execution binding differs")
             return self.workspace(member_id, memory_generation=call.generation)
 
-        model = self.connection(connection_id)["model"]
-        selected = self._compaction_policies(fresh=True).get(model)
+        current = self._current()
+        selected = context_policies.selected(current, connection_id)
         policy = selected[0] if selected else None
         execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
             "max_total_tokens": None, "max_model_steps": None, "max_elapsed_seconds": None}}
@@ -3052,6 +3022,7 @@ class Core:
         backend = ReefAgentBackend(self.root / "harness", manager_root=self.root / "brains",
             model=member_model, sessions=sessions, guest_workspace=True,
             compaction_policy=policy, memory_context=self._memory_context,
+            request_policy=self._request_policy(current, connection_id),
             dispatch_admission=self._activity_dispatch,
             dispatch_result=self._activity_dispatch_result, **execution)
         protocols = ProtocolRegistry()
@@ -3146,7 +3117,7 @@ class Core:
 
     def _activity_dispatch(self, call, kind, operation_id):
         from .activity import dispatch
-        if self._decisions.blocks_admission(call.member_id):
+        if self._decisions.blocks_admission(call.member_id) or self._resources.host_frozen():
             return False
         original = call.original_operation_id or call.turn_id or call.operation_id
         with ExitStack() as locks:

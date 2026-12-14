@@ -40,7 +40,11 @@ class DeepSeekModelChoiceTests(unittest.TestCase):
 
     def write_saved_connection(self, connection_id, **changes):
         path = self.root / "core.json"
-        profile = json.loads(path.read_text(encoding="ascii"))
+        # Construct the historical inline format, even after the fixture
+        # registered its first connection through the current writer.
+        profile = dict(self.open().profile)
+        profile.pop("connection_store", None)
+        profile["format"] = "reef-core-v1"
         connection = {"provider": "DeepSeek", "auth_method": "api_credentials", "model": "deepseek-flash",
                       "endpoint": "https://api.deepseek.com/responses", "reasoning_effort": "max"}
         connection.update(changes)
