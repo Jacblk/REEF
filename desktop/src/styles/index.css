@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-app: #f7f8fa;
+  --bg-sidebar: #f2f4f7;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f4f5f8;
+  --bg-hover: #eceff4;
+  --bg-active: #e6eaf2;
+  --border-subtle: #e5e8ef;
+  --border-strong: #cfd6e4;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: #eef2ff;
+  --accent-fg: #3730a3;
+  --selection-bg: #fde68a;
+  --selection-fg: #0f172a;
+}
+
+.dark {
+  --bg-app: #0d1016;
+  --bg-sidebar: #11151d;
+  --bg-surface: #161b26;
+  --bg-subtle: #1c2230;
+  --bg-hover: #212838;
+  --bg-active: #273045;
+  --border-subtle: #242c3d;
+  --border-strong: #344059;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --accent-fg: #c7d2fe;
+  --selection-bg: rgba(251, 191, 36, 0.35);
+  --selection-fg: #f8fafc;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Composer text selection stays amber so violet @mention chips remain visually distinct. */
+textarea::selection,
+input::selection {
+  background-color: var(--selection-bg);
+  color: var(--selection-fg);
+}
+
+/* Subtle desktop scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 9999px;
+}
+
+/* Clean Markdown typography inside chat bubbles */
+.reef-markdown {
+  font-size: 0.925rem;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.reef-markdown p {
+  margin: 0.35rem 0;
+}
+.reef-markdown p:first-child {
+  margin-top: 0;
+}
+.reef-markdown p:last-child {
+  margin-bottom: 0;
+}
+.reef-markdown ul,
+.reef-markdown ol {
+  margin: 0.4rem 0;
+  padding-left: 1.25rem;
+}
+.reef-markdown ul {
+  list-style-type: disc;
+}
+.reef-markdown ol {
+  list-style-type: decimal;
+}
+.reef-markdown code {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.84em;
+  background: var(--bg-subtle);
+  padding: 0.12rem 0.35rem;
+  border-radius: 0.3rem;
+}
+.reef-markdown pre {
+  margin: 0.5rem 0;
+  padding: 0.75rem 0.9rem;
+  border-radius: 0.6rem;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+}
+.reef-markdown pre code {
+  background: transparent;
+  padding: 0;
+}
+.reef-markdown blockquote {
+  margin: 0.45rem 0;
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-secondary);
+}

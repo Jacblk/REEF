@@ -1,0 +1,1192 @@
+import type {
+  BridgeStateEvent,
+  ConnectionProfile,
+  DesktopPreferences,
+  OAuthOpenResult,
+  ProfileStoreData,
+  RequestLane,
+  ServiceReply,
+} from "../../electron/shared";
+import { generateOperationId } from "../types/reef";
+
+const nowNs = () => Date.now() * 1_000_000;
+const minsAgo = (m: number) => (Date.now() - m * 60_000) * 1_000_000;
+const daysFromNow = (d: number) => (Date.now() + d * 86_400_000) * 1_000_000;
+
+/**
+ * Stateful in-memory simulator matching REEF CoreService contracts.
+ * Used when previewing in a browser (`npm run dev`), in automated component
+ * tests, or when a user explicitly selects the "Interactive Preview" profile.
+ */
+export class DemoCoreBackend {
+  private members = [
+    {
+      member_id: "11111111111111111111111111111111",
+      name: "Fern",
+      identity_state: "registered",
+      brain_state: "running",
+      habitat_state: "running",
+      autonomy: { state: "running", reason: null },
+      connection: {
+        connection_id: "anthropic-main",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        auth_method: "api_key",
+      },
+      activity: {
+        operation_id: "aa000000000000000000000000000001",
+        started_at_ns: minsAgo(6),
+      },
+      model_hold_reason: null as string | null,
+      lifecycle: {
+        admissions_closed: false,
+        active_control_count: 0,
+        termination_stage: null as string | null,
+        stage_a_id: null as string | null,
+        b55_suspended: false,
+        deletion_states: {} as Record<string, string>,
+        state_loss: {
+          disclosure_count: 0,
+          continued_after_total_state_loss: false,
+          continuation_state: null as string | null,
+          latest_detected_at_ns: null as number | null,
+        },
+      },
+      habitat: {
+        state: "running",
+        vcpus: 2,
+        memory_mb: 2048,
+        disk_bytes: 20480 * 1048576,
+        data_disk_bytes: [8192 * 1048576],
+        port_range: [46000, 48047] as [number, number],
+      },
+    },
+    {
+      member_id: "22222222222222222222222222222222",
+      name: "Linden",
+      identity_state: "registered",
+      brain_state: "idle",
+      habitat_state: "stopped",
+      autonomy: { state: "resting", reason: null },
+      connection: {
+        connection_id: "local-ollama",
+        provider: "local",
+        model: "qwen2.5-coder:32b",
+        auth_method: "none",
+      },
+      activity: null as { operation_id: string; started_at_ns: number } | null,
+      model_hold_reason: null as string | null,
+      lifecycle: {
+        admissions_closed: false,
+        active_control_count: 0,
+        termination_stage: null as string | null,
+        stage_a_id: null as string | null,
+        b55_suspended: false,
+        deletion_states: {} as Record<string, string>,
+        state_loss: {
+          disclosure_count: 0,
+          continued_after_total_state_loss: false,
+          continuation_state: null as string | null,
+          latest_detected_at_ns: null as number | null,
+        },
+      },
+      habitat: {
+        state: "stopped",
+        vcpus: 2,
+        memory_mb: 2048,
+        disk_bytes: 20480 * 1048576,
+        data_disk_bytes: [] as number[],
+        port_range: [43952, 45999] as [number, number],
+      },
+    },
+    {
+      member_id: "33333333333333333333333333333333",
+      name: "Rowan",
+      identity_state: "registered",
+      brain_state: "idle",
+      habitat_state: "ready",
+      autonomy: { state: "eligible", reason: null },
+      connection: {
+        connection_id: "openai-oauth",
+        provider: "openai",
+        model: "gpt-5.2",
+        auth_method: "oauth",
+      },
+      activity: null as { operation_id: string; started_at_ns: number } | null,
+      model_hold_reason: null as string | null,
+      lifecycle: {
+        admissions_closed: false,
+        active_control_count: 0,
+        termination_stage: null as string | null,
+        stage_a_id: null as string | null,
+        b55_suspended: false,
+        deletion_states: {} as Record<string, string>,
+        state_loss: {
+          disclosure_count: 1,
+          continued_after_total_state_loss: false,
+          continuation_state: "pending_acknowledgment" as string | null,
+          latest_detected_at_ns: minsAgo(45),
+        },
+      },
+      habitat: {
+        state: "ready",
+        vcpus: 1,
+        memory_mb: 1024,
+        disk_bytes: 20480 * 1048576,
+        data_disk_bytes: [] as number[],
+        port_range: [41904, 43951] as [number, number],
+      },
+    },
+  ];
+
+  private activeControls: Array<{
+    operation_id: string;
+    member_id: string;
+    action: string;
+    scope: string;
+    reason: string;
+    expires_at_ns: number;
+    created_at_ns: number;
+  }> = [];
+
+  private births: Array<{
+    request_id: string;
+    state: string;
+    display_name: string | null;
+    queue_position: number;
+    member_id: string | null;
+    initial_note_present: boolean;
+    initial_note_sha256: string | null;
+    initial_note_discarded: boolean;
+    reviewer_note_present: boolean;
+    reviewer_note_sha256: string | null;
+    reviewer_note_discarded: boolean;
+    reviewer_note_plaintext: string;
+    fallback_used: boolean;
+    created_at_ns: number;
+    updated_at_ns: number;
+    reminder: { state: string; timeout_clock_started: boolean; clock_stopped: boolean };
+    events: Array<{ stage: string; at_ns: number; detail: string }>;
+  }> = [
+    {
+      request_id: "bbbb0000000000000000000000000001",
+      state: "ready_for_reminder",
+      display_name: "Alder",
+      queue_position: 1,
+      member_id: null,
+      initial_note_present: true,
+      initial_note_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      initial_note_discarded: false,
+      reviewer_note_present: true,
+      reviewer_note_sha256: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+      reviewer_note_discarded: false,
+      reviewer_note_plaintext: "Double-check Debian template headroom before committing Alder.",
+      fallback_used: false,
+      created_at_ns: minsAgo(120),
+      updated_at_ns: minsAgo(30),
+      reminder: { state: "paused_unconfigured", timeout_clock_started: false, clock_stopped: false },
+      events: [
+        { stage: "submitted", at_ns: minsAgo(120), detail: "Proposal submitted with baseline resources" },
+        { stage: "prechecked", at_ns: minsAgo(30), detail: "Host capacity and queue order verified" },
+      ],
+    },
+  ];
+
+  private conversations: Array<{
+    conversation_id: string;
+    kind: "private" | "group";
+    title: string;
+    member_id: string | null;
+    membership_id: string | null;
+    version: number | null;
+    member_count: number;
+    last_message_at_ns: number;
+    last_preview: string | null;
+    state: string;
+  }> = [
+    {
+      conversation_id: "cccc0000000000000000000000000001",
+      kind: "private",
+      title: "Fern",
+      member_id: "11111111111111111111111111111111",
+      membership_id: null,
+      version: null,
+      member_count: 2,
+      last_message_at_ns: minsAgo(4),
+      last_preview: "I finished indexing the Debian guest notes and left a short checklist below.",
+      state: "open",
+    },
+    {
+      conversation_id: "cccc0000000000000000000000000002",
+      kind: "group",
+      title: "Habitat Research",
+      member_id: null,
+      membership_id: "dddd0000000000000000000000000001",
+      version: 2,
+      member_count: 3,
+      last_message_at_ns: minsAgo(22),
+      last_preview: "@Linden can you compare the disk throughput numbers after the kernel update?",
+      state: "open",
+    },
+    {
+      conversation_id: "cccc0000000000000000000000000003",
+      kind: "private",
+      title: "Linden",
+      member_id: "22222222222222222222222222222222",
+      membership_id: null,
+      version: null,
+      member_count: 2,
+      last_message_at_ns: minsAgo(180),
+      last_preview: "Resting for now — ping me anytime when you want another pass on the benchmarks.",
+      state: "open",
+    },
+  ];
+
+  private messages: Record<
+    string,
+    Array<{
+      message_id: string;
+      conversation_id: string;
+      author_id: string;
+      author_name: string;
+      is_human: boolean;
+      body: string;
+      sequence: number;
+      accepted_ns: number;
+      expires_ns: number;
+      mentions: string[];
+      wakes: Array<{ member_id: string; status: string }>;
+      retention_saved: boolean;
+    }>
+  > = {
+    cccc0000000000000000000000000001: [
+      {
+        message_id: "m001",
+        conversation_id: "cccc0000000000000000000000000001",
+        author_id: "human",
+        author_name: "You",
+        is_human: true,
+        body: "Hey Fern, could you summarize what changed in the Debian 13 guest image script?",
+        sequence: 1,
+        accepted_ns: minsAgo(9),
+        expires_ns: daysFromNow(7),
+        mentions: [],
+        wakes: [],
+        retention_saved: true,
+      },
+      {
+        message_id: "m002",
+        conversation_id: "cccc0000000000000000000000000001",
+        author_id: "11111111111111111111111111111111",
+        author_name: "Fern",
+        is_human: false,
+        body: [
+          "I finished reviewing the Debian 13 guest setup. Here are the key points:",
+          "",
+          "- Default boot image stays at **20 GiB** with deterministic ext4 layout.",
+          "- Forwarded host ports allocate high-to-low inside `1024–49151`.",
+          "- Model credentials stay strictly on the Core host and never enter the guest disk.",
+          "",
+          "```sh",
+          "python -B -m reef.core --root \"$REEF_CORE_ROOT\" service habitat --member 1111...1111",
+          "```",
+        ].join("\n"),
+        sequence: 2,
+        accepted_ns: minsAgo(4),
+        expires_ns: daysFromNow(7),
+        mentions: [],
+        wakes: [],
+        retention_saved: true,
+      },
+    ],
+    cccc0000000000000000000000000002: [
+      {
+        message_id: "m101",
+        conversation_id: "cccc0000000000000000000000000002",
+        author_id: "human",
+        author_name: "You",
+        is_human: true,
+        body: "@Linden can you compare the disk throughput numbers after the kernel update?",
+        sequence: 1,
+        accepted_ns: minsAgo(22),
+        expires_ns: daysFromNow(7),
+        mentions: ["22222222222222222222222222222222"],
+        wakes: [{ member_id: "22222222222222222222222222222222", status: "queued" }],
+        retention_saved: true,
+      },
+    ],
+    cccc0000000000000000000000000003: [
+      {
+        message_id: "m201",
+        conversation_id: "cccc0000000000000000000000000003",
+        author_id: "22222222222222222222222222222222",
+        author_name: "Linden",
+        is_human: false,
+        body: "Resting for now — ping me anytime when you want another pass on the benchmarks.",
+        sequence: 1,
+        accepted_ns: minsAgo(180),
+        expires_ns: daysFromNow(7),
+        mentions: [],
+        wakes: [],
+        retention_saved: true,
+      },
+    ],
+  };
+
+  private invitations = [
+    {
+      invitation_id: "eeee0000000000000000000000000001",
+      conversation_id: "cccc0000000000000000000000000099",
+      title: "Memory Review Circle",
+      inviter_name: "Fern",
+      state: "pending",
+      created_at_ns: minsAgo(15),
+    },
+  ];
+
+  private accounts: Array<{
+    account_id: string;
+    alias: string;
+    state: string;
+    account_ref: string | null;
+    canonical_account_id: string | null;
+  }> = [
+    {
+      account_id: "acc00000000000000000000000000001",
+      alias: "Primary Research OAuth",
+      state: "verified",
+      account_ref: "acct_ref_01a9f2",
+      canonical_account_id: "canon_01a9f2",
+    },
+  ];
+
+  private bindings = [
+    {
+      member_id: "33333333333333333333333333333333",
+      account_id: "acc00000000000000000000000000001",
+      account_ref: "acct_ref_01a9f2",
+      state: "bound",
+      version: 1,
+      pending_operation_id: null as string | null,
+    },
+  ];
+
+  private connections = [
+    {
+      connection_id: "anthropic-main",
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      auth_method: "api_key",
+      endpoint: "https://api.anthropic.com",
+      ready: true,
+    },
+    {
+      connection_id: "local-ollama",
+      provider: "local",
+      model: "qwen2.5-coder:32b",
+      auth_method: "none",
+      endpoint: "http://127.0.0.1:11434/v1",
+      ready: true,
+    },
+    {
+      connection_id: "openai-oauth",
+      provider: "openai",
+      model: "gpt-5.2",
+      auth_method: "oauth",
+      endpoint: "https://chatgpt.com/backend-api",
+      ready: true,
+    },
+  ];
+
+  private receipts = new Map<string, Record<string, unknown>>();
+  private loginAttempts = new Map<string, { account_id: string; state: string; url: string }>();
+
+  async request(
+    action: string,
+    args: Record<string, unknown> = {},
+    _lane: RequestLane = "normal"
+  ): Promise<ServiceReply> {
+    if (action === "bridge_ping") {
+      return { status: "known", result: { bridge_version: 1, mode: "demo" }, reason: null };
+    }
+
+    if (action === "snapshot" || action === "snapshot_bundle") {
+      const stageA = this.members.filter((m) => m.lifecycle.termination_stage === "stage_a").length;
+      const sealed = this.members.filter((m) => m.lifecycle.termination_stage === "sealed").length;
+      const stateLoss = this.members.filter(
+        (m) => m.lifecycle.state_loss.disclosure_count > 0 && !m.lifecycle.state_loss.continued_after_total_state_loss
+      ).length;
+      return {
+        status: "known",
+        reason: null,
+        result: {
+          instance_epoch: "demo-epoch-001",
+          registered_members: this.members.length,
+          totals: { members: this.members.length },
+          default_connection: "anthropic-main",
+          decision_model_configured: true,
+          status_pages: 1,
+          host_pressure: { state: "normal", reason: null, admissions_frozen: false },
+          service: {
+            control_storage: {
+              free_bytes: 18_400_000_000,
+              reserve_bytes: 8_388_608,
+              margin_bytes: 262_144,
+              alert: false,
+              routine_admissions_open: true,
+            },
+          },
+          members: this.members.map(({ habitat: _h, ...rest }) => rest),
+          births: {
+            mailbox_configured: false,
+            requests: this.births.map(({ reviewer_note_plaintext: _secret, ...rest }) => rest),
+          },
+          lifecycle: {
+            active_controls: this.activeControls,
+            terminations: { stage_a_count: stageA, sealed_count: sealed, b55_suspended_count: 0 },
+            state_loss: { affected_member_count: stateLoss },
+            reminders: { configured: false, state: "paused_unconfigured" },
+            retained_storage: {
+              capacity_bytes: 10_737_418_240,
+              occupied_bytes: 540_000_000,
+              alert_remaining_bytes: 1_073_741_824,
+              alert: false,
+              pressure: false,
+              obligation_count: sealed,
+              host_admission_frozen: false,
+            },
+          },
+          accounts: this.accounts,
+          account_bindings: this.bindings,
+          connections: this.connections,
+          recovery: {
+            state: "local_only",
+            latest_local_capture_at_ns: minsAgo(55),
+            latest_external_verified_at_ns: null,
+            external_backup_configured: false,
+            export_blocked: null,
+            storage_alert: false,
+            checkpoint_age_alert: false,
+            unconfirmed_exports: 0,
+            recovery_readiness: "not_established",
+          },
+          resources: {
+            workers: {
+              active: this.members.filter((m) => m.activity !== null).length,
+              limit: 4,
+            },
+            host_memory_available_mb: 11264,
+            host_storage_free_mb: 48200,
+            observations: [
+              {
+                route_id: "anthropic-main",
+                account_ref: null,
+                status: "ready",
+                reason: null,
+                observed_at_ns: minsAgo(2),
+              },
+              {
+                route_id: "openai-oauth",
+                account_ref: "acct_ref_01a9f2",
+                status: "verified_local",
+                reason: "subscription_evidence_unconfigured",
+                observed_at_ns: minsAgo(5),
+              },
+            ],
+          },
+        },
+      };
+    }
+
+    if (action === "conversations") {
+      return {
+        status: "known",
+        reason: null,
+        result: { items: this.conversations, next_cursor: "" },
+      };
+    }
+
+    if (action === "conversation_history") {
+      const id = String(args.conversation_id ?? "");
+      return {
+        status: "known",
+        reason: null,
+        result: {
+          conversation_id: id,
+          messages: this.messages[id] ?? [],
+          has_older: false,
+        },
+      };
+    }
+
+    if (action === "conversation_open") {
+      const memberId = String(args.member_id ?? "");
+      const member = this.members.find((m) => m.member_id === memberId);
+      if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      let conv = this.conversations.find((c) => c.kind === "private" && c.member_id === memberId);
+      if (!conv) {
+        conv = {
+          conversation_id: generateOperationId(),
+          kind: "private",
+          title: member.name,
+          member_id: memberId,
+          membership_id: null,
+          version: null,
+          member_count: 2,
+          last_message_at_ns: nowNs(),
+          last_preview: null,
+          state: "open",
+        };
+        this.conversations.unshift(conv);
+        this.messages[conv.conversation_id] = [];
+      }
+      return { status: "known", reason: null, result: { conversation_id: conv.conversation_id } };
+    }
+
+    if (action === "conversation_send") {
+      const convId = String(args.conversation_id ?? "");
+      const body = String(args.body ?? "").trim();
+      const opId = String(args.operation_id ?? generateOperationId());
+      const mentions = Array.isArray(args.mentions) ? args.mentions.map(String) : [];
+      if (!body) return { status: "rejected", result: null, reason: "empty_message" };
+      const list = (this.messages[convId] = this.messages[convId] ?? []);
+      const msg = {
+        message_id: generateOperationId(),
+        conversation_id: convId,
+        author_id: "human",
+        author_name: "You",
+        is_human: true,
+        body,
+        sequence: list.length + 1,
+        accepted_ns: nowNs(),
+        expires_ns: daysFromNow(7),
+        mentions,
+        wakes: mentions.map((id) => ({ member_id: id, status: "queued" })),
+        retention_saved: true,
+      };
+      list.push(msg);
+      const conv = this.conversations.find((c) => c.conversation_id === convId);
+      if (conv) {
+        conv.last_message_at_ns = msg.accepted_ns;
+        conv.last_preview = body.slice(0, 120);
+      }
+      this.receipts.set(opId, { operation_id: opId, action, state: "settled", message_id: msg.message_id });
+      return { status: "known", reason: null, result: { operation_id: opId, message_id: msg.message_id, saved: true } };
+    }
+
+    if (action === "conversation_lookup" || action === "lookup") {
+      const opId = String(args.operation_id ?? "");
+      const found = this.receipts.get(opId);
+      if (!found) {
+        return { status: "rejected", result: null, reason: "operation_not_found" };
+      }
+      return { status: "known", reason: null, result: found };
+    }
+
+    if (action === "group_create") {
+      const title = String(args.title ?? "").trim() || "New Group";
+      const conv = {
+        conversation_id: generateOperationId(),
+        kind: "group" as const,
+        title,
+        member_id: null,
+        membership_id: generateOperationId(),
+        version: 1,
+        member_count: 1,
+        last_message_at_ns: nowNs(),
+        last_preview: null,
+        state: "open",
+      };
+      this.conversations.unshift(conv);
+      this.messages[conv.conversation_id] = [];
+      return { status: "known", reason: null, result: { conversation_id: conv.conversation_id } };
+    }
+
+    if (action === "group_read") {
+      const convId = String(args.conversation_id ?? "");
+      const conv = this.conversations.find((c) => c.conversation_id === convId);
+      return {
+        status: "known",
+        reason: null,
+        result: {
+          conversation_id: convId,
+          title: conv?.title ?? "Group",
+          membership_id: conv?.membership_id ?? generateOperationId(),
+          version: conv?.version ?? 1,
+          state: conv?.state ?? "open",
+          members: [
+            { member_id: "human", name: "You", role: "owner", is_human: true },
+            ...this.members.slice(0, 2).map((m) => ({
+              member_id: m.member_id,
+              name: m.name,
+              role: "member",
+              is_human: false,
+            })),
+          ],
+          invitations: [],
+        },
+      };
+    }
+
+    if (action === "group_manage") {
+      const convId = String(args.conversation_id ?? "");
+      const conv = this.conversations.find((c) => c.conversation_id === convId);
+      if (conv && args.command === "rename" && typeof args.title === "string") {
+        conv.title = args.title.trim() || conv.title;
+        conv.version = (conv.version ?? 1) + 1;
+      }
+      if (conv && args.command === "close") {
+        conv.state = "closed";
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "invitations") {
+      return { status: "known", reason: null, result: { items: this.invitations } };
+    }
+
+    if (action === "invitation_respond") {
+      const id = String(args.invitation_id ?? "");
+      const decision = String(args.decision ?? "decline");
+      const inv = this.invitations.find((i) => i.invitation_id === id);
+      this.invitations = this.invitations.filter((i) => i.invitation_id !== id);
+      if (inv && decision === "accept") {
+        this.conversations.unshift({
+          conversation_id: inv.conversation_id,
+          kind: "group",
+          title: inv.title,
+          member_id: null,
+          membership_id: generateOperationId(),
+          version: 1,
+          member_count: 2,
+          last_message_at_ns: nowNs(),
+          last_preview: null,
+          state: "open",
+        });
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "activity_stop") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (member) {
+        member.activity = null;
+        member.brain_state = "idle";
+        member.autonomy = { state: "resting", reason: null };
+      }
+      const opId = String(args.operation_id ?? generateOperationId());
+      this.receipts.set(opId, { operation_id: opId, action, state: "settled" });
+      return { status: "known", reason: null, result: { operation_id: opId } };
+    }
+
+    if (action === "habitat") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      return {
+        status: "known",
+        reason: null,
+        result: {
+          habitat_state: member.habitat.state,
+          vcpus: member.habitat.vcpus,
+          memory_mb: member.habitat.memory_mb,
+          disk_bytes: member.habitat.disk_bytes,
+          data_disk_bytes: member.habitat.data_disk_bytes,
+          port_range: member.habitat.port_range,
+          decision_model_configured: true,
+          defaults: { vcpus: 1, memory_mb: 1024, disk_mb: 20480 },
+        },
+      };
+    }
+
+    if (action === "habitat_suggest") {
+      return {
+        status: "known",
+        reason: null,
+        result: { vcpus: 2, memory_mb: 4096, append_disk_mb: 4096 },
+      };
+    }
+
+    if (action === "allocate" || action === "habitat_configure") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      if (typeof args.vcpus === "number") member.habitat.vcpus = args.vcpus;
+      if (typeof args.memory_mb === "number") member.habitat.memory_mb = args.memory_mb;
+      if (typeof args.disk_mb === "number") member.habitat.disk_bytes = args.disk_mb * 1048576;
+      if (typeof args.append_disk_mb === "number") {
+        member.habitat.data_disk_bytes = [...member.habitat.data_disk_bytes, args.append_disk_mb * 1048576];
+      }
+      if (action === "allocate") {
+        member.habitat.state = "ready";
+        member.habitat_state = "ready";
+      }
+      const opId = String(args.operation_id ?? generateOperationId());
+      this.receipts.set(opId, { operation_id: opId, action, state: "settled" });
+      return { status: "known", reason: null, result: { operation_id: opId, operation_state: "completed" } };
+    }
+
+    if (action === "lifecycle_status") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      const controls = this.activeControls.filter((c) => c.member_id === member.member_id);
+      const isSealed = member.lifecycle.termination_stage === "sealed";
+      return {
+        status: "known",
+        reason: null,
+        result: {
+          member_id: member.member_id,
+          control_state: isSealed
+            ? "sealed"
+            : member.lifecycle.termination_stage === "stage_a"
+              ? "stage_a"
+              : controls.length > 0
+                ? controls[0].action
+                : "normal",
+          admissions_closed: member.lifecycle.admissions_closed,
+          active_controls: controls,
+          termination: {
+            stage: member.lifecycle.termination_stage,
+            stage_a_id: member.lifecycle.stage_a_id,
+            decided_at_ns: isSealed ? minsAgo(1) : null,
+            execution_confirmed_stopped: isSealed ? true : null,
+            clock_started: false,
+            clock_stopped: false,
+            clock_deadline_ns: null,
+            sealed_at_ns: isSealed ? minsAgo(1) : null,
+          },
+          b55_suspended: member.lifecycle.b55_suspended,
+          deletions: Object.entries(member.lifecycle.deletion_states).map(([scope, state]) => ({
+            scope,
+            authorized: state === "authorized" || state === "scheduled",
+            scheduled: state === "scheduled",
+            state,
+          })),
+          retained_bytes: isSealed ? 128_000_000 : 0,
+        },
+      };
+    }
+
+    if (action === "state_loss_disclosures") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (!member || member.lifecycle.state_loss.disclosure_count === 0) {
+        return { status: "known", reason: null, result: { disclosures: [] } };
+      }
+      return {
+        status: "known",
+        reason: null,
+        result: {
+          disclosures: [
+            {
+              disclosure_id: "disc-001",
+              detected_at_ns: member.lifecycle.state_loss.latest_detected_at_ns,
+              what_lost: ["Private working memory journal", "Unsaved session state"],
+              continued_from: member.member_id,
+              continuation_state: member.lifecycle.state_loss.continuation_state,
+            },
+          ],
+        },
+      };
+    }
+
+    if (action === "private_state_inspect") {
+      return {
+        status: "known",
+        reason: null,
+        result: {
+          integrity: "readable",
+          inspected_at_ns: nowNs(),
+          summary: "Non-private storage metadata verified.",
+        },
+      };
+    }
+
+    if (action === "state_loss_continue") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      if (member.lifecycle.termination_stage === "sealed") {
+        return { status: "rejected", result: null, reason: "member_sealed" };
+      }
+      member.lifecycle.state_loss.continued_after_total_state_loss = true;
+      member.lifecycle.state_loss.continuation_state = "continued";
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "lifecycle_control") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      const item = {
+        operation_id: String(args.operation_id ?? generateOperationId()),
+        member_id: member.member_id,
+        action: String(args.action ?? "suspend"),
+        scope: String(args.scope ?? "member_execution"),
+        reason: String(args.reason ?? "operator_action"),
+        expires_at_ns: Number(args.expires_at_ns ?? nowNs() + 3600 * 1e9),
+        created_at_ns: nowNs(),
+      };
+      this.activeControls.unshift(item);
+      member.lifecycle.active_control_count += 1;
+      if (item.action === "emergency_stop") {
+        member.activity = null;
+        member.brain_state = "idle";
+      }
+      this.receipts.set(item.operation_id, { operation_id: item.operation_id, action, state: "settled" });
+      return { status: "known", reason: null, result: item };
+    }
+
+    if (action === "termination_stage_a") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      const stageAId = String(args.operation_id ?? generateOperationId());
+      member.lifecycle.termination_stage = "stage_a";
+      member.lifecycle.stage_a_id = stageAId;
+      member.lifecycle.admissions_closed = true;
+      return { status: "known", reason: null, result: { stage_a_id: stageAId } };
+    }
+
+    if (action === "termination_stage_b") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      if (member.lifecycle.stage_a_id !== args.stage_a_id) {
+        return { status: "rejected", result: null, reason: "termination_intent_mismatch" };
+      }
+      member.lifecycle.termination_stage = "sealed";
+      member.identity_state = "sealed";
+      member.activity = null;
+      member.brain_state = "idle";
+      return { status: "known", reason: null, result: { operation_id: args.operation_id, sealed: true } };
+    }
+
+    if (action === "termination_withdraw") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (member && member.lifecycle.termination_stage === "stage_a") {
+        member.lifecycle.termination_stage = null;
+        member.lifecycle.stage_a_id = null;
+        member.lifecycle.admissions_closed = false;
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "termination_clock_stop") {
+      return { status: "known", reason: null, result: { operation_id: args.operation_id, clock_stopped: true } };
+    }
+
+    if (action === "deletion_authorize" || action === "deletion_schedule") {
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      if (member) {
+        const scope = String(args.scope ?? "sealed_member");
+        member.lifecycle.deletion_states[scope] =
+          action === "deletion_authorize" ? "authorized" : "scheduled";
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "birth_submit") {
+      const reqId = String(args.request_id ?? generateOperationId());
+      const reviewerNote = typeof args.reviewer_note === "string" ? args.reviewer_note : "";
+      const initialNote = typeof args.initial_note === "string" ? args.initial_note : "";
+      const created = {
+        request_id: reqId,
+        state: "submitted",
+        display_name: typeof args.display_name === "string" && args.display_name.trim() ? args.display_name.trim() : null,
+        queue_position: this.births.length + 1,
+        member_id: null as string | null,
+        initial_note_present: Boolean(initialNote.trim()),
+        initial_note_sha256: initialNote.trim() ? generateOperationId() + generateOperationId() : null,
+        initial_note_discarded: false,
+        reviewer_note_present: Boolean(reviewerNote.trim()),
+        reviewer_note_sha256: reviewerNote.trim() ? generateOperationId() + generateOperationId() : null,
+        reviewer_note_discarded: false,
+        reviewer_note_plaintext: reviewerNote.trim(),
+        fallback_used: false,
+        created_at_ns: nowNs(),
+        updated_at_ns: nowNs(),
+        reminder: { state: "paused_unconfigured", timeout_clock_started: false, clock_stopped: false },
+        events: [{ stage: "submitted", at_ns: nowNs(), detail: "Proposal submitted" }],
+      };
+      this.births.unshift(created);
+      return { status: "known", reason: null, result: { request_id: reqId } };
+    }
+
+    if (action === "birth_precheck") {
+      const item = this.births.find((b) => b.request_id === args.request_id);
+      if (item) {
+        item.state = "ready_for_reminder";
+        item.updated_at_ns = nowNs();
+        item.events.push({ stage: "prechecked", at_ns: nowNs(), detail: "Precheck passed; ready for final approval" });
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "birth_approve") {
+      const item = this.births.find((b) => b.request_id === args.request_id);
+      if (item) {
+        const memberId = generateOperationId();
+        item.state = "committed";
+        item.member_id = memberId;
+        item.updated_at_ns = nowNs();
+        item.events.push({ stage: "committed", at_ns: nowNs(), detail: "Member identity created" });
+        this.members.push({
+          member_id: memberId,
+          name: item.display_name || "Unnamed Member",
+          identity_state: "registered",
+          brain_state: "idle",
+          habitat_state: "unavailable",
+          autonomy: { state: "resting", reason: null },
+          connection: { connection_id: "", provider: "", model: "", auth_method: "" },
+          activity: null,
+          model_hold_reason: null,
+          lifecycle: {
+            admissions_closed: false,
+            active_control_count: 0,
+            termination_stage: null,
+            stage_a_id: null,
+            b55_suspended: false,
+            deletion_states: {},
+            state_loss: {
+              disclosure_count: 0,
+              continued_after_total_state_loss: false,
+              continuation_state: null,
+              latest_detected_at_ns: null,
+            },
+          },
+          habitat: {
+            state: "unavailable",
+            vcpus: 1,
+            memory_mb: 1024,
+            disk_bytes: 20480 * 1048576,
+            data_disk_bytes: [],
+            port_range: [40000, 42047],
+          },
+        });
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "birth_withdraw" || action === "birth_reject") {
+      const item = this.births.find((b) => b.request_id === args.request_id);
+      if (item) {
+        item.state = action === "birth_withdraw" ? "withdrawn" : "rejected";
+        item.updated_at_ns = nowNs();
+        item.events.push({ stage: item.state, at_ns: nowNs(), detail: `Marked ${item.state}` });
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "birth_clock_stop" || action === "birth_reorder") {
+      const item = this.births.find((b) => b.request_id === args.request_id);
+      if (item && action === "birth_clock_stop") {
+        item.reminder.clock_stopped = true;
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "birth_reviewer_note_read") {
+      const item = this.births.find((b) => b.request_id === args.request_id);
+      return {
+        status: "known",
+        reason: null,
+        result: {
+          request_id: args.request_id,
+          reviewer_note: item && !item.reviewer_note_discarded ? item.reviewer_note_plaintext : null,
+        },
+      };
+    }
+
+    if (action === "birth_reviewer_note_delete") {
+      const item = this.births.find((b) => b.request_id === args.request_id);
+      if (item) {
+        item.reviewer_note_plaintext = "";
+        item.reviewer_note_present = false;
+        item.reviewer_note_discarded = true;
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "birth_record_delete") {
+      const item = this.births.find((b) => b.request_id === args.request_id);
+      if (item && item.reviewer_note_present && !item.reviewer_note_discarded) {
+        return { status: "rejected", result: null, reason: "delete_reviewer_note_first" };
+      }
+      this.births = this.births.filter((b) => b.request_id !== args.request_id);
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "account_register") {
+      const created = {
+        account_id: generateOperationId(),
+        alias: String(args.alias ?? "Account"),
+        state: "unverified",
+        account_ref: null,
+        canonical_account_id: null,
+      };
+      this.accounts.push(created);
+      return { status: "known", reason: null, result: created };
+    }
+
+    if (action === "account_verify" || action === "account_refresh") {
+      const acc = this.accounts.find((a) => a.account_id === args.account_id);
+      if (acc) acc.state = "verified";
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "account_bind") {
+      const memberId = String(args.member_id ?? "");
+      const accountId = String(args.account_id ?? "");
+      const existing = this.bindings.find((b) => b.member_id === memberId);
+      if (existing) {
+        existing.account_id = accountId;
+        existing.state = "bound";
+        existing.version += 1;
+      } else {
+        this.bindings.push({
+          member_id: memberId,
+          account_id: accountId,
+          account_ref: "acct_ref_01a9f2",
+          state: "bound",
+          version: 1,
+          pending_operation_id: null,
+        });
+      }
+      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    }
+
+    if (action === "login_start") {
+      const opId = String(args.operation_id ?? generateOperationId());
+      const state = generateOperationId() + "demo";
+      const url = `http://127.0.0.1:43210/auth/start?state=${state}`;
+      this.loginAttempts.set(opId, {
+        account_id: String(args.account_id ?? ""),
+        state: "waiting",
+        url,
+      });
+      return { status: "known", reason: null, result: { operation_id: opId, state: "waiting", public_login_url: url } };
+    }
+
+    if (action === "login_status") {
+      const opId = String(args.operation_id ?? "");
+      const attempt = this.loginAttempts.get(opId);
+      if (!attempt) return { status: "rejected", result: null, reason: "operation_not_found" };
+      return {
+        status: "known",
+        reason: null,
+        result: { operation_id: opId, state: attempt.state, public_login_url: attempt.url },
+      };
+    }
+
+    if (action === "login_cancel") {
+      const target = String(args.target_operation_id ?? "");
+      const attempt = this.loginAttempts.get(target);
+      if (attempt) attempt.state = "cancelled";
+      return { status: "known", reason: null, result: { operation_id: args.operation_id, state: "cancelled" } };
+    }
+
+    return { status: "known", reason: null, result: {} };
+  }
+}
+
+export function createDefaultBrowserStore(): ProfileStoreData {
+  return {
+    activeProfileId: "demo-preview",
+    profiles: [
+      {
+        id: "demo-preview",
+        name: "Interactive Preview",
+        mode: "demo",
+        coreRoot: "/preview/reef-core",
+      },
+    ],
+    preferences: {
+      theme: "system",
+      language: "en",
+      sendShortcut: "enter",
+    },
+  };
+}
+
+export function createBrowserClient(backend = new DemoCoreBackend()) {
+  let store = createDefaultBrowserStore();
+  let state: BridgeStateEvent = {
+    connected: true,
+    profileId: "demo-preview",
+    mode: "demo",
+    detail: "Preview workspace",
+  };
+  const listeners = new Set<(ev: BridgeStateEvent) => void>();
+
+  const notify = (next: BridgeStateEvent) => {
+    state = next;
+    listeners.forEach((fn) => fn(next));
+  };
+
+  return {
+    platform: "web-preview",
+    async getProfiles(): Promise<ProfileStoreData> {
+      return structuredClone(store);
+    },
+    async saveProfiles(next: ProfileStoreData): Promise<ProfileStoreData> {
+      store = structuredClone(next);
+      return structuredClone(store);
+    },
+    async updatePreferences(prefs: DesktopPreferences): Promise<ProfileStoreData> {
+      store = { ...store, preferences: { ...prefs } };
+      return structuredClone(store);
+    },
+    async connectProfile(profileId: string): Promise<BridgeStateEvent> {
+      const target = store.profiles.find((p) => p.id === profileId);
+      if (!target) {
+        const failed: BridgeStateEvent = {
+          connected: false,
+          profileId: null,
+          mode: null,
+          detail: "profile_not_found",
+        };
+        notify(failed);
+        return failed;
+      }
+      store = { ...store, activeProfileId: target.id };
+      const next: BridgeStateEvent = {
+        connected: target.mode === "demo",
+        profileId: target.id,
+        mode: target.mode,
+        detail: target.mode === "demo" ? "Preview workspace" : "Desktop Electron app required for live sockets",
+      };
+      notify(next);
+      return next;
+    },
+    async disconnect(): Promise<BridgeStateEvent> {
+      const next: BridgeStateEvent = { connected: false, profileId: null, mode: null, detail: null };
+      notify(next);
+      return next;
+    },
+    async testProfile(profile: ConnectionProfile): Promise<ServiceReply> {
+      if (profile.mode === "demo") {
+        return { status: "known", result: { mode: "demo" }, reason: null };
+      }
+      return { status: "rejected", result: null, reason: "service_unavailable" };
+    },
+    async getConnectionState(): Promise<BridgeStateEvent> {
+      return state;
+    },
+    async request<T = Record<string, unknown>>(
+      action: string,
+      args: Record<string, unknown> = {},
+      lane: RequestLane = "normal"
+    ): Promise<ServiceReply<T>> {
+      return (await backend.request(action, args, lane)) as ServiceReply<T>;
+    },
+    async openLoginUrl(_url: string, options?: { useSshTunnel?: boolean }): Promise<OAuthOpenResult> {
+      return { opened: true, tunneled: Boolean(options?.useSshTunnel) };
+    },
+    async closeLoginTunnel(): Promise<void> {
+      return;
+    },
+    async copyToClipboard(text: string): Promise<void> {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text).catch(() => {});
+      }
+    },
+    onConnectionState(listener: (ev: BridgeStateEvent) => void): () => void {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}

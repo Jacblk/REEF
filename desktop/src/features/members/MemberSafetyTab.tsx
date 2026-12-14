@@ -1,0 +1,587 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { useApp } from "../../state/AppContext";
+import { translateReason, translateState } from "../../i18n/translations";
+import {
+  formatBytes,
+  formatTimestamp,
+  generateOperationId,
+  MemberLifecycleDetail,
+  MemberSummary,
+} from "../../types/reef";
+import {
+  Button,
+  Card,
+  ConfirmDialog,
+  StatusPill,
+  TechnicalDetails,
+} from "../../components/ui/Primitives";
+
+export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member }) => {
+  const { t, lang, request, pushToast, copyText, refreshSnapshot } = useApp();
+  const [detail, setDetail] = useState<MemberLifecycleDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [inspectNote, setInspectNote] = useState<string | null>(null);
+
+  // Temporary Safeguards form (always dispatched on priority lane)
+  const [ctrlAction, setCtrlAction] = useState<"emergency_stop" | "suspend" | "isolate">("emergency_stop");
+  const [ctrlScope, setCtrlScope] = useState("member_execution");
+  const [ctrlMinutes, setCtrlMinutes] = useState(60);
+  const [ctrlReason, setCtrlReason] = useState("");
+  const [ctrlBusy, setCtrlBusy] = useState(false);
+
+  // Termination & deletion confirmations
+  const [stageAConfirm, setStageAConfirm] = useState(false);
+  const [stageBConfirm, setStageBConfirm] = useState(false);
+  const [stageBBusy, setStageBBusy] = useState(false);
+  const [continueConfirm, setContinueConfirm] = useState(false);
+  const [deletionScope, setDeletionScope] = useState("sealed_member");
+  const [deleteAuthConfirm, setDeleteAuthConfirm] = useState(false);
+
+  const loadLifecycle = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [lcReply, slReply] = await Promise.all([
+        request<Record<string, unknown>>("lifecycle_status", { member_id: member.member_id }),
+        request<{ disclosures?: MemberLifecycleDetail["disclosures"] }>("state_loss_disclosures", {
+          member_id: member.member_id,
+        }),
+      ]);
+      if (lcReply.status === "known" && lcReply.result) {
+        const r = lcReply.result;
+        const term = (r.termination && typeof r.termination === "object"
+          ? r.termination
+          : {}) as Record<string, unknown>;
+        const stage = typeof term.stage === "string" ? term.stage : member.lifecycle.termination_stage;
+        const disclosures =
+          slReply.status === "known" && Array.isArray(slReply.result?.disclosures)
+            ? slReply.result.disclosures
+            : [];
+        const isSealedOrRemoved = stage === "sealed" || member.identity_state === "sealed" || member.identity_state === "removed";
+        setDetail({
+          member_id: member.member_id,
+          control_state: String(r.control_state || "normal"),
+          admissions_closed: Boolean(r.admissions_closed),
+          active_controls: Array.isArray(r.active_controls)
+            ? (r.active_controls as MemberLifecycleDetail["active_controls"])
+            : [],
+          termination: {
+            stage,
+            stage_a_id: typeof term.stage_a_id === "string" ? term.stage_a_id : member.lifecycle.stage_a_id,
+            decided_at_ns: typeof term.decided_at_ns === "number" ? term.decided_at_ns : null,
+            execution_confirmed_stopped:
+              typeof term.execution_confirmed_stopped === "boolean"
+                ? term.execution_confirmed_stopped
+                : null,
+            clock_started: Boolean(term.clock_started),
+            clock_stopped: Boolean(term.clock_stopped),
+            clock_deadline_ns: typeof term.clock_deadline_ns === "number" ? term.clock_deadline_ns : null,
+            sealed_at_ns: typeof term.sealed_at_ns === "number" ? term.sealed_at_ns : null,
+          },
+          b55_suspended: Boolean(r.b55_suspended),
+          deletions: Array.isArray(r.deletions) ? (r.deletions as MemberLifecycleDetail["deletions"]) : [],
+          retained_bytes: typeof r.retained_bytes === "number" ? r.retained_bytes : null,
+          disclosures,
+          can_continue_identity:
+            !isSealedOrRemoved &&
+            disclosures.length > 0 &&
+            !member.lifecycle.state_loss.continued_after_total_state_loss,
+        });
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [member, request]);
+
+  useEffect(() => {
+    setInspectNote(null);
+    void loadLifecycle();
+  }, [loadLifecycle]);
+
+  const applySafeguard = async () => {
+    const cleanReason = ctrlReason.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+    if (!cleanReason) {
+      pushToast("warning", lang === "zh" ? "请填写管控原因。" : "Please provide a brief reason.");
+      return;
+    }
+    setCtrlBusy(true);
+    try {
+      const expiresAtNs = (Date.now() + Math.max(1, ctrlMinutes) * 60_000) * 1_000_000;
+      const reply = await request(
+        "lifecycle_control",
+        {
+          action: ctrlAction,
+          member_id: member.member_id,
+          operation_id: generateOperationId(),
+          reason: cleanReason.slice(0, 100),
+          scope: ctrlScope,
+          expires_at_ns: expiresAtNs,
+        },
+        "priority"
+      );
+      if (reply.status === "known") {
+        setCtrlReason("");
+        pushToast("success", lang === "zh" ? "临时安全管控已生效。" : "Temporary safeguard applied.");
+        await loadLifecycle();
+        await refreshSnapshot();
+      } else {
+        pushToast("warning", translateReason(reply.reason, lang));
+      }
+    } finally {
+      setCtrlBusy(false);
+    }
+  };
+
+  const handleInspectState = async () => {
+    const reply = await request<Record<string, unknown>>("private_state_inspect", {
+      member_id: member.member_id,
+    });
+    if (reply.status === "known" && reply.result) {
+      setInspectNote(
+        String(reply.result.summary || reply.result.integrity || (lang === "zh" ? "已完成只读健康检查。" : "Read-only check completed."))
+      );
+    } else {
+      pushToast("warning", translateReason(reply.reason, lang));
+    }
+  };
+
+  const handleContinueIdentity = async () => {
+    const reply = await request("state_loss_continue", {
+      member_id: member.member_id,
+      operation_id: generateOperationId(),
+    });
+    setContinueConfirm(false);
+    if (reply.status === "known") {
+      pushToast("success", lang === "zh" ? "已确认沿用原身份继续。" : "Same-identity continuation recorded.");
+      await loadLifecycle();
+      await refreshSnapshot();
+    } else {
+      pushToast("warning", translateReason(reply.reason, lang));
+    }
+  };
+
+  const handleStageA = async () => {
+    const reply = await request("termination_stage_a", {
+      member_id: member.member_id,
+      operation_id: generateOperationId(),
+      intent: "terminate",
+    });
+    setStageAConfirm(false);
+    if (reply.status === "known") {
+      pushToast("warning", lang === "zh" ? "第 1 步冻结已启动。" : "Step 1 termination freeze started.");
+      await loadLifecycle();
+      await refreshSnapshot();
+    } else {
+      pushToast("warning", translateReason(reply.reason, lang));
+    }
+  };
+
+  const handleStageB = async () => {
+    const stageAId = detail?.termination.stage_a_id;
+    if (!stageAId) return;
+    setStageBBusy(true);
+    try {
+      const reply = await request("termination_stage_b", {
+        member_id: member.member_id,
+        stage_a_id: stageAId,
+        operation_id: generateOperationId(),
+        intent: "terminate",
+      });
+      setStageBConfirm(false);
+      if (reply.status === "known") {
+        pushToast("danger", lang === "zh" ? "成员已永久封存。" : "Member permanently sealed.");
+        await loadLifecycle();
+        await refreshSnapshot();
+      } else {
+        pushToast("warning", translateReason(reply.reason, lang));
+      }
+    } finally {
+      setStageBBusy(false);
+    }
+  };
+
+  const handleWithdrawTermination = async () => {
+    const stageAId = detail?.termination.stage_a_id;
+    if (!stageAId) return;
+    const reply = await request("termination_withdraw", {
+      member_id: member.member_id,
+      stage_a_id: stageAId,
+      operation_id: generateOperationId(),
+    });
+    if (reply.status === "known") {
+      pushToast("success", lang === "zh" ? "已撤回终止流程。" : "Termination withdrawn.");
+      await loadLifecycle();
+      await refreshSnapshot();
+    } else {
+      pushToast("warning", translateReason(reply.reason, lang));
+    }
+  };
+
+  const handleStopTerminationClock = async () => {
+    const stageAId = detail?.termination.stage_a_id;
+    if (!stageAId) return;
+    const reply = await request("termination_clock_stop", {
+      member_id: member.member_id,
+      stage_a_id: stageAId,
+      operation_id: generateOperationId(),
+    });
+    if (reply.status === "known") {
+      pushToast("info", lang === "zh" ? "自动撤回计时已暂停。" : "Auto-withdraw clock paused.");
+      await loadLifecycle();
+    } else {
+      pushToast("warning", translateReason(reply.reason, lang));
+    }
+  };
+
+  const handleDeletion = async (mode: "deletion_authorize" | "deletion_schedule") => {
+    const reply = await request(mode, {
+      member_id: member.member_id,
+      scope: deletionScope,
+      operation_id: generateOperationId(),
+    });
+    setDeleteAuthConfirm(false);
+    if (reply.status === "known") {
+      pushToast(
+        "info",
+        mode === "deletion_authorize"
+          ? lang === "zh"
+            ? "已记录该范围的删除授权。"
+            : "Deletion authorized for selected scope."
+          : lang === "zh"
+            ? "已排期执行该范围的删除。"
+            : "Deletion scheduled for selected scope."
+      );
+      await loadLifecycle();
+      await refreshSnapshot();
+    } else {
+      pushToast("warning", translateReason(reply.reason, lang));
+    }
+  };
+
+  const stage = detail?.termination.stage ?? member.lifecycle.termination_stage;
+  const isStageA = stage === "stage_a";
+  const isSealed = stage === "sealed" || member.identity_state === "sealed";
+
+  return (
+    <div className="space-y-4">
+      {/* Current status overview */}
+      <Card className="p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-indigo-500" />
+            <h3 className="text-sm font-semibold">{t.members.safetyStatusTitle}</h3>
+            <StatusPill
+              tone={isSealed ? "danger" : isStageA || (detail?.active_controls.length ?? 0) > 0 ? "warning" : "success"}
+              dot
+            >
+              {translateState(detail?.control_state ?? (isSealed ? "sealed" : "normal"), lang)}
+            </StatusPill>
+          </div>
+          <Button size="sm" variant="ghost" disabled={loading} onClick={() => void loadLifecycle()}>
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>{t.app.refresh}</span>
+          </Button>
+        </div>
+
+        {detail && detail.active_controls.length > 0 && (
+          <div className="space-y-1.5">
+            {detail.active_controls.map((c) => (
+              <div
+                key={c.operation_id}
+                className="flex items-center justify-between rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
+              >
+                <span className="font-medium">
+                  {c.action === "emergency_stop"
+                    ? t.members.safeguardStop
+                    : c.action === "isolate"
+                      ? t.members.safeguardIsolate
+                      : t.members.safeguardSuspend}
+                </span>
+                <span className="opacity-80">{formatTimestamp(c.expires_at_ns, lang)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {/* Section 1: Temporary Safeguards (always priority lane) */}
+      <Card className="p-5 space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold">{t.members.safeguardsTitle}</h3>
+          <p className="mt-0.5 text-xs text-[var(--text-muted)]">{t.members.safeguardsDesc}</p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <label className="space-y-1">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">{t.members.safeguardAction}</span>
+            <select
+              value={ctrlAction}
+              onChange={(e) => setCtrlAction(e.target.value as typeof ctrlAction)}
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs"
+            >
+              <option value="emergency_stop">{t.members.safeguardStop}</option>
+              <option value="suspend">{t.members.safeguardSuspend}</option>
+              <option value="isolate">{t.members.safeguardIsolate}</option>
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">{t.members.safeguardScope}</span>
+            <select
+              value={ctrlScope}
+              onChange={(e) => setCtrlScope(e.target.value)}
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs"
+            >
+              <option value="member_execution">{t.members.scopeExecution}</option>
+              <option value="member_wakes">{t.members.scopeWakes}</option>
+              <option value="member_isolation">{t.members.scopeIsolation}</option>
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">{t.members.safeguardDuration}</span>
+            <select
+              value={ctrlMinutes}
+              onChange={(e) => setCtrlMinutes(Number(e.target.value))}
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs"
+            >
+              <option value={15}>{lang === "zh" ? "15 分钟" : "15 min"}</option>
+              <option value={60}>{lang === "zh" ? "1 小时" : "1 hour"}</option>
+              <option value={360}>{lang === "zh" ? "6 小时" : "6 hours"}</option>
+              <option value={1440}>{lang === "zh" ? "24 小时" : "24 hours"}</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={ctrlReason}
+            onChange={(e) => setCtrlReason(e.target.value)}
+            placeholder={t.members.safeguardReasonPlaceholder}
+            className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+          />
+          <Button variant="danger" loading={ctrlBusy} onClick={() => void applySafeguard()}>
+            {t.members.applySafeguard}
+          </Button>
+        </div>
+      </Card>
+
+      {/* Section 2: Private State Continuity */}
+      <Card className="p-5 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold">{t.members.continuityTitle}</h3>
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">{t.members.continuityDesc}</p>
+          </div>
+          <Button size="sm" variant="secondary" onClick={() => void handleInspectState()}>
+            {t.members.inspectPrivateState}
+          </Button>
+        </div>
+
+        {inspectNote && (
+          <div className="rounded-xl bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+            {inspectNote}
+          </div>
+        )}
+
+        {!detail || detail.disclosures.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">{t.members.noStateLoss}</p>
+        ) : (
+          <div className="space-y-2.5">
+            {detail.disclosures.map((d) => (
+              <div
+                key={d.disclosure_id}
+                className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-100 space-y-1.5"
+              >
+                <div className="flex items-center justify-between font-medium">
+                  <span>{formatTimestamp(d.detected_at_ns, lang)}</span>
+                  <StatusPill tone="warning">{translateState(d.continuation_state || "pending", lang)}</StatusPill>
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 opacity-90">
+                  {d.what_lost.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+            {detail.can_continue_identity && (
+              <Button variant="primary" onClick={() => setContinueConfirm(true)}>
+                {t.members.continueIdentity}
+              </Button>
+            )}
+          </div>
+        )}
+      </Card>
+
+      {/* Section 3: Danger Zone — Two-step Termination & Explicit Deletion */}
+      <Card className="border-rose-200 dark:border-rose-500/30 p-5 space-y-4">
+        <div className="flex items-start gap-2.5">
+          <ShieldAlert className="h-4 w-4 text-rose-600 dark:text-rose-400 mt-0.5 shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-rose-700 dark:text-rose-300">{t.members.dangerTitle}</h3>
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">{t.members.dangerDesc}</p>
+          </div>
+        </div>
+
+        {/* Two-step progress stepper */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div
+            className={`rounded-xl border p-3.5 space-y-2 ${
+              isStageA || isSealed
+                ? "border-amber-300 bg-amber-50/60 dark:border-amber-500/40 dark:bg-amber-500/10"
+                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]"
+            }`}
+          >
+            <div className="text-xs font-semibold">{t.members.step1Title}</div>
+            {!isStageA && !isSealed ? (
+              <Button size="sm" variant="danger" onClick={() => setStageAConfirm(true)}>
+                {t.members.startStep1}
+              </Button>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {isStageA && (
+                  <>
+                    <Button size="sm" variant="secondary" onClick={() => void handleWithdrawTermination()}>
+                      {t.members.withdrawTermination}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => void handleStopTerminationClock()}>
+                      {t.members.pauseTerminationClock}
+                    </Button>
+                  </>
+                )}
+                {isSealed && <StatusPill tone="danger">{translateState("sealed", lang)}</StatusPill>}
+              </div>
+            )}
+          </div>
+
+          <div
+            className={`rounded-xl border p-3.5 space-y-2 ${
+              isSealed
+                ? "border-rose-300 bg-rose-50/70 dark:border-rose-500/40 dark:bg-rose-500/10"
+                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]"
+            }`}
+          >
+            <div className="text-xs font-semibold">{t.members.step2Title}</div>
+            {isStageA && (
+              <>
+                <Button size="sm" variant="danger" loading={stageBBusy} onClick={() => setStageBConfirm(true)}>
+                  {t.members.confirmStep2}
+                </Button>
+                <p className="text-[11px] text-[var(--text-muted)]">{t.members.step2EmergencyNote}</p>
+              </>
+            )}
+            {isSealed && (
+              <div className="text-xs space-y-1 text-[var(--text-secondary)]">
+                <div className="flex justify-between">
+                  <span>{t.members.decisionRecorded}</span>
+                  <span className="font-medium">{formatTimestamp(detail?.termination.decided_at_ns, lang)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>{t.members.executionStopped}</span>
+                  <span className="font-medium">
+                    {detail?.termination.execution_confirmed_stopped === true
+                      ? lang === "zh"
+                        ? "已确认"
+                        : "Confirmed"
+                      : lang === "zh"
+                        ? "待确认"
+                        : "Unconfirmed"}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Sealed explicit deletion panel */}
+        {isSealed && (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trash2 className="h-4 w-4 text-rose-600" />
+                <span className="text-xs font-semibold">{t.members.deletionTitle}</span>
+              </div>
+              <span className="text-xs text-[var(--text-muted)]">
+                {formatBytes(detail?.retained_bytes)}
+              </span>
+            </div>
+            <p className="text-xs text-[var(--text-muted)]">{t.members.deletionDesc}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={deletionScope}
+                onChange={(e) => setDeletionScope(e.target.value)}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs"
+              >
+                <option value="sealed_member">{t.members.scopeSealedMember}</option>
+                <option value="private_runtime">{t.members.scopePrivateRuntime}</option>
+                <option value="private_memory">{t.members.scopePrivateMemory}</option>
+                <option value="chat_history">{t.members.scopeChatHistory}</option>
+              </select>
+              <Button size="sm" variant="danger" onClick={() => setDeleteAuthConfirm(true)}>
+                {t.members.authorizeDeletion}
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => void handleDeletion("deletion_schedule")}>
+                {t.members.scheduleDeletion}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <TechnicalDetails
+          label={t.app.technicalDetails}
+          onCopy={(v) => void copyText(v)}
+          entries={[
+            { key: "member_id", value: member.member_id },
+            { key: "termination_stage", value: stage },
+            { key: "stage_a_id", value: detail?.termination.stage_a_id },
+            { key: "policy_refs", value: "B17 / B43 / B46 / B49 / B50 / B55 / B62" },
+          ]}
+        />
+      </Card>
+
+      <ConfirmDialog
+        open={stageAConfirm}
+        onClose={() => setStageAConfirm(false)}
+        onConfirm={() => void handleStageA()}
+        title={t.members.step1ConfirmTitle}
+        body={t.members.step1ConfirmBody}
+        confirmLabel={t.members.startStep1}
+        cancelLabel={t.app.cancel}
+        danger
+      />
+
+      <ConfirmDialog
+        open={stageBConfirm}
+        onClose={() => setStageBConfirm(false)}
+        onConfirm={() => void handleStageB()}
+        title={t.members.step2ConfirmTitle}
+        body={t.members.step2ConfirmBody}
+        confirmLabel={t.members.confirmStep2}
+        cancelLabel={t.app.cancel}
+        requirePhrase={member.name}
+        danger
+        busy={stageBBusy}
+      />
+
+      <ConfirmDialog
+        open={continueConfirm}
+        onClose={() => setContinueConfirm(false)}
+        onConfirm={() => void handleContinueIdentity()}
+        title={t.members.continueIdentityConfirmTitle}
+        body={t.members.continueIdentityConfirmBody}
+        confirmLabel={t.members.continueIdentity}
+        cancelLabel={t.app.cancel}
+      />
+
+      <ConfirmDialog
+        open={deleteAuthConfirm}
+        onClose={() => setDeleteAuthConfirm(false)}
+        onConfirm={() => void handleDeletion("deletion_authorize")}
+        title={t.members.authorizeDeletion}
+        body={t.members.authorizeDeletionConfirm}
+        confirmLabel={t.members.authorizeDeletion}
+        cancelLabel={t.app.cancel}
+        danger
+      />
+    </div>
+  );
+};

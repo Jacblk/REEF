@@ -19,9 +19,36 @@ Operational recovery readiness remains unverified. The optional
 [Core reminder mailbox](reminder-mailbox.md) remains paused unless an operator
 explicitly supplies an owner-private configuration.
 
-The `reef` package still uses only the Python standard library. The Tk desktop
-and console launcher live in `tools/`; they are not installed with `reef` and do
-not add package runtime dependencies. Commands below run from the project root.
+The `reef` package still uses only the Python standard library. The
+cross-platform Electron desktop client (`desktop/`), the stdio bridge
+(`tools/reef_desktop_bridge.py`), and the legacy Tk launcher (`tools/reef_desktop.py`)
+live outside `reef/`; they are not installed with `reef` and do not add package
+runtime dependencies. Commands below run from the project root.
+
+## Cross-platform Electron desktop
+
+`desktop/` provides a modern cross-platform desktop UI (Windows, macOS, and
+Linux) with light/dark themes, English and Simplified Chinese UI copy,
+chat-first navigation, embedded QEMU hardware editing, and guarded lifecycle
+controls. It communicates with `CoreService` exclusively through
+`tools/reef_desktop_bridge.py`, a pure-stdlib NDJSON stdio bridge that uses the
+public `CoreServiceClient` Unix socket transport (`SO_PEERCRED` authenticated)
+and never opens a network listening port:
+
+- **Local Linux mode:** Electron launches `python3 -B tools/reef_desktop_bridge.py --root "$REEF_CORE_ROOT"` directly.
+- **Remote SSH mode (Windows / macOS / remote Linux):** Electron invokes `ssh -T -o BatchMode=yes ... python3 -B <checkout>/tools/reef_desktop_bridge.py --root <core_root>` over stdio. Credentials, SQLite stores, and `control.sock` stay on the Linux host.
+- **Dual-lane safety dispatch:** Direct human containment (`lifecycle_control`), activity stop, interrupt, and receipt lookup run on a dedicated priority worker pool so a slow Stage B termination review cannot block urgent controls.
+- **OAuth browser sign-in over SSH:** Users can either copy the validated `http://127.0.0.1:<port>/auth/start?state=...` link to a host browser, or opt in to a temporary single-port SSH loopback forward (`-L 127.0.0.1:<port>:127.0.0.1:<port>`) scoped strictly to that login attempt and closed automatically on completion, cancellation, or window close.
+- **Privacy & non-destructive close:** Closing the desktop window disconnects the bridge without stopping Core or cancelling workers. Private `reviewer_note` text is fetched on demand into local modal memory only and cleared immediately on close, blur, disconnect, or unmount.
+
+```sh
+cd desktop
+npm install
+npm run typecheck
+npm run test
+npm run build
+npm run dev:electron -- --root "$REEF_CORE_ROOT"
+```
 
 The execution service began with Stage 1 of the accepted
 [Core browser and chat design](https://chatgpt.com/space/page_4a30168d5ef88191a8dbb26728c9f085).
