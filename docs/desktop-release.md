@@ -77,6 +77,25 @@ sha256sum --check SHA256SUMS
 The build writes to the ignored `desktop/release/` directory. It never
 publishes artifacts. Do not distribute the unpacked staging directory.
 
+## Stage a Linux x64 AppImage on GitHub
+
+Create the version tag on a reviewed commit reachable from `main`. Create an
+empty draft release for that tag with the full commit SHA as its target.
+Pushing a dedicated branch named `release/appimage-vX.Y.Z` triggers the
+[staging workflow](../.github/workflows/linux-appimage.yml). For example,
+`release/appimage-v0.1.0` selects `refs/tags/v0.1.0`.
+
+The read-only build job checks all three package versions, installs locked
+dependencies, runs the desktop checks and packages only the x64 AppImage.
+A separate job verifies its digest, the tag, the commit and the empty draft
+before uploading the AppImage and its single-entry `SHA256SUMS`. It leaves
+the release in draft. Download the attachments, check their hashes, test
+the resulting package and update any digest in the release notes before
+publishing. A repeat run stops if the draft already has attachments.
+If an upload is interrupted, inspect the draft and the run's artifact first.
+Retain any verified attachment and complete the matching set from that run,
+or clear only the confirmed incomplete upload before retrying.
+
 ## Candidate checks
 
 - Review the [full offline checks](development.md#current-commands) and
