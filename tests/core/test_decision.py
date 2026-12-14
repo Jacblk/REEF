@@ -176,6 +176,30 @@ class LocalDecisionTests(unittest.TestCase):
             self.assertEqual(result["reason"], "local_service_http_error")
             self.assertEqual(len(self.requests), before + 1)
 
+    def test_only_bound_busy_refusals_are_proven_non_admissions(self):
+        def refusal(result):
+            return {"format": result["format"], "binding": result["binding"],
+                    "model": result["model"], "accepted": False, "error": "busy"}
+
+        self.status = 503
+        self.transform = refusal
+        busy = self.evaluate()
+        self.assertEqual((busy["status"], busy["reason"]), ("abstained", "local_service_busy"))
+        self.assertIs(busy["accepted"], False)
+        self.transform = lambda result: {**refusal(result), "error": "not_ready"}
+        self.assertEqual(self.evaluate()["reason"], "local_service_not_ready")
+        for change in ({"binding": {}}, {"accepted": 0}, {"error": "timeout"}, {"model": {}},
+                       {"extra": "unknown"}, {"accepted": True}):
+            self.transform = lambda result: {**refusal(result), **change}
+            self.assertNotIn("accepted", self.evaluate())
+        self.transform = lambda result: {"error": "busy"}
+        self.assertNotIn("accepted", self.evaluate())
+        self.status = 200
+        self.transform = lambda result: {**result, "status": "abstained", "candidate_id": None,
+                                         "reason": "local_service_busy"}
+        self.assertNotIn("accepted", self.evaluate())
+        self.assertEqual(len(self.requests), 10)
+
     def test_deadline_bounds_waiting_for_response_headers(self):
         def slow(result):
             time.sleep(.4)

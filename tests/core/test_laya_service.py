@@ -51,8 +51,8 @@ def request_body(**overrides):
 
 
 @contextmanager
-def service(engine=None):
-    server = create_server(engine=engine or Engine())
+def service(engine=None, **configuration):
+    server = create_server(engine=engine or Engine(), **configuration)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
@@ -167,10 +167,15 @@ class LayaServiceTests(unittest.TestCase):
                 self.assertTrue(started.is_set())
                 self.assertEqual(result["reason"], "deadline_exceeded")
                 self.assertIsNone(result["candidate_id"])
-                self.assertEqual(send(server, request_body())[0], 503)
+                rejected = request_body()
+                status, refusal = send(server, rejected)
+                self.assertEqual(status, 503)
+                self.assertEqual(refusal, {"error": "busy", "accepted": False,
+                    "binding": rejected["binding"], "format": "reef-decision-v1", "model": MODEL})
                 status, health = send(server, path="/health")
                 self.assertEqual(status, 200)
                 self.assertTrue(health["ready"])
+                self.assertTrue(health["busy"])
                 self.assertFalse(health["warmed_up"])
             finally:
                 release.set()
@@ -178,14 +183,17 @@ class LayaServiceTests(unittest.TestCase):
                 if send(server, path="/health")[1]["warmed_up"]:
                     break
                 time.sleep(0.005)
-            self.assertTrue(send(server, path="/health")[1]["warmed_up"])
+            restored = send(server, path="/health")[1]
+            self.assertTrue(restored["warmed_up"])
+            self.assertFalse(restored["busy"])
 
     def test_unready_engine_does_not_accept_work(self):
         engine = Engine()
         engine.ready = False
         with service(engine) as server:
             self.assertFalse(send(server, path="/health")[1]["ready"])
-            self.assertEqual(send(server, request_body())[0], 503)
+            status, refusal = send(server, request_body())
+            self.assertEqual((status, refusal["error"], refusal["accepted"]), (503, "not_ready", False))
         self.assertEqual(engine.calls, [])
 
     def test_core_adapter_can_use_the_public_service_without_translation(self):
@@ -198,6 +206,23 @@ class LayaServiceTests(unittest.TestCase):
                 policy_revision=body["binding"]["policy_revision"])
             self.assertEqual(result["status"], "selected")
             self.assertEqual(result["candidate_id"], "run_a")
+
+    def test_operator_input_budgets_apply_to_preflight_inference_and_health(self):
+        long_input = request_body(projection={"details": "x " * 1100})
+        engine = Engine()
+        with service(engine, max_len=1536, head_max_len=320) as server:
+            health = send(server, path="/health")[1]
+            self.assertEqual((health["max_len"], health["head_max_len"], health["inference_slots"]),
+                             (1536, 320, 1))
+            self.assertEqual(send(server, long_input)[1]["status"], "selected")
+        self.assertEqual(engine.calls[0][2], {"max_len": 1536, "head_max_len": 320})
+        with service(engine, max_len=256, head_max_len=128) as server:
+            self.assertEqual(send(server, long_input)[1]["reason"], "token_budget_exceeded")
+        self.assertEqual(len(engine.calls), 1)
+        for total, head in ((0, 128), (8193, 128), (1024, True), (100, 110), (512.5, 64)):
+            with self.subTest(total=total, head=head), self.assertRaises(ValueError):
+                with service(engine, max_len=total, head_max_len=head):
+                    pass
 
     def test_head_budget_and_indistinguishable_options_are_refused(self):
         class CollidingTokenizer(Tokenizer):

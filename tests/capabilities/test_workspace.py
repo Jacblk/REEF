@@ -94,6 +94,33 @@ class WorkspaceTests(unittest.TestCase):
         changed = {**command, "arguments": {"command": ["replacement"], "timeout_seconds": 1}}
         self.assertEqual(fresh.execute("workspace", changed)["reason"], "operation_conflict")
 
+    def test_incomplete_member_receipts_never_end_or_repeat_a_process(self):
+        from contextlib import contextmanager
+
+        calls = []
+        receipt = {"stdout": "done", "stderr": "", "exit_code": 0, "timed_out": False,
+                   "output_truncated": False, "stdout_bytes": 4, "stderr_bytes": 0}
+
+        @contextmanager
+        def runner(command, **kwargs):
+            calls.append(command)
+            yield observation
+
+        session = Session(self.context, [WorkspaceAdapter(self.context, self.workspace,
+            journal_root=self.journal, member_runner=runner)], authorize=lambda *args: True)
+        for index, observation in enumerate(({"state": "pending"}, {**receipt, "exit_code": False},
+                {**receipt, "timed_out": None}, {**receipt, "output_truncated": True},
+                {**receipt, "stderr": []}, {**receipt, "stdout_bytes": -1}, {**receipt, "state": "pending"})):
+            with self.subTest(observation=observation):
+                command = {"version": 1, "action": "run", "arguments": {"command": ["effect"]},
+                           "operation_id": format(index, "032x")}
+                response = session.execute("workspace", command)
+                self.assertEqual(response["status"], "unknown")
+                self.assertFalse(session.operation_complete(response["operation"], response))
+                self.assertEqual(session.lookup(response["operation"])["status"], "unknown")
+                self.assertEqual(session.execute("workspace", command)["status"], "unknown")
+                self.assertEqual(len(calls), index + 1)
+
     def test_revocation_between_catalog_and_run_prevents_process_dispatch(self):
         allowed, attempts = True, []
         session = Session(self.context, [WorkspaceAdapter(self.context, self.workspace,

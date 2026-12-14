@@ -10,10 +10,12 @@ import errno
 import json
 import os
 from pathlib import Path
+import select
+import socket
 import subprocess
 import sys
-import tempfile
 import time
+from uuid import uuid4
 
 if __name__ == "__main__":
     sys.path.insert(0, "/opt/reef-source")
@@ -51,24 +53,25 @@ def command_group():
     group would miss descendants that call setsid(). Members can deliberately
     launch independent services through systemd, or change this service itself.
     """
+    group = COMMAND_GROUP.with_name(f"command-{os.getpid()}")
     try:
-        COMMAND_GROUP.mkdir()
+        group.mkdir()
     except OSError as exc:
         raise ContainmentLost("The service requires a fresh command group") from exc
 
     def enter():
         # Run after fork and before exec in this single-threaded dispatcher.
-        (COMMAND_GROUP / "cgroup.procs").write_text("0")
+        (group / "cgroup.procs").write_text("0")
 
     try:
         yield enter
     finally:
         try:
-            (COMMAND_GROUP / "cgroup.kill").write_text("1")
+            (group / "cgroup.kill").write_text("1")
             for _ in range(100):
-                events = (COMMAND_GROUP / "cgroup.events").read_text().splitlines()
+                events = (group / "cgroup.events").read_text().splitlines()
                 if "populated 0" in events:
-                    COMMAND_GROUP.rmdir()
+                    group.rmdir()
                     break
                 time.sleep(.01)
             else:
@@ -88,10 +91,100 @@ def sync_state(path):
         os.close(descriptor)
 
 
-def process_runner(command, *, cwd, timeout_seconds):
+RECEIPT_BYTES = 24576
+
+
+def _preview(stream, size, budget):
+    stream.seek(0)
+    if size <= budget:
+        data = stream.read(size)
+        try:
+            return data.decode("utf-8"), False
+        except UnicodeError:
+            return data.decode("utf-8", "replace"), True
+    edge = budget // 2
+    start = stream.read(edge).decode("utf-8", "ignore")
+    stream.seek(size - edge)
+    end = stream.read(edge).decode("utf-8", "ignore")
+    return start + "\n[...]\n" + end, True
+
+
+def _receipt(streams, paths, cwd, code, timed_out):
+    if type(code) is not int or type(timed_out) is not bool:
+        raise ValueError("Invalid process result")
+    sizes = {name: os.fstat(stream.fileno()).st_size for name, stream in streams.items()}
+    budget = RECEIPT_BYTES
+    while budget:
+        result = {"exit_code": code, "timed_out": timed_out, "output_truncated": False}
+        for name, stream in streams.items():
+            result[name], shortened = _preview(stream, sizes[name], budget)
+            result[name + "_bytes"] = sizes[name]
+            result["output_truncated"] |= shortened
+        if result["output_truncated"]:
+            result.update({name + "_path": path.relative_to(cwd).as_posix() for name, path in paths.items()})
+        if len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()) <= RECEIPT_BYTES:
+            return result
+        budget //= 2
+    raise ValueError("Terminal metadata does not fit the guest receipt")
+
+
+def _remove_captured_logs(job, paths, streams):
+    # Never remove a replacement the member installed during execution.
+    for name, path in paths.items():
+        try:
+            if os.path.samestat(path.lstat(), os.fstat(streams[name].fileno())):
+                path.unlink()
+        except OSError:
+            pass
+    try:
+        job.rmdir()
+    except OSError:
+        pass
+
+
+@contextmanager
+def _capture(cwd, operation_id, launch):
+    """Keep guest logs until complete text has a durable original receipt."""
+    job = cwd / (".reef-run-" + operation_id)
+    job.mkdir(mode=0o700)
+    paths = {name: job / name for name in ("stdout", "stderr")}
+
+    def private_log(path):
+        return open(path, "x+b", opener=lambda name, flags: os.open(name, flags, 0o600))
+
+    with private_log(paths["stdout"]) as output, private_log(paths["stderr"]) as errors:
+        streams = {"stdout": output, "stderr": errors}
+        code, timed_out = launch(output, errors)
+        for stream in streams.values():
+            stream.flush()
+        result = _receipt(streams, paths, cwd, code, timed_out)
+        yield result
+        if not result["output_truncated"]:
+            _remove_captured_logs(job, paths, streams)
+
+
+def _wait(process, timeout_seconds):
+    """Only a member-supplied interval can expire a command."""
+    if timeout_seconds is None:
+        process.wait()
+        return False
+    # Do not pass arbitrarily large integers to the platform's timed wait.
+    deadline = time.monotonic_ns() + timeout_seconds * 1_000_000_000
+    while True:
+        remaining = deadline - time.monotonic_ns()
+        if remaining <= 0:
+            return process.poll() is None
+        try:
+            process.wait(timeout=min(remaining, 3_600_000_000_000) / 1_000_000_000)
+            return False
+        except subprocess.TimeoutExpired:
+            continue
+
+
+@contextmanager
+def process_runner(command, *, cwd, timeout_seconds, operation_id=None):
     """Run as guest root, with a fresh environment and no host descriptors."""
-    with (tempfile.TemporaryFile(dir="/state/private") as output,
-          tempfile.TemporaryFile(dir="/state/private") as errors):
+    def launch(output, errors):
         with command_group() as enter:
             try:
                 process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
@@ -102,14 +195,11 @@ def process_runner(command, *, cwd, timeout_seconds):
             except OSError as exc:
                 # A chdir/configuration error names cwd instead of the executable.
                 if exc.filename == command[0] and exc.errno in {errno.ENOENT, errno.EACCES, errno.ENOEXEC}:
-                    return {"exit_code": 127 if exc.errno == errno.ENOENT else 126,
-                            "stdout": "", "stderr": "Command was not found or could not be executed.\n"}
+                    errors.write(b"Command was not found or could not be executed.\n")
+                    return (127 if exc.errno == errno.ENOENT else 126), False
                 raise
-            timed_out = False
             try:
-                process.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                timed_out = True
+                timed_out = _wait(process, timeout_seconds)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -117,14 +207,11 @@ def process_runner(command, *, cwd, timeout_seconds):
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired as exc:
                     raise ContainmentLost("Guest process did not terminate") from exc
+        return process.returncode, timed_out
+
+    with _capture(cwd, operation_id or uuid4().hex, launch) as result:
         sync_state(cwd)
-        output.seek(0)
-        errors.seek(0)
-        stdout = output.read(8193).decode("utf-8", errors="replace")
-        stderr = errors.read(8193).decode("utf-8", errors="replace")
-        if timed_out:
-            stderr = "Process deadline exceeded.\n" + stderr
-        return {"exit_code": process.returncode, "stdout": stdout, "stderr": stderr}
+        yield result
 
 
 class GuestService:
@@ -133,22 +220,40 @@ class GuestService:
     def __init__(self, context, workspace, journal_root, *, runner=process_runner):
         self.context = context
         self.workspace = Path(workspace)
-        self.adapter = WorkspaceAdapter(context, workspace, journal_root=journal_root, runner=runner)
+        self.runner = runner
+        self.adapter = WorkspaceAdapter(context, workspace, journal_root=journal_root, member_runner=self.run)
         self.session = Session(context, [self.adapter], authorize=lambda ctx, capability, action, *args:
             ctx == self.context and capability == "workspace" and action in
             {"list", "read", "write", "run", "lookup"})
 
-    def handle(self, request):
+    def run(self, command, *, cwd, timeout_seconds, operation_id):
+        if self.runner is process_runner:
+            return process_runner(command, cwd=cwd, timeout_seconds=timeout_seconds, operation_id=operation_id)
+
+        def launch(output, errors):
+            result = self.runner(command, cwd=cwd, timeout_seconds=timeout_seconds)
+            output.write(result["stdout"].encode("utf-8"))
+            errors.write(result["stderr"].encode("utf-8"))
+            return result["exit_code"], result.get("timed_out", False)
+
+        return _capture(cwd, operation_id, launch)
+
+    @staticmethod
+    def correlation(request):
         request_id = request.get("request_id") if type(request) is dict else None
         if (type(request_id) is not str or len(request_id) != 32
                 or any(char not in "0123456789abcdef" for char in request_id)):
             raise ValueError("Invalid transport correlation")
+        return request_id
+
+    def handle(self, request):
+        request_id = self.correlation(request)
         binding = {"principal": self.context.principal, "scope": self.context.scope,
                    "guest_boot": self.context.guest_boot}
         method = request.get("method")
         if method == "hello" and set(request) == {"request_id", "method"}:
             return {"request_id": request_id, "context": binding, "result": {
-                "protocol": "reef-guest-tools-v2", "service_uid": os.getuid(),
+                "protocol": "reef-guest-tools-v2", "member_commands": 1, "service_uid": os.getuid(),
                 "member_uid": 0, "workspace": str(self.workspace)}}
         if request.get("context") != binding:
             result = response("rejected", "guest_binding_mismatch")
@@ -163,6 +268,77 @@ class GuestService:
             result = response("rejected", "invalid_guest_request")
         complete = bool(result.get("operation") and self.session.operation_complete(result["operation"], result))
         return {"request_id": request_id, "context": binding, "result": result, "operation_complete": complete}
+
+
+class GuestDispatcher:
+    """Only the parent speaks serial. Workers settle the original guest journal."""
+
+    def __init__(self, service, *, foreground_seconds=5):
+        self.service = service
+        self.foreground_seconds = foreground_seconds
+        self.workers = {}
+
+    def reap(self, *, wait=False):
+        for pid in list(self.workers):
+            child, status = os.waitpid(pid, 0 if wait else os.WNOHANG)
+            if child:
+                del self.workers[pid]
+                if status:
+                    raise ContainmentLost("Guest command worker failed")
+
+    def _worker(self, request, receiver, sender):
+        code = 1
+        try:
+            receiver.close()
+            reply = self.service.handle(request)
+            encoded = json.dumps(json_copy(reply, MAX_FRAME), ensure_ascii=False,
+                                 separators=(",", ":")).encode()
+            try:
+                sender.sendall(encoded)
+            except OSError:
+                # The short foreground wait ended. The journal is authoritative.
+                pass
+            code = 0
+        finally:
+            os._exit(code)
+
+    def _start(self, request):
+        # This parent has one thread and no open database transaction.
+        # Only the worker may dispatch the original mutation.
+        receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with receiver, sender:
+            pid = os.fork()
+            if pid == 0:
+                self._worker(request, receiver, sender)
+            sender.close()
+            self.workers[pid] = request["command"]["operation_id"]
+            receiver.settimeout(self.foreground_seconds)
+            try:
+                raw = receiver.recv(MAX_FRAME)
+            except TimeoutError:
+                return None
+            return decode(raw) if raw else None
+
+    def handle(self, request):
+        self.reap()
+        self.service.correlation(request)
+        command = request.get("command")
+        if (type(command) is dict and command.get("action") == "run" and request.get("method") == "execute"
+                and type(command.get("operation_id")) is str):
+            reply = self._start(request)
+            if reply is not None:
+                return reply
+            self.reap()
+            request = {"request_id": request["request_id"], "method": "lookup",
+                "context": request.get("context"), "operation": {
+                    "principal": self.service.context.principal, "scope": self.service.context.scope,
+                    "capability": "workspace", "version": 1, "operation_id": command["operation_id"]}}
+        reply = self.service.handle(request)
+        result = reply["result"]
+        if (request.get("method") == "lookup" and result.get("reason") == "original_outcome_unconfirmed"
+                and request["operation"]["operation_id"] in self.workers.values()):
+            result["reason"] = "guest_command_pending"
+        return reply
 
 
 def guest_context():
@@ -181,7 +357,7 @@ def main():
     journal, workspace = Path("/state/private"), Path("/state/workspace")
     journal.mkdir(mode=0o700, parents=True, exist_ok=True)
     workspace.mkdir(mode=0o700, exist_ok=True)
-    service = GuestService(context, workspace, journal)
+    service = GuestDispatcher(GuestService(context, workspace, journal))
     with open("/dev/ttyS1", "r+b", buffering=0) as control:
         os.chmod("/dev/ttyS1", 0o600)
         tty.setraw(control.fileno())
@@ -189,6 +365,10 @@ def main():
         attrs[4] = attrs[5] = termios.B115200
         termios.tcsetattr(control, termios.TCSANOW, attrs)
         while True:
+            if service.workers:
+                service.reap()
+                if not select.select([control], [], [], .25)[0]:
+                    continue
             raw = control.readline(MAX_FRAME + 2)
             if not raw:
                 time.sleep(.05)

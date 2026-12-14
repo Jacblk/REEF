@@ -1388,6 +1388,12 @@ class CoreService:
                 self._active[member] = op
             else:
                 self._controls.add(member)
+                pending = self._restart_recovery.get(member)
+                if pending and pending["state"] == "pending" and pending["operation_id"] == target:
+                    # Invalidate an in-flight snapshot at acceptance, even if
+                    # the stop worker finishes before the next observation.
+                    self._restart_recovery[member] = {"operation_id": target,
+                        "state": "blocked", "reason": "activity_stopped"}
             execution_arguments = {**arguments, "target_operation_id": target} if target is not None else arguments
             worker = threading.Thread(target=self._perform, args=(action, execution_arguments, account),
                                       name="reef-operation-" + op, daemon=False)
@@ -1821,10 +1827,23 @@ class CoreService:
             self._restart_recovery[member] = {"operation_id": original,
                 "state": "blocked" if stopped else "pending", "reason": "activity_stopped" if stopped else None}
 
+    def _restart_evidence(self, member, original):
+        from .restart_recovery import evidence
+
+        snapshot = evidence(self.core, member, original)
+        with self._lock:
+            if (self._closing or self._autonomy_stop.is_set() or member in self._controls
+                    or self._restart_recovery[member]["state"] == "blocked"):
+                return None, "activity_stopped"
+            if member in self._active:
+                return None, "member_busy"
+        return snapshot
+
     def _resume_interrupted_activities(self):
         """Consult outside the service lock. A stale choice never follows a new owner."""
-        from .restart_recovery import decide, evidence
+        from .restart_recovery import StartupReview
 
+        review = StartupReview(self.core._decision_model, self._autonomy_stop, self._restart_evidence)
         for member, pending in list(self._restart_recovery.items()):
             if self._autonomy_stop.is_set():
                 return
@@ -1832,12 +1851,12 @@ class CoreService:
                 continue
             original = pending["operation_id"]
             try:
-                result, revision = decide(self.core, member, original)
+                result, revision = review.decide(member, original)
                 if revision is not None:
                     with self._lock:
                         if self._closing or self._autonomy_stop.is_set():
                             return
-                        current, reason = evidence(self.core, member, original)
+                        current, reason = self._restart_evidence(member, original)
                         if current is None or current[1] != revision:
                             result = {"state": "blocked", "reason": reason or "recovery_evidence_changed"}
                         else:
@@ -1850,7 +1869,8 @@ class CoreService:
                 # Preserve custody and continue reviewing unrelated activities.
                 result = {"state": "blocked", "reason": "restart_recovery_unavailable"}
             with self._lock:
-                self._restart_recovery[member] = {"operation_id": original, **result}
+                if self._restart_recovery[member] is pending:
+                    self._restart_recovery[member] = {"operation_id": original, **result}
 
     def _settle_activity_receipts(self, member, original):
         """Repair a lost service acknowledgement from the exact ended grant.

@@ -63,6 +63,13 @@ def consult(model, projection, candidates, *, purpose, snapshot_revision, policy
         if type(reason) is not str or _REASON.fullmatch(reason) is None:
             reason = "decision_response_invalid"
         candidate = judgment.get("candidate_id")
+        # Only this transport proves non-admission against the exact outgoing
+        # request ID, candidate digest, model and revisions in _result. A
+        # generic backend's abstention cannot authorize a second question.
+        if (purpose == "resume_interrupted_activity" and isinstance(model, LocalDecisionAdapter)
+                and judgment.get("status") == "abstained" and candidate is None
+                and judgment.get("accepted") is False and reason == "local_service_busy"):
+            return {"status": "abstained", "candidate_id": None, "reason": reason, "accepted": False}
         if (judgment.get("status") == "selected" and candidate in offered
                 and candidate not in EXCLUDED_DECISIONS):
             return {"status": "selected", "candidate_id": candidate, "reason": reason}
@@ -209,10 +216,13 @@ class LocalDecisionAdapter(DecisionModel):
             transport.settimeout(max(.001, deadline - time.monotonic()))
             transport.connect((str(self._address), self._port))
             connection.sock = transport
-            connection.request("POST", "/v1/decision", body=body,
-                               headers={"Content-Type": "application/json", "Accept": "application/json"})
+            if body is None:
+                connection.request("GET", "/health", headers={"Accept": "application/json"})
+            else:
+                connection.request("POST", "/v1/decision", body=body,
+                                   headers={"Content-Type": "application/json", "Accept": "application/json"})
             response = connection.getresponse()
-            if response.status != 200:
+            if response.status not in (200, 503):
                 raise _Fault("local_service_http_error")
             lengths = response.headers.get_all("Content-Length", [])
             if (len(lengths) > 1 or lengths and (not lengths[0].isdigit()
@@ -223,7 +233,7 @@ class LocalDecisionAdapter(DecisionModel):
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES or lengths and len(raw) != int(lengths[0]):
                 raise _Fault("local_response_invalid")
-            return raw
+            return response.status, raw
         finally:
             watchdog.cancel()
             if response is not None:
@@ -231,10 +241,41 @@ class LocalDecisionAdapter(DecisionModel):
             connection.close()
             transport.close()
 
-    def _result(self, raw, request):
+    def wait_until_idle(self, *, deadline, stop):
+        """Poll only health after a proven refusal. Never send a projection."""
+        delay = .05
+        while not stop.is_set() and time.monotonic() < deadline:
+            try:
+                status, raw = self._exchange(None, min(deadline, time.monotonic() + 1))
+                health = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_number)
+                if (status != 200 or type(health) is not dict or health.get("model") != self.expected_model
+                        or type(health.get("busy")) is not bool or type(health.get("ready")) is not bool):
+                    return "local_service_unavailable"
+                if not health["ready"]:
+                    return "local_service_not_ready"
+                if not health["busy"] and time.monotonic() < deadline and not stop.is_set():
+                    return None
+            except (TimeoutError, socket.timeout):
+                return "local_service_timeout"
+            except (OSError, http.client.HTTPException, _Fault, ValueError, RecursionError):
+                return "local_service_unavailable"
+            stop.wait(min(delay, max(0, deadline - time.monotonic())))
+            delay = min(delay * 2, 1)
+        return "local_service_busy"
+
+    def _result(self, status, raw, request):
         try:
             result = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_number)
             result = json_copy(result, MAX_RESPONSE_BYTES)
+            if status == 503:
+                if (type(result) is not dict or result.get("accepted") is not False
+                        or result.get("error") not in ("busy", "not_ready")
+                        or result != {"format": FORMAT, "model": self.expected_model,
+                                      "binding": request["binding"], "accepted": False, "error": result["error"]}):
+                    raise _Fault("local_service_http_error")
+                return {"format": FORMAT, "binding": request["binding"], "model": dict(self.expected_model),
+                        "status": "abstained", "candidate_id": None, "accepted": False,
+                        "reason": "local_service_" + result["error"], "usage": {}}
             if (type(result) is not dict or set(result) != {"format", "binding", "status", "candidate_id",
                     "reason", "model", "usage", "elapsed_seconds"} or result["format"] != FORMAT
                     or result["status"] not in {"selected", "abstained"}
@@ -267,7 +308,10 @@ class LocalDecisionAdapter(DecisionModel):
         started = time.monotonic()
         deadline = started + self.timeout_seconds
         try:
-            result = self._result(self._exchange(body, deadline), request)
+            status, raw = self._exchange(body, deadline)
+            result = self._result(status, raw, request)
+            if status == 503:
+                result["elapsed_seconds"] = max(0, time.monotonic() - started)
             if time.monotonic() >= deadline:
                 raise _Fault("local_service_timeout")
             return result

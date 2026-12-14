@@ -34,6 +34,45 @@ class ActivityPolicyTests(unittest.TestCase):
         self.assertEqual(len(model.requests), 18)
         self.assertEqual(backend.inspect(call)["settings"]["max_elapsed_seconds"], None)
 
+    def test_unlimited_tool_batch_resumes_at_first_undispatched_call(self):
+        counter = self.counter()
+
+        def batch(request):
+            return {"output": [choose("counter.add", {"amount": 1}, f"add-{i}")(request)["output"][0]
+                               for i in range(34)]}
+
+        model = ScriptedModel(batch, final("Finished"))
+        backend = self.backend(model, dispatch_admission=lambda call, kind, op: counter.total < 32)
+        held = backend.submit(self.call, "Add each once.", self.events.append, self.guard)
+        self.assertEqual((held.state, held.reason), ("held", "dispatch_admission_denied"))
+        self.assertEqual(counter.total, 32)
+        restarted = self.backend(model)
+        resumed = restarted.resume(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual(resumed.state, "completed")
+        self.assertEqual((len(set(counter.dispatches)), counter.total), (34, 34))
+        self.assertEqual(restarted.inspect(self.call)["tool_calls"], 34)
+        self.assertEqual(len(model.requests), 2)
+
+    def test_explicit_tool_limit_of_an_existing_turn_is_not_rewritten_or_replenished(self):
+        counter = self.counter()
+        call = replace(self.call, connection=replace(self.connection, options={"max_tool_calls": 1}))
+        model = ScriptedModel(choose("counter.add", {"amount": 1}),
+                              choose("counter.add", {"amount": 2}, "next"), final("Finished"))
+
+        def crash(event):
+            if event == "tool_saved":
+                raise SystemExit("Process lost after the first effect")
+
+        with self.assertRaises(SystemExit):
+            self.backend(model, checkpoint=crash).submit(call, "Count.", self.events.append, self.guard)
+        restarted = self.backend(model, execution_limits={"max_tool_calls": None})
+        for op in ("b", "c"):
+            result = restarted.resume(replace(call, operation_id=op * 32), self.events.append, self.guard)
+            self.assertEqual((result.state, result.reason), ("failed", "tool_budget_exceeded"))
+        self.assertEqual(counter.total, 1)
+        self.assertEqual(len(counter.dispatches), 1)
+        self.assertEqual(len(model.requests), 2)
+
     def test_finite_turn_keeps_original_clock_and_limits_after_restart(self):
         now = [0.0]
         model = ScriptedModel(final("Must not run"))

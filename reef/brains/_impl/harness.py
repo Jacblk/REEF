@@ -253,16 +253,18 @@ class ReefAgentBackend:
         if execution_limits is not None:
             if type(execution_limits) is not dict or set(execution_limits) - {
                     "max_context_bytes", "max_total_tokens", "max_journal_bytes",
-                    "max_model_steps", "max_elapsed_seconds"}:
+                    "max_model_steps", "max_tool_calls", "max_elapsed_seconds"}:
                 raise ValueError("Invalid trusted execution limits")
             size = execution_limits.get("max_context_bytes", 262144)
             total = execution_limits.get("max_total_tokens")
             journal = execution_limits.get("max_journal_bytes")
             steps, elapsed = execution_limits.get("max_model_steps"), execution_limits.get("max_elapsed_seconds")
+            tools = execution_limits.get("max_tool_calls")
             if (type(size) is not int or not 1024 <= size <= MODEL_REQUEST_MAX_BYTES
                     or total is not None and (type(total) is not int or not 1 <= total <= 1000000000)
                     or journal is not None and (type(journal) is not int or not 65536 <= journal <= 1024 * 1024 * 1024)
                     or steps is not None and (type(steps) is not int or not 1 <= steps <= 1000)
+                    or tools is not None and (type(tools) is not int or not 1 <= tools <= 10000)
                     or elapsed is not None and (type(elapsed) not in (int, float)
                         or not math.isfinite(elapsed) or not .01 <= elapsed <= 86400)):
                 raise ValueError("Invalid trusted execution limits")
@@ -310,7 +312,7 @@ class ReefAgentBackend:
             db.close()
 
     def _settings(self, connection):
-        settings = {"max_model_steps": 12, "max_tool_calls": 32, "max_context_bytes": 262144,
+        settings = {"max_model_steps": 12, "max_tool_calls": None, "max_context_bytes": 262144,
                     "max_response_bytes": 1048576, "max_total_tokens": 32768,
                     "timeout_seconds": 30, "max_elapsed_seconds": 180,
                     "max_journal_bytes": None}
@@ -326,7 +328,7 @@ class ReefAgentBackend:
                             ("max_context_bytes", 8388608), ("max_response_bytes", 8388608),
                             ("max_journal_bytes", 1024 * 1024 * 1024),
                             ("max_total_tokens", 10000000)):
-            if name in ("max_model_steps", "max_journal_bytes") and settings[name] is None:
+            if name in ("max_model_steps", "max_tool_calls", "max_journal_bytes") and settings[name] is None:
                 continue
             if type(settings[name]) is not int or not 1 <= settings[name] <= limit:
                 raise ValueError("Invalid harness budget")
@@ -1084,7 +1086,8 @@ class ReefAgentBackend:
                 continue
             pending = next((item for item in document["calls"] if item["phase"] == "queued"), None)
             if pending is not None:
-                if document["tool_calls"] >= settings["max_tool_calls"]:
+                if (settings["max_tool_calls"] is not None
+                        and document["tool_calls"] >= settings["max_tool_calls"]):
                     self._stop(key, document, "failed", "tool_budget_exceeded")
                     continue
                 if not self._execute(call, key, document, pending, session, guard):

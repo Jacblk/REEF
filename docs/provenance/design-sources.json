@@ -2562,6 +2562,34 @@
       "git_blob": "231daf2bfe09fe6c02ba30d4af0fde341e8b2450",
       "bytes": 4207,
       "sha256": "de7a44e2f433e39d701c9aac04fadba94be63490cb3e9a6336caebec5bace626"
+    },
+    {
+      "source_commit": "5876dcaf56f20bf369dc72f5d0c8b94f0d477902",
+      "source_path": "REEF_Design_Documents/02_Decision_Register.md",
+      "git_blob": "84660139add24554fa468a0d5531f107bdd37d68",
+      "bytes": 504446,
+      "sha256": "625514762669feaeba3d22dac880101415ed8dfcec81c977447392e8d6b39ab9"
+    },
+    {
+      "source_commit": "5876dcaf56f20bf369dc72f5d0c8b94f0d477902",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md",
+      "git_blob": "22eeace9a93a3afa65a2d612c01c486d2d012ffa",
+      "bytes": 2925,
+      "sha256": "030827d88cccbb13adb763a8536c8e7e8b8b92afb599c7045a9b5abb26a0b155"
+    },
+    {
+      "source_commit": "5876dcaf56f20bf369dc72f5d0c8b94f0d477902",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md",
+      "git_blob": "07138ccdbe461908fd31a6be6c3cc92daef6c9f7",
+      "bytes": 3381,
+      "sha256": "f82ab514aba17383ef16b3a125106cf5c1bf16298a348489e8efeb1d1bab357f"
+    },
+    {
+      "source_commit": "5876dcaf56f20bf369dc72f5d0c8b94f0d477902",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md",
+      "git_blob": "66225d8254f5c99fadc8750cec9d954147888e83",
+      "bytes": 3458,
+      "sha256": "55724f84f25343d0bffdd63f9b96695a0decec99aab47f21a17dcf6ac419a206"
     }
   ]
 }

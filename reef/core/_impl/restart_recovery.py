@@ -1,5 +1,7 @@
 """One startup judgment per interrupted activity. Never submit a replacement."""
 
+import time
+
 from reef._foundation import digest
 from .decision import consult
 
@@ -41,23 +43,46 @@ def evidence(core, member, original):
     return (projection, revision), None
 
 
-def decide(core, member, original):
-    if core._decision_model is None:
-        return {"state": "abstained", "reason": "decision_model_not_configured"}, None
-    snapshot, reason = evidence(core, member, original)
-    if snapshot is None:
-        return {"state": "blocked", "reason": reason}, None
-    projection, revision = snapshot
-    candidates = [
-        {"id": "resume", "description": "Resume the original activity from its journal. "
-         "Check outstanding effects without repeating any dispatched action."},
-        {"id": "leave_pending", "description": "Leave the original activity pending. "
-         "Retain its commitments without deciding what the member should do next."},
-    ]
-    result = consult(core._decision_model, projection, candidates,
-                     purpose="resume_interrupted_activity", snapshot_revision=revision,
-                     policy_revision="original-activity-v1")
-    if result["candidate_id"] != "resume":
-        state = "declined" if result["status"] == "selected" else "abstained"
-        return {"state": state, "reason": result["reason"]}, None
-    return None, revision
+class StartupReview:
+    """One bounded busy window across all interrupted turns at this startup."""
+
+    def __init__(self, model, stop, snapshot):
+        self.model, self.stop, self.snapshot = model, stop, snapshot
+        self.deadline = None
+
+    def decide(self, member, original):
+        model = self.model
+        if model is None:
+            return {"state": "abstained", "reason": "decision_model_not_configured"}, None
+        snapshot, reason = self.snapshot(member, original)
+        if snapshot is None:
+            return {"state": "blocked", "reason": reason}, None
+        projection, revision = snapshot
+        candidates = [
+            {"id": "resume", "description": "Resume the original activity from its journal. "
+             "Check outstanding effects without repeating any dispatched action."},
+            {"id": "leave_pending", "description": "Leave the original activity pending. "
+             "Retain its commitments without deciding what the member should do next."},
+        ]
+
+        def ask(facts):
+            return consult(model, facts, candidates, purpose="resume_interrupted_activity",
+                           snapshot_revision=revision, policy_revision="original-activity-v1")
+
+        result = ask(projection)
+        if result.get("accepted") is False and callable(getattr(model, "wait_until_idle", None)):
+            if self.deadline is None:
+                self.deadline = time.monotonic() + model.timeout_seconds
+            reason = model.wait_until_idle(deadline=self.deadline, stop=self.stop)
+            if reason is not None:
+                return {"state": "abstained", "reason": reason}, None
+            fresh, reason = self.snapshot(member, original)
+            if fresh is None or fresh[1] != revision or self.stop.is_set():
+                return {"state": "blocked", "reason": reason or "recovery_evidence_changed"}, None
+            if time.monotonic() >= self.deadline:
+                return {"state": "abstained", "reason": "local_service_busy"}, None
+            result = ask(fresh[0])
+        if result["candidate_id"] != "resume":
+            state = "declined" if result["status"] == "selected" else "abstained"
+            return {"state": state, "reason": result["reason"]}, None
+        return None, revision

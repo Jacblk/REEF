@@ -5,6 +5,7 @@ Third-party inference packages are loaded only by ``LayaEngine`` at startup.
 """
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -41,6 +42,19 @@ PINNED_FILES = {
 MAX_BODY = 16 * 1024
 MAX_LEN, HEAD_MAX_LEN = 1024, 256
 INSTRUCTIONS = "Choose the best permitted allocation plan using the state and candidate descriptions."
+
+
+@dataclass(frozen=True)
+class InputLimits:
+    """Deployment settings for the pinned classic encoder."""
+
+    max_len: int = MAX_LEN
+    head_max_len: int = HEAD_MAX_LEN
+
+    def __post_init__(self):
+        if (type(self.max_len) is not int or type(self.head_max_len) is not int
+                or not 16 <= self.head_max_len <= self.max_len - 4 or self.max_len > 8192):
+            raise ValueError("Invalid encoder input or question budget")
 
 
 class RequestError(ValueError):
@@ -143,12 +157,12 @@ def _response(body, started, *, selected=None, reason="model_selection", usage=N
             "usage": usage or {}, "elapsed_seconds": time.monotonic() - started}
 
 
-def _guard_tokens(tokenizer, state, questions):
+def _guard_tokens(tokenizer, state, questions, limits):
     """Refuse every shortening performed by the pinned classic ``build_head``.
 
     Its option limit is 48 tokens before markers. The remaining head budget
     must fit the complete instruction; three head markers and the state's
-    closing separator count against the complete 1024-token sequence.
+    closing separator count against the configured sequence.
     """
     question = questions["allocation_plan"]
     serialized = json.dumps(state, ensure_ascii=False)
@@ -162,15 +176,15 @@ def _guard_tokens(tokenizer, state, questions):
         raise Abstention("option_collision")
     option_tokens = sum(len(option) + 1 for option in options)
     instruction_tokens = len(tokenizer.encode("choice question: " + INSTRUCTIONS, add_special_tokens=False))
-    instruction_budget = HEAD_MAX_LEN - option_tokens
+    instruction_budget = limits.head_max_len - option_tokens
     if instruction_budget < 16 or instruction_tokens > max(8, instruction_budget):
         raise Abstention("token_budget_exceeded")
     state_tokens = len(tokenizer.encode(serialized, add_special_tokens=False))
-    if state_tokens + instruction_tokens + option_tokens + 4 > MAX_LEN:
+    if state_tokens + instruction_tokens + option_tokens + 4 > limits.max_len:
         raise Abstention("token_budget_exceeded")
 
 
-def _check_result(result, candidate_ids):
+def _check_result(result, candidate_ids, limits):
     if not isinstance(result, dict):
         raise Abstention("invalid_engine_result")
     usage = result.get("usage")
@@ -189,9 +203,9 @@ def _check_result(result, candidate_ids):
         value = usage.get(field)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise Abstention("invalid_engine_result")
-    if usage["input_tokens"] > MAX_LEN:
+    if usage["input_tokens"] > limits.max_len:
         raise Abstention("invalid_engine_result")
-    if "state_tokens" in usage and (type(usage["state_tokens"]) is not int or not 0 <= usage["state_tokens"] <= MAX_LEN):
+    if "state_tokens" in usage and (type(usage["state_tokens"]) is not int or not 0 <= usage["state_tokens"] <= limits.max_len):
         raise Abstention("invalid_engine_result")
     if usage["output_tokens"] != 0:
         raise Abstention("invalid_engine_result")
@@ -213,19 +227,19 @@ def _check_result(result, candidate_ids):
     return selected, usage
 
 
-def _evaluate(engine, body, started):
+def _evaluate(engine, body, started, limits):
     try:
         state = {"purpose": body["binding"]["purpose"], "projection": body["projection"]}
         questions = {"allocation_plan": {"type": "choice", "instructions": INSTRUCTIONS,
             "criteria": {c["id"]: c["description"] for c in body["candidates"]}}}
-        _guard_tokens(engine.tokenizer, state, questions)
+        _guard_tokens(engine.tokenizer, state, questions, limits)
         if time.monotonic() >= started + body["timeout_seconds"]:
             raise Abstention("deadline_exceeded")
-        result = engine.predict(state, questions, max_len=MAX_LEN, head_max_len=HEAD_MAX_LEN)
+        result = engine.predict(state, questions, max_len=limits.max_len, head_max_len=limits.head_max_len)
         engine.warmed_up = True
         if time.monotonic() >= started + body["timeout_seconds"]:
             raise Abstention("deadline_exceeded")
-        selected, usage = _check_result(result, [c["id"] for c in body["candidates"]])
+        selected, usage = _check_result(result, [c["id"] for c in body["candidates"]], limits)
         return _response(body, started, selected=selected, usage=usage)
     except Abstention as error:
         return _response(body, started, reason=str(error))
@@ -239,7 +253,8 @@ class DecisionServer(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
 
-    def __init__(self, engine, address):
+    def __init__(self, engine, address, limits):
+        self.limits = limits
         self.engine = engine
         self.inference = threading.Lock()
         self.connections = threading.BoundedSemaphore(4)
@@ -272,7 +287,7 @@ class DecisionServer(ThreadingHTTPServer):
 
         def run():
             try:
-                result.append(_evaluate(self.engine, body, started))
+                result.append(_evaluate(self.engine, body, started, self.limits))
             finally:
                 # HTTP deadlines discard results; Python threads cannot stop a torch forward.
                 # Keep admission closed until the original forward actually returns.
@@ -326,7 +341,9 @@ class DecisionHandler(BaseHTTPRequestHandler):
         if self.path != "/health":
             return self._send(404, {"error": "not_found"})
         engine = self.server.engine
-        self._send(200, {"ready": bool(engine.ready), "model": dict(MODEL),
+        self._send(200, {"ready": bool(engine.ready), "busy": self.server.inference.locked(),
+                         "model": dict(MODEL), "inference_slots": 1,
+                         "max_len": self.server.limits.max_len, "head_max_len": self.server.limits.head_max_len,
                          "device": engine.device, "threads": engine.threads, "pid": os.getpid(),
                          "startup_seconds": getattr(engine, "startup_seconds", 0.0),
                          "warmed_up": bool(getattr(engine, "warmed_up", False))})
@@ -335,11 +352,7 @@ class DecisionHandler(BaseHTTPRequestHandler):
         started = time.monotonic()
         if self.path != "/v1/decision":
             return self._send(404, {"error": "not_found"})
-        if not self.server.engine.ready:
-            return self._send(503, {"error": "not_ready"})
-        if not self.server.inference.acquire(blocking=False):
-            return self._send(503, {"error": "busy"})
-        owns_slot = True
+        owns_slot = False
         try:
             lengths = self.headers.get_all("Content-Length", [])
             if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,8}", lengths[0]):
@@ -364,6 +377,13 @@ class DecisionHandler(BaseHTTPRequestHandler):
             remaining = started + body["timeout_seconds"] - time.monotonic()
             if remaining <= 0:
                 return self._send(200, _response(body, started, reason="deadline_exceeded"))
+            # Only a validated request can receive a bound non-admission.
+            # A connection-level 503 has no authority to invite another POST.
+            ready = self.server.engine.ready
+            if not ready or not self.server.inference.acquire(blocking=False):
+                return self._send(503, {"format": FORMAT, "binding": body["binding"], "model": dict(MODEL),
+                    "accepted": False, "error": "busy" if ready else "not_ready"})
+            owns_slot = True
             finished, result = self.server.start_inference(body, started)
             owns_slot = False
             completed = finished.wait(max(0, started + body["timeout_seconds"] - time.monotonic()))
@@ -381,16 +401,17 @@ class DecisionHandler(BaseHTTPRequestHandler):
                 self.server.inference.release()
 
 
-def create_server(*, engine, host="127.0.0.1", port=0):
+def create_server(*, engine, host="127.0.0.1", port=0, max_len=MAX_LEN, head_max_len=HEAD_MAX_LEN):
     """Create an unstarted loopback server; injected engines keep tests offline."""
+    limits = InputLimits(max_len, head_max_len)
     address = ipaddress.ip_address(host)
     if not address.is_loopback:
         raise ValueError("The decision service must bind a numeric loopback address")
     if address.version == 6:
         class IPv6Server(DecisionServer):
             address_family = socket.AF_INET6
-        return IPv6Server(engine, (host, port))
-    return DecisionServer(engine, (host, port))
+        return IPv6Server(engine, (host, port), limits)
+    return DecisionServer(engine, (host, port), limits)
 
 
 class LayaEngine:
@@ -461,11 +482,17 @@ def main(argv=None):
     parser.add_argument("--model-path", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--max-len", type=int, default=MAX_LEN, help="Measured total encoder token budget")
+    parser.add_argument("--head-max-len", type=int, default=HEAD_MAX_LEN, help="Question and option token budget")
     args = parser.parse_args(argv)
+    try:
+        InputLimits(args.max_len, args.head_max_len)
+    except ValueError as error:
+        parser.error(str(error))
     if not 1 <= args.port <= 65535:
         parser.error("port must be from 1 to 65535")
     engine = LayaEngine(args.model_path, threads=args.threads)
-    server = create_server(engine=engine, port=args.port)
+    server = create_server(engine=engine, port=args.port, max_len=args.max_len, head_max_len=args.head_max_len)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

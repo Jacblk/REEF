@@ -1,5 +1,8 @@
 """The decision model may continue only an interrupted original activity."""
 
+from contextlib import contextmanager
+from functools import partial
+import sqlite3
 import threading
 import time
 import unittest
@@ -7,10 +10,11 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from reef.brains import AuthRequired, ModelStepError, ReefAgentBackend
-from reef.core import CoreService
+from reef.core import CoreService, LocalDecisionAdapter
 from tests.core import test_activity_recovery as recovery
 from tests.core import test_autonomous_service as autonomous
 from tests.core import test_service_recovery as fixtures
+from tests.core import test_laya_service as laya
 
 
 class RestartRecoveryTests(unittest.TestCase):
@@ -59,6 +63,206 @@ class RestartRecoveryTests(unittest.TestCase):
                 return state
             time.sleep(.02)
         self.fail("No restart judgment was observed")
+
+    @contextmanager
+    def busy_restart(self, *, timeout=2, idle_race=False):
+        release, refused = threading.Event(), threading.Event()
+        self.recovery_replies = []
+        replies = self.recovery_replies
+        fixture = self
+
+        class Engine(laya.Engine):
+            def predict(self, state, questions, **kwargs):
+                result = super().predict(state, questions, **kwargs)
+                if state["purpose"] != "resume_interrupted_activity":
+                    release.wait(10)
+                    return result
+                result["answers"]["allocation_plan"].update(choice="resume",
+                    probabilities={"resume": .8, "leave_pending": .2})
+                return result
+
+        class ObservedAdapter(LocalDecisionAdapter):
+            def wait_until_idle(self, **kwargs):
+                if idle_race:
+                    # Another client can take the slot after an idle probe.
+                    return None
+                return super().wait_until_idle(**kwargs)
+
+            def evaluate(self, *args, **kwargs):
+                reply = super().evaluate(*args, **kwargs)
+                fixture.reviewer_thread = threading.current_thread()
+                replies.append(reply)
+                refused.set()
+                return reply
+
+        engine = Engine()
+        with laya.service(engine) as server:
+            endpoint = "http://127.0.0.1:%d" % server.server_address[1]
+            self.factories["decision_model"] = ObservedAdapter(endpoint, timeout_seconds=timeout)
+            self.core = self.reopen()
+            expired = laya.send(server, laya.request_body(timeout_seconds=.25))
+            self.assertEqual(expired[1]["reason"], "deadline_exceeded")
+            with CoreService(self.core) as service:
+                try:
+                    self.assertTrue(refused.wait(3))
+                    self.assertEqual(replies[0]["reason"], "local_service_busy")
+                    yield service, release, engine
+                finally:
+                    release.set()
+
+    def test_busy_startup_waits_for_idle_then_obtains_one_judgment_without_replay(self):
+        member, original = self.interrupt_model()
+        with self.busy_restart() as (service, release, engine):
+            release.set()
+            review = self.review(service)
+            self.assertEqual((review["state"], review["operation_id"]), ("submitted", original))
+            self.wait_receipt(service, review["resume_operation_id"], "unknown")
+            service.poll_autonomy()
+            self.assertEqual(self.review(service), review)
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 1)
+        first, second = self.recovery_replies
+        self.assertIs(first["accepted"], False)
+        self.assertEqual(second["candidate_id"], "resume")
+        self.assertNotEqual(first["binding"]["request_id"], second["binding"]["request_id"])
+        self.assertEqual(first["binding"]["snapshot_revision"], second["binding"]["snapshot_revision"])
+        self.assertEqual(len(engine.calls), 2)
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_human_stop_during_busy_wait_prevents_even_the_second_question(self):
+        member, original = self.interrupt_model()
+        with self.busy_restart(timeout=5) as (service, release, engine):
+            stop = uuid4().hex
+            service.request("activity_stop", member_id=member, operation_id=stop,
+                            target_operation_id=original)
+            self.wait_receipt(service, stop, "settled")
+            release.set()
+            self.assertEqual(self.review(service)["state"], "blocked")
+        self.assertEqual(len(self.recovery_replies), 1)
+        self.assertEqual(len(engine.calls), 1)
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_accepted_stop_blocks_a_second_question_before_the_brain_records_it(self):
+        member, original = self.interrupt_model()
+        with self.busy_restart(timeout=5) as (service, release, engine):
+            stop = uuid4().hex
+            requester, start = threading.current_thread(), threading.Thread.start
+            queued = []
+
+            def delay_new_work(thread):
+                if threading.current_thread() is requester:
+                    queued.append(thread)
+                else:
+                    start(thread)
+
+            try:
+                with patch.object(threading.Thread, "start", delay_new_work):
+                    accepted = service.request("activity_stop", member_id=member, operation_id=stop,
+                                               target_operation_id=original)
+                self.assertEqual(accepted["status"], "known", accepted)
+                release.set()
+                state = service.request("snapshot")["result"]["members"][0]["restart_recovery"]
+                self.assertEqual((state["state"], state["reason"]), ("blocked", "activity_stopped"))
+                self.assertEqual(service.request("lookup", operation_id=stop)["result"]["state"], "accepted")
+            finally:
+                for thread in queued:
+                    thread.start()
+            self.wait_receipt(service, stop, "settled")
+        self.assertEqual(len(self.recovery_replies), 1)
+        self.assertEqual(len(engine.calls), 1)
+
+    def test_stop_that_settles_during_evidence_reads_invalidates_the_entire_review(self):
+        member, original = self.interrupt_model()
+        with self.busy_restart(timeout=5) as (service, release, engine):
+            reading, finish = threading.Event(), threading.Event()
+            reviewer = self.reviewer_thread
+
+            class SlowStorage(sqlite3.Connection):
+                def close(self):
+                    super().close()
+                    if threading.current_thread() is reviewer and not finish.is_set():
+                        # Delay delivery of an observation already read from disk.
+                        reading.set()
+                        finish.wait(10)
+
+            with patch.object(sqlite3, "connect", partial(sqlite3.connect, factory=SlowStorage)):
+                try:
+                    release.set()
+                    self.assertTrue(reading.wait(3))
+                    stop = uuid4().hex
+                    service.request("activity_stop", member_id=member, operation_id=stop,
+                                    target_operation_id=original)
+                    self.wait_receipt(service, stop, "settled")
+                    state = service.request("snapshot")["result"]["members"][0]["restart_recovery"]
+                    self.assertEqual((state["state"], state["reason"]), ("blocked", "activity_stopped"))
+                finally:
+                    finish.set()
+                self.assertEqual(self.review(service)["state"], "blocked")
+        self.assertEqual(len(self.recovery_replies), 1)
+        self.assertEqual(len(engine.calls), 1)
+
+    def test_busy_deadline_leaves_custody_and_no_later_poll_retries(self):
+        member, original = self.interrupt_model()
+        with self.busy_restart(timeout=.3) as (service, release, engine):
+            review = self.review(service)
+            self.assertEqual((review["state"], review["reason"]), ("abstained", "local_service_busy"))
+            self.assertEqual(review["operation_id"], original)
+            release.set()
+            service.poll_autonomy()
+            self.assertEqual(self.review(service), review)
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 1)
+        self.assertEqual(len(self.recovery_replies), 1)
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_another_bound_busy_refusal_ends_the_startup_review(self):
+        _, original = self.interrupt_model()
+        with self.busy_restart(idle_race=True) as (service, release, engine):
+            review = self.review(service)
+            self.assertEqual((review["state"], review["operation_id"]), ("abstained", original))
+            self.assertEqual(review["reason"], "local_service_busy")
+            self.assertEqual(len(self.recovery_replies), 2)
+            release.set()
+            service.poll_autonomy()
+            self.assertEqual(self.review(service), review)
+        self.assertEqual(len(self.recovery_replies), 2)
+        self.assertEqual(len(engine.calls), 1)
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_unverified_busy_and_accepted_abstentions_are_final(self):
+        _, original = self.interrupt_model()
+        busy = {"status": "abstained", "reason": "local_service_busy", "candidate_id": None}
+
+        class Decision:
+            timeout_seconds = 5
+
+            def __init__(self, answer):
+                self.answer, self.asks, self.waits = answer, 0, 0
+
+            def evaluate(self, *args, **kwargs):
+                self.asks += 1
+                return dict(self.answer)
+
+            def wait_until_idle(self, **kwargs):
+                self.waits += 1
+                return None
+
+        for answer in (busy, {**busy, "accepted": False},
+                       {**busy, "accepted": False, "binding": {"purpose": "other", "request_id": uuid4().hex}},
+                       {**busy, "reason": "deadline_exceeded"},
+                       {**busy, "reason": "local_service_timeout"},
+                       {**busy, "reason": "local_service_unavailable"},
+                       {**busy, "reason": "local_service_not_ready", "accepted": False}):
+            with self.subTest(answer=answer):
+                choice = Decision(answer)
+                self.factories["decision_model"] = choice
+                self.core = self.reopen()
+                with CoreService(self.core) as service:
+                    review = self.review(service)
+                    self.assertEqual((review["state"], review["operation_id"]), ("abstained", original))
+                    self.assertEqual(review["reason"], answer["reason"])
+                    service.poll_autonomy()
+                    self.assertEqual(self.review(service), review)
+                self.assertEqual((choice.asks, choice.waits), (1, 0))
+        self.assertEqual(len(self.model_requests), 1)
 
     def test_laya_approval_never_repeats_an_unknown_provider_effect(self):
         member, original = self.interrupt_model()

@@ -192,13 +192,28 @@ output and repeated call IDs fail
 closed. Process locks prevent concurrent workers from replaying a turn and are
 released by the OS after process death.
 
-Configurable budgets cover model steps, tool calls, context bytes, response bytes,
-elapsed time and observed token usage. Token usage is checked before new tool
-dispatch; it cannot prevent one provider response from exceeding the local limit.
-These are client limits, not server-enforced token/tool limits. Model HTTP waits
-are bounded; a supplied tool runner owns its hard execution deadline and resource
-controls. Automatic compaction is opt-in; its model-window policy and the
-independent task budgets are described below.
+### Member tool calls (B128)
+
+New Core turns have no tool count ceiling. A member can continue, split work
+or stop on any model connection. One model response can propose more than
+32 calls. The harness still counts each dispatch, requires a unique call ID
+and checks authority, disclosure, storage and admission for each action.
+After a hold, recovery checks outstanding effects before it takes the next
+queued action. It never repeats an already dispatched tool.
+
+An older Core profile can still contain a numeric tool count in a connection
+fingerprint. Core resolves the new policy separately. A saved turn keeps its
+original limits and a terminal failure stays terminal. The deprecated
+`Core.provision(max_tool_calls=...)` argument produces a warning. New profiles
+store no limit. A trusted standalone embedding can still supply an explicit
+budget. The separate operator CLI for host filesystem tools keeps its own
+`--max-tool-calls` setting (default 24) outside Core.
+
+Embeddings can bound model steps, context bytes, response bytes, elapsed
+time and observed token usage. Checking usage before the next action cannot
+prevent a provider response from exceeding a local limit. Model request
+deadlines and [member-managed guest commands](core-habitats.md#guest-execution)
+have separate lifetimes. Automatic compaction is opt-in.
 
 ## Context compaction
 
@@ -251,8 +266,8 @@ legacy 256 KiB input ceiling with a configurable transport budget that
 starts at 32 MiB. Ordinary turns also remove the legacy 32,768-token
 cumulative input/output budget. These resolved
 settings are also snapshotted. Existing turns without policy or resolved settings
-retain their original limits. New Core turns explicitly use no total elapsed-time
-or model-step ceiling. Individual request timeouts, tool safeguards, bounded
+retain their original limits. New Core turns explicitly use no total elapsed-time,
+model-step or tool-count ceiling. Individual request timeouts, tool safeguards, bounded
 context and physical storage checks remain separate. New journals default
 to `max_journal_bytes=None`. A trusted finite limit or an existing saved
 limit still applies. Summary calls retain their original identities and
