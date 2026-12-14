@@ -27,22 +27,36 @@ class PortRangeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^habitat_ports_in_use$"):
                 network.check_ports_free(first)
 
-    def test_allocation_skips_ephemeral_blocks_and_keeps_all_1024_ports(self):
+    def test_allocation_walks_registered_blocks_from_high_to_low(self):
         with patch.object(Path, "read_text", return_value="32768\t60999\n"):
-            self.assertEqual(allocate_ports([]), 1024)
-            self.assertEqual(allocate_ports([1024]), 2048)
-            self.assertEqual(allocate_ports(range(1024, 32768, 1024)), 61440)
+            self.assertEqual(allocate_ports([]), 31744)
+            self.assertEqual(allocate_ports([31744]), 30720)
+            self.assertEqual(allocate_ports([1024]), 31744)
+            below = list(range(1024, 32768, 1024))
+            below.remove(30720)
+            self.assertEqual(allocate_ports(below), 30720)
             with self.assertRaises(ValueError):
-                allocate_ports(range(1024, 65536, 1024))
+                allocate_ports(range(1024, 49152, 1024))
+
+        # 48128–49151 is the highest whole block inside 1024–49151.
+        # 49152 stays a saved alignment and is not a new claim.
+        with patch.object(Path, "read_text", return_value="1024 4095"):
+            self.assertEqual(allocate_ports([]), 48128)
+            self.assertEqual(allocate_ports([48128, 49152, 64512]), 47104)
+            validate_ports(49152)
+            validate_ports(64512)
+            with self.assertRaises(ValueError):
+                allocate_ports([*range(1024, 49152, 1024), 49152])
 
         # The endpoints are inclusive, even when one ephemeral port
         # straddles the end or the beginning of an otherwise free block.
         with patch.object(Path, "read_text", return_value="2047 3072"):
-            self.assertEqual(allocate_ports([]), 4096)
+            self.assertEqual(allocate_ports([]), 48128)
             for first in (1024, 2048, 3072):
                 with self.subTest(first=first), self.assertRaises(ValueError):
                     validate_ports(first)
             validate_ports(4096)
+            validate_ports(48128)
             validate_ports(64512)
 
     def test_bad_host_or_corrupt_ledger_never_defaults_to_a_guess(self):

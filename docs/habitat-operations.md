@@ -18,7 +18,7 @@ python -m reef.core --root "$CORE_ROOT" habitat-capacity
 | `enrollment` | Compare `occupied_members` (including registrations in preparation) with `max_members`. A null limit leaves enrollment open subject to authority and resource checks. `historical_members` counts exited identities. |
 | `habitats` | Check pending installations and retained volumes. `reserved_disk_bytes` includes the full logical boot disk, saved slot and attached volumes, even when sparse or retired. |
 | `storage` | Check allocated filesystem blocks under this registry and Habitat root. The figures include retained files. Unknown measurements are null. They exclude other stores, backups and future copy space. |
-| `ports` | Check `reason`, `available_blocks` and `next_block`. The count describes whole ranges. A descriptor shortage can prevent use of even a free range. A null count means the inventory could not be verified. |
+| `ports` | Check `reason`, `available_blocks` and `next_block`. The count describes whole ranges inside 1,024–49,151. `next_block` is the highest range a new claim would take. A descriptor shortage can prevent use of even a free range. A null count means the inventory could not be verified. |
 
 Check current CPU, RAM, Laya and worker supply separately in
 [activity admission](activity-admission.md). No inventory read holds a
@@ -113,12 +113,18 @@ and erasure each require separate authority.
    Resolve the storage or namespace issue before retrying. Never rebuild
    the shared inventory from just one profile.
 
-Each guest needs **1,024 consecutive port numbers**, starting on a multiple
-of 1,024 from 1,024 through 64,512. QEMU forwards both TCP and UDP on all
-IPv4 interfaces. See [network exposure](core-habitats.md#network-and-ports).
-There are 63 aligned blocks before exclusions. If the inclusive Linux
-ephemeral range is 32,768–60,999, 31 blocks remain below it and four above
-it, starting at 61,440. Local bindings at 1,234 and 3,389 exclude two more.
+A new guest needs **1,024 consecutive port numbers** inside 1,024–49,151,
+starting on a multiple of 1,024 from 1,024 through 48,128. The highest block
+is 48,128–49,151. The next aligned block, 49,152–50,175, is not a new claim.
+QEMU forwards both TCP and UDP on all IPv4 interfaces. See
+[network exposure](core-habitats.md#network-and-ports). There are 47 aligned
+blocks before exclusions, and Core selects from high to low. If the inclusive
+Linux ephemeral range is 32,768–60,999, sixteen of those blocks overlap it
+and 31 remain, from 1,024 through 31,744. The first new claim is then
+31,744–32,767. Local bindings at 1,234 and 3,389 exclude the blocks that
+contain them. An existing assignment above 49,151 stays until an operator
+moves or releases it. `migrate-ports` still accepts an aligned block from
+1,024 through 64,512.
 Core checks local TCP and UDP sockets across IPv4 and IPv6. To find
 TCP sockets that are bound but absent from the kernel's connection
 tables, it also briefly tries wildcard TCP binds on candidate ports.

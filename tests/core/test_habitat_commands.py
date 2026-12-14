@@ -72,12 +72,12 @@ class HabitatCommandTests(unittest.TestCase):
             self.assertEqual(vm["disk_bytes"], 48 * 1048576)
             self.assertEqual(vm["data_disk_bytes"], [32 * 1048576])
             reply = self.invoke(root, "habitat-capacity")["result"]
-            self.assertEqual(reply["ports"]["available_blocks"], 34)
+            self.assertEqual(reply["ports"]["available_blocks"], 30)
             self.assertEqual(reply["habitats"]["reserved_disk_bytes"], (48 * 2 + 32) * 1048576)
             self.assertGreater(reply["storage"]["habitats_allocated_bytes"], 0)
             self.assertNotIn(member, str(reply))
             change = self.invoke(root, "migrate-ports", "--member", member, "--operation-id", uuid4().hex,
-                                 "--expected-first", "1024", "--target-first", "2048")
+                                 "--expected-first", "31744", "--target-first", "2048")
             self.assertEqual(change["result"]["habitat"]["host_port_start"], 2048)
             query = self.invoke(root, "habitat-capacity", "--member", member)["result"]
             self.assertEqual(query["ports"]["assignment"],
@@ -230,7 +230,7 @@ class HabitatServiceTests(unittest.TestCase):
             with patch("reef.habitats._impl.network.bound_ports", return_value={1125}):
                 moved = uuid4().hex
                 result = service.request("migrate_ports", member_id=member, operation_id=moved,
-                                         expected_first=1024, target_first=2048)
+                                         expected_first=31744, target_first=2048)
                 self.assertEqual(result["status"], "known", result)
                 self.assertEqual(self.wait_receipt(service, moved, "settled")["outcome"]["status"], "known")
                 pending = service.request("habitat", member_id=member)["result"]
