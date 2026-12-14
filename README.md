@@ -1,22 +1,54 @@
 # REEF
 
-The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a Linux desktop with system-browser account sign-in, resource observations, original-activity stopping, continuing private conversations and mixed groups. See [the desktop service guide](docs/desktop-service.md), [account sign-in](docs/browser-signin.md), [activity admission](docs/activity-admission.md), [private chat with selected memory](docs/private-chat.md) and [group membership and mentions](docs/group-chat.md) for setup and current limits. Real subscription activity remains blocked when its required spending evidence is unavailable.
+English | [简体中文](README.zh-CN.md)
 
-## Open the Reef UI
+**REEF** is an open-source, local-first runtime and desktop app for running long-lived autonomous AI **members** (agents) with clear boundaries around identity, memory, credentials, and execution.
 
-### Reef Desktop
+> **Status:** Early research prototype (`v0.1.0`). The core runtime and VM hosting target **Linux x64**; the Electron desktop client runs on Linux, macOS, and Windows (connecting to a Linux Core host over SSH, or running an offline interactive preview).
 
-The first installer targets Linux x64. See the [Linux desktop release guide](docs/desktop-release.md)
-for the Debian package, portable AppImage, checksums and local build instructions.
-Both include the Python bridge. Local connections need Python 3.11 or later and a
-running Core service owned by the same user. You can also open the interactive
-preview with synthetic data or connect to a Linux host over OpenSSH.
+## What REEF does
 
-**Off-host backup is optional.** You can install and run Reef without a second
-machine, remote repository or backup keys. Losing the host may destroy local
-copies too. See [recovery scope and optional off-host protection](docs/restricted-recovery.md).
+- **Give each AI member its own Linux VM (Habitat):** Every member can be assigned an independent Debian QEMU/KVM virtual machine with root access inside the guest. It can install packages, write and run code, and manage background services without touching your host system or other members.
+- **Keep API keys and accounts strictly on the host:** Model credentials (API keys and optional OpenAI OAuth tokens) stay inside the private Core host directory. They are never copied into guest images, VM disks, tool messages, or shared folders.
+- **Bring your own models — no forced default:** Connect to OpenAI, Anthropic, DeepSeek, Gemini, OpenRouter, Kimi, Qwen, GLM, MiniMax, xAI, Groq, Mistral, custom HTTPS gateways, or local loopback servers such as **Ollama** and **LM Studio** (no API key required). Each member explicitly binds to a model connection.
+- **Ongoing chat, mixed groups, and autonomous wake:** Talk to members in continuing 1-on-1 chats or mixed human/agent group chats with `@` mentions, inspect and control long-term memory, and let members follow their own wake/rest schedules even when the desktop window is closed.
+- **Zero-dependency Python core:** The `reef` Python package runs entirely on the Python 3.11+ standard library.
 
-To run the Electron client from source with Node.js 22.12 or later in the 22.x series, use
+## Quick Start
+
+Choose the path that fits what you want to do first:
+
+1. [Explore the Desktop UI (no Linux VM or API key required)](#1-explore-the-desktop-ui-fastest)
+2. [Full Linux setup (Core service + Desktop app)](#2-full-linux-setup-core-service--desktop-app)
+3. [Try the minimal offline CLI (Member Registry only)](#3-try-the-minimal-offline-cli-no-vm-or-api-key)
+
+---
+
+### 1. Explore the Desktop UI (fastest)
+
+You can open the desktop app right away and click **Open Interactive Preview** to explore conversations, members, and controls with synthetic data—no Core service, VM, or API key required.
+
+#### Option A: Linux x64 prebuilt package
+
+Download the latest `.AppImage` or `.deb` package along with `SHA256SUMS` from [GitHub Releases](https://github.com/Jacblk/REEF/releases), verify the checksum, and launch:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+
+# Portable AppImage
+chmod +x Reef-0.1.0.AppImage
+./Reef-0.1.0.AppImage
+
+# Or install on Debian/Ubuntu
+sudo apt install ./reef-desktop_0.1.0_amd64.deb
+reef-desktop
+```
+
+> These early builds are unsigned. See the [Linux desktop release guide](docs/desktop-release.md) for AppImage FUSE fallback options, uninstall instructions, and local packaging steps.
+
+#### Option B: Run from source (Linux, macOS, Windows)
+
+Requires **Node.js 22.12+** (22.x series):
 
 ```sh
 cd desktop
@@ -24,34 +56,95 @@ npm ci
 npm run dev:electron
 ```
 
-The [desktop setup guide](docs/desktop-service.md#cross-platform-electron-desktop)
-covers local and SSH profiles, sign-in and connection requirements.
+---
 
-### Legacy Tk UI on Linux
+### 2. Full Linux setup (Core service + Desktop app)
 
-The earlier single-file Tk client (`tools/reef_desktop.py`) remains available
-during transition. As the Core profile owner, run it in a host desktop, remote
-desktop or `ssh -X` session using X11 or XWayland:
+To run real AI members with isolated VMs and persistent chat, run the **Core service** on a non-root Linux x64 account and connect to it with the desktop app (locally or over SSH from macOS/Windows/Linux).
+
+#### Prerequisites
+
+- **Python 3.11+** (tested on 3.11 and 3.14; no third-party Python packages required for `reef`)
+- **Non-root Linux user** with KVM access (`/dev/kvm`), `qemu-system-x86_64`, and `mkfs.ext4` (required when allocating/running member VMs)
+- **A minimal Debian 13 (trixie) amd64 guest disk image** built once using the included builder script (see [Build the Debian guest disk](docs/debian-guest.md))
+
+#### Step 1: Build the base Debian guest image (one-time)
+
+On a Debian 13 amd64 host with `mmdebstrap`, `uidmap`, and `guestfish` installed (full prerequisites in [docs/debian-guest.md](docs/debian-guest.md)):
 
 ```sh
-python3 -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"
+umask 077
+mkdir -p "$HOME/reef-images"
+export DEBIAN_IMAGE="$HOME/reef-images/trixie-amd64.raw"
+python3 -I -B tools/build_debian_guest.py "$DEBIAN_IMAGE"
 ```
 
-See [manual desktop setup](docs/desktop-service.md#open-reef-manually) for
-the application menu, headless access and removal of the old login hook.
-[Windows Remote Desktop](docs/desktop-service.md#windows-remote-desktop)
-can connect to a full Xfce, GNOME or LXQt session without a host monitor.
+#### Step 2: Initialize a private Core profile
 
-## Run the member registry
+Pick a short private directory path (Unix socket paths have a system length limit):
 
-From the repository root, with Python 3.11 or later. `--root` is `.reef-members-local/registry`. That directory must not exist yet. Its parent must exist. `.reef-members-local/` is gitignored.
+```sh
+export REEF_CORE_ROOT="$HOME/.reef-core"
+python3 -B -m reef.core --root "$REEF_CORE_ROOT" init --image "$DEBIAN_IMAGE"
+```
+
+> **Note on backups:** Off-host backup is completely optional. You can run REEF locally without a second machine or backup keys, though losing the host machine may lose local data. See [recovery scope and optional off-host backup](docs/restricted-recovery.md).
+
+#### Step 3: Add a model connection
+
+REEF does not assume a global default model. Register at least one provider before running a member:
+
+```sh
+# Option A: Cloud API-key preset (e.g. anthropic, openai, deepseek, gemini, openrouter, qwen, kimi, ...)
+python3 -B -m reef.core --root "$REEF_CORE_ROOT" login anthropic --model <MODEL_ID>
+
+# Option B: Local loopback server (Ollama or LM Studio — no API key needed)
+python3 -B -m reef.core --root "$REEF_CORE_ROOT" register-local \
+  --connection local-ollama --provider Ollama --model llama3.2
+
+# Option C: Custom OpenAI-compatible or Anthropic-compatible endpoint
+python3 -B -m reef.core --root "$REEF_CORE_ROOT" register-api-key \
+  --provider Custom --connection my-gateway --protocol openai-chat \
+  --endpoint https://gateway.example.com/v1/chat/completions --model <MODEL_ID>
+python3 -B -m reef.core --root "$REEF_CORE_ROOT" set-api-key --connection my-gateway
+
+# Inspect your configured connections
+python3 -B -m reef.core --root "$REEF_CORE_ROOT" connections
+```
+
+Optional OpenAI OAuth browser sign-in is also supported via the Desktop **Accounts** page or CLI; see [model connections and authentication](docs/model-authentication.md) and [browser sign-in](docs/browser-signin.md).
+
+#### Step 4: Start the Core background service
+
+```sh
+python3 -B -m reef.core --root "$REEF_CORE_ROOT" serve
+```
+
+Core communicates exclusively over an owner-private Unix socket (`control.sock`) authenticated with Linux `SO_PEERCRED`—it does not open a public network port.
+
+#### Step 5: Connect the Desktop app
+
+1. Launch **Reef Desktop** (packaged app or `npm run dev:electron`).
+2. Open **Settings → Connections**:
+   - **Local Linux:** Select **Local Linux** and enter your `$REEF_CORE_ROOT` path. (Leave the checkout path blank if using the packaged Linux app.)
+   - **Remote SSH (from macOS, Windows, or another Linux machine):** Select **Remote SSH**, enter your SSH target, the remote `$REEF_CORE_ROOT`, and the remote path to this repository checkout. All credentials and databases remain on the Linux host.
+3. Click **Test Connection**, then **Connect**.
+4. From the app, you can approve and allocate members, configure their QEMU CPU/RAM/disk resources, start private or group conversations, and monitor system health. Closing the desktop window leaves Core and active members running safely in the background.
+
+> **Legacy Tk UI:** The older single-file Linux Tk client (`python3 -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"`) is still available during transition. See [desktop service setup](docs/desktop-service.md#open-reef-manually).
+
+---
+
+### 3. Try the minimal offline CLI (no VM or API key)
+
+If you want to verify how REEF's core member lifecycle and idempotent operation receipts work using only Python 3.11+ (no QEMU, no network, no API keys), run the standalone member registry from the repository root:
 
 ```sh
 mkdir -p .reef-members-local
-python -B -m reef.members --root .reef-members-local/registry init
+python3 -B -m reef.members --root .reef-members-local/registry init
 ```
 
-Save this as `.reef-members-local/request.json`. `name` is text, at most 80 characters. `initial_note` is text, at most 4096 characters. `storage_bytes` is an integer from 1048576 to 1073741824. `retention_seconds` is an integer from 60 to 86400 on a default registry.
+Create `.reef-members-local/request.json` (`name` ≤ 80 chars, `initial_note` ≤ 4096 chars, `storage_bytes` between 1 MiB and 1 GiB, `retention_seconds` between 60 and 86400):
 
 ```json
 {
@@ -62,103 +155,117 @@ Save this as `.reef-members-local/request.json`. `name` is text, at most 80 char
 }
 ```
 
-Each new operation needs its own 32-character lowercase hex id. These two ids work once on a new registry. Copy `result.member.member_id` from the `create` JSON into `<MEMBER_ID>`. The note is stored privately and is not printed.
+Each mutating command requires a unique 32-character lowercase hex `--operation-id` (retrying with the same ID returns the original receipt instead of duplicating side effects). Replace `<MEMBER_ID>` with `result.member.member_id` from the `create` output:
 
 ```sh
-python -B -m reef.members --root .reef-members-local/registry create --operation-id 11111111111111111111111111111111 --request .reef-members-local/request.json
-python -B -m reef.members --root .reef-members-local/registry lookup --operation-id 11111111111111111111111111111111
-python -B -m reef.members --root .reef-members-local/registry activate --operation-id 22222222222222222222222222222222 --member-id <MEMBER_ID>
-python -B -m reef.members --root .reef-members-local/registry lookup --operation-id 22222222222222222222222222222222
+python3 -B -m reef.members --root .reef-members-local/registry create \
+  --operation-id 11111111111111111111111111111111 \
+  --request .reef-members-local/request.json
+
+python3 -B -m reef.members --root .reef-members-local/registry lookup \
+  --operation-id 11111111111111111111111111111111
+
+python3 -B -m reef.members --root .reef-members-local/registry activate \
+  --operation-id 22222222222222222222222222222222 \
+  --member-id <MEMBER_ID>
+
+# Repeat lookup until activity_state is "completed"
+python3 -B -m reef.members --root .reef-members-local/registry lookup \
+  --operation-id 22222222222222222222222222222222
+
+# Metadata reads never leak the private initial_note
+python3 -B -m reef.members --root .reef-members-local/registry read \
+  --member-id <MEMBER_ID>
 ```
 
-`activate` returns while `activity_state` is still `pending`. Repeat the last `lookup` until `activity_state` is `completed`. Exit status is 0 for known, 2 for rejected, and 3 for unknown.
+Lookup exit codes: `0` = known, `2` = rejected, `3` = unknown.
 
-A metadata read does not show the note:
+There is also a standalone filesystem-only agent loop CLI (`python3 -B -m reef.brains.agent --help`); see [the Reef agent guide](docs/reef-agent.md).
 
-```sh
-python -B -m reef.members --root .reef-members-local/registry read --member-id <MEMBER_ID>
-```
+## Documentation Guide
 
-## Under development
+### Getting started & desktop operations
+- [Core service & cross-platform Electron desktop](docs/desktop-service.md) — local/SSH setup, QEMU console, snapshots, detached operations
+- [Linux desktop release & packaging](docs/desktop-release.md) — `.deb`, AppImage, checksum verification, building installers
+- [Recovery scope & optional off-host backup](docs/restricted-recovery.md) — local exports, staging, and backup boundaries
+- [Linux VM acceptance checklist](docs/linux-acceptance.md) — native Linux/KVM verification steps
 
-```sh
-python -B -m reef.brains.agent --help
-```
+### Models, accounts & resource control
+- [Model connections & authentication](docs/model-authentication.md) — provider presets, local loopback servers, custom endpoints, timeouts & retries
+- [Browser account sign-in (optional OpenAI OAuth)](docs/browser-signin.md) — system-browser OAuth flow and member binding
+- [Whole-turn account ownership & activity admission](docs/activity-admission.md) — resource limits, spending evidence, stopping activities
+- [Local decision adapter & CPU inference](docs/local-decisions.md) — optional local Laya decision model
 
-Setup for that loop is in [the agent guide](docs/reef-agent.md).
+### Conversations, memory & autonomy
+- [Private conversations](docs/private-chat.md) — continuing 1-on-1 chats and message parts
+- [Mixed groups & mentions](docs/group-chat.md) — group roles, invitations, and directed `@` mention wakes
+- [Autonomous member activity](docs/autonomous-activity.md) — startup notices, wake/rest rules, and background scheduling
+- [Formal collaboration invitations](docs/collaboration.md) — task offers and commitments outside ordinary chat
+- [Ordinary long-term memory](docs/ordinary-memory.md) & [member memory milestones](docs/member-memory.md) — memory storage, recall, and member controls
 
-## Start here
+### Habitats (QEMU VMs) & agent loop
+- [Core ownership & member QEMU habitats](docs/core-habitats.md) — credential isolation, guest commands, hardware & disks
+- [Build the Debian 13 amd64 guest disk](docs/debian-guest.md) — creating and updating member VM templates
+- [Habitat operations](docs/habitat-operations.md) — enrollment limits, port migration, and deployment rollouts
+- [Reef-owned agent loop & adapters](docs/reef-agent.md) — `ReefAgentBackend`, `ACPBackend`, and standalone operator CLI
 
-- [Architecture and dependency rules](docs/architecture.md)
-- [Current interface and behavior contracts](docs/contracts.md)
-- [Validation scope and historical evidence](docs/validation.md)
-- [Development and branch workflow](docs/development.md)
+### Architecture, contracts & history
+- [Architecture & dependency rules](docs/architecture.md)
+- [Interface & behavior contracts](docs/contracts.md)
+- [Development & testing workflow](docs/development.md)
+- [Validation scope & evidence limits](docs/validation.md)
+- [Member memory glossary](GLOSSARY.md)
+- [Publication preservation & provenance](PUBLICATION_NOTES.md)
 
-These are the provider, connection, and runtime guides. None of them imposes a global default brain:
+## Repository Layout
 
-- [Model connections and authentication](docs/model-authentication.md), covering multi-provider API-key presets, local loopback (`auth_method="none"`) servers, Custom endpoints, and optional OpenAI OAuth
-- [Core-owned authentication and member QEMU habitats](docs/core-habitats.md)
-- [Build the minimal Debian 13 amd64 guest disk](docs/debian-guest.md)
-- [Reef-owned agent loop and model adapters](docs/reef-agent.md)
-
-- [Core background service and local desktop](docs/desktop-service.md)
-- [Linux VM acceptance checklist](docs/linux-acceptance.md)
-- [Whole-turn account ownership and resource admission](docs/activity-admission.md)
-- [Core local decision adapter and CPU inference](docs/local-decisions.md)
-- [Private conversations and ordinary selected memory](docs/private-chat.md)
-- [Mixed groups, membership and directed mention wakes](docs/group-chat.md)
-- [Member-authorized autonomous activity](docs/autonomous-activity.md)
-- [Ordinary long-term memory, capacity and member controls](docs/ordinary-memory.md)
-- [Member memory and preserved synthetic milestones](docs/member-memory.md)
-- [Publication preservation and provenance](PUBLICATION_NOTES.md)
-
-## Repository layout
-
-| Path | Purpose |
+| Path | Description |
 | --- | --- |
-| `reef/capabilities/` | Authorized discovery, execution and original-operation lookup |
-| `reef/members/` | Durable registration and one fixed local first activity |
-| `reef/memories/` | Ordinary and synthetic immutable revisions, explicit adoption/selection, finite custody, source eligibility and original receipts |
-| `reef/brains/` | Member-bound connections, durable turns, input budgets and recoverable preparation holds |
-| `reef/habitats/` | Independent member QEMU allocations and original-runtime observation |
-| `reef/core/` | Core-owned credentials, multi-provider connections, member orchestration, guest-tool mediation, model switching and authorized memory repair |
-| `experiments/task_lifecycle/` | Integrated task, Habitat, messaging and recovery experiments |
-| `experiments/legacy/` | Earlier experiments still needed for reproduction or explicit adapters |
-| `experiments/support/` | Active copies of required image and Habitat helpers |
-| `verification/task_lifecycle/` | Independent, read-only proof auditors |
-| `tests/` | Local module, experiment, auditor and repository checks |
-| `docs/provenance/` | Migration mapping and immutable historical source references |
-| `pyproject.toml` | Install name, version `0.1.0`, Python 3.11+ requirement, and the `reef` package |
+| `reef/capabilities/` | Capability discovery, authorization, execution, and original-operation lookup |
+| `reef/members/` | Durable member registration and local first activity |
+| `reef/memories/` | Immutable memory revisions, adoption/selection, custody limits, and receipts |
+| `reef/brains/` | Member-bound model connections, durable turns, budgets, and agent loop |
+| `reef/habitats/` | Per-member QEMU VM allocation, networking, and runtime observation |
+| `reef/core/` | Core orchestration, host-owned credentials, background service, chat, and recovery |
+| `desktop/` | Cross-platform Electron + React desktop client (English & Simplified Chinese UI) |
+| `tools/` | Repository checker, test runner, Debian guest image builder, and desktop bridge |
+| `docs/` | User guides, architecture, contracts, ADRs, and provenance metadata |
+| `experiments/` | Integrated task lifecycle experiments, legacy studies, and image helpers |
+| `verification/` | Independent, read-only proof auditors |
+| `tests/` | `unittest` test suite covering `reef/`, `tools/`, `experiments/`, and `verification/` |
 
-Public imports use `reef.capabilities`, `reef.members`, `reef.memories`, `reef.brains`, `reef.habitats`, `reef.core` and their
-`contracts` modules. `_impl` and `_foundation` are private. The former `prototypes`
-import paths are retired; there is no compatibility package. `pyproject.toml`
-describes how to install that `reef` package and adds no runtime dependencies.
-See [development](docs/development.md#installing-the-reef-package).
+Public Python imports are `reef.capabilities`, `reef.members`, `reef.memories`, `reef.brains`, `reef.habitats`, and `reef.core` (plus their `contracts` modules where present). `_impl` and `_foundation` are private. You can optionally install the `reef` package in a virtual environment with `pip install -e .` (see [installing the reef package](docs/development.md#installing-the-reef-package)).
 
-## Local checks
+## Running Tests & Checks
 
-With Python 3.11 or later, run from the project root:
+From the repository root with Python 3.11+:
 
 ```sh
-python -I -B tools/verify_repository.py
-python -B tools/run_tests.py
+# Structural, link, and import-direction checks
+python3 -I -B tools/verify_repository.py
+
+# Default offline product test suite (no VM or provider calls)
+python3 -B tools/run_tests.py
 ```
 
-Pull requests and pushes to `main` run the structural checker and the product
-suite on Python 3.11 and 3.14. A separate job runs desktop checks on Node 22.
-The weekly and on-demand archive job installs BusyBox and fetches pinned
-`design` objects for the provenance check and full suite. See
-[development commands](docs/development.md#current-commands) and
-[validation scope](docs/validation.md) for skips and limits of the offline evidence.
+For the Electron desktop client (Node.js 22+):
 
-## Design and historical evidence
+```sh
+cd desktop
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
 
-The `design` branch is a read-only archive of the D01-D10 design discussions,
-original manifests, and retained evidence. It is never merged into `main`.
-Cross-branch source references pin an exact commit.
+CI runs the structural checker and product test suite on Python 3.11 and 3.14, plus desktop checks on Node 22. Weekly archive runs also verify design provenance and the full archive suite. See [development commands](docs/development.md#current-commands) for details.
 
-The [design guide](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/00_Design_Guide.md) and
-[decision register](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/02_Decision_Register.md)
-link to the preserved baseline. Changes to a design proposal are not automatic
-changes to implementation requirements or operating authority.
+## Design History
+
+The `design` branch preserves the read-only D01–D10 design discussions, original manifests, and historical evidence and is never merged into `main`. For historical context, see the pinned [design guide](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/00_Design_Guide.md) and [decision register](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee49dee3c00269505ad67c2400ca8/REEF_Design_Documents/02_Decision_Register.md).
+
+## Contributing, Security & License
+
+- **Contributing:** Pull requests and issues are welcome—please read [CONTRIBUTING.md](CONTRIBUTING.md) and follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+- **Security:** Please report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+- **License:** Licensed under the [MIT License](LICENSE). Third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -2,12 +2,16 @@
   "name": "reef-desktop",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Desktop client for local and remote REEF Core services",
   "author": {
     "name": "Jacblk",
     "email": "299012456+Jacblk@users.noreply.github.com"
   },
   "homepage": "https://github.com/Jacblk/REEF",
+  "bugs": {
+    "url": "https://github.com/Jacblk/REEF/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Jacblk/REEF.git",

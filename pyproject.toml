@@ -9,9 +9,27 @@ name = "reef"
 version = "0.1.0"
 description = "Bounded prototype of autonomous members, controlled execution habitats, capability access, resource limits, and recovery."
 readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Jacblk" }]
 requires-python = ">=3.11"
 # The core uses the standard library. Do not add runtime dependencies here.
 dependencies = []
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+]
+
+[project.urls]
+Homepage = "https://github.com/Jacblk/REEF"
+Repository = "https://github.com/Jacblk/REEF"
+Issues = "https://github.com/Jacblk/REEF/issues"
+Documentation = "https://github.com/Jacblk/REEF#documentation-guide"
 
 # Only packages under reef/ are installed. experiments, verification, tests,
 # tools, and docs stay in the checkout.
