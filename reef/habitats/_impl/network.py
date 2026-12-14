@@ -9,7 +9,10 @@ from reef._foundation import safe_directory
 from reef.habitats.contracts import PORTS_PER_MEMBER
 
 
+# A saved assignment may still occupy any aligned block from 1024 through 64512.
 _BLOCKS = range(1024, 65536, PORTS_PER_MEMBER)
+# New claims stay inside registered ports 1024-49151. 48128 + 1023 = 49151.
+_ALLOCATABLE = range(1024, 49152, PORTS_PER_MEMBER)
 _BASE_DESCRIPTORS = 2 * PORTS_PER_MEMBER + 128
 
 
@@ -34,7 +37,7 @@ def _overlaps(first, low, high):
 
 
 def allocate_ports(occupied, *, busy=(), probe=False):
-    """Choose a whole aligned block under the caller's allocation transaction."""
+    """Choose the highest free 1024-port block inside 1024-49151."""
     reservations = set()
     for first in occupied:
         if type(first) is not int or first not in _BLOCKS or first in reservations:
@@ -42,7 +45,7 @@ def allocate_ports(occupied, *, busy=(), probe=False):
         reservations.add(first)
     ephemeral = _ephemeral_range()
     unavailable = reservations | busy_blocks(busy)
-    for first in _BLOCKS:
+    for first in reversed(_ALLOCATABLE):
         if first not in unavailable and not _overlaps(first, *ephemeral):
             if not probe or block_bindable(first):
                 return first
@@ -144,7 +147,9 @@ def host_directory():
 
 def capacity(assigned):
     ephemeral = _ephemeral_range()
-    eligible = {first for first in _BLOCKS if not _overlaps(first, *ephemeral)}
+    eligible = {first for first in _ALLOCATABLE if not _overlaps(first, *ephemeral)}
+    # Blocks above 49151 can remain assigned. They are outside eligible and are not ephemeral.
+    retained = {first for first in _BLOCKS if not _overlaps(first, *ephemeral)}
     claimed = set(assigned)
     busy = busy_blocks(bound_ports())
     busy.update(first for first in eligible - claimed - busy if not block_bindable(first))
@@ -155,7 +160,7 @@ def capacity(assigned):
               else None if available else "habitat_ports_exhausted")
     return {"ports_per_member": PORTS_PER_MEMBER, "eligible_blocks": len(eligible),
             "ephemeral_range": list(ephemeral), "assigned_blocks": len(claimed),
-            "assigned_in_ephemeral": len(claimed - eligible),
+            "assigned_in_ephemeral": len(claimed - retained),
             "busy_unassigned_blocks": len(eligible & busy - claimed),
-            "available_blocks": len(available), "next_block": min(available, default=None),
+            "available_blocks": len(available), "next_block": max(available, default=None),
             "required_descriptors": required, "descriptor_limit": limit, "reason": reason}

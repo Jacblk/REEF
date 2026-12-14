@@ -152,11 +152,17 @@ or memory charge after a confirmed stop or before its first launch.
 ### Network and ports
 
 QEMU user-mode NAT shares the outer host network without a REEF firewall,
-bandwidth cap or destination filter. Each allocation requires a whole
-1,024-port block, aligned from 1,024. With an inclusive Linux ephemeral
-range of 32,768–60,999 at most 35 blocks qualify. Subtract other reservations
-and blocks containing local bindings. Even one busy port excludes its block.
-Core checks descriptors, range and occupancy at allocation and launch.
+bandwidth cap or destination filter. A new allocation takes one whole
+1,024-port block inside 1,024–49,151. Those blocks start on multiples of
+1,024 from 1,024 through 48,128, so the highest is 48,128–49,151. Core walks
+that list from high to low and keeps the first block that is free, clear of
+the host ephemeral range, and free of local bindings. With an inclusive
+Linux ephemeral range of 32,768–60,999, the blocks from 32,768 through
+48,128 overlap it, so at most 31 blocks qualify and the first choice is
+31,744–32,767. Subtract other reservations and blocks containing local
+bindings. Even one busy port excludes its block. Core checks descriptors,
+range and occupancy at allocation and launch. An assignment already saved
+outside 1,024–49,151 stays where it is.
 
 Profiles in one host network share a private reservation catalog. Include
 every existing profile in the [upgrade and capacity check](habitat-operations.md)
