@@ -6,6 +6,13 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+Items 36–42 add B136–B142. Read the decisions on
+[independent service supervision](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H25.md),
+[ordinary wake opportunities](REEF_Design_Documents/Topic_Conclusions/D03_Autonomy_Interests_and_Activity_Rhythms_H2.md),
+[fair allocation and status access](REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H10.md),
+[chat participation and long messages](REEF_Design_Documents/Topic_Conclusions/D07_Communication_and_Collaboration_H6.md),
+[model access and account recovery](REEF_Design_Documents/Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H12.md). D04/H25 also records the allocator in merged [PR #88](https://github.com/Jacblk/REEF/pull/88).
+
 [Recovery history and prospective rotation](REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md)
 covers items 31–35. B131–B135 preserve complete recovery evidence and
 permit automatic rotation only for redundant copies under advance terms.

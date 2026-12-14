@@ -1,8 +1,8 @@
 # REEF | Design Guide
 
-> Current guide version H127 (2026-12-14). [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md) records B131–B135 for recovery history, consistent capture, source contention, prospective checkpoint rotation and current control evidence.
+> Current guide version H128 (2026-12-14). B136–B142 record items 36–42. See [D04/H25](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H25.md), [D03/H2](Topic_Conclusions/D03_Autonomy_Interests_and_Activity_Rhythms_H2.md), [D09/H10](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H10.md), [D07/H6](Topic_Conclusions/D07_Communication_and_Collaboration_H6.md), [D01/H12](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H12.md).
 >
-> Supersedes H126. The [previous shared documents](Historical_Archive/D06_H17_Previous_Shared_Documents.zip) preserve guide H126, baseline H56, register H126 and integrated design H110. The manifest identifies the original design commit and its tree.
+> Supersedes H127. The [previous shared documents](Historical_Archive/D09_H10_Previous_Shared_Documents.zip) preserve guide H127, baseline H57, register H127 and integrated design H111. The manifest identifies the original design commit and its tree.
 
 <details>
 <summary>Earlier handoffs through H114 (2026-12-10)</summary>
@@ -20,6 +20,11 @@
 
 | File | Purpose | Current status |
 | --- | --- | --- |
+| [D04/H25](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H25.md) | Independent service supervision | D04-032 adds B136 for item 36. The port note tracks merged change #88. |
+| [D03/H2](Topic_Conclusions/D03_Autonomy_Interests_and_Activity_Rhythms_H2.md) | Ordinary wake opportunities | D03-024 adds B137 for item 37. |
+| [D09/H10](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H10.md) | Fair allocation and status access | B138 and B140 cover items 38 and 40. |
+| [D07/H6](Topic_Conclusions/D07_Communication_and_Collaboration_H6.md) | Chat participation and long messages | D07-031 adds B139 for item 39. |
+| [D01/H12](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H12.md) | Model access and account recovery | D01-037 and D01-038 add B141 and B142 for items 41 and 42. |
 | [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md) | Recovery continuity | B131–B135 cover receipt history, complete capture, busy sources, prospective rotation and withdrawals. |
 | [D02/H9](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md) | Member planning | B128 removes the per-turn tool count ceiling. |
 | [D04/H24](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md) | Commands and output | B129 leaves execution and complete logs inside the member's QEMU. |
@@ -70,10 +75,10 @@
 | [Laya's authority](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H6.md) | Core executes in-scope Laya decisions with no further human approval step. Laya can never create, terminate, delete member data, or authorize copies | D09/H6. B47. Laya may re-check a queued lifecycle commit and can only block or defer. The deterministic fallback remains (applied to birth in D01/H7 and to non-birth stops, Stage-B re-check, allocation, and stale-plan rejection in D01/H8). |
 | [Who may create and who may terminate](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H4.md) | Human-only creation and human-only termination; self-termination rejected | D01/H4. D01-002 revises B04 and D01-003 revises B06. H5 is now the current entry for the procedure. |
 | [Core local resource decisions](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H5.md) | Open-source local decision model inside Core, allocation candidates, adjustment authority and recovery | D09/H5. Placement and local deployment requirement confirmed; mechanisms, checkpoint and numerical settings proposed. H6 states Laya's authority. |
-| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H127 |
-| `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H57 adds B131–B135 for items 31–35. |
-| `02_Decision_Register.md` | Sources, status and remaining decisions | H127 updates D06 and Q29. The latest identifiers are B135/P58/Q34/R06. |
-| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H111 adds §111 on controlled recovery and copy rotation. |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H128 |
+| `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H58 adds B136–B142 for items 36–42. |
+| `02_Decision_Register.md` | Sources, status and remaining decisions | H128 updates D01, D03, D04, D07 and D09. The latest identifiers are B142/P58/Q34/R06. |
+| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H112 adds §112 on service continuity, scheduling, communication and model access. |
 | [Member MVP](../prototypes/members/README.md) | Create and query a new identity, run its fixed first activity and recover original operations after coordinator loss | Implemented and locally tested through Session and real worker processes. A trusted local OS-account profile; no member Habitat, ongoing autonomy or model request in the bootstrap. |
 | [Unified brain connections](../prototypes/brains/README.md) | Member-bound sessions, text turns, events and capability-dependent runtime controls through registered protocols | Implemented Chat Completions text-loop and ACP subprocess adapters. Provider labels, credential strategies and execution kinds remain separate. New adapters have local fixture coverage, not live vendor acceptance. |
 | [Local member and brain validation](../prototypes/brains/VALIDATION.md) | Recorded test counts, source identity, exercised boundaries and remaining validation | Distinguishes local HTTP servers, ACP fixtures and coordinator kills from historical native Habitat and real-provider evidence. |
@@ -87,9 +92,11 @@
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H7.md` | Birth-request fields, privacy split and visibility, local Core storage and retention, five states with a global birth queue and two-step approval, 24-hour reminder trigger and clock-stop reply rule, deterministic Core fallback, and append-only stage logging | Source for B56–B60. Storage engine stays unchosen; mailbox setup stays paused |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H8.md` | First-version zero implicit inheritance, host-pool resource responsibility and sealed-storage accounting, non-birth cross-member concurrency inside B48, and Stage-A termination 1-hour reminder / 24-hour post-clock-stop re-trigger rule | Current D01 entry for B61–B66. Companion D08/H7 records B67. Storage engine stays unchosen; mailbox setup stays paused |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md` | Member continuity and model access | D01-030–D01-033 cover B97–B100. |
+| `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H12.md` | Model access and account recovery | D01-037 and D01-038 add B141 and B142 for items 41 and 42. |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H11.md` | Enrollment and retained assets | D01-036 adds B120. |
 | `Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md` | Birth priority and retained storage | D01-034/B110 and D01-035/B111 clarify B64 and B62. |
 | `Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H6.md` | Laya may manage, allocate, and approve within hard exclusions. Core executes those decisions directly. The deterministic fallback remains | Current D09 entry for Laya's authority. H5 remains the allocation proposal |
+| `Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H10.md` | Fair allocation and status access | B138 and B140 cover items 38 and 40. |
 | `Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md` | Decision service availability | B130 covers interrupted turns at startup. |
 | `Topic_Conclusions/D09_Core_Control_Storage_H8.md` | Member bindings and recovery | B125 separates growing records from bootstrap facts. |
 | `Topic_Conclusions/D09_Core_Control_Storage_H7.md` | Admission and recovery under disk pressure | D09/H7, items 07, 08 and 15. H6 still governs Laya. |
@@ -102,12 +109,14 @@
 | `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md` | Member tool calls | D02-011 adds B128. |
 | `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H8.md` | Connection-specific context and inference policy | D02-009 and D02-010 add B126 and B127. |
 | `Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H7.md` | Member planning and Brain journal storage | D02-007/B108 removes fixed journal limits. D02-008/B109 assigns next-step planning to members. |
+| `Topic_Conclusions/D03_Autonomy_Interests_and_Activity_Rhythms_H2.md` | Ordinary wake opportunities | D03-024 adds B137 for item 37. |
 | `Topic_Conclusions/D03_Autonomy_Interests_and_Activity_Rhythms_H1.md` | Autonomous events and wake-up, interests, goals and intentions, invitations and commitments, activity, rest, help-seeking, resource fairness and observability | Current D03 entry point. B29 incorporates 23 principles. D07/H1 further defines commitments in collaboration. Runtime mechanisms and remaining dependencies are open |
 | `Topic_Conclusions/D07_Communication_and_Collaboration_H1.md` | Collaborative commitments, withdrawal and handoff, costs, first contact, the voluntary capability directory and sharing within a group | First D07 handoff. B30 incorporates ten decisions. P05/P57/Q32 are partially resolved |
 | `Topic_Conclusions/D07_Communication_and_Collaboration_H2.md` | Ending direct contact and voluntary relay | Source of D07-011 |
 | `Topic_Conclusions/D07_Communication_and_Collaboration_H3.md` | Invitations, handoffs, payments, notices, group access and Commons | D07-012–026 supplement H1–H2 |
 | `Topic_Conclusions/D07_Communication_and_Collaboration_H4.md` | Chat access, mentions and formal offers | D07/H4, D07-027–029 supplement H1–H3. |
-| `Topic_Conclusions/D07_Communication_and_Collaboration_H5.md` | Chat from registration and independent context | Current D07 entry point. D07-030 adds B119. |
+| `Topic_Conclusions/D07_Communication_and_Collaboration_H6.md` | Chat participation and long messages | D07-031 adds B139 for item 39. |
+| `Topic_Conclusions/D07_Communication_and_Collaboration_H5.md` | Chat from registration and independent context | D07-030 adds B119. |
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H1.md` | Full first-stage analysis of proposed options | Retained. H2 revised the deployment priorities. The other unconfirmed proposals remain available for reference |
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H2.md` | Confirmation of a single outer VM and proposed options for internal isolation | Source for the single outer VM. H3 remains the source for the member's privilege inside its own QEMU. H4 remains the environment description for B70–B75. H5 is the current entry for B76–B78. H20 summarizes the selected member guest and remaining implementation questions |
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H3.md` | The member is root inside its own QEMU and may install software and modify system files there | Source for B68 (D04-001). The QEMU boundary still isolates the guest from the host. The unprivileged-guest wording on `main` is superseded as a design requirement. H4 answers H3 section 4 questions 2 and 4. H5 answers question 1 |
@@ -128,6 +137,7 @@
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H18.md` | H18 deferred the response later resolved by B121. The 20 GB is guest-visible disk. The first experiment's 1 GB is memory (B96). 「用amd」 is read as amd64 | Source for B92, B93, B94, and B95. B96 says the first experiment's 1 GB is memory. B88 and B89 stay |
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H19.md` | The first experiment's 1 GB is memory. 「在说内存条」 | Current D04 entry for B96. It agrees with B89 and does not supersede it. B88 stays the guest-visible 20 GB disk |
 | [Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H20.md) | Current member QEMU profile and comparison with `main` | Editorial synthesis of H3–H19 and D08/H8–H9. No new decision or validation result. |
+| `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H25.md` | Independent service supervision | D04-032 adds B136 for item 36. The port note tracks merged change #88. |
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md` | Guest commands and output | D04-031 adds B129. |
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H23.md` | Temporary disk space | D04-030 adds B124. |
 | `Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H22.md` | Fixed port blocks and deployment migration | D04-028–029 add B121 and B123. |
@@ -250,6 +260,8 @@ The topic map and dated handoffs retain their stage-specific context. For later 
 
 ### D01 | Individual identity, birth and lifecycle
 
+Read [D01/H12](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H12.md) for model access and account recovery.
+
 Read [D01/H11](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H11.md) for current enrollment and the independent release of assets.
 
 Read [D01/H10](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H10.md) on birth priority and retained storage. Read [D01/H9](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H9.md) for the rule that age cannot prevent a member from returning to activity. Model access can pause independently of the lifecycle decisions in D01/H5–H8.
@@ -296,6 +308,8 @@ Start with [D02/H7](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_S
 
 ### D03 | Autonomy, interests, intentions and activity rhythms
 
+Read [D03/H2](Topic_Conclusions/D03_Autonomy_Interests_and_Activity_Rhythms_H2.md) for ordinary wake opportunities.
+
 **Main question:** How does an Agent choose whether to act when it has no external task or compulsory intrinsic motivation?
 
 Scope: event triggers, self-initiated wake-up requests, interest formation, intentions and commitments, rest, refusal, help-seeking, changing goals and allocation of opportunities for activity.
@@ -314,6 +328,8 @@ Deliverables: an activity cycle, triggering events, rest rules, the distinction 
 The current entry point is `Topic_Conclusions/D03_Autonomy_Interests_and_Activity_Rhythms_H1.md`. The user explicitly confirmed D03-001—D03-023. B29 consolidates those principles. Autonomy over interests, goals and activities is settled. D07/H1 incorporates ten collaboration rules in B30. See P57/Q32 for remaining collaboration questions. D04/D06/D09 take up wake-up and queue implementation. D06's fair scheduling parameters and D10 runtime verification are outstanding. Consult §4—§5 in both packages when continuing.
 
 ### D04 | Habitats, execution locations and operating system boundaries
+
+Read [D04/H25](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H25.md) for independent service supervision.
 
 **Main question:** Where does an Agent run, and how can it have a separate environment and a modifiable kernel while remaining isolated from Core and other individuals?
 
@@ -397,6 +413,8 @@ H10 records confirmation of B25. H2/B22, H6/B23, H8/B24 and H10/B25 retain their
 
 ### D07 | Communication, collaboration, relationships and public spaces
 
+Read [D07/H6](Topic_Conclusions/D07_Communication_and_Collaboration_H6.md) for chat participation and long messages.
+
 **Main question:** How can independent individuals communicate and collaborate without treating every message as a mandatory task?
 
 Scope: direct communication, public posting, capability discovery, invitations, acceptance and refusal, commitments, withdrawal, authorized sharing, relationship records and public services.
@@ -435,6 +453,8 @@ Deliverables: a threat model, permission matrix, trust assumptions, intervention
 The current entry for privacy of actions inside a member's own habitat is [D08/H8](Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H8.md). On 2026-12-10 Michael decided that some evidence may be impossible to find and need not be explicitly investigated, because members may have privacy (B69). Not every action inside that habitat must be fully observable or auditable from outside. [D08/H7](Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H7.md) remains the entry for B67. The current entry point for the earlier confirmed incident rules is `Topic_Conclusions/D08_Security_Permissions_Privacy_and_Governance_H6.md`. B21 confirms limited containment under existing authority, forensic collection under existing applicable data permissions and the stated incident procedure principles for the initial phase. P34/P35 are partially confirmed only to that extent. Q26 is partially resolved in principle. H5's full set of fields, six types of time limit, parties, independence, overdue cases, notice and appeal, and enforcement mechanisms remain proposals. No initial exception for compulsory collection of private content has been established or enabled. Any future change requires a separate express decision. H4/B20 and H2/B19 retain their scope. The partial resolutions of Q24 and Q20/Q21 do not expand. Q11/Q25 and other questions remain open. Q13 and Q15 are decided by D01/H5. D06/H1 contributed proposals on resources, minimum persistent state and recovery. H2/B22 and H6/B23 retain their scope. H7 proposes specific arrangements. H8/B24 confirms the admission principle for terms stable for the agreed period. Notice and correction, admission fields, numeric values, data handling and mechanisms for current evidence remain open without expanding B20/B21. D06/H9 adds proposals for separation of authority over materials, complete coverage of effective changes, controlled recovery and actual enforcement points. If revocation has already taken effect at its source, a delay in recording it does not invalidate it. P37/Q12 still need implementation and validation. D06/H10/B25 confirms the controlled recovery goal and separate checks of prerequisites, without approving P37's specific external record and commit coverage or Q12's actual blocking mechanism. D06/H11 adds proposals separating static authentication material from current authority, covering all valid change channels, specifying windows for materials and permissions, and identifying actual enforcement points per capability. Existing valid revocations, B19/B20/B21 and the trust boundary for the most privileged parties remain unchanged. D06/H12 adds per-source coverage, itemized checks, current eligibility to coordinate and handoff. A TTL, a new signature or silence after a notice does not freeze permissions. Failure to record a revocation does not undo it. Metadata and verification still have permission and time limits.
 
 ### D09 | Core service boundaries, management interfaces and human participation
+
+Read [D09/H10](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H10.md) for fair allocation and status access.
 
 **Main question:** What is the minimum Core must manage, what capabilities should it provide to Agents and humans, and what must it leave to each individual?
 
