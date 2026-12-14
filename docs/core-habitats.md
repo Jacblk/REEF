@@ -145,6 +145,10 @@ size, private binding and SHA-256 before restoration. Another in-flight serial
 command excludes replacement. Unconfirmed host execution cannot be replaced.
 The request does not require a human approval or a complete guest history.
 
+Before stopping a guest, Core checks the target filesystem for a full
+temporary copy, concurrent replacements and host reserves. A refusal
+leaves the guest running. See [peak space and recovery](habitat-operations.md#snapshot-staging-space).
+
 **Save application data first.** Snapshot and restore stop a running guest
 through QMP and leave it stopped. They capture disk state only. QMP quit can
 lose application buffers and RAM. For application consistency, shut down
@@ -327,8 +331,9 @@ python -m reef.core --root "$CORE_ROOT" restore --member "$MEMBER_ID" --operatio
 ```
 
 New Core-managed turns explicitly have no total elapsed-time or model-step
-ceiling. Individual model requests retain their configured timeout (90 seconds
-by default). Tool safeguards and context limits remain. Members can read
+ceiling. Each connection has [first-response and idle timeouts](model-authentication.md#inference-timeouts-and-retry)
+and an optional total request deadline. Tool safeguards and context limits
+remain. Members can read
 journal headroom through `resources.read` and choose how to divide their work.
 Existing durable turns retain their saved policies and elapsed origin.
 These are local safeguards. The route does not
@@ -527,102 +532,67 @@ responses and tool effects are not automatically repeated.
 
 ## Configure context compaction
 
-Compaction runs in the core-owned harness for both OpenAI OAuth and DeepSeek
-API-key members. Core persists a policy for each model and the source model
-metadata at the top level of its profile, separately from immutable connections.
-Enabling it does not
-change an existing connection fingerprint, reasoning effort, member identity,
-QEMU allocation or credential store. New core profiles leave it disabled.
+Compaction is optional. New Core profiles start with it disabled. Each
+connection keeps its own window, override and source metadata. Registering
+the same model name at two endpoints does not join the two policies.
+Changing a policy does not change the connection fingerprint, reasoning
+effort, member identity, credentials or QEMU allocation.
 
-Run from the project root on the core host, between active turns:
+Run these commands on the Core host between turns. The two example
+connections can point at different servers for the same model.
 
 ```sh
-python -m reef.core --root "$CORE_ROOT" configure-compaction
+python -m reef.core --root "$CORE_ROOT" refresh-compaction
 python -m reef.core --root "$CORE_ROOT" compaction-status
+python -m reef.core --root "$CORE_ROOT" configure-compaction --connection local-ollama --manual-window-tokens 8192
+python -m reef.core --root "$CORE_ROOT" configure-compaction --connection my-gateway --manual-window-tokens 65536
 ```
 
-`configure-compaction` reads model catalogs for the registered connections and
-saves each model's token window and any separate provider input limit. It preserves
-explicit per-model window selections while refreshing their catalog evidence;
-it does not perform inference. The default trigger is 90 percent of the selected
-window, and the default usable window is 95 percent. A separate maximum input size also caps
-the trigger at 95 percent of that size and caps the usable window at that size.
-There is no fixed byte trigger, replacement target or eight-compaction limit.
+- `refresh-compaction` attempts each registered catalog independently.
+  `refreshed` lists successful choices. `retained` marks a failed lookup
+  with a saved policy. `unavailable` marks a failed lookup without one.
+  A missing catalog does not authorize a model-name fallback.
+- `configure-compaction --connection ID` refreshes just that connection.
+  A failed refresh leaves the old choice intact. Add
+  `--context-window-tokens N` to select a value within the provider's
+  declared maximum, or `--clear-context-window` to return to its current
+  catalog value. Use `--manual-window-tokens N` with a single connection
+  to set a trusted window offline when discovery is unavailable.
+- `configure-compaction --disable` disables compaction for new turns
+  and preserves saved overrides. Add `--connection ID` for one route.
+- Plain `configure-compaction` retains the original all-or-nothing
+  operation. If any lookup or maximum check fails, none of the
+  selections change. The legacy `--model NAME` override selector requires
+  an unambiguous match. Use `--connection` for names shared by endpoints.
 
-`compaction-status` reports `enabled`, saved `context_window_overrides` when
-present, each enabled model's resolved context, trigger and usable limits, and
-`metadata.source`. It reads only saved configuration: it does
-not call a model, open credentials, refresh the catalog or resume a task. Verify
-these recorded limits before a run. For example, an Astra catalog entry declaring
-a 272,000-token context and 872,000-token maximum selects the 272,000-token window
-when no override is present, giving a 244,800-token trigger and 258,400-token usable
-limit; it does not
-automatically expand to the maximum. A DeepSeek Flash entry declaring 1,048,576
-context tokens is resolved independently, including any declared input limit.
+`compaction-status` reads saved records without model or credential access.
+Use `connections` for the definitive mapping, including provider, endpoint,
+model, context, trigger, usable limit and `metadata.source`. The `models`
+projection includes only unique names. Formerly shared legacy choices are
+flagged during [migration](model-authentication.md#connection-records-and-upgrades).
 
-To persist an explicit window for one registered model, use its catalog-supported
-maximum or a smaller supported value. For example, when the Astra catalog permits
-872,000 tokens:
+By default, a 65,536-token window triggers compaction at 90 percent and
+allows up to 95 percent for input. A separate provider input limit can
+lower both thresholds. A larger advertised maximum requires an explicit
+selection. A manual value is an operator estimate, with no guarantee that
+the provider will accept the request.
 
-```sh
-python -m reef.core --root "$CORE_ROOT" configure-compaction --model gpt-6-astra --context-window-tokens 872000
-python -m reef.core --root "$CORE_ROOT" configure-compaction
-python -m reef.core --root "$CORE_ROOT" compaction-status
-```
+The Python equivalents are `Core.refresh_compaction()`,
+`Core.compaction_status()` and `Core.configure_compaction(connection_id=...)`.
+A trusted caller can pass `policy=ContextCompactionPolicy(N)` for an explicit
+window or `policy=None` to disable it. A `context_window_overrides` patch
+maps a selected model name to a token count or to `None` to clear it.
+Saved overrides survive ordinary refresh and disable/re-enable cycles.
+Only new turns take the new policy. A resumed turn retains its original
+snapshot. New turns can compact inherited history without rewriting the
+original operation.
 
-The selected model retains that window across ordinary catalog refreshes and
-disable/re-enable cycles. Core stores the operator selections separately in
-`context_compaction_overrides`; the choice does not replace the provider's catalog
-default or rewrite immutable model connections. Overridden metadata reports
-`source: "trusted_operator"`, preserves the original provider metadata in
-`catalog`, and records `selected_context_window_tokens`. With the default
-percentages and no tighter input or explicit compaction limit, a selected
-872,000-token window gives a 784,800-token trigger and an 828,400-token usable
-window. These values follow the selection, not a hardcoded model-name rule.
-
-Setting or clearing one model's override changes only that saved selection and
-preserves other saved overrides. These commands still refresh catalog metadata
-and derived limits for all registered models; they do not freeze other models'
-catalog-derived policies. Clear the selected model's override to return it to its
-current catalog default:
-
-```sh
-python -m reef.core --root "$CORE_ROOT" configure-compaction --model gpt-6-astra --clear-context-window
-```
-
-Every refresh validates the persisted choice against current provider limits.
-If a new catalog maximum is below the selected window, configuration fails without
-changing the saved policies or overrides; it does not silently lower the selected
-window or use a stale maximum as current authority.
-
-`configure-compaction --disable` disables the policy for subsequent turns while
-retaining the independent override map. A later plain `configure-compaction`
-re-enables it after catalog validation.
-`Core.configure_compaction()` is the Python equivalent of automatic catalog
-configuration. Its `context_window_overrides` argument accepts a patch such as
-`{"gpt-6-astra": 872000}` to set one selection, or `{"gpt-6-astra": None}` to
-clear it. Omitting the argument preserves the saved map. Setting or clearing an
-override enables compaction after catalog validation, including when it was
-previously disabled. A trusted embedding can also pass
-`policy=ContextCompactionPolicy(context_window_tokens=..., ...)` to apply an
-explicit policy to the currently registered models, or `policy=None` to disable
-it. The per-model CLI above persists a window selection independently of those
-resolved policy snapshots.
-
-Only new turns snapshot the policy; old turns without a snapshot keep their
-original behavior, and resumed turns retain their saved settings. New turns can
-compact inherited completed history without rewriting the original turn. Core
-compaction-policy changes do not revoke an active turn, which keeps its snapshot;
-subsequent new turns read the latest policy. Other core configuration changes
-still revoke stale facades and require reconstructing the core.
-
-New Core-managed turns snapshot trusted `execution_limits`: the model
-request transport cap is 32 MiB, and the old 256 KiB context ceiling and
-32,768-token cumulative usage limit do not restrict those new turns. Existing
-turns without the new snapshots retain their previous behavior. New turns have
-no total elapsed-time or model-step ceiling; individual request timeouts, tool
-safeguards and retained evidence limits remain. Summary calls use the same
-account owner and dispatch gate, and still contribute to observed usage.
+The [per-connection request budget](model-authentication.md#inference-timeouts-and-retry)
+applies to each inference and summary. The initial request budget is
+32 MiB. Ordinary Core turns have no total elapsed-time, cumulative token
+or model-step ceiling. Tool safeguards and storage checks still apply.
+Summary calls retain their account owner, dispatch identity and usage
+accounting.
 
 Every summary uses the member's same model, provider, reasoning effort and
 core-bound credentials, with no tools offered. The original context, model and

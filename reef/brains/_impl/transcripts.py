@@ -87,7 +87,8 @@ def scrub(document, *, terminal=None, reason="transcript_expired"):
                   transcript_terminal_state=terminal if terminal in TERMINAL else None)
     values["steps"] = [{key: item[key] for key in (
         "index", "kind", "phase", "dispatch_id", "dispatch_state", "dispatch_reported",
-        "dispatch_admitted", "payload_hash", "response_id") if key in item} for item in document.get("steps", [])]
+        "dispatch_admitted", "payload_hash", "response_id", "retries", "retry_reason",
+        "possible_duplicate_charge") if key in item} for item in document.get("steps", [])]
     values["calls"] = []
     for item in document.get("calls", []):
         retained = {key: item[key] for key in ("call_id", "name", "binding", "operation_id", "reference",

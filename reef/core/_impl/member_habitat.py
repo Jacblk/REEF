@@ -54,6 +54,9 @@ class MemberHabitatAdapter:
 
     def _project(self, observation):
         if observation["status"] != "known":
+            details = observation.get("result") or {}
+            if observation["reason"] == "habitat_disk_space_insufficient" and "shortfall_bytes" in details:
+                return Outcome("rejected", {"shortfall_bytes": details["shortfall_bytes"]}, reason=observation["reason"])
             return Outcome(observation["status"], reason=observation["reason"])
         result = observation["result"]
         habitat = result["habitat"]
@@ -62,7 +65,7 @@ class MemberHabitatAdapter:
         view = {key: habitat[key] for key in ("member_id", "state", "memory_mb", "vcpus", "disk_bytes",
             "data_disk_bytes", "host_port_start", "host_port_end", "external_network") if key in habitat}
         return Outcome("known", {"habitat": view, **{key: result[key] for key in
-            ("action", "operation_state") if key in result}})
+            ("action", "operation_state", "reason", "shortfall_bytes") if key in result}})
 
     def execute(self, action, arguments, operation_id):
         if arguments or action not in self.commands:

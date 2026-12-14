@@ -16,21 +16,20 @@ Security and durability invariants (matching DeepSeekResponsesModel):
 from __future__ import annotations
 
 import json
-import math
 import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model import (
     _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard, _refusal_error)
 from reef.brains._impl.protocol_convert import anthropic_to_responses, responses_to_anthropic
 from reef.brains._impl.responses_stream import StreamTerminalFailure, StreamUnconfirmed
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
+from reef.brains.contracts import ModelStepError, valid_model_name
 from reef.capabilities.contracts import json_copy
 
 
-_MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _MSG_ID = re.compile(r"[A-Za-z0-9_-]{1,200}")
 CACHE_BREAKPOINTS = 4
@@ -235,6 +234,8 @@ class AnthropicMessagesModel:
     anthropic_version = "2023-06-01"
     default_credential_ref = "reef-core-anthropic-api-key"
 
+    supports_request_policy = True
+
     def __init__(
         self,
         broker: Any,
@@ -282,18 +283,14 @@ class AnthropicMessagesModel:
         max_response_bytes: int = 2097152,
         interrupted: Any = lambda: False,
         max_output_tokens: int | None = None,
+        attempt: inference.Attempt | None = None,
     ) -> dict[str, Any]:
         del credential_ref
         if (
-            type(model) is not str
-            or _MODEL_NAME.fullmatch(model) is None
+            not valid_model_name(model, allow_slash=True)
             or type(input_items) is not list
             or type(tools) is not list
-            or type(timeout_seconds) not in (int, float)
-            or not math.isfinite(timeout_seconds)
-            or not 0.05 <= timeout_seconds <= 120
-            or type(max_response_bytes) is not int
-            or not 1024 <= max_response_bytes <= 8388608
+            or not inference.valid(timeout_seconds, max_response_bytes, attempt)
             or not callable(guard)
             or not callable(interrupted)
             or (
@@ -304,8 +301,8 @@ class AnthropicMessagesModel:
             raise ModelStepError("model_request_invalid")
 
         try:
-            items = json_copy(input_items, MODEL_REQUEST_MAX_BYTES)
-            catalog = json_copy(tools, MODEL_REQUEST_MAX_BYTES)
+            items = json_copy(input_items, inference.request_limit(attempt))
+            catalog = json_copy(tools, inference.request_limit(attempt))
             if any(type(item) is not dict for item in items):
                 raise ValueError()
             anth_items = responses_to_anthropic(items)
@@ -345,7 +342,7 @@ class AnthropicMessagesModel:
             if anth_tools:
                 payload["tools"] = anth_tools
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(body) > MODEL_REQUEST_MAX_BYTES:
+            if len(body) > inference.request_limit(attempt):
                 raise ValueError()
         except (ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid") from None
@@ -359,7 +356,7 @@ class AnthropicMessagesModel:
             endpoint=self.endpoint,
             input_items=payload["messages"],
             tools=payload.get("tools", []),
-            request_bytes=len(body),
+            max_bytes=inference.request_limit(attempt), request_bytes=len(body),
             max_output_tokens=budget,
         )
         try:
@@ -382,7 +379,7 @@ class AnthropicMessagesModel:
                 urlsplit(self.endpoint),
                 body,
                 headers,
-                {"timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes},
+                inference.settings(timeout_seconds, max_response_bytes, attempt),
                 guard,
                 {"model": model},
                 interrupted=interrupted,

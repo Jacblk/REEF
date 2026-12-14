@@ -112,6 +112,12 @@ class TestAnthropicMessagesModel(unittest.TestCase):
         self.assertEqual(captured["body"]["system"], "sys")
         self.assertEqual(captured["body"]["tools"][0]["input_schema"], {"type": "object"})
 
+        gateway = AnthropicMessagesModel(self.broker, credential_ref="anth-key", transport=fake_transport,
+                                         endpoint="https://gateway.invalid/v1/messages")
+        gateway.step(model="lab/name", input_items=[{"role": "user", "content": "Hello"}],
+                     tools=[], guard=lambda *args: True)
+        self.assertEqual(captured["body"]["model"], "lab/name")
+
         # HTTP 401 raises AuthRequired.
         m401 = AnthropicMessagesModel(self.broker, credential_ref="anth-key", transport=lambda *a, **kw: (401, b""))
         with self.assertRaises(AuthRequired):

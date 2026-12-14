@@ -539,6 +539,28 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual([operation_id for _, _, operation_id in calls],
                          [operation_id for _, operation_id, _ in outcomes])
 
+    def test_summary_retries_only_its_inference_and_keeps_one_logical_dispatch(self):
+        from reef.brains import ModelRequestPolicy
+        from reef.brains._impl.inference import Transient
+
+        def timeout(request):
+            raise Transient("model_first_response_timeout", sent=True)
+
+        call = replace(self.call, history=({"role": "user", "content": "Earlier task."},
+                                          final("x" * 18000)["output"][0]))
+        model = ScriptedModel(timeout, final("Keep the prior result."), final("Reply."))
+        outcomes = []
+        backend = self.backend(model, request_policy=ModelRequestPolicy(backoff_seconds=.05),
+            dispatch_result=lambda original, kind, op, state: outcomes.append((kind, op, state)))
+        self.assertEqual(self.submit(backend, call, "Finish.").state, "completed")
+        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(model.requests[0]["input_items"], model.requests[1]["input_items"])
+        self.assertEqual(model.requests[0]["tools"], [])
+        self.assertEqual([(kind, state) for kind, _, state in outcomes],
+                         [("compaction", "settled"), ("model", "settled")])
+        plan, = backend.inspect(call)["compactions"]
+        self.assertTrue(plan["steps"][0]["possible_duplicate_charge"])
+
     def test_one_task_can_complete_after_more_than_eight_compactions(self):
         class LargeCounter(CounterAdapter):
             def execute(self, action, arguments, operation_id):

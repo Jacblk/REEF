@@ -1,6 +1,6 @@
 """Core-authorized durable allocation, original launch, observation, and stop."""
 
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, ExitStack, nullcontext
 from dataclasses import replace
 import json
 import os
@@ -15,7 +15,7 @@ from reef._foundation import canonical, digest, safe_directory
 from reef.capabilities.contracts import Outcome, json_copy
 from reef.habitats.contracts import PORTS_PER_MEMBER, QemuAllocation
 from reef.members import retention_allows_activity
-from . import deployments, installation, network, port_ledger, snapshots
+from . import copy_space, deployments, installation, network, port_ledger, snapshots
 from .capability import HabitatsAdapter
 from .qemu import LinuxQemuDriver
 
@@ -78,7 +78,7 @@ class QemuManager:
     def __init__(self, root, *, members, authorize, image, image_sha256=None,
                  qemu_binary="qemu-system-x86_64",
                  memory_mb=1024, vcpus=1, disk_mb=20480, max_habitats=None,
-                 driver=None, checkpoint=None, clock=time.time_ns, launch_check=None):
+                 driver=None, checkpoint=None, clock=time.time_ns, launch_check=None, disk_floor=None):
         if not callable(authorize):
             raise ValueError("An explicit habitat authorization policy is required")
         if type(disk_mb) is not int or not 32 <= disk_mb <= 1048576:
@@ -100,6 +100,7 @@ class QemuManager:
         self.max_habitats, self.clock = max_habitats, clock
         self.driver = driver or LinuxQemuDriver(qemu_binary=qemu_binary)
         self.launch_check = launch_check
+        self.disk_floor = disk_floor
         self.checkpoint = checkpoint or (lambda event: None)
         self.deployment = deployments.describe(image_sha256, memory_mb, vcpus, disk_mb, qemu_binary)
         self.configuration = digest(self.deployment)
@@ -794,7 +795,7 @@ class QemuManager:
         if refused := self._mutation_refusal(context, row):
             return refused
         allocation = self._object(row, instance)
-        with snapshots.disk_lock(allocation.runtime_dir) as locked:
+        with snapshots.disk_lock(allocation.runtime_dir) as locked, ExitStack() as staging:
             if not locked:
                 return Outcome("rejected", reason="concurrent_habitat_operation")
             current = self._observe(allocation)
@@ -821,6 +822,12 @@ class QemuManager:
                 if content != profile.get("snapshot_sha256"):
                     return Outcome("rejected", reason="snapshot_content_unconfirmed")
 
+            try:
+                recheck = staging.enter_context(copy_space.reserve(
+                    target.parent, current.disk_bytes, self.root, self.disk_floor))
+            except copy_space.SpaceUnavailable as exc:
+                return Outcome("rejected", exc.details or None, reason=exc.reason)
+
             with self._db(write=True) as db:
                 if not self._unchanged(db, row):
                     return Outcome("rejected", reason="concurrent_habitat_operation")
@@ -834,6 +841,7 @@ class QemuManager:
                 if not admitted():
                     return Outcome("unknown", reason="disk_operation_authority_revoked")
                 if current.state == "running":
+                    recheck()
                     stop = self.execute(context, "stop", {"member_id": member_id}, digest([key, "stop"])[:32])
                     current = self._observe(current)
                     if (stop.status != "known" or stop.result["operation_state"] != "completed"
@@ -841,6 +849,7 @@ class QemuManager:
                         return Outcome("unknown", reason="original_stop_unconfirmed")
                 if action == "snapshot":
                     content, pin = snapshots.pin_content(source, current.disk_bytes)
+                recheck()
                 snapshots.copy_disk(source, target, current.disk_bytes, replace=replace, authorize=admitted, source_pin=pin)
                 if action == "snapshot":
                     # A crash between rename and commit leaves the old digest. A
@@ -851,6 +860,11 @@ class QemuManager:
                 self.checkpoint(action + "_published")
                 return self._settle(key, Outcome("known", {
                     "habitat": current.public(), "operation_state": "completed", "action": action}))
+            except copy_space.SpaceUnavailable as exc:
+                # No publication was attempted. Preserve a stopped guest's state
+                # and make the original request terminal even after recovery.
+                return self._settle(key, Outcome("known", {"habitat": current.public(),
+                    "operation_state": "failed", "action": action, "reason": exc.reason, **exc.details}))
             except Exception:
                 # This operation may already have published. Never repeat it on lookup.
                 return Outcome("unknown", reason="disk_operation_unconfirmed")

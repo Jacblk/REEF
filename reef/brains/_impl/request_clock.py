@@ -1,0 +1,85 @@
+"""Bound DNS, connect, TLS, headers and streaming reads on a single socket."""
+
+import socket
+import threading
+import time
+
+
+class RequestClock:
+    """One watchdog per attempt. The absolute deadline never moves on progress."""
+
+    def __init__(self, timeout, attempt, interrupted):
+        self.idle = attempt.policy.idle_seconds if attempt else None
+        self.total = attempt.deadline if attempt else None
+        self.deadline = self._bound(timeout)
+        self.interrupted = interrupted
+        self.expired = self.cancelled = False
+        self._socket = None
+        self._changed = threading.Condition()
+        self._finished = threading.Event()
+
+    def _bound(self, seconds):
+        when = time.monotonic() + seconds
+        return min(when, self.total) if self.total is not None else when
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        if self.expired or self.cancelled or remaining <= 0:
+            raise TimeoutError("Request stopped")
+        return remaining
+
+    def track(self, current):
+        with self._changed:
+            self._socket = current
+            self.remaining()
+        return current
+
+    def progress(self):
+        with self._changed:
+            self.remaining()
+            if self.idle is not None:
+                self.deadline = self._bound(self.idle)
+                self._changed.notify()
+
+    def _close(self):
+        if self._socket is not None:
+            try:
+                self._socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self._socket.close()
+
+    def _watch(self):
+        with self._changed:
+            while not self._finished.is_set():
+                remaining = self.deadline - time.monotonic()
+                if remaining <= 0:
+                    self.expired = True
+                    self._close()
+                    return
+                self._changed.wait(remaining)
+
+    def _interrupt(self):
+        while not self._finished.wait(.05):
+            try:
+                if not self.interrupted():
+                    continue
+            except Exception:
+                pass  # Loss of the interruption check must stop dispatch.
+            with self._changed:
+                if not self._finished.is_set():
+                    self.cancelled = True
+                    self._close()
+                return
+
+    def __enter__(self):
+        threading.Thread(target=self._watch, daemon=True).start()
+        if self.interrupted is not None:
+            threading.Thread(target=self._interrupt, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        with self._changed:
+            self._finished.set()
+            self._changed.notify()
+            self._close()

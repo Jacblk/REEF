@@ -2,9 +2,10 @@
 
 from reef.capabilities.contracts import CommandSpec, Field, Outcome
 from reef._foundation import digest
-from reef.brains import BrainsAdapter, ModelStepError, RefreshUnknown
+from reef.brains import BrainsAdapter, ModelRequestPolicy, ModelStepError, RefreshUnknown
 
 from .accounts import identifier, reply
+from .model_access import _MemberModel
 from .routes import api_key_route, direct_route, local_no_auth_route, subscription_route
 
 
@@ -303,7 +304,15 @@ class ObservedModel:
 
     def step(self, **arguments):
         try:
-            return self.model.step(**arguments)
+            model = self.model
+            attempt = arguments.get("attempt")
+            if isinstance(model, _MemberModel):
+                # Turns written before per-route policies retain the profile
+                # defaults and cannot acquire live retries on upgrade.
+                policy = attempt.policy if attempt is not None else ModelRequestPolicy(
+                    first_response_seconds=self.core.profile["budgets"]["timeout_seconds"], max_retries=0)
+                model = model._for_turn(policy)
+            return model.step(**arguments)
         except RefreshUnknown as error:
             # Credential recovery remains operator-owned. A confirmed unsent
             # inference can safely wait for it under the original turn ID.

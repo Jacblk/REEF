@@ -11,8 +11,8 @@ def host_floor(core):
     return service._pressure.minimum["storage"] if service else HOST_FLOOR
 
 
-def _reserve(core):
-    volume = core.root / "conversations"
+def storage_reserve(core, volume):
+    """Protect the host and outstanding control writes on the target volume."""
     ledger, frozen = core._resources.conversation_reserve()
     if core._resources.root.stat().st_dev != volume.stat().st_dev:
         ledger = 0
@@ -34,7 +34,7 @@ def store(core):
                 current = ConversationStore(core.root, human_id=human_id,
                                             member_available=core._member_available,
                                             fresh_id=core._resources.fresh_id,
-                                            external_reserve=lambda: _reserve(core))
+                                            external_reserve=lambda: storage_reserve(core, core.root / "conversations"))
             except ConversationStoreMalformed as error:
                 # Remember the refusal for this process. A later call must not
                 # create a replacement image while the bad file is still here,

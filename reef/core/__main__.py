@@ -11,7 +11,7 @@ import sys
 import threading
 import warnings
 
-from reef.brains import AuthRequired, ModelStepError, RefreshUnknown
+from reef.brains import AuthRequired, ContextCompactionPolicy, ModelStepError, RefreshUnknown
 from reef.core._impl.api_providers import ApiKeyRegistrationError, find_service
 from reef.core._impl.runtime import Core, ModelNotConfigured
 from reef.core._impl.service import CoreService, CoreServiceClient
@@ -213,13 +213,30 @@ def parser():
     refresh = commands.add_parser("refresh", help="Explicitly renew the core's optional OpenAI OAuth session near expiry")
     refresh.add_argument("--refresh-window-seconds", type=int, default=30, metavar="SECONDS",
                          help="Renew when at most this many seconds remain (0-300; default: 30)")
+    commands.add_parser("migrate-connections", help="Verify and move legacy connection records offline")
+    request_status = commands.add_parser("request-status", help="Read a connection's inference limits offline")
+    request_status.add_argument("--connection", required=True)
+    request = commands.add_parser("configure-request", help="Set inference limits for new turns on one connection")
+    request.add_argument("--connection", required=True)
+    request.add_argument("--first-response-seconds", type=float)
+    request.add_argument("--idle-seconds", type=float)
+    total = request.add_mutually_exclusive_group()
+    total.add_argument("--total-seconds", type=float, help="Include all attempts and waits")
+    total.add_argument("--no-total-timeout", action="store_true")
+    request.add_argument("--max-request-bytes", type=int)
+    request.add_argument("--max-response-bytes", type=int)
+    request.add_argument("--max-retries", type=int, help="Zero disables retries. An empty attempt can still be billed")
+    request.add_argument("--backoff-seconds", type=float)
     commands.add_parser("compaction-status", help="Read the context policy without model or credential access")
+    commands.add_parser("refresh-compaction", help="Independently refresh all available context windows")
     compaction = commands.add_parser("configure-compaction", help="Discover model token windows for new turns")
     compaction.add_argument("--disable", action="store_true")
+    compaction.add_argument("--connection", help="Only change the named connection")
     compaction.add_argument("--model", help="Registered model whose persistent window override is changed")
     window = compaction.add_mutually_exclusive_group()
     window.add_argument("--context-window-tokens", type=int, help="Persist a window override across catalog refreshes")
     window.add_argument("--clear-context-window", action="store_true", help="Return this model to its catalog window")
+    window.add_argument("--manual-window-tokens", type=int, help="Set a trusted connection window without a catalog")
     provider = commands.add_parser("register-deepseek",
         help="Register the built-in DeepSeek API-key route without a key")
     provider.add_argument("--connection", default="deepseek-flash")
@@ -505,15 +522,41 @@ def run(options):
             raise ValueError("Invalid route evidence file")
         observation = json.loads(path.read_text(encoding="utf-8"))
         return core.observe_resources(options.account, observation, options.operation_id)
+    if options.action == "migrate-connections":
+        return {"status": "known", "result": core.migrate_connections()}
+    if options.action == "request-status":
+        return {"status": "known", "result": core.request_policy(options.connection)}
+    if options.action == "configure-request":
+        fields = ("first_response_seconds", "idle_seconds", "total_seconds", "max_request_bytes",
+                  "max_response_bytes", "max_retries", "backoff_seconds")
+        changes = {name: getattr(options, name) for name in fields if getattr(options, name) is not None}
+        if options.no_total_timeout:
+            changes["total_seconds"] = None
+        return {"status": "known", "result": core.configure_request(options.connection, **changes)}
     if options.action == "compaction-status":
         return {"status": "known", "result": core.compaction_status()}
+    if options.action == "refresh-compaction":
+        return {"status": "known", "result": core.refresh_compaction()}
     if options.action == "configure-compaction":
-        change_window = options.context_window_tokens is not None or options.clear_context_window
-        if ((options.model is not None) != change_window or options.disable and change_window):
-            raise ValueError("Window changes require a model and cannot be combined with disabling compaction")
-        overrides = {options.model: options.context_window_tokens} if change_window else None
-        configured = (core.configure_compaction(policy=None) if options.disable else
-                      core.configure_compaction(context_window_overrides=overrides))
+        manual = options.manual_window_tokens
+        change_window = options.context_window_tokens is not None or options.clear_context_window or manual is not None
+        if (options.disable and change_window or manual is not None and not options.connection
+                or options.model and not change_window):
+            raise ValueError("Select a single connection for a manual window and disable separately")
+        model = options.model
+        if options.connection is not None and change_window:
+            registered = core.connection(options.connection)["model"]
+            if model is not None and model != registered:
+                raise ValueError("The model must match the selected connection")
+            model = registered
+        if change_window and not model:
+            raise ValueError("Window changes require a model or connection")
+        overrides = {model: manual if manual is not None else options.context_window_tokens} if change_window else None
+        selection = {"policy": None} if options.disable else {}
+        if manual is not None:
+            selection["policy"] = ContextCompactionPolicy(manual)
+        configured = core.configure_compaction(connection_id=options.connection,
+                                               context_window_overrides=overrides, **selection)
         return {"status": "known", "result": configured}
     if options.action == "set-enrollment":
         return core.set_enrollment_limit(options.max_members, options.operation_id)

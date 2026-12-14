@@ -2534,6 +2534,34 @@
       "git_blob": "41154c067a98c8da058368917a7d07d60695b921",
       "bytes": 3187,
       "sha256": "6050bfa3f0406c6fa8c0a0be827f8a6913b26fbda34fb01835d73ea0e7305933"
+    },
+    {
+      "source_commit": "4c8bb836736ea62ab9448955d8a17ba7b431d1e0",
+      "source_path": "REEF_Design_Documents/02_Decision_Register.md",
+      "git_blob": "055efde0444b5824235dd51b6adbee2cf1c43d0f",
+      "bytes": 501364,
+      "sha256": "572051e6dcf40e6467b6d0dafe8d651457d85883d98c1b77b0c8d72adbaa1c67"
+    },
+    {
+      "source_commit": "4c8bb836736ea62ab9448955d8a17ba7b431d1e0",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H23.md",
+      "git_blob": "1b524f85a8e583ad79740db518021328da011a02",
+      "bytes": 2144,
+      "sha256": "17728b586bda4e46270d91e745e86b7ef71a7771f4e18dce40a3dc5a2770ac19"
+    },
+    {
+      "source_commit": "4c8bb836736ea62ab9448955d8a17ba7b431d1e0",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D09_Core_Control_Storage_H8.md",
+      "git_blob": "802f00c76daf7f968e9795c2eae942873c3b289b",
+      "bytes": 2382,
+      "sha256": "02be6428df7ec797bb4c02dc204d1e48b2a63dfde90bcc4364adb33333745fda"
+    },
+    {
+      "source_commit": "4c8bb836736ea62ab9448955d8a17ba7b431d1e0",
+      "source_path": "REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H8.md",
+      "git_blob": "231daf2bfe09fe6c02ba30d4af0fde341e8b2450",
+      "bytes": 4207,
+      "sha256": "de7a44e2f433e39d701c9aac04fadba94be63490cb3e9a6336caebec5bace626"
     }
   ]
 }

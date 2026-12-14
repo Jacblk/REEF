@@ -8,13 +8,13 @@ public brains adapters; it does not create another identity or permission store.
 
 import math
 from pathlib import Path
-import re
+import sys
 import threading
 import time
 
 from reef.brains import (AuthRequired, CredentialBroker, ModelStepError,
                          OpenAIPlanOAuth, OpenAIResponsesModel, RefreshUnknown)
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelRequestPolicy, valid_model_name
 from reef.capabilities import Context
 from reef.capabilities.contracts import json_copy
 from reef.members import retention_allows_activity
@@ -71,15 +71,13 @@ class _MemberModelPolicy:
         if (not isinstance(context, Context) or not callable(getattr(members, "execute", None))
                 or type(models) is not tuple or len(models) > 128
                 or len(set(models)) != len(models)
-                or any(type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:/-]{1,200}", model) is None
-                       or ".." in model or model.startswith("/") or model.endswith("/")
-                       for model in models)
+                or any(not valid_model_name(model, allow_slash=True) for model in models)
                 or not callable(model_factory) or not callable(clock)):
             raise ValueError("Core model access requires trusted registry, context and model configuration")
-        if (type(max_context_bytes) is not int or not 1 <= max_context_bytes <= MODEL_REQUEST_MAX_BYTES
-                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
+        if (type(max_context_bytes) is not int or not 1 <= max_context_bytes < sys.maxsize
+                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes < sys.maxsize
                 or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
-                or not .05 <= timeout_seconds <= 120):
+                or not .05 <= timeout_seconds <= threading.TIMEOUT_MAX):
             raise ValueError("Invalid core model request limits")
         self._members, self._context, self._models = members, context, frozenset(models)
         self._limits = {"max_context_bytes": max_context_bytes,
@@ -218,31 +216,40 @@ class CoreModelAccess(_MemberModelPolicy):
 class _MemberModel:
     """A trusted core object; never serialize it or expose it to guest Python."""
 
-    def __init__(self, owner, context, authorize):
+    def __init__(self, owner, context, authorize, *, limits=None):
         self._owner, self._context, self._authorize = owner, context, authorize
+        self._limits = owner._limits if limits is None else limits
+
+    def _for_turn(self, policy):
+        """Only the trusted harness may supply an earlier turn's pinned budget."""
+        if type(policy) is not ModelRequestPolicy:
+            raise ModelStepError("core_model_request_rejected")
+        return _MemberModel(self._owner, self._context, self._authorize, limits={
+            "timeout_seconds": policy.first_response_seconds, "max_context_bytes": policy.max_request_bytes,
+            "max_response_bytes": policy.max_response_bytes})
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
              timeout_seconds=60, max_response_bytes=1048576, interrupted=lambda: False,
-             max_output_tokens=None):
+             max_output_tokens=None, attempt=None):
         owner = self._owner
         if (type(model) is not str or model not in owner._models
                 or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
-                or not .05 <= timeout_seconds <= 120
-                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
+                or not .05 <= timeout_seconds <= threading.TIMEOUT_MAX
+                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes < sys.maxsize
                 or type(input_items) is not list or type(tools) is not list
                 or max_output_tokens is not None and (type(max_output_tokens) is not int
                     or not 1 <= max_output_tokens <= 100000000)
                 or not callable(guard) or not callable(interrupted)):
             raise ModelStepError("core_model_request_rejected")
         try:
-            copied = json_copy({"input_items": input_items, "tools": tools}, owner._limits["max_context_bytes"])
+            copied = json_copy({"input_items": input_items, "tools": tools}, self._limits["max_context_bytes"])
         except (ValueError, TypeError, RecursionError, UnicodeError):
             raise ModelStepError("core_model_context_budget_exceeded") from None
         # The guest cannot select a credential. This argument exists solely for
         # compatibility with ReefAgentBackend's injected one-step interface.
         del credential_ref
-        timeout_seconds = min(timeout_seconds, owner._limits["timeout_seconds"])
-        max_response_bytes = min(max_response_bytes, owner._limits["max_response_bytes"])
+        timeout_seconds = min(timeout_seconds, self._limits["timeout_seconds"])
+        max_response_bytes = min(max_response_bytes, self._limits["max_response_bytes"])
         policy_arguments = {"member_id": self._context.principal, "model": model,
                             "timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes}
         output_options = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
@@ -269,9 +276,9 @@ class _MemberModel:
                     request_bytes=None, max_output_tokens=None):
             if model != requested_model or endpoint != owner.endpoint:
                 raise ModelStepError("core_model_recipient_rejected")
-            actual = json_copy({"input_items": input_items, "tools": tools}, owner._limits["max_context_bytes"])
+            actual = json_copy({"input_items": input_items, "tools": tools}, self._limits["max_context_bytes"])
             if complete and (type(request_bytes) is not int
-                    or not 1 <= request_bytes <= owner._limits["max_context_bytes"]
+                    or not 1 <= request_bytes <= self._limits["max_context_bytes"]
                     or output_options and max_output_tokens != output_options["max_output_tokens"]):
                 raise ModelStepError("core_model_request_rejected")
             bind = getattr(guard, "for_request", None) if complete else None
@@ -311,9 +318,12 @@ class _MemberModel:
         check()
         try:
             adapter = owner._step_model(check)
+            transport_options = dict(output_options)
+            if attempt is not None and getattr(adapter, "supports_request_policy", False) is True:
+                transport_options["attempt"] = attempt
             result = adapter.step(model=model, input_items=copied["input_items"], tools=copied["tools"],
                 credential_ref=owner._credential_ref, guard=allowed, timeout_seconds=timeout_seconds,
-                max_response_bytes=max_response_bytes, interrupted=interrupted, **output_options)
+                max_response_bytes=max_response_bytes, interrupted=interrupted, **transport_options)
             # Only model observations cross this seam. Never return a broker,
             # credential lease, provider transport or arbitrary injected object.
             if type(result) is not dict or set(result) - {"output", "usage", "response_id"}:

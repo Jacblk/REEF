@@ -6,17 +6,17 @@ successful completion event. It never retries or performs implicit OAuth refresh
 """
 
 import json
-import math
 import re
 from urllib.parse import urlsplit
 
+from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.model import (
     _Denied, _check_direct_status, _exchange, _http_error, _invalid_number, _json_object, _payload_guard,
     _refusal_error, _refusal_reason)
 from reef.brains._impl.responses_stream import (
     StreamTerminalFailure, StreamUnconfirmed, _StreamTerminal, parse_responses_sse)
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError as ModelError
+from reef.brains.contracts import ModelStepError as ModelError, valid_model_name
 from reef.capabilities.contracts import json_copy
 
 
@@ -104,6 +104,8 @@ class OpenAIResponsesModel:
     endpoint = "https://api.openai.com/v1/responses"
     default_credential_ref = "reef-core-openai-api-key"
 
+    supports_request_policy = True
+
     def __init__(self, broker, *, reasoning_effort=None, transport=_exchange,
                  auth_method="oauth", endpoint=None, credential_ref=None):
         if reasoning_effort is not None and (type(reasoning_effort) is not str or reasoning_effort not in {
@@ -131,16 +133,18 @@ class OpenAIResponsesModel:
                 "Content-Type": "application/json", "Accept": "text/event-stream"}
 
     def _models_endpoint(self):
-        if self.endpoint.endswith("/responses"):
-            return self.endpoint[:-len("/responses")] + "/models"
-        return "https://api.openai.com/v1/models"
+        endpoint = urlsplit(self.endpoint)
+        if not endpoint.path.endswith("/responses") or endpoint.query or endpoint.fragment:
+            raise ModelError("model_context_metadata_unavailable")
+        return endpoint._replace(path=endpoint.path.removesuffix("/responses") + "/models")
 
     def catalog(self, credential_ref=None):
         """Return current account choices; this does not establish inference access."""
+        endpoint = self._models_endpoint()
         headers = self._headers(credential_ref)
         headers["Accept"] = "application/json"
         try:
-            status, data = self.transport(urlsplit(self._models_endpoint()), None,
+            status, data = self.transport(endpoint, None,
                 headers, {"timeout_seconds": 30, "max_response_bytes": 1048576}, lambda *args: True, {}, method="GET")
             self._status(status, data, secret=headers["Authorization"][7:])
             value = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
@@ -181,7 +185,7 @@ class OpenAIResponsesModel:
 
     def context_limits(self, model, *, credential_ref=None):
         """Explicit account-metadata request; never infer limits from a model name."""
-        if type(model) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model) is None:
+        if not valid_model_name(model, allow_slash=self.auth_method == "api_credentials"):
             raise ModelError("model_request_invalid")
         selected = next((item for item in self.catalog(credential_ref) if item["slug"] == model), None)
         if selected is None or type(selected.get("context_window")) is not int:
@@ -224,12 +228,10 @@ class OpenAIResponsesModel:
 
     def step(self, *, model, input_items, tools, credential_ref, guard,
              timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,
-             max_output_tokens=None):
-        if (type(model) is not str or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", model)
+             max_output_tokens=None, attempt=None):
+        if (not valid_model_name(model, allow_slash=self.auth_method == "api_credentials")
                 or type(input_items) is not list or type(tools) is not list
-                or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
-                or not .05 <= timeout_seconds <= 120
-                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
+                or not inference.valid(timeout_seconds, max_response_bytes, attempt)
                 or max_output_tokens is not None and (type(max_output_tokens) is not int
                     or not 1 <= max_output_tokens <= 100000000)):
             raise ModelError("model_request_invalid")
@@ -238,8 +240,8 @@ class OpenAIResponsesModel:
             # Do not silently omit an output safeguard required by the caller.
             raise ModelError("subscription_output_limit_unsupported")
         try:
-            items = json_copy(input_items, MODEL_REQUEST_MAX_BYTES)
-            catalog = json_copy(tools, MODEL_REQUEST_MAX_BYTES)
+            items = json_copy(input_items, inference.request_limit(attempt))
+            catalog = json_copy(tools, inference.request_limit(attempt))
             for item in items:
                 if type(item) is not dict or item.get("role") == "system":
                     raise ValueError()
@@ -259,7 +261,7 @@ class OpenAIResponsesModel:
                 payload["tools"] = [{"type": "namespace", "name": "reef",
                     "description": "Tools authorized and executed by this Reef member.", "tools": catalog}]
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(body) > MODEL_REQUEST_MAX_BYTES:
+            if len(body) > inference.request_limit(attempt):
                 raise ValueError()
         except (ValueError, TypeError, RecursionError):
             raise ModelError("model_request_invalid") from None
@@ -267,7 +269,7 @@ class OpenAIResponsesModel:
             raise ModelError("model_interrupted")
         guard = _payload_guard(guard, model=model, endpoint=self.endpoint,
                                input_items=payload["input"], tools=payload.get("tools", []),
-                               request_bytes=len(body), max_output_tokens=payload.get("max_output_tokens"))
+                               max_bytes=inference.request_limit(attempt), request_bytes=len(body), max_output_tokens=payload.get("max_output_tokens"))
         try:
             if guard("model_request", {"model": model}) is not True:
                 raise ModelError("model_permission_revoked")
@@ -279,7 +281,7 @@ class OpenAIResponsesModel:
         try:
             response_info = {}
             status, stream = self.transport(urlsplit(self.endpoint), body,
-                headers, {"timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes},
+                headers, inference.settings(timeout_seconds, max_response_bytes, attempt),
                 guard, {"model": model}, interrupted=interrupted, read_error_body=True,
                 response_info=response_info, stop_body=_StreamTerminal())
             if interrupted():

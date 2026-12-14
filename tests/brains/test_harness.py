@@ -128,6 +128,22 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(model.requests[1]["input_items"][-1]["type"], "function_call_output")
         self.assertEqual(json.loads(model.requests[2]["input_items"][-1]["output"])["result"], {"total": 11})
 
+    def test_timeout_after_a_real_tool_result_does_not_repeat_the_tool(self):
+        from reef.brains import ModelRequestPolicy
+        from reef.brains._impl.inference import Transient
+
+        def timeout(request):
+            raise Transient("model_first_response_timeout", sent=True)
+
+        adapter = self.counter()
+        model = ScriptedModel(choose("counter.add", {"amount": 3}), timeout, final("Recorded."))
+        backend = self.backend(model, request_policy=ModelRequestPolicy(backoff_seconds=.05))
+        self.assertEqual(backend.submit(self.call, "Count.", self.events.append, self.guard).state, "completed")
+        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(model.requests[1]["input_items"], model.requests[2]["input_items"])
+        self.assertEqual(adapter.total, 3)
+        self.assertEqual(len(adapter.dispatches), 1)
+
     def test_model_recovers_from_ordinary_tool_error(self):
         adapter = self.counter()
         model = ScriptedModel(choose("counter.add", {"amount": -3}),

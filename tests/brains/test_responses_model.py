@@ -123,6 +123,33 @@ class ResponsesModelTests(unittest.TestCase):
             self.step(interrupted=lambda: True)
         self.assertEqual(len(self.requests), before)
 
+    def test_catalog_requires_a_responses_path_before_acquiring_a_credential(self):
+        acquired = []
+        self.broker.register_api("gateway", lambda: acquired.append(True) or "gateway-secret")
+        for endpoint in ("https://responses", "https://gateway.invalid/v1/infer"):
+            with self.subTest(endpoint=endpoint):
+                acquired.clear()
+                self.requests.clear()
+                model = OpenAIResponsesModel(self.broker, auth_method="api_credentials",
+                                              transport=self.transport, endpoint=endpoint)
+                with self.assertRaises(ModelStepError):
+                    model.catalog("gateway")
+                self.assertEqual(acquired, [])
+                self.assertEqual(self.requests, [])
+
+    def test_custom_responses_keeps_qualified_model_and_catalog_on_the_configured_origin(self):
+        self.broker.register_api("gateway", lambda: "gateway-secret")
+        self.model = OpenAIResponsesModel(self.broker, auth_method="api_credentials", transport=self.transport,
+                                          endpoint="https://gateway.invalid/custom/v1/responses")
+        self.data = json.dumps({"models": [{"slug": "lab/name", "display_name": "Lab", "visibility": "list",
+                                            "context_window": 8192}]}).encode()
+        self.assertEqual(self.model.context_limits("lab/name", credential_ref="gateway")["context_window_tokens"], 8192)
+        self.assertEqual(self.requests[0]["url"], "https://gateway.invalid/custom/v1/models")
+        self.data = None
+        self.step(model="lab/name", credential_ref="gateway")
+        self.assertEqual(self.requests[-1]["body"]["model"], "lab/name")
+        self.assertEqual(self.requests[-1]["url"], self.model.endpoint)
+
     def test_catalog_is_separate_from_inference_and_filters_visibility(self):
         self.data = json.dumps({"models": [{"slug": "visible", "display_name": "Visible", "visibility": "list"},
                                            {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"}]}).encode()

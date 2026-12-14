@@ -3,8 +3,8 @@
 import json
 
 from reef._foundation import digest
-from reef.capabilities.contracts import json_copy
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
+from reef.capabilities.contracts import json_copy
 
 
 class SyntheticMemoryContext:
@@ -182,8 +182,12 @@ class SyntheticMemoryContext:
                 selected["requirement"] == "required" and item not in payload["input_items"]
                 for selected, item in zip(observed["selection"], fresh["items"])):
             return False
+        return self._disclose(call, session, payload, manifest)
+
+    def _disclose(self, call, session, payload, manifest):
+        limit = getattr(call, "request_limit_bytes", MODEL_REQUEST_MAX_BYTES)
         return self.disclose(session.context, json_copy(manifest["recipient"]),
-                             json_copy(payload, MODEL_REQUEST_MAX_BYTES), json_copy(manifest, 262144)) is True
+                             json_copy(payload, limit), json_copy(manifest, 262144)) is True
 
     def dependencies(self, call, session, binding, arguments, outcome):
         """Only trusted adapter observations can introduce exact memory lineage."""

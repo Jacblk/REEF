@@ -68,6 +68,7 @@ class ProviderRoutingTests(unittest.TestCase):
         self.steps = {"OpenAI": deque(), "DeepSeek": deque()}
         self.requests, self.channels, self.images, self.oauth_bindings = [], [], [], []
         self.catalog_requests = []
+        self.request_limits = []
         self.catalogs = {
             "OpenAI": {"models": [
                 {"slug": "oauth-fixture-model", "display_name": "Fixture OAuth", "visibility": "list",
@@ -102,6 +103,7 @@ class ProviderRoutingTests(unittest.TestCase):
                     selected = self.catalogs[provider]
                     return 200, json.dumps(selected() if callable(selected) else selected).encode()
                 payload = json.loads(body)
+                self.request_limits.append((provider, settings))
                 self.requests.append({"provider": provider, "endpoint": endpoint.geturl(), "payload": payload})
                 if not self.steps[provider]:
                     self.fail("Unplanned model request")
@@ -240,6 +242,51 @@ class ProviderRoutingTests(unittest.TestCase):
         return self.core.brain(member, "run", objective=objective,
                                operation_id=operation_id or uuid4().hex, wait_seconds=10)
 
+    def test_pre_policy_harness_calls_keep_original_limits_after_an_operator_changes_the_route(self):
+        from reef.core._impl.activity import ObservedModel
+
+        self.core.register_deepseek()
+        route = "deepseek-flash"
+        self.core.model_access(route).set_key("deepseek-fixture-key")
+        member = self.create("Original", connection=route)
+        self.core.configure_request(route, first_response_seconds=12, max_response_bytes=8192)
+        self.core = self.reopen()
+        member_access = self.core.model_access(route).for_member(member, lambda *args: True)
+        # Pre-upgrade harnesses supply the saved limits without a retry policy.
+        legacy = ObservedModel(member_access, self.core, None, None)
+        for model in (legacy, member_access):
+            self.steps["DeepSeek"].append(self.final("Complete"))
+            model.step(model=route, input_items=[{"role": "user", "content": "Continue"}], tools=[],
+                       guard=lambda *args: True, timeout_seconds=90, max_response_bytes=1048576)
+        self.assertEqual(self.request_limits, [
+            ("DeepSeek", {"timeout_seconds": 90, "max_response_bytes": 1048576}),
+            ("DeepSeek", {"timeout_seconds": 12, "max_response_bytes": 8192})])
+
+    def test_credentialed_routes_pin_different_request_policies_without_rebinding(self):
+        self.core.register_deepseek()
+        self.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+        for route, provider in (("reef-core", "OpenAI"), ("deepseek-flash", "DeepSeek")):
+            member = self.create(provider, connection=route)
+            self.start(member)
+            self.steps[provider].append(self.final("Before"))
+            self.assertEqual(self.run_member(member, "First")["result"]["operation_state"], "completed")
+            before = self.read(member)
+            self.core.configure_request(route, first_response_seconds=400, idle_seconds=60,
+                total_seconds=700, max_response_bytes=12 * 1024**2, max_retries=0)
+            self.core = self.reopen()
+            self.steps[provider].append(self.final("After"))
+            self.assertEqual(self.run_member(member, "Second")["result"]["operation_state"], "completed")
+            after = self.read(member)
+            self.assertEqual(before["generation"], after["generation"])
+            self.assertEqual(before["connection"], after["connection"])
+            first, changed = self.request_limits[-2:]
+            self.assertEqual(first[1]["timeout_seconds"], 90)
+            self.assertEqual(changed[0], provider)
+            self.assertEqual(changed[1]["timeout_seconds"], 400)
+            self.assertEqual(changed[1]["max_response_bytes"], 12 * 1024**2)
+            self.assertEqual(changed[1]["attempt"].policy.idle_seconds, 60)
+            self.assertEqual(changed[1]["attempt"].policy.max_retries, 0)
+
     def test_member_age_does_not_prevent_new_turns_or_workspace_access_after_reopen(self):
         self.core.register_deepseek()
         member = self.create("Long lived", connection="deepseek-flash")
@@ -317,6 +364,7 @@ class ProviderRoutingTests(unittest.TestCase):
 
     def test_subscription_refusal_holds_original_turn_until_fresh_evidence_and_resume(self):
         from tests.core._resource_fixture import observe
+        self.core.configure_request("reef-core", first_response_seconds=240, max_response_bytes=10 * 1024**2)
         member = self.create("Waiting")
         self.start(member)
         operation = uuid4().hex
@@ -324,6 +372,7 @@ class ProviderRoutingTests(unittest.TestCase):
                                     b'{"code":"subscription_sharing_usage_limit_exceeded"}}}\n\n')
         result = self.run_member(member, "Wait for renewed allowance", operation)
         self.assertEqual(result["result"]["operation_state"], "held", result)
+        self.core.configure_request("reef-core", first_response_seconds=30, max_response_bytes=8192)
         self.core = self.reopen()
         evidence = self.core.resource_snapshot(member)
         self.assertEqual(evidence["observations"][0]["availability"], "limited")
@@ -337,6 +386,12 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
         self.assertEqual(self.core.resource_snapshot(member)["activities"][0]["state"], "ended")
         self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.request_limits[-1][1]["timeout_seconds"], 240)
+        self.assertEqual(self.request_limits[-1][1]["max_response_bytes"], 10 * 1024**2)
+        self.steps["OpenAI"].append(self.final("New turn"))
+        self.assertEqual(self.run_member(member, "Next")["result"]["operation_state"], "completed")
+        self.assertEqual(self.request_limits[-1][1]["timeout_seconds"], 30)
+        self.assertEqual(self.request_limits[-1][1]["max_response_bytes"], 8192)
 
     def test_existing_brain_or_explicit_member_assignment_cannot_change_provider(self):
         original = self.create("Already bound", legacy=True)
@@ -453,7 +508,9 @@ class ProviderRoutingTests(unittest.TestCase):
         original = self.core.execute("members", "create", legacy, operation)["result"]["member"]
         member = original["member_id"]
         path = self.root / "core.json"
-        profile = json.loads(path.read_text(encoding="ascii"))
+        profile = dict(self.core.profile)
+        profile.pop("connection_store", None)
+        profile["format"] = "reef-core-v1"
         profile["creation_intents"] = {operation: {
             "arguments_hash": digest(legacy), "connection_id": "deepseek-flash"}}
         path.write_text(json.dumps(profile), encoding="ascii")

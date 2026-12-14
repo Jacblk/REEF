@@ -12,26 +12,24 @@ https://api-docs.deepseek.com/api/create-response/ for the wire contract.
 """
 
 import json
-import math
 import re
 from urllib.parse import urlsplit
 
+from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model import (
     _Denied, _check_direct_status, _exchange, _json_object, _invalid_number, _payload_guard, _refusal_error)
 from reef.brains._impl.responses_model import OpenAIResponsesModel, _context_metadata
 from reef.brains._impl.responses_stream import (
     StreamTerminalFailure, StreamUnconfirmed, _StreamTerminal, parse_responses_sse)
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
+from reef.brains.contracts import ModelStepError, valid_model_name
 from reef.capabilities.contracts import json_copy
 
-
-_MODEL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 
 
 def _require_model_name(model):
     """Reject a malformed id before any credential or provider request."""
-    if type(model) is not str or _MODEL_NAME.fullmatch(model) is None:
+    if not valid_model_name(model):
         raise ModelStepError("model_request_invalid")
 
 
@@ -57,6 +55,8 @@ class DeepSeekResponsesModel:
     """
 
     endpoint = "https://api.deepseek.com/responses"
+
+    supports_request_policy = True
 
     def __init__(self, broker, *, credential_ref="reef-core-deepseek-api-key",
                  reasoning_effort="max", max_output_tokens=8192, transport=_exchange):
@@ -110,21 +110,19 @@ class DeepSeekResponsesModel:
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
              timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,
-             max_output_tokens=None):
+             max_output_tokens=None, attempt=None):
         # The shared harness argument cannot redirect the owner's API credential.
         del credential_ref
         _require_model_name(model)
         if (type(input_items) is not list or type(tools) is not list
-                or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
-                or not .05 <= timeout_seconds <= 120
-                or type(max_response_bytes) is not int or not 1024 <= max_response_bytes <= 8388608
+                or not inference.valid(timeout_seconds, max_response_bytes, attempt)
                 or not callable(guard) or not callable(interrupted)
                 or max_output_tokens is not None and (type(max_output_tokens) is not int
                     or not 1 <= max_output_tokens <= 393216)):
             raise ModelStepError("model_request_invalid")
         try:
-            items = json_copy(input_items, MODEL_REQUEST_MAX_BYTES)
-            catalog = json_copy(tools, MODEL_REQUEST_MAX_BYTES)
+            items = json_copy(input_items, inference.request_limit(attempt))
+            catalog = json_copy(tools, inference.request_limit(attempt))
             if any(type(item) is not dict for item in items):
                 raise ValueError()
             names = set()
@@ -144,7 +142,7 @@ class DeepSeekResponsesModel:
             if catalog:
                 payload["tools"] = catalog
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(body) > MODEL_REQUEST_MAX_BYTES:
+            if len(body) > inference.request_limit(attempt):
                 raise ValueError()
         except (ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid") from None
@@ -152,7 +150,7 @@ class DeepSeekResponsesModel:
             raise ModelStepError("model_interrupted")
         guard = _payload_guard(guard, model=model, endpoint=self.endpoint,
                                input_items=payload["input"], tools=payload.get("tools", []),
-                               request_bytes=len(body), max_output_tokens=payload["max_output_tokens"])
+                               max_bytes=inference.request_limit(attempt), request_bytes=len(body), max_output_tokens=payload["max_output_tokens"])
         try:
             if guard("model_request", {"model": model}) is not True:
                 raise ModelStepError("model_permission_revoked")
@@ -165,7 +163,7 @@ class DeepSeekResponsesModel:
                    "Content-Type": "application/json", "Accept": "text/event-stream"}
         try:
             status, data = self.transport(urlsplit(self.endpoint), body, headers,
-                {"timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes},
+                inference.settings(timeout_seconds, max_response_bytes, attempt),
                 guard, {"model": model}, interrupted=interrupted, read_error_body=True,
                 stop_body=_StreamTerminal())
             if interrupted():

@@ -454,6 +454,24 @@ class MemberRegistry:
             return Outcome("rejected", reason="not_authorized")
         return self._original(context, operation_id)
 
+    def creation_operation(self, context, member_id):
+        """Return the original creation ID only to its currently authorized owner."""
+        if not self._allowed(context, "read", {"member_id": member_id}, None):
+            raise PermissionError("Registration lookup unavailable")
+        with self._connect() as database:
+            row = self._member(database, member_id)
+            if row is None:
+                return None
+            if not self._visible(context, row) or row["creator"] != context.principal:
+                raise PermissionError("Registration owner required")
+            key = json.loads(row["definition"])["creation_key"]
+            operation = self._operation(database, key)
+            if (operation is None or operation["action"] != "create" or operation["member_id"] != member_id
+                    or key != self._key(context, operation["operation_id"])
+                    or not self._allowed(context, "lookup", {}, operation["operation_id"])):
+                raise PermissionError("Unverified registration receipt")
+            return operation["operation_id"]
+
     def _original(self, context, operation_id):
         with self._connect() as database:
             operation = self._operation(database, self._key(context, operation_id))

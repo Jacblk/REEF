@@ -243,6 +243,30 @@ class OptionalModelCommandTests(unittest.TestCase):
         self.assertEqual(process.returncode, code, process.stdout + process.stderr)
         return json.loads(process.stdout)
 
+    def test_cli_configures_each_local_window_and_inference_budget_without_catalog_access(self):
+        root = self.folder / "offline"
+        self.invoke(root, "init", "--image", str(self.image), "--disk-mb", "32")
+        for key in ("a", "b"):
+            self.invoke(root, "register-local", "--connection", key, "--model", "lab/v1")
+
+        def execute(*args):
+            return self.invoke(root, *args)["result"]
+
+        self.assertEqual(execute("migrate-connections")["connections"], 2)
+        configured = execute("configure-compaction", "--connection", "a", "--manual-window-tokens", "8192")
+        self.assertEqual(configured["connections"]["a"]["context_window_tokens"], 8192)
+        self.assertNotIn("b", configured["connections"])
+        self.assertEqual(execute("compaction-status"), configured)
+        self.assertFalse(execute("configure-compaction", "--connection", "a", "--disable")["enabled"])
+        policy = execute("configure-request", "--connection", "b", "--first-response-seconds", "300",
+                         "--idle-seconds", "45", "--total-seconds", "480", "--max-retries", "1",
+                         "--max-request-bytes", "67108864", "--max-response-bytes", "2097152")
+        self.assertEqual(execute("request-status", "--connection", "b"), policy)
+        self.assertEqual(policy["first_response_seconds"], 300)
+        self.assertEqual(policy["total_seconds"], 480)
+        self.assertIsNone(execute("configure-request", "--connection", "b", "--no-total-timeout")["total_seconds"])
+        self.assertEqual(execute("request-status", "--connection", "a")["max_retries"], 2)
+
     def test_commands_omit_model_then_select_deepseek(self):
         bare = self.folder / "bare"
         self.assertEqual(self.invoke(bare, "init", "--image", str(self.image), "--disk-mb", "32")["status"], "known")

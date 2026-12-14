@@ -5,8 +5,6 @@ import json
 import re
 import shutil
 
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
-from reef.capabilities.contracts import json_copy
 from reef.memories import OrdinaryMemoryProfile
 
 from .memory_context import SyntheticMemoryContext
@@ -255,8 +253,7 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
                 selected["requirement"] == "required" and item not in payload["input_items"]
                 for selected, item in zip(observed["selection"], fresh["items"])):
             return False
-        return self.disclose(session.context, json_copy(manifest["recipient"]),
-            json_copy(payload, MODEL_REQUEST_MAX_BYTES), json_copy(manifest, 262144)) is True
+        return self._disclose(call, session, payload, manifest)
 
     def dependencies(self, call, session, binding, arguments, outcome):
         if (binding.get("capability") == "collaboration" and binding.get("action") in {"status", "inbox", "invite"}
