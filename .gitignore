@@ -26,4 +26,10 @@ build/
 .DS_Store
 Thumbs.db
 
+# Desktop Electron build artifacts
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+
 # Recorded .json, .log, .sqlite, .sqlite-journal and .zip evidence is retained.

@@ -2,10 +2,29 @@
 
 The smallest runnable path is the member registry. `init` creates a private store, `create` registers one member and stores one note, `activate` runs one fixed local activity, and `lookup` reports the result. That activity stores the note and exits. Core also has an opt-in background execution service and a Linux desktop with system-browser account sign-in, resource observations, original-activity stopping, continuing private conversations and mixed groups. See [the desktop service guide](docs/desktop-service.md), [account sign-in](docs/browser-signin.md), [activity admission](docs/activity-admission.md), [private chat with selected memory](docs/private-chat.md) and [group membership and mentions](docs/group-chat.md) for setup and current limits. Real subscription activity remains blocked when its required spending evidence is unavailable.
 
-## Open the Reef UI on Linux
+## Open the Reef UI
 
-Reef opens on request. As the Core profile owner, run the following in a
-host desktop, remote desktop or `ssh -X` session. Use X11 or XWayland.
+### Cross-platform Desktop App (Windows, macOS, Linux)
+
+The modern Reef desktop client (`desktop/`) runs natively on Windows, macOS, and
+Linux without X11 or RDP. On Linux it connects locally to `control.sock` via
+`tools/reef_desktop_bridge.py`; from Windows or macOS it connects securely over
+OpenSSH stdio with zero open host ports.
+
+```sh
+cd desktop
+npm install
+npm run dev:electron -- --root "$REEF_CORE_ROOT"
+```
+
+See [cross-platform desktop setup](docs/desktop-service.md#cross-platform-electron-desktop)
+for SSH remote profiles, OAuth sign-in, and packaging (`npm run package`).
+
+### Legacy Tk UI on Linux
+
+The earlier single-file Tk client (`tools/reef_desktop.py`) remains available
+during transition. As the Core profile owner, run it in a host desktop, remote
+desktop or `ssh -X` session using X11 or XWayland:
 
 ```sh
 python3 -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"

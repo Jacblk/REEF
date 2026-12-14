@@ -59,6 +59,38 @@ jobs:
       - name: Product test suite
         run: python -B tools/run_tests.py
 
+  desktop:
+    if: github.event_name != 'schedule'
+    name: Desktop UI (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: npm ci
+
+      - name: Typecheck, test, and build desktop client
+        run: |
+          npm run typecheck
+          npm run test
+          npm run build
+
   archive:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: Archive Python ${{ matrix.python-version }}

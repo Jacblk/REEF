@@ -1,0 +1,20 @@
+appId: org.reef.desktop
+productName: Reef
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+mac:
+  category: public.app-category.productivity
+  target:
+    - dmg
+win:
+  target:
+    - nsis
+linux:
+  category: Network
+  target:
+    - AppImage
+    - deb
