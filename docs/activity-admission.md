@@ -361,17 +361,19 @@ stopped turn. This adds no permanent pause to future independently admitted work
 ## Turn policy, storage and migration
 
 New Core-managed turns snapshot `max_elapsed_seconds=None`,
-`max_model_steps=None` and `max_journal_bytes=None`. The previous 256 MiB
-execution pool, 16 MiB management budget and their SQLite page limits are
-removed. A short request no longer consumes a 128 MiB claim. Request timeouts,
-tool safeguards, context limits and chat deadlines still apply.
+`max_model_steps=None`, `max_tool_calls=None` and `max_journal_bytes=None`.
+The previous 256 MiB execution pool, 16 MiB management budget and their
+SQLite page limits are removed. A short request no longer consumes a
+128 MiB claim. Request timeouts, tool safeguards, context limits and
+chat deadlines still apply.
 
 Members decide how to size or split their work. The read-only `resources.read`
-capability reports `journal_storage.planning` as `member` and
-`journal_storage.available_bytes` as an estimate or null when unavailable.
-No planning command or advance declaration is required. Core does not size
-a future model response or tool result for a member. The observation confers
-no grant and applies across local and hosted routes.
+capability reports `turn_policy.max_tool_calls` as null for new member turns,
+including on an older connection. It reports `journal_storage.planning` as
+`member` and `journal_storage.available_bytes` as an estimate or null when
+unavailable. No planning command or advance declaration is required.
+Core does not size a future model response or tool result for a member.
+The observation confers no grant and applies across local and hosted routes.
 
 Core checks actual storage before recording a new turn and again before
 dispatching a model, summary or tool. The estimate accounts for SQLite

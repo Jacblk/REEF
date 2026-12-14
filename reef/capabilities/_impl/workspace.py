@@ -5,6 +5,8 @@ its filesystem, process, network, installation and resource grants: a working
 directory is not a process sandbox. No host shell is provided by default.
 """
 
+import base64
+import codecs
 from contextlib import closing
 import hashlib
 import json
@@ -13,7 +15,7 @@ from pathlib import Path
 import sqlite3
 import stat
 
-from reef.capabilities.contracts import CommandSpec, Field, Outcome, json_copy
+from reef.capabilities.contracts import CommandSpec, Field, Outcome, json_copy, validate_fields
 
 
 def _directory(value):
@@ -32,11 +34,60 @@ def _private(path):
             raise ValueError("Operation journal must be private to the embedding account")
 
 
+def _page(path, arguments):
+    """Read a page of a live file. Offsets always refer to source bytes."""
+    start = arguments.get("offset_bytes", 0)
+    encoding = arguments.get("encoding", "utf-8")
+    size = min(arguments.get("max_bytes", 22528), 16383 if encoding == "base64" else 22528)
+    with path.open("rb") as stream:
+        end = os.fstat(stream.fileno()).st_size
+        position = min(start, end) if start >= 0 else max(0, end + start)
+        stream.seek(position)
+        raw = stream.read(min(size, end - position))
+    if encoding == "base64":
+        content = base64.b64encode(raw).decode("ascii")
+        count = len(raw)
+    else:
+        # A negative offset can land in the middle of a UTF-8 character.
+        if start < 0:
+            while raw and 128 <= raw[0] < 192 and position > 0:
+                raw = raw[1:]
+                position += 1
+        text, _ = codecs.utf_8_decode(raw, "strict", position + len(raw) >= end)
+        # Reserve space for the path, offsets and envelope, including escaping.
+        while len(json.dumps(text, ensure_ascii=False).encode("utf-8")) > 22528:
+            text = text[:len(text) // 2]
+        content = text
+        count = len(content.encode("utf-8"))
+    return {"path": arguments["path"], "content": content, "encoding": encoding,
+            "offset_bytes": position, "next_offset_bytes": position + count,
+            "file_bytes": end, "eof": position + count >= end}
+
+
+def _validate_receipt(result):
+    fields = {"exit_code": Field(int), "timed_out": Field(bool), "output_truncated": Field(bool),
+              "stdout": Field(str), "stderr": Field(str), "stdout_bytes": Field(int, minimum=0),
+              "stderr_bytes": Field(int, minimum=0)}
+    if type(result) is dict and result.get("output_truncated") is True:
+        fields.update(stdout_path=Field(str), stderr_path=Field(str))
+    validate_fields(fields, result)
+    for name in ("stdout", "stderr"):
+        if result["output_truncated"]:
+            if not result[name + "_path"]:
+                raise ValueError("No guest output location")
+        elif len(result[name].encode("utf-8")) != result[name + "_bytes"]:
+            raise ValueError("Incomplete process output")
+
+
 class WorkspaceAdapter:
     """Bound file access; optional execution delegates only to a trusted runner.
 
     ``runner(command, *, cwd, timeout_seconds)`` must return ``exit_code``,
     ``stdout`` and ``stderr``. It owns process isolation and resource enforcement.
+    The optional member_runner receives the operation_id as well and returns
+    a context manager yielding a bounded terminal receipt. The journal is
+    committed inside that context so log cleanup can depend on success.
+    This boundary owns guest deadlines and full logs and enables file paging.
     The journal must be outside the writable workspace. The trusted embedding
     account protects both roots; this is not isolation from other local users.
     """
@@ -44,7 +95,21 @@ class WorkspaceAdapter:
     name, version = "workspace", 1
     lookup_effects = ("original_workspace_operation_observation",)
 
-    def __init__(self, context, root, *, journal_root, runner=None):
+    @staticmethod
+    def legacy_run_fields():
+        return {"command": Field(list, max_length=64), "timeout_seconds": Field(int, minimum=1, maximum=60)}
+
+    @staticmethod
+    def member_run_fields():
+        return {"command": Field(list), "timeout_seconds": Field(int, required=False, minimum=1)}
+
+    @staticmethod
+    def member_read_fields():
+        return {"path": Field(str, max_length=256), "offset_bytes": Field(int, required=False),
+                "max_bytes": Field(int, minimum=4, required=False),
+                "encoding": Field(str, choices=("utf-8", "base64"), required=False)}
+
+    def __init__(self, context, root, *, journal_root, runner=None, member_runner=None):
         self.context = context
         self.root, self.journal = _directory(root), _directory(journal_root)
         _private(self.journal)
@@ -52,7 +117,10 @@ class WorkspaceAdapter:
             raise ValueError("Operation journal cannot be inside the writable workspace")
         if runner is not None and not callable(runner):
             raise ValueError("Runner must be a trusted delegated execution boundary")
-        self.runner = runner
+        if member_runner is not None and (runner is not None or not callable(member_runner)):
+            raise ValueError("Choose one delegated execution boundary")
+        self.member_runner = member_runner
+        self.runner = member_runner if member_runner is not None else runner
         self.commands = {
             "list": CommandSpec("List files directly inside a delegated workspace directory.",
                 {"path": Field(str, required=False, max_length=256)},
@@ -63,11 +131,14 @@ class WorkspaceAdapter:
                 {"path": Field(str, max_length=256), "content": Field(str, max_length=8192)},
                 mutating=True, effects=("delegated_filesystem_write",)),
         }
-        if runner is not None:
+        if member_runner is not None:
+            self.commands["read"] = CommandSpec("Read a page from a member workspace file.",
+                self.member_read_fields(), effects=("delegated_filesystem_read",))
+        if self.runner is not None:
             self.commands["run"] = CommandSpec(
                 "Run an argument vector through the delegated environment's execution boundary.",
-                {"command": Field(list, max_length=64),
-                 "timeout_seconds": Field(int, minimum=1, maximum=60)}, mutating=True,
+                self.member_run_fields() if member_runner is not None else self.legacy_run_fields(),
+                mutating=True,
                 effects=("delegated_process_execution", "runner_defined_effects"))
         binding = {"principal": context.principal, "scope": context.scope,
                    "workspace": str(self.root), "capability": self.name, "version": self.version}
@@ -91,14 +162,17 @@ class WorkspaceAdapter:
         for path in (self.database, self.database.with_name(self.database.name + "-journal"),
                      self.database.with_name(self.database.name + "-wal"),
                      self.database.with_name(self.database.name + "-shm")):
-            if not os.path.lexists(path):
+            try:
+                info = path.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or path.resolve(strict=True) != path or path.is_symlink()):
+                    raise ValueError("Invalid operation journal")
+            except FileNotFoundError:
+                # Another command may have committed and unlinked a temporary
+                # SQLite file. The original database itself remains mandatory.
                 if path == self.database:
-                    raise ValueError("Original operation journal is missing")
+                    raise ValueError("Original operation journal is missing") from None
                 continue
-            info = path.lstat()
-            if (path.resolve(strict=True) != path or path.is_symlink()
-                    or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
-                raise ValueError("Invalid operation journal")
             if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
                 raise ValueError("Operation journal permissions differ")
         db = sqlite3.connect(self.database.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=5)
@@ -163,16 +237,20 @@ class WorkspaceAdapter:
     def _complete(self, operation_id, result):
         result = json_copy(result, 24576)
         with closing(self._connect()) as db:
-            db.execute("UPDATE operations SET state='completed',result=? WHERE operation_id=? AND state='pending'",
-                       (json.dumps(result, separators=(",", ":")), operation_id))
+            saved = db.execute("UPDATE operations SET state='completed',result=? "
+                               "WHERE operation_id=? AND state='pending'",
+                               (json.dumps(result, separators=(",", ":")), operation_id))
+            if saved.rowcount != 1:
+                raise ValueError("Original operation is no longer pending")
         return Outcome("known", result)
 
     def execute(self, action, arguments, operation_id):
         try:
             if action == "run":
                 if (self.runner is None or not arguments["command"]
-                        or any(type(part) is not str or not part or len(part) > 2048
-                               or "\x00" in part for part in arguments["command"])):
+                        or any(type(part) is not str or not part or "\x00" in part
+                               or (self.member_runner is None and len(part) > 2048)
+                               for part in arguments["command"])):
                     return Outcome("rejected", reason="invalid_process_command")
                 _directory(self.root)
             else:
@@ -194,6 +272,8 @@ class WorkspaceAdapter:
                 return Outcome("known", {"error": "directory_unavailable"})
         if action == "read":
             try:
+                if self.member_runner is not None:
+                    return Outcome("known", _page(path, arguments))
                 with path.open("rb") as stream:
                     raw = stream.read(8193)
                 if len(raw) > 8192:
@@ -219,6 +299,12 @@ class WorkspaceAdapter:
                 finally:
                     os.close(descriptor)
             return self._complete(operation_id, {"path": arguments["path"], "bytes_written": len(raw)})
+        if self.member_runner is not None:
+            with self.member_runner(list(arguments["command"]), cwd=self.root,
+                    timeout_seconds=arguments.get("timeout_seconds"), operation_id=operation_id) as result:
+                _validate_receipt(result)
+                return self._complete(operation_id, result)
+            raise ValueError("Member runner suppressed an unavailable outcome")
         result = self.runner(list(arguments["command"]), cwd=self.root,
                              timeout_seconds=arguments["timeout_seconds"])
         if (type(result) is not dict or type(result.get("exit_code")) is not int

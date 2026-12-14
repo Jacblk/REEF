@@ -82,9 +82,9 @@ class Session:
             return None
 
     def _describe_adapter(self, name, adapter):
-        commands = {action: spec.describe() for action, spec in adapter.commands.items()
-                    if self._allowed(name, action, None)}
         lookup_allowed = self._allowed(name, "lookup", None)
+        commands = {action: spec.describe() for action, spec in adapter.commands.items()
+                    if (spec.lookup_argument is None or lookup_allowed) and self._allowed(name, action, None)}
         if not commands and not lookup_allowed:
             return None
         return {"name": name, "version": adapter.version, "commands": commands,
@@ -140,9 +140,15 @@ class Session:
                     raise ValueError("A durable operation ID is required")
             elif "operation_id" in command:
                 raise ValueError("This query takes no operation ID")
+            if spec.lookup_argument is not None:
+                original = command["arguments"].get(spec.lookup_argument)
+                if spec.mutating or type(original) is not str or OPERATION.fullmatch(original) is None:
+                    raise ValueError("An original operation ID is required")
         except (ValueError, TypeError, RecursionError, UnicodeError):
             return response("rejected", "invalid_command")
         if not self._allowed(capability, command["action"], command["arguments"], operation):
+            return response("rejected", "not_authorized")
+        if spec.lookup_argument is not None and not self._allowed(capability, "lookup", {}, original):
             return response("rejected", "not_authorized")
         reference = None if operation is None else {
             "principal": self.context.principal, "scope": self.context.scope,

@@ -377,15 +377,39 @@ that the model ran.
 
 The service validates token budgets before inference, including candidate option
 text and the fixed question. It refuses state truncation and option collisions.
-The fixed model uses a 1,024-token total input limit and 256-token question/head
-limit. Character limits alone do not establish token fit. Probabilities are not
-treated as calibrated REEF resource-allocation confidence.
+The CPU service starts with 1,024 total tokens and 256 question tokens.
+Operators can set `--max-len` and `--head-max-len` at startup. The latter
+includes options and must allow at least 16 tokens and leave space for
+four sequence markers. The classic model's advertised ceiling is 8,192
+tokens. Test the full instruction, options and state for fit. The runtime
+also limits each option to 48 tokens. A request that cannot fit abstains.
+Probabilities do not establish calibrated resource-allocation confidence.
 
-Only one inference may be active. An overlapping request receives HTTP 503.
-Deadlines bound waiting for a result, but cannot interrupt an already running
-PyTorch forward pass. A timed-out forward keeps the service occupied until it
-finishes; its late result is discarded. A process restart is an operator action,
-not an implicit retry. Requests and projections are not logged.
+### Admission and startup recovery (B130)
+
+Keep one active inference. Measure memory and latency with representative
+guest workloads before tuning the input budgets or considering increased
+concurrency. These are local decision settings. They have no effect on
+members' model connections, including FreeHand.
+
+A loaded engine can be busy. A timed-out PyTorch forward occupies the
+slot until it finishes. Discard its late result. When a validated request
+cannot enter inference, the service returns HTTP 503 with `accepted=false`,
+`error` equal to `busy` or `not_ready`, the protocol format, pinned model
+and full request binding. The adapter verifies the refusal and reports an
+abstention with `local_service_busy` or `local_service_not_ready`. An
+unbound HTTP failure, including a full HTTP connection pool, cannot prove
+non-admission. A transport timeout and an unavailable service remain
+distinct. An accepted request may return `deadline_exceeded`.
+
+The adapter evaluates once. Only [startup recovery](autonomous-activity.md)
+can act on a verified busy refusal. It polls health without disclosing
+the projection and can issue one fresh question for unchanged evidence.
+The first such refusal starts one shared waiting window of the configured
+local decision timeout (30 seconds by default) per service startup.
+The next accepted inference has its own normal deadline. A second
+refusal ends the attempt for that activity. No other fallback, emergency
+authority or approval changes. A request body or projection is never logged.
 
 ## Model and deployment
 
@@ -459,8 +483,9 @@ layout and limits explicitly for another host. Enable the user's lingering
 service manager when the service must survive logout and start at boot. This
 process budget does not create a shared REEF admission ledger.
 
-`GET /health` reports readiness, the verified model, CPU device, inference
-threads, process ID, startup duration and whether a forward has completed. A
+`GET /health` reports model readiness (`ready`), occupancy (`busy`),
+`inference_slots`, `max_len`, `head_max_len`, the verified model, CPU device,
+inference threads, process ID, startup duration and whether a forward has completed. A
 loaded service is distinct from a successful inference probe. Check both during
 deployment; retain the actual observed model identity in evidence.
 

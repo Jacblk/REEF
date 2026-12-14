@@ -175,8 +175,8 @@ operation ID after reconnecting instead of inventing a replacement ID.
 
 The service calls `Core.brain(..., wait_seconds=None)` while holding execution
 ownership. This separates foreground waiting from cancellation. New Core turns
-snapshot an explicit absence of total elapsed-time and model-step ceilings;
-existing durable turns keep their original policy. Individual request timeouts
+have no ceiling on total elapsed time, model steps or tool calls. Existing
+durable turns keep their original policy. Individual request timeouts
 and evidence/storage safeguards remain. Service run, resume, allocation, and
 autonomous activity admit an API-key member when that connection's key is ready
 and the host has a free worker. Those paths do not read the ChatGPT subscription

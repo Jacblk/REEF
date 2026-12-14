@@ -144,12 +144,23 @@ terminal brain with all dispatches settled can also end. Known holds, including
 lost authorization, still require explicit recovery. An uncertain activity
 retains its account while its defunct local worker releases its permit.
 
-Once per service start, Core asks the configured decision model (local Laya)
-whether to resume each eligible interrupted turn, including human and autonomous
-requests. The model sees the request kind, brain state and outstanding model,
+At each service start, Core seeks at most one effective decision from the
+configured decision model for each eligible interrupted turn, including
+human and autonomous requests. The model sees the request kind, brain state and outstanding model,
 compaction and tool counts. It receives no member identities, objectives, tool
 data or outputs. Core binds its choice to the original grant, brain generation
 and recorded effects. The service remains available during the decision.
+
+If [local Laya](local-decisions.md#admission-and-startup-recovery-b130)
+explicitly rejects the exact request as busy before inference, Core may
+wait for an idle slot within a bounded startup window. It holds no service
+lock during the wait. Before asking once more, recheck the original owner,
+grant, member, brain, recorded effects, host and stop state. A stop already
+accepted by the service blocks a new question even before its worker
+records the stop. Changed evidence, a second refusal, a timeout after
+acceptance, an uncertain result or a returned judgment ends questioning.
+A human stop proceeds independently. The normal submission checks still
+run after an approval.
 
 Only an explicit `resume` selection can start automatic recovery. A decline,
 abstention or unavailable model leaves custody unchanged. A stop, frozen host,

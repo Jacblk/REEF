@@ -62,6 +62,35 @@ starts the installed member OS.
   QMP reporting a running VM can precede readiness of systemd, the dispatcher
   and the network.
 
+## Updating an existing guest
+
+Updating the host leaves member disks and pinned templates intact.
+An existing v2 dispatcher without the `member_commands=1` extension still
+requires a deadline of 1 to 60 seconds and supports only small file reads.
+Core advertises those legacy fields. Members can already use systemd and
+redirect output in such guests.
+
+For the new [member command behavior](core-habitats.md#member-command-lifetime-and-output-b129),
+build future images from the updated checkout. For a disk the member
+wants to keep, the member can update the installed files inside QEMU.
+Finish existing work and arrange independent access before stopping the
+dispatcher. Use matching sources from a verified checkout and keep a
+rollback copy of any guest customizations.
+
+| Source | Guest destination |
+| --- | --- |
+| `reef/core/_impl/guest_runtime.py` | `/opt/reef/guest_runtime.py` |
+| `reef/capabilities/contracts.py` | `/opt/reef-source/reef/capabilities/contracts.py` |
+| `reef/capabilities/_impl/session.py` | `/opt/reef-source/reef/capabilities/_impl/session.py` |
+| `reef/capabilities/_impl/workspace.py` | `/opt/reef-source/reef/capabilities/_impl/workspace.py` |
+
+The remaining modules must match the builder's `CAPABILITY_FILES` set.
+Restart `reef-guest.service` from inside the guest, reconnect and check
+that the `workspace.run` schema permits omitting the deadline. A fresh
+session should offer paged reads. Keep the original operation journal.
+No host credential, filesystem share or automatic disk replacement is
+needed. Restoring a snapshot can also restore an older dispatcher.
+
 ## Core host
 
 Transfer the file and independently verify its digest against the builder's

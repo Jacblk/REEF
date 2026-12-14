@@ -73,7 +73,10 @@ There is no model-selected plugin import or authority escalation.
 validates the command version, action, arguments and current permission before
 calling a registered adapter. Mutating commands require a stable 32-character
 lowercase hexadecimal operation ID. `lookup()` validates the original reference,
-scope and current lookup permission; it does not substitute a new operation.
+scope and current lookup permission. A query that declares a
+`CommandSpec.lookup_argument` (such as `workspace.status`) requires both
+the command grant and the lookup grant for that specific original ID.
+Neither form of lookup submits a new operation.
 
 The response status is `known`, `unknown` or `rejected`. `known` establishes an
 observation, not necessarily a completed task. Callers must read the returned
@@ -475,8 +478,8 @@ attempt can still be billed. Keep the same dispatch and recipient,
 recheck authority and never replay a tool, partial stream or uncertain
 operation on restart. See [retry eligibility](model-authentication.md#inference-timeouts-and-retry).
 Existing turns without these snapshots keep their prior behavior.
-New Core-managed turns explicitly remove the total elapsed-time and model-step
-ceilings and the default cumulative journal limit. Existing durable turns
+New Core-managed turns have no ceiling on total elapsed time, model steps
+or tool calls, and no default cumulative journal limit. Existing durable turns
 preserve their saved policy. Members plan their own work using the advisory
 journal estimate in [activity admission](activity-admission.md#turn-policy-storage-and-migration).
 The execution journal no longer claims an entire turn at admission.
@@ -556,6 +559,10 @@ Habitat start and stop use their original durable operations. Process observatio
 checks the QEMU runtime identity; an uncertain start or lost tool reply does not
 authorize another launch or a repeated side effect. Guest-tool outcomes and
 terminal-operation evidence are distinct, as for other capabilities.
+[Member-managed guest commands](core-habitats.md#member-command-lifetime-and-output-b129)
+can outlive a serial request. `workspace.status` queries the original run
+without executing it. Read the terminal result or the guest log pages
+under current authority. A pending observation never proves success.
 
 The member controls the entire Debian 13 amd64 guest as root, including the
 kernel, dispatcher and guest journal. Core binds each workspace mutation ID to

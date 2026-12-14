@@ -146,6 +146,8 @@ class CoreRuntimeTests(unittest.TestCase):
             self.channels.append(record)
 
             class ChannelIO:
+                member_commands = True
+
                 def __init__(self):
                     self.principal, self.scope = principal, scope
 
@@ -370,6 +372,82 @@ class CoreRuntimeTests(unittest.TestCase):
         self.assertEqual(replay["result"]["operation_state"], "completed")
         self.assertEqual(len(self.model_requests), 5)
         self.assertEqual(len(self.executions), 1)
+
+    def test_member_can_inspect_the_original_run_and_read_a_large_guest_log_by_page(self):
+        member = self.member()
+        seen = []
+
+        def observe(request):
+            last = next(item for item in reversed(request["input_items"]) if item.get("type") == "function_call_output")
+            item = json.loads(last["output"])
+            seen.append(item)
+            return item
+
+        def inspect_run(request):
+            reference = observe(request)["operation"]
+            return self.choose("workspace.status", {"run_id": reference["operation_id"]}, "status")(request)
+
+        def read_tail(request):
+            receipt = observe(request)["result"]["result"]
+            return self.choose("workspace.read", {"path": receipt["stdout_path"], "offset_bytes": -4},
+                               "tail")(request)
+
+        def finish(request):
+            return self.final(observe(request)["result"]["content"])
+
+        self.steps.extend((self.choose("tools.connect", {"capability": "workspace"}, "connect"),
+            self.choose("workspace.write", {"path": "calculate.py",
+                "content": "print('x' * 50000 + 'done', end='')"}, "write"),
+            self.choose("workspace.run", {"command": ["/usr/bin/python3", "calculate.py"]}, "run"),
+            inspect_run, read_tail, finish))
+        response = self.core.brain(member, "run", operation_id=uuid4().hex,
+            objective="Read the last four bytes of the output.", wait_seconds=10)
+        self.assertEqual(response["result"]["operation_state"], "completed", response)
+        original, status, page = seen
+        self.assertTrue(original["result"]["output_truncated"])
+        self.assertEqual(status["result"], {"state": "completed", "result": original["result"]})
+        self.assertEqual(page["result"]["content"], "done")
+        self.assertEqual(page["result"]["file_bytes"], 50004)
+        self.assertEqual(len(self.executions), 1)
+
+    def test_provision_warns_instead_of_installing_a_deprecated_tool_cap(self):
+        self.assertIsNone(self.core.profile["budgets"]["max_tool_calls"])
+        self.root = self.folder / "legacy-option"
+        with self.assertWarnsRegex(FutureWarning, "max_tool_calls"):
+            Core.provision(self.root, image=self.folder / "trixie.raw", disk_mb=32,
+                           max_tool_calls=1, principal=self.principal)
+        self.assertIsNone(self.reopen().profile["budgets"]["max_tool_calls"])
+
+    def test_legacy_connection_budget_does_not_cap_new_core_tool_batches(self):
+        path = self.root / "core.json"
+        profile = json.loads(path.read_text(encoding="ascii"))
+        profile["budgets"]["max_tool_calls"] = 32
+        path.write_text(json.dumps(profile), encoding="ascii")
+        self.core = self.reopen()
+        member_id = self.member()
+
+        def write_batch(request):
+            return {"output": [self.choose("workspace.write",
+                {"path": f"{i}.txt", "content": str(i)}, f"write-{i}")(request)["output"][0]
+                for i in range(33)]}
+
+        self.steps.extend((self.choose("tools.discover", {}, "discover"),
+            self.choose("tools.connect", {"capability": "workspace"}, "connect"),
+            write_batch, self.final("Finished.")))
+        options = {"operation_id": uuid4().hex, "objective": "Write the batch.", "wait_seconds": 30}
+        result = self.core.brain(member_id, "run", **options)
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        workspace = self.services[member_id].workspace
+        self.assertEqual(sorted(int(path.read_text()) for path in workspace.iterdir()), list(range(33)))
+        restored = self.reopen()
+        self.assertEqual(restored.profile["budgets"]["max_tool_calls"], 32)
+        view = restored.workspace(member_id, discover=False).execute("resources",
+            {"version": 1, "action": "read", "arguments": {}})
+        self.assertIsNone(view["result"]["turn_policy"]["max_tool_calls"])
+        replay = restored.brain(member_id, "run", **options)
+        self.assertEqual(replay["result"]["operation_state"], "completed", replay)
+        self.assertEqual(len(self.model_requests), 4)
+        self.assertEqual(sum(record["methods"].count("execute") for record in self.channels), 33)
 
     def test_revocation_after_model_reply_prevents_queued_guest_effect(self):
         member_id = self.member()

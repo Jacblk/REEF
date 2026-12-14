@@ -101,6 +101,8 @@ class CommandSpec:
     mutating: bool = False
     effects: tuple = ()
     result_fields: dict | None = None
+    # A query delegated to lookup also needs the current original-operation grant.
+    lookup_argument: str | None = None
 
     def validate(self, arguments):
         validate_fields(self.fields, arguments)

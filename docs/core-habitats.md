@@ -53,11 +53,60 @@ scope as a firmware configuration file. The serial v2 handshake checks those
 fields, the boot identity and the expected root tool service. Guest statements
 are observations from a member-controlled system, never proof of host identity.
 
-File helpers use `/state/workspace`. The argument-vector tool runs there as root
-and can reach the rest of the guest. The standard dispatcher cleans up the
-command's cgroup, checks that it is empty and syncs the filesystem. A failed
-containment check stops the dispatcher. Services created independently through
-systemd survive command cleanup. The member can change this behavior in the VM.
+### Member command lifetime and output (B129)
+
+`workspace.run` executes an argument vector as guest root from
+`/state/workspace`. Members choose the lifetime of their jobs. They can
+omit `timeout_seconds` entirely or supply any positive integer that fits the
+request. An ordinary command and its descendants share a guest cgroup.
+The worker kills the remaining descendants when the command ends, verifies
+that the group is empty and synchronizes the filesystem. An unconfirmed
+cleanup stops the dispatcher. Members can use systemd for services with
+independent lifetimes.
+
+The standard dispatcher observes the job for up to five seconds before
+returning control of the serial channel. This interval limits the initial
+wait only. A pending job keeps running in QEMU, even after the original
+member turn ends. The member can inspect or manage it through other guest
+commands. A member can redirect, rotate or discard output in the guest
+and is responsible for the disk space used. Stopping or restoring QEMU
+can interrupt jobs and lose their output.
+
+| Observation | Member action |
+| --- | --- |
+| Immediate terminal receipt | Check `exit_code`, `timed_out`, `stdout`, `stderr` and `output_truncated`. |
+| Pending or lost reply | Pass the original `operation.operation_id` as `run_id` to `workspace.status`. Never repeat the command to find out what happened. |
+| `state=pending` | Read the live files at `stdout_path` and `stderr_path` or inspect the guest. The files may still be changing. |
+| `state=completed` | Check the terminal receipt in `result`. Completion can include a timeout or nonzero exit. |
+| Missing or uncertain evidence | Preserve the uncertainty. It confers no authority to start a replacement. |
+
+Standard output and errors go to private files below
+`.reef-run-<operation_id>/` in the guest workspace. If both streams fit as
+UTF-8 in the encoded receipt, the dispatcher releases its capture files
+only after saving that receipt to the guest journal. If saving fails, the
+member can still check these paths for `stdout` and `stderr` without
+repeating the command. Files alone do not establish completion. For larger
+or binary logs it keeps both raw files there and returns their paths,
+byte counts and previews. Core receives only a bounded observation. The
+host proxy caches its digest to check terminal evidence. The turn journal
+retains its own original observations for recovery.
+The 24 KiB encoded receipt and 32 KiB serial frame bound a single message.
+Neither sets the total size of a log. Actual guest storage still applies.
+A full disk, command redirection or member edits can affect the files.
+Core cannot guarantee recovery from missing guest evidence.
+
+Use `workspace.read` with a relative `path`. Pass `next_offset_bytes` as
+`offset_bytes` until `eof` is true. A negative offset starts near the tail.
+Set `max_bytes` to request a smaller page (at least four bytes) or set
+`encoding` to `base64` to read arbitrary bytes. Decode each base64 page
+separately. Offsets refer to the original bytes. Paging is a live view.
+For a consistent copy the member should first stabilize the file inside QEMU.
+
+The v2 handshake advertises `member_commands=1` for this extension.
+A custom host channel must expose `member_commands=True` only after
+confirming that support. Otherwise Core advertises the legacy limits.
+[Older guest disks](debian-guest.md#updating-an-existing-guest) keep their
+own dispatcher until the member changes it.
 
 ### Per-member hardware and data disks
 
@@ -330,8 +379,8 @@ python -m reef.core --root "$CORE_ROOT" snapshot --member "$MEMBER_ID" --operati
 python -m reef.core --root "$CORE_ROOT" restore --member "$MEMBER_ID" --operation-id "$RESTORE_OP"
 ```
 
-New Core-managed turns explicitly have no total elapsed-time or model-step
-ceiling. Each connection has [first-response and idle timeouts](model-authentication.md#inference-timeouts-and-retry)
+New Core-managed turns have no ceiling on elapsed time, model steps or
+tool calls. Each connection has [first-response and idle timeouts](model-authentication.md#inference-timeouts-and-retry)
 and an optional total request deadline. Tool safeguards and context limits
 remain. Members can read
 journal headroom through `resources.read` and choose how to divide their work.
@@ -589,8 +638,8 @@ original operation.
 
 The [per-connection request budget](model-authentication.md#inference-timeouts-and-retry)
 applies to each inference and summary. The initial request budget is
-32 MiB. Ordinary Core turns have no total elapsed-time, cumulative token
-or model-step ceiling. Tool safeguards and storage checks still apply.
+32 MiB. Ordinary Core turns have no total ceiling on elapsed time, tokens,
+model steps or tool calls. Tool safeguards and storage checks still apply.
 Summary calls retain their account owner, dispatch identity and usage
 accounting.
 

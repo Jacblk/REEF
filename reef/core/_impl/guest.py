@@ -11,7 +11,8 @@ import threading
 import time
 from uuid import uuid4
 
-from reef.capabilities import Context
+from reef._foundation import digest
+from reef.capabilities import Context, WorkspaceAdapter
 from reef.capabilities.contracts import CommandSpec, Field, Outcome, json_copy
 
 
@@ -45,6 +46,7 @@ class GuestChannel:
         self.path = Path(control_path).absolute()
         self.principal, self.scope = principal, scope
         self.verify, self.peer_pid, self.timeout_seconds = verify, peer_pid, timeout_seconds
+        self.member_commands = False
         self._thread_lock = threading.Lock()
 
     @contextmanager
@@ -135,6 +137,7 @@ class GuestChannel:
                 or any(type(value.get(key)) is not int or value[key] != 0 for key in ("service_uid", "member_uid"))
                 or value.get("workspace") != "/state/workspace"):
             raise ValueError("Guest execution boundary differs")
+        self.member_commands = type(value.get("member_commands")) is int and value["member_commands"] == 1
         return Context(**result["context"])
 
 
@@ -145,19 +148,26 @@ class GuestWorkspaceAdapter:
     commands = {
         "list": CommandSpec("List a directory inside this member's QEMU workspace.",
             {"path": Field(str, required=False, max_length=256)}),
-        "read": CommandSpec("Read a UTF-8 file inside this member's QEMU workspace.",
-            {"path": Field(str, max_length=256)}),
+        "read": CommandSpec("Read a QEMU file page. Continue at next_offset_bytes until eof. "
+            "Use a negative offset_bytes for the tail or encoding=base64 for arbitrary bytes.",
+            WorkspaceAdapter.member_read_fields()),
+        "status": CommandSpec("Check the original workspace.run by operation_id. "
+            "Use the returned logs or terminal receipt. An unknown outcome is not permission to rerun.",
+            {"run_id": Field(str, pattern=r"[0-9a-f]{32}")}, lookup_argument="run_id"),
         "write": CommandSpec("Create or replace a UTF-8 file inside this member's QEMU workspace.",
             {"path": Field(str, max_length=256), "content": Field(str, max_length=8192)}, mutating=True,
             effects=("member_guest_filesystem_write",)),
         "run": CommandSpec("Run an argument vector as root in your Debian 13 amd64 QEMU, from /state/workspace. "
             "You can install packages and change any guest file. Python is /usr/bin/python3. "
-            "Use systemd for persistent services. Ordinary child processes end with the command. "
+            "Omit timeout_seconds to run without a deadline. Long commands continue in the guest. "
+            "Use workspace.status with the original operation_id and workspace.read on the logs. "
+            "Manage guest log space and deletion yourself. Use systemd for independent services. "
+            "Ordinary child processes end with the command. "
             "The guest shares the host network via unrestricted NAT. Use habitat.read to see forwarded ports. "
             "Model keys stay in Core. "
             "You handle guest breakage and data loss from guest crashes. Core keeps one replaceable "
             "snapshot, initially the birth image, and decides your restore requests.",
-            {"command": Field(list, max_length=64), "timeout_seconds": Field(int, minimum=1, maximum=60)},
+            WorkspaceAdapter.member_run_fields(),
             mutating=True, effects=("member_guest_process_execution",)),
     }
 
@@ -165,19 +175,33 @@ class GuestWorkspaceAdapter:
         if context.principal != channel.principal or context.scope != channel.scope:
             raise ValueError("Guest channel belongs to a different member")
         self.context, self.channel = context, channel
+        if getattr(channel, "member_commands", False) is not True:
+            # Existing disks are member-owned. Describe their actual dispatcher
+            # until the member installs the extension in the guest.
+            self.commands = {**self.commands,
+                "read": CommandSpec("Read a small UTF-8 file on this legacy guest.",
+                                    {"path": Field(str, max_length=256)}),
+                "run": CommandSpec("Run as root inside your legacy Debian QEMU. Use systemd for long jobs "
+                    "and redirect logs in the guest. The old dispatcher requires a 1 to 60 second timeout.",
+                    WorkspaceAdapter.legacy_run_fields(),
+                    mutating=True, effects=("member_guest_process_execution",))}
         self.dispatch = dispatch
-        self._terminal = {}
+        # A long member session may check many jobs. Retain only the proof
+        # of each terminal observation, never another copy of its log text.
+        self._terminal_digests = {}
 
     def _request(self, method, **arguments):
         try:
+            operation_id = (arguments["operation"]["operation_id"] if method == "lookup"
+                            else arguments["command"].get("operation_id"))
+            if operation_id is not None:
+                self._terminal_digests.pop(operation_id, None)
             reply = self.channel.request(method, context=self.context, **arguments)
             value = reply["result"]
             if (type(value) is not dict or set(value) != {"status", "reason", "operation", "result"}
                     or value["status"] not in {"known", "unknown", "rejected"}):
                 raise ValueError("Invalid guest result")
             reference = value["operation"]
-            operation_id = (arguments["operation"]["operation_id"] if method == "lookup"
-                            else arguments["command"].get("operation_id"))
             expected = ({"principal": self.context.principal, "scope": self.context.scope,
                          "capability": self.name, "version": self.version, "operation_id": operation_id}
                         if operation_id is not None else None)
@@ -185,23 +209,42 @@ class GuestWorkspaceAdapter:
                 raise ValueError("Guest response differs from original operation")
             if reference is not None:
                 if reply.get("operation_complete") is True and value["status"] == "known":
-                    self._terminal[reference["operation_id"]] = json_copy(value["result"])
+                    self._terminal_digests[operation_id] = digest(json_copy(value["result"]))
             return Outcome(value["status"], value["result"], value["reason"])
         except Exception:
             return Outcome("unknown", reason="guest_operation_unconfirmed")
+
+    def _matches_terminal_result(self, operation_id, result):
+        return type(result) is dict and self._terminal_digests.get(operation_id) == digest(result)
+
+    def _status(self, run_id):
+        outcome = self.lookup(run_id)
+        if (outcome.status == "known" and self._matches_terminal_result(run_id, outcome.result)
+                and type(outcome.result.get("exit_code")) is int):
+            return Outcome("known", {"state": "completed", "result": outcome.result})
+        if outcome.status == "unknown" and outcome.reason == "guest_command_pending":
+            return Outcome("known", {"state": "pending",
+                "stdout_path": f".reef-run-{run_id}/stdout", "stderr_path": f".reef-run-{run_id}/stderr"})
+        return Outcome("unknown", reason="guest_operation_unconfirmed")
 
     def execute(self, action, arguments, operation_id):
         command = {"version": self.version, "action": action, "arguments": arguments}
         if operation_id is not None:
             command["operation_id"] = operation_id
-        if self.dispatch is None:
+
+        def send():
+            if action == "status":
+                return self._status(arguments["run_id"])
             return self._request("execute", command=command)
+
+        if self.dispatch is None:
+            return send()
         with self.dispatch(command) as decision:
             if decision == "lookup":
                 return self.lookup(operation_id)
             if decision != "execute":
                 return Outcome("rejected", reason=decision)
-            return self._request("execute", command=command)
+            return send()
 
     def lookup(self, operation_id):
         reference = {"principal": self.context.principal, "scope": self.context.scope,
@@ -209,4 +252,4 @@ class GuestWorkspaceAdapter:
         return self._request("lookup", operation=reference)
 
     def operation_complete(self, operation_id, outcome):
-        return operation_id in self._terminal and self._terminal[operation_id] == outcome["result"]
+        return self._matches_terminal_result(operation_id, outcome["result"])

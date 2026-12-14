@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import threading
 import time
+import warnings
 from uuid import uuid4
 
 from reef._foundation import allocated_storage, canonical, digest, safe_directory
@@ -117,7 +118,7 @@ class Core:
     @classmethod
     def provision(cls, root, *, image, max_members=None, memory_mb=1024,
                   vcpus=1, disk_mb=20480, timeout_seconds=90, max_elapsed_seconds=None,
-                  max_model_steps=None, max_tool_calls=32, max_total_tokens=32768,
+                  max_model_steps=None, max_tool_calls=None, max_total_tokens=32768,
                   principal=None, oauth_profile=None, memory_profile=None):
         if memory_profile is not None and type(memory_profile) is not SyntheticMemoryProfile:
             raise ValueError("An explicit finite synthetic memory profile is required")
@@ -127,9 +128,13 @@ class Core:
         if max_members is not None and (type(max_members) is not int or max_members < 1):
             raise ValueError("Invalid core member limit")
         for value, low, high in ((memory_mb, 128, 16384), (vcpus, 1, 16), (disk_mb, 32, 1048576),
-                (max_tool_calls, 1, 10000), (max_total_tokens, 1, 10000000)):
+                (max_total_tokens, 1, 10000000)):
             if type(value) is not int or not low <= value <= high:
                 raise ValueError("Invalid core resource budget")
+        if max_tool_calls is not None:
+            if type(max_tool_calls) is not int or max_tool_calls < 1:
+                raise ValueError("Invalid legacy tool count")
+            warnings.warn("Core no longer limits tool calls. Omit max_tool_calls.", FutureWarning, stacklevel=2)
         if max_model_steps is not None and (type(max_model_steps) is not int or not 1 <= max_model_steps <= 1000):
             raise ValueError("Invalid model-step budget")
         for value, maximum in ((timeout_seconds, 120), *(() if max_elapsed_seconds is None else ((max_elapsed_seconds, 3600),))):
@@ -149,7 +154,7 @@ class Core:
             "max_members": max_members, "memory_slots": min(8, max_members or 8),
             "memory_mb": memory_mb, "vcpus": vcpus, "disk_mb": disk_mb,
             "budgets": {"timeout_seconds": timeout_seconds, "max_elapsed_seconds": max_elapsed_seconds,
-                "max_model_steps": max_model_steps, "max_tool_calls": max_tool_calls,
+                "max_model_steps": max_model_steps, "max_tool_calls": None,
                 "max_total_tokens": max_total_tokens}}
         MemberRegistry.provision(root / "members", max_members=max_members, max_active=max_members,
                                  capacity_bytes=None, max_retention_seconds=None, managed=True)
@@ -661,6 +666,7 @@ class Core:
                     global_ceiling_bytes=self.memories.profile.max_bytes)
         result["journal_storage"] = ReefAgentBackend.journal_storage(self.root / "harness", self.root / "brains")
         result["turn_policy"] = {"max_elapsed_seconds": None, "max_model_steps": None,
+                                  "max_tool_calls": None,
                                   "request_timeout_seconds": self.profile["budgets"]["timeout_seconds"]}
         if member_id is not None:
             # A configured default can differ from a member's current binding.
@@ -2747,7 +2753,7 @@ class Core:
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
                      or capability == "habitat" and action in {"read", "start", "snapshot", "restore", "lookup"}
                      or capability == "workspace" and channel is not None and not self._decisions.blocks_admission(member_id)
-                        and action in {"list", "read", "write", "run", "lookup"}
+                        and action in {"list", "read", "write", "run", "status", "lookup"}
                      or capability == "resources" and action in {"read", "events"}
                      or capability == "autonomy" and action in {"read", "configure", "lookup"}
                      or capability == "collaboration" and self.conversations_enabled
@@ -3003,8 +3009,11 @@ class Core:
         current = self._current()
         selected = context_policies.selected(current, connection_id)
         policy = selected[0] if selected else None
+        # Keep legacy connection fingerprints intact. Resolve policy only for
+        # new turns, independently of the member's model or access method.
         execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
-            "max_total_tokens": None, "max_model_steps": None, "max_elapsed_seconds": None}}
+            "max_total_tokens": None, "max_model_steps": None, "max_elapsed_seconds": None,
+            "max_tool_calls": None}}
         if self.profile.get("synthetic_memory") is not None:
             execution["execution_limits"]["max_total_tokens"] = self.profile["budgets"]["max_total_tokens"]
             # This isolated profile has an explicit finite local ceiling even
