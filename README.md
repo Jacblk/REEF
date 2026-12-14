@@ -6,6 +6,12 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Member tool calls](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md),
+[commands inside QEMU](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md)
+and [decision service availability](REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md)
+cover items 27, 29 and 30. B128–B130 keep work planning and guest logs
+with members and distinguish a busy refusal from an effective judgment.
+
 [Snapshot replacement](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H23.md),
 [connection storage](REEF_Design_Documents/Topic_Conclusions/D09_Core_Control_Storage_H8.md)
 and [per-connection inference](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H8.md)

@@ -1,8 +1,8 @@
 # REEF | Shared Baseline
 
-> Current version H55 (2026-12-14). [D04/H23](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H23.md), [D09/H8](Topic_Conclusions/D09_Core_Control_Storage_H8.md) and [D02/H8](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H8.md) record B124–B127 on disk replacement, durable member bindings, context windows and live inference retries.
+> Current version H56 (2026-12-14). [D02/H9](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md), [D04/H24](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md) and [D09/H9](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md) record B128–B130 on member turns, QEMU command management and startup recovery.
 >
-> Supersedes H54. The [previous shared documents](Historical_Archive/D04_H23_D09_H8_D02_H8_Previous_Shared_Documents.zip) preserve guide H124, baseline H54, register H124 and integrated design H108. The manifest identifies the original design commit and its tree.
+> Supersedes H55. The [previous shared documents](Historical_Archive/D02_H9_D04_H24_D09_H9_Previous_Shared_Documents.zip) preserve guide H125, baseline H55, register H125 and integrated design H109. The manifest identifies the original design commit and its tree.
 
 <details>
 <summary>Earlier handoffs through H44 (2026-12-10)</summary>
@@ -148,6 +148,9 @@
 | B125 | Keep growing connection, creation, binding and policy records outside the small bootstrap. Reserve the original binding before registration and recover it by original operation and member. | [D09/H8](Topic_Conclusions/D09_Core_Control_Storage_H8.md). D09/H8, item 24. Verify the candidate before switching. Keep credentials separate and preserve the selected recipient. |
 | B126 | Use consistent model names and connection-specific context windows without aggregate record counts. Refresh independently and keep each route's last verified value. Allow an explicit manual window. | [D02/H8](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H8.md). D02-009, item 25. Check candidates through the startup reader. Recover old profiles offline without guessing among namesakes. |
 | B127 | Configure per-connection first-response and idle waits, optional total time and byte limits. Cancel a timed-out request, assess eligibility and use bounded exponential backoff. A sent pure inference with no output may be retried despite possible duplicate billing. | [D02/H8](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H8.md). D02-010, item 26. No automatic tool replay, partial output retry or provider switch. Honor human interruption, current authority, actual provider limits and host protection. Laya keeps separate limits. |
+| B128 | Remove the tool count ceiling on member turns across all model connections. Members choose when to divide their work. | [D02/H9](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md). D02-011, item 27. Keep accounting, current admission, original operations and recovery without tool replay. |
+| B129 | Leave command duration, complete output and log management to members inside their own QEMU. A finite observation can end while the job continues. | [D04/H24](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md). D04-031, item 29. Support progress checks and reading in parts. A lost reply never authorizes a replacement. B69 and B80 stand. |
+| B130 | Keep one Laya inference for now. Distinguish loaded, busy, timed out and unavailable. Only a proven busy refusal before admission permits waiting for idle and asking once more at startup after a fresh check. | [D09/H9](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md). D09/H9, item 30. One effective judgment per interrupted activity per startup. Preserve B47, B64 and the original fallback rules. |
 
 ## 3. Design and archiving practices
 
