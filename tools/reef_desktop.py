@@ -1280,27 +1280,54 @@ def recovery_view(value):
         state = "unknown"
     external = value.get("external_coverage")
     if external not in {"not_attached", "none", "incomplete", "verified", "damaged",
-                        "expired", "unavailable"}:
+                        "expired", "unavailable", "multiple_scopes"}:
         external = "not_attached"
-    stamp = value.get("last_local_capture_ns")
+    stamp = _timestamp(value.get("last_local_capture_ns"))
+    attempt = _timestamp(value.get("last_attempt_ns"))
+    verified = _timestamp(value.get("last_external_capture_ns")) if external == "verified" else None
+    stale = verified is not None and value.get("checkpoint_age_alert") is True
+    timed_out = value.get("last_attempt_reason") == "capture_busy_timeout"
+    used = _nonneg_int(value.get("receipt_storage_bytes"))
+    repository = _nonneg_int(value.get("repository_storage_bytes"))
+    peak = _nonneg_int(value.get("next_publication_peak_bytes"))
+    pressure = value.get("storage_alert") is True
+    receipt_alert = value.get("receipt_storage_alert") is True
+    estimate = ("Minimum publication space" if value.get("publication_estimate_basis") == "minimum_only"
+                else "Next publication peak")
     count = value.get("unconfirmed_exports")
     count = count if type(count) is int and count > 0 else 0
     blocked = value.get("export_blocked")
-    if blocked not in ("recovery_receipt_capacity", "recovery_staging_capacity"):
+    messages = {"recovery_receipt_capacity": "Check recovery receipt capacity.",
+                "recovery_staging_capacity": "Check recovery staging capacity.",
+                "recovery_receipt_unavailable": "Recovery receipts are unavailable. Check the original operation."}
+    if type(blocked) is not str or blocked not in messages:
         blocked = None
     return {"state": state if state in {"not_configured", "local_staging_only"} else "unknown",
             "local_export": state,
             "external_coverage": external,
             "recovery_readiness": "not_established",
             "last_local_capture_ns": stamp if type(stamp) is int and stamp > 0 else None,
+            "last_attempt_ns": attempt, "last_external_capture_ns": verified,
+            "receipt_storage_bytes": used, "checkpoint_age_alert": stale,
+            "storage_alert": pressure, "receipt_storage_alert": receipt_alert,
+            "repository_storage_bytes": repository, "next_publication_peak_bytes": peak,
             "unconfirmed_exports": count, "export_blocked": blocked,
             "backup_operational": False,
             "summary": "\n".join((
                 f"Local export: {state}",
-                *(("Check recovery receipt capacity." if blocked == "recovery_receipt_capacity"
-                   else "Check recovery staging capacity.",) if blocked else ()),
+                f"Last attempt: {chat_time_label(attempt)}",
+                f"Local capture: {chat_time_label(stamp)}",
+                f"Receipt storage: {_bytes_label(used)}",
+                *((messages[blocked],) if blocked else ()),
+                *(("The last capture timed out waiting for a busy store.",) if timed_out else ()),
+                *(("Recovery receipt space is low or unavailable.",) if receipt_alert else ()),
                 *((f"{count} local exports unconfirmed. Check the original receipts.",) if count else ()),
                 f"External coverage: {external}",
+                *((f"Repository storage: {_bytes_label(repository)}",) if repository is not None else ()),
+                *((f"{estimate}: {_bytes_label(peak)}",) if peak is not None else ()),
+                *(("Check repository and verification space before publication.",) if pressure else ()),
+                f"Verified external capture: {chat_time_label(verified)}",
+                *(("The verified checkpoint is older than one hour.",) if stale else ()),
                 "Recovery readiness: not established",
                 "External encrypted backup: not operational. Guest disks: uncovered.",
                 "A verified repository copy is not key custody, an old-owner fence, or restore readiness."))}
@@ -1814,10 +1841,19 @@ def system_alerts_view(snapshot):
     recovery = snap.get("recovery")
     incomplete = recovery.get("unconfirmed_exports") if type(recovery) is dict else None
     if type(recovery) is dict and recovery.get("export_blocked") in (
-            "recovery_receipt_capacity", "recovery_staging_capacity"):
+            "recovery_receipt_capacity", "recovery_staging_capacity", "recovery_receipt_unavailable"):
         alerts.append({"code": "recovery_export_blocked", "severity": "warning",
                        "title": "Recovery export was blocked",
                        "detail": "Check staging disk space and recovery receipt capacity."})
+    if type(recovery) is dict and (recovery.get("storage_alert") is True
+                                   or recovery.get("receipt_storage_alert") is True):
+        alerts.append({"code": "recovery_storage_pressure", "severity": "warning",
+                       "title": "Recovery storage needs attention",
+                       "detail": "Check receipt storage and space for publication and verification."})
+    if type(recovery) is dict and recovery.get("checkpoint_age_alert") is True:
+        alerts.append({"code": "recovery_checkpoint_age", "severity": "warning",
+                       "title": "Recovery checkpoint is older than one hour",
+                       "detail": "Check external publication and verification."})
     if type(incomplete) is int and incomplete > 0:
         alerts.append({"code": "recovery_export_unconfirmed", "severity": "warning",
                        "title": "Recovery export needs verification",

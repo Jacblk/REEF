@@ -604,15 +604,18 @@ class CoreService:
             if action == "habitat_suggest":
                 with self._track_lifecycle(mutating=False):
                     return self.core.habitat_suggestion(arguments["member_id"])
+            if action == "recovery_export_metadata":
+                with self._track_lifecycle(mutating=True) as active:
+                    if not active:
+                        return _reply("rejected", reason="service_stopping")
+                    return self.core.export_recovery(arguments["destination"], arguments["operation_id"],
+                                                     members=[], authorize=lambda member: False)
             with self._lock:
                 self._sync_sign_ins()
                 if action == "recovery_status":
                     return _reply("known", self.core.recovery_status())
                 if action == "recovery_lookup":
                     return self.core.lookup_recovery(arguments["operation_id"])
-                if action == "recovery_export_metadata":
-                    return self.core.export_recovery(arguments["destination"], arguments["operation_id"],
-                                                     members=[], authorize=lambda member: False)
                 if action in _CONVERSATIONS:
                     from .chat import handle
                     return handle(self, action, arguments)

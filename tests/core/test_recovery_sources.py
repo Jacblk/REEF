@@ -32,6 +32,24 @@ class RecoverySourceTests(unittest.TestCase):
         self.assertEqual(self.oauth_constructions, before)
         self.assertEqual(self.model_requests, [])
 
+    def test_streamed_core_sections_match_the_original_projection_without_private_payloads(self):
+        member = self.member(start=False)
+        self.core.open_private(member, uuid4().hex)
+        with CoreService(self.core):
+            pass
+        with capture_sources(self.core) as original:
+            expected = {f"{domain}.{name}": rows for domain, data in original.items()
+                        if isinstance(data, dict) for name, rows in data.items() if isinstance(rows, list)}
+        observed = {}
+        def emit(name, row):
+            observed.setdefault(name, []).append(row)
+        with capture_sources(self.core, emit=emit) as summary:
+            for key, rows in expected.items():
+                domain, section = key.split(".")
+                self.assertEqual(summary[domain][section], len(rows))
+                self.assertEqual(observed.get(key, []), rows)
+        self.assertNotIn("private-core-refresh", json.dumps(observed))
+
     def test_unknown_activity_and_autonomy_evidence_remain_attributed(self):
         member = self.member()
         configure = uuid4().hex

@@ -624,10 +624,13 @@ interfaces, an inert `RecoveryView`, a local `RecoveryControls` ledger, and
 `ExternalBackup` for a caller-sealed repository directory outside the live
 profile. Current authority is required for private archive reads. The ledger
 does not make that authority durable or fence the previous owner. The sealed
-directory does not delete old copies on its own, claim off-host durability,
-or establish recovery readiness. `CustodyDisposal` can record the 30-day
-read-only handoff and remove one local checkpoint after current authority and
-preserved memory obligations; a refusal does not free capacity, and guest
+directory alone provides no off-host durability or proof of readiness.
+New bundles stream all covered domains from one cut. Only a busy source
+before publication permits bounded backoff under the original operation.
+`CustodyDisposal` retains the manual path after the copy's 30-day window.
+Explicit preauthorization allows automatic rotation of new redundant copies
+after a verified publication under the same terms. Both paths require current
+authority and preservation of obligations. A refusal frees no space. Guest
 disks and member files stay uncovered. Restored data cannot dispatch work.
 
 ## Core activity admission

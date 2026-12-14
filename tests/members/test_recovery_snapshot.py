@@ -53,14 +53,17 @@ class MemberRecoverySnapshotTests(unittest.TestCase):
             with self.registry.recovery_snapshot(self.context):
                 self.fail("Revoked recovery export")
 
-    def test_budget_failure_and_consumer_failure_release_the_barrier(self):
-        for limit in ("MAX_ROWS", "MAX_BYTES"):
-            with self.subTest(limit=limit):
-                with patch("reef.members._impl.recovery." + limit, 1), self.assertRaises(ValueError):
-                    with self.registry.recovery_snapshot(self.context):
-                        self.fail("A partial snapshot escaped its finite budget")
-                with closing(sqlite3.connect(self.root / "registry.sqlite", timeout=0)) as writer:
-                    writer.execute("BEGIN IMMEDIATE")
+    def test_stream_failure_and_consumer_failure_release_the_barrier(self):
+        def no_room(key, row):
+            self.assertEqual(key, "members")
+            self.assertEqual(row["member_id"], self.member_id)
+            self.assertNotIn("PRIVATE_INITIAL_NOTE_SENTINEL", json.dumps(row))
+            raise OSError("no room")
+        with self.assertRaisesRegex(OSError, "no room"):
+            with self.registry.recovery_snapshot(self.context, emit=no_room):
+                self.fail("A partial snapshot escaped after a failed write")
+        with closing(sqlite3.connect(self.root / "registry.sqlite", timeout=0)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
         with self.assertRaisesRegex(RuntimeError, "consumer failed"):
             with self.registry.recovery_snapshot(self.context):
                 raise RuntimeError("consumer failed")

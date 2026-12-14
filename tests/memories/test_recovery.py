@@ -103,6 +103,18 @@ class MemoryRecoveryTests(unittest.TestCase):
         self.assertTrue(self.checked)
         self.assertTrue(all(item[1:] == ("memories", "recovery_export", {}, None) for item in self.checked))
 
+    def test_stream_keeps_member_selection_and_the_complete_original_receipt_sequence(self):
+        ref, first, _ = self.commit(body="Keep this revision", selected=True)
+        _, second, _ = self.commit(body="Omit this unselected body")
+        rows = []
+        with self.store.recovery_snapshot([self.context], emit=lambda kind, row: rows.append((kind, row))) as result:
+            self.assertEqual(result["members"], 1)
+            self.assertEqual(result["operations"], 2)
+        self.assertNotIn("Omit this unselected body", json.dumps(rows))
+        self.assertTrue(all(row["member_id"] == self.context.principal for _, row in rows))
+        self.assertEqual([r["reference"] for key, r in rows if key == "records"], [ref])
+        self.assertEqual([r["operation_id"] for key, r in rows if key == "operations"], [first, second])
+
     def test_current_and_optional_selection_are_exact_and_withdrawal_excludes_body(self):
         current, _, _ = self.commit(body="Current selected identity.", kind="self_description", selected=True)
         optional, _, source = self.commit(body="An optional selected experience.")

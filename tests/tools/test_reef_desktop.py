@@ -237,6 +237,18 @@ class RecoverySummaryTests(unittest.TestCase):
         self.assertEqual(levels["recovery_export_blocked"], "warning")
         self.assertNotIn("Private conversation", str(viewed))
 
+    def test_recovery_pressure_shows_occupancy_and_peak_without_a_readiness_claim(self):
+        status = {"local_export": "local_staging_only", "external_coverage": "expired",
+                  "repository_storage_bytes": 7 << 20, "next_publication_peak_bytes": 20 << 20,
+                  "storage_alert": True, "receipt_storage_alert": True, "last_attempt_reason": "capture_busy_timeout"}
+        view = desktop.recovery_view(status)
+        self.assertIn("7.00 MiB", view["summary"])
+        self.assertIn("20.00 MiB", view["summary"])
+        self.assertIn("timed out", view["summary"])
+        self.assertFalse(view["backup_operational"])
+        alerts = desktop.system_alerts_view({"recovery": status})["alerts"]
+        self.assertIn("recovery_storage_pressure", {item["code"] for item in alerts})
+
     def test_summary_separates_export_coverage_and_readiness(self):
         view = desktop.recovery_view({
             "state": "local_staging_only", "local_export": "local_staging_only",

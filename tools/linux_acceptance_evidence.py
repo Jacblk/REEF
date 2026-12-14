@@ -49,10 +49,9 @@ HISTORY_LOGICAL_BYTES = 1073741824
 HISTORY_MAX_AGE_SECONDS = 604800
 CONVERSATION_DEFAULT_HOST_RESERVE_BYTES = 268435456
 CONVERSATION_CLOSEOUT_RESERVE_BYTES = 8388608
-RECOVERY_PAYLOAD_LIMIT_BYTES = 67108864
-RECOVERY_CHAT_PART_LIMIT_BYTES = 1048576
+RECOVERY_HEADER_BYTES = 1048576
+RECOVERY_PART_LIMIT_BYTES = 1048576
 RECOVERY_FREE_HEADROOM_BYTES = 8388608
-EXTERNAL_CHECKPOINT_CAP = 1024
 CUSTODY_WINDOW_SECONDS = 2592000
 LAYA_MEMORY_MAX_BYTES = 4294967296
 LAYA_CPU_QUOTA_PER_SEC_USEC = 2000000
@@ -580,7 +579,7 @@ def resource_headroom(memory, core_properties, laya_properties, filesystems, *, 
     laya_max = _systemd_integer(laya_properties, "MemoryMax")
     laya_current = _systemd_integer(laya_properties, "MemoryCurrent")
     laya_peak = _systemd_integer(laya_properties, "MemoryPeak")
-    staging = RECOVERY_PAYLOAD_LIMIT_BYTES + RECOVERY_FREE_HEADROOM_BYTES
+    staging = RECOVERY_HEADER_BYTES + RECOVERY_FREE_HEADROOM_BYTES
     return {
         "acceptance": "not_assessed",
         "os_source": memory.get("source", "unavailable"),
@@ -616,12 +615,14 @@ def published_contract():
         "conversation_default_host_reserve_bytes": CONVERSATION_DEFAULT_HOST_RESERVE_BYTES,
         "conversation_closeout_reserve_bytes": CONVERSATION_CLOSEOUT_RESERVE_BYTES,
         "recovery_plaintext_payload_limit_bytes": None,
-        "recovery_critical_payload_limit_bytes": RECOVERY_PAYLOAD_LIMIT_BYTES,
-        "recovery_chat_part_limit_bytes": RECOVERY_CHAT_PART_LIMIT_BYTES,
+        "recovery_critical_payload_limit_bytes": RECOVERY_HEADER_BYTES,
+        "recovery_part_limit_bytes": RECOVERY_PART_LIMIT_BYTES,
+        "recovery_chat_part_limit_bytes": RECOVERY_PART_LIMIT_BYTES,
         "recovery_free_headroom_bytes": RECOVERY_FREE_HEADROOM_BYTES,
         "recovery_staging_free_for_maximum_plaintext_bytes": None,
-        "recovery_staging_base_bytes": RECOVERY_PAYLOAD_LIMIT_BYTES + RECOVERY_FREE_HEADROOM_BYTES,
-        "external_checkpoint_cap": EXTERNAL_CHECKPOINT_CAP,
+        "recovery_staging_base_bytes": RECOVERY_HEADER_BYTES + RECOVERY_FREE_HEADROOM_BYTES,
+        "external_checkpoint_cap": None,
+        "external_rotation": "prospective_preauthorization_required",
         "external_coverage_points": {"hourly": 24, "daily": 7, "weekly": 4},
         "custody_window_seconds": CUSTODY_WINDOW_SECONDS,
         "handoff_frees_capacity": False,

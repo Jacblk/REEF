@@ -222,15 +222,19 @@ class MemoryStore:
         from .migration import migrate
         return migrate(self, destination, profile)
 
-    def recovery_snapshot(self, contexts, *, export_authorize=None):
+    def recovery_snapshot(self, contexts, *, export_authorize=None, emit=None, defer=False):
         """Hold selected custody under current export-only authority.
 
         A trusted ``export_authorize(context)`` hook applies only to this cut;
         it does not change ordinary reads, writes or member capability grants.
         Without it, the store's existing authority must grant recovery_export.
+        With emit(section, row), return counts instead of lists. Rows are
+        provisional until the context exits and rechecks authority.
+        With defer=True, call the yielded reader within the context after
+        acquiring all other source barriers.
         """
         from .recovery import snapshot
-        return snapshot(self, contexts, export_authorize=export_authorize)
+        return snapshot(self, contexts, export_authorize=export_authorize, emit=emit, defer=defer)
 
     @contextmanager
     def _connect(self, *, write=False):

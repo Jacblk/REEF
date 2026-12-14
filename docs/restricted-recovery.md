@@ -20,15 +20,26 @@ metadata only and explicitly omits selected memory.
 Capture takes Core's existing execution claim and configuration lock. Public
 member, brain, Habitat and ordinary-memory snapshot interfaces and Core's local
 stores hold non-waiting SQLite write barriers until every covered projection
-has been read. The last acquired barrier defines a consistent journal cut;
-all earlier covered stores remain frozen. A busy store aborts capture rather
-than waiting for an unbounded turn or a conflicting lock order. Barrier release
-precedes file publication. This uses SQLite's documented
+has been read. Core uses `defer=True` to acquire every source barrier
+before streaming from the first domain. The last acquired barrier defines
+the cut. Barrier release precedes publication. SQLite documents the
 [immediate transaction behavior](https://www.sqlite.org/lang_transaction.html).
+
 Each barrier first pins a read-only rollback-journal transaction, then acquires
 a separate write reservation without changing data. A hot crash journal must
-be reconciled separately: capture cannot repair it or delete it. WAL-mode
-databases are outside this capture protocol and are refused.
+be reconciled separately. Capture cannot repair it or delete it. The
+capture protocol refuses WAL-mode databases.
+
+Only `SQLITE_BUSY` or `SQLITE_LOCKED` while acquiring a source barrier
+permits a retry. Release the service mutex, configuration and execution
+claims, source barriers and private spool before waiting. Keep one admission
+and one receipt. Check the scope, authority, destination and available space
+again. The current engineering settings allow five attempts, with a jittered
+10–20 ms first delay, doubling per retry and a half-second retry window
+from the first conflict. They impose no deadline on reading a complete cut.
+Report `capture_busy_timeout` on exhaustion. A turn need never finish for
+a capture to proceed. Once publication begins, only original lookup applies.
+
 An external call already in progress can outlive the cut. Its original IDs and
 uncertainty remain evidence, not proof of completion. Capture does not stop a
 guest, call a model, refresh OAuth or inspect guest disks.
@@ -49,10 +60,17 @@ bundle cannot restore a QEMU disk.
 
 Configuration also records a secrets-free connection manifest and the default connection id. Each row has the provider, model, endpoint, auth method, and connection id. `oauth_tokens` and `provider_secrets` stay excluded, so a restored root still needs keys and tokens to be entered again.
 
-For new captures Core stores digests of exported member and revision
-references in the private export receipt so a later review can identify
-affected exports. The receipt has a 512 KiB verification budget. Earlier
-receipts cannot establish which exact versions they covered.
+The private receipt index links an exported revision digest to its original
+operation. Review finds complete and unconfirmed copies by the same member
+and exact revision. The first writer imports earlier receipt files in
+transactions of 128 entries. Only a complete index becomes current.
+Preserve the old files. As new exports complete, move settled rows into
+the archive table in atomic batches of 128. Keep unresolved rows active
+and retain the original request and revision indexes across both tables.
+An earlier receipt without revision traces cannot prove which exact
+versions it covered. A separate `recovery-history.installed` marker at
+the profile root makes the loss of the index or even the whole `recovery/`
+directory detectable. Unavailable history cannot reopen an operation.
 
 New Core revisions carry encrypted bodies and topics. Their individual host
 keys stay outside the bundle. A protected read also requires
@@ -69,47 +87,48 @@ one. Records outside the selected scope remain in their original stores.
 Original timestamps, IDs, generations, hashes and uncertain occupancy are not
 reset. Snapshot access terms remain historical evidence.
 
-The 64 MiB limit applies to `critical.json`, including conversation settings
-and per-section counts. Chat metadata streams separately. Other domains keep
-their existing row and byte checks. Preflight requires 64 MiB plus 8 MiB of
-headroom. When a conversation store exists and staging shares the live Core
-or chat filesystem, leave the host storage floor as well. Allow additional
-disk for the private chat spool and the published parts while both coexist.
-A failed capacity check cannot truncate the capture.
-Core retains at most 4,096 export receipts and preserves uncertain ones.
+New captures use a fixed 1 MiB budget for the `critical.json` header and
+a separate 8 MiB headroom check. Also protect the host storage floor if a
+conversation store exists and staging shares the live Core or chat device.
+Check available space throughout collection and before publication while
+the private spool and the finished parts must coexist. Allow separately
+for filesystem overhead, receipts, external verification and restoration.
+A capacity refusal cannot truncate the inventory or advance coverage.
 
 ## Publication and original receipts
 
-The legacy v1 bundle has `critical.json` and `manifest.json`. Readers still
-accept this layout. A capture with chat rows uses v2 and adds ordered
-`chat-00000000.json`, `chat-00000001.json` and subsequent parts, each at
-most 1 MiB. The collector streams only allowlisted metadata into a private
-temporary file under the same capture barriers as the other domains. Each
-part names the original export and its ordinal. Bodies, terms and group titles
-remain excluded. Publication proceeds outside the capture barriers.
+Readers accept v1 with `critical.json` and `manifest.json` and v2 with
+ordered `chat-00000000.json` parts. The old 64 MiB payload read budget
+applies to those formats. New v3 bundles use `part-00000000.json` and
+subsequent ordinals across all covered domains. Each plaintext part has a
+1 MiB budget. Individual metadata rows must fit. Aggregate bytes, rows
+and receipt counts have no lifetime ceiling. The domain APIs preserve the
+original list form for callers without `emit(section, row)`. With a sink,
+they report counts. A deferred reader is usable only within its context.
+Treat observations as provisional until the entire capture succeeds.
 
-The manifest binds scope, time, section hashes, payload length and explicit
-coverage. Its chat inventory binds the number and total bytes of all parts
-and hashes each ordered pair of length and SHA-256 digest. Core checks the
-payload, ordered parts and section counts before publishing the manifest,
-then verifies the complete private bundle before marking the receipt complete.
-Staging and chat lookups check every part, even after finding a match. A chat
-receipt belongs to its actor, a wake to its target, and a collaboration
-receipt to its actor. A nested participant ID conveys no authority. All
-reads require current controls. Integrity checks require a trusted digest.
+Each part names the original export and its ordinal. The manifest binds
+scope, capture time, section hashes, payload length, counts and exclusions.
+Its inventory hashes each ordered pair of length and SHA-256 digest. The
+selected member sequence has a separate count and digest. Core checks the
+payload, ordered parts, member scope, original memory heads, exact revision
+identities and required source references before publishing the manifest.
+It then verifies the complete private bundle
+before marking the receipt complete. Restricted reads check the entire
+inventory, including parts after a match, and recheck access. A chat
+receipt belongs to its actor, a wake to its target and a collaboration
+receipt to its actor. A nested participant ID conveys no authority.
+Integrity checks require an independently trusted digest.
 
-The desktop distinguishes a preflight capacity refusal from an unconfirmed
-capture. A staging refusal is visible to the current Core process until the
-next admitted export. Receipt exhaustion can also be observed after restart.
-Neither advances the last verified capture. The durable receipt precedes
-capture. Repeating an original ID returns its
-original result; different arguments conflict. Failed or interrupted capture
-remains `unknown`. Neither lookup nor a retry reconstructs missing data or
-publishes a replacement checkpoint. Partial directories remain private and
-are not valid recovery points. Their disposition needs explicit operator
-handling; a failure does not imply physical cleanup or release of occupied
-storage. Preserve the returned manifest digest independently before relying on
-a bundle for later staging.
+The desktop distinguishes preflight refusal, the last admitted attempt,
+the last complete local capture and the latest verified external capture.
+A preflight refusal is visible in this process until the next admission.
+Report receipt storage and low space independently. The durable receipt
+precedes capture. An original ID returns its saved result and a different
+request conflicts. A failed or interrupted admitted capture remains
+`unknown`. Neither lookup nor retry reconstructs missing data or publishes
+a replacement. Partial directories require separate authorized handling.
+Retain the returned manifest digest independently.
 
 Commands below run from the project root. Environment variables identify
 private canonical directories; the staging and restore destinations must not
@@ -146,13 +165,14 @@ database, Core profile, token or executable guest state. `Core` cannot open the
 result as a running profile. Staging completion proves local integrity only.
 
 The public `RecoveryView` offers `status`, `member`, `memory` with an exact
-revision, and scoped original-operation `lookup`. Private reads require a
-trusted `authorize(profile_id, member_id, action, reference)` callback on every
-request. Its authority must come from independently retained **current**
+revision, and scoped original-operation `lookup`. Private reads require
+current controls as described below, a trusted
+`authorize(profile_id, member_id, action, reference)` callback, or both.
+The authority must come from independently retained **current**
 identity, access, termination and withdrawal controls, including any gap since
 capture. A snapshot cannot supply its own current authorization. Missing,
-throwing or non-boolean-true authority denies the read. Earlier custody
-deadlines must be enforced by that callback. The archive also denies private
+throwing or non-boolean-true authority denies the read. Enforce earlier
+custody deadlines through current authority. The archive also denies private
 reads at 30 days from capture and on clock rollback; this does not physically
 erase retained copies or change the original custody arrangement.
 
@@ -172,18 +192,31 @@ and both must sit outside a staged archive. `RecoveryView` accepts that pair
 with the exact `acknowledged` sequence retained by the caller. Every private
 read requires the witness to match that sequence and the ledger to allow the
 member, action and reference. A supplied callback must also return literal
-`True`. Missing, gapped, conflicting or rolled-back evidence denies the read.
+`True`. Check the ledger and time after that reply and repeat authorization
+before releasing data. Missing, gapped, conflicting or rolled-back evidence
+denies the read.
 
-Revocation and custody termination are permanent for that ledger. Withdrawing
-one reference removes only that grant; a later grant can restore it. Advancing
-the execution generation drops rights from the earlier generation and does not
-enable dispatch. `execution` rejects every generation, including two ledgers
-that name the same profile. An occupied effect keeps its original member and
-operation; the ledger has no release. A process that has observed a higher
-sequence keeps denying an older copy. Replacing both the records and the
-witness with one older consistent pair can agree again in a new process, which
-is why this record is not independently durable and why
-`current_independent_controls` and `old_execution_owner_fence` stay uncovered.
+Each segment holds up to 256 control events in sequence. Verify the
+legacy chain, original request identities, transitions and current witness
+on reopening. A process that has observed a tip rejects a shorter or
+divergent history. Replacing both records and witness with one older
+consistent pair can still fool a new process without an independent
+acknowledgement. Keep current evidence outside this failure domain.
+
+Ordinary changes protect a 64 KiB allocation in each of the record and
+witness directories. Refuse new grants before closure space runs out.
+A restrictive change can use that space. Retire the old acknowledgement
+before appending a withdrawal, revocation or termination. A pending
+restriction or missing witness blocks reads across restart. Investigate
+an unconfirmed write under its original number. If neither directory can
+persist any change, isolate the affected view and withhold the caller's
+acknowledgement until independently reconciled.
+
+An exact withdrawal overrides a broader grant until a new exact grant.
+Revocation and custody termination are permanent for that ledger. Advancing
+the execution generation drops older grants. An occupied effect keeps its
+original member and operation. Execution stays disabled for every generation.
+Independent durability and the old-owner fence remain uncovered.
 
 ## Offline external publication
 
@@ -192,7 +225,7 @@ verified local bundle into a private directory that is already outside the
 live Core profile and outside the bundle. `profile` is that live Core root.
 The caller supplies `seal` and `unseal`. Reef does not generate, store or
 transmit a key, and a seal that returns the plaintext, or embeds it, is
-refused. The manifest, critical payload and each declared chat part are
+refused. The manifest, critical payload and each declared part are
 sealed separately. An extra bundle file, or a payload field such as
 `refresh_token`, `oauth_tokens`,
 `provider_secrets` or `browser_profiles`, is refused before any checkpoint is
@@ -211,21 +244,27 @@ payload that no longer matches its manifest. The temporary copy is removed
 before `verify` returns. A crash during that check can leave it behind; it
 is not a checkpoint.
 
-Coverage follows the adopted cadence without deleting anything: at most the
-newest snapshot in each of the 24 latest snapshot-hours, 7 latest
-snapshot-days and 4 latest snapshot-weeks, and only when it is strictly
-younger than 30 days. Older and extra copies stay on disk. A clock behind a
-captured snapshot makes coverage `unavailable`. The directory holds at most
-1,024 checkpoints; reaching that bound refuses another publish rather than
-forgetting one. This accounting is not `restic forget` and it does not free
-space.
+Select the newest snapshot in each of the 24 latest hours, seven latest
+days and four latest weeks with captures, counting overlap once per profile
+and scope. Coverage ends at 30 days or earlier under applicable rights.
+A clock behind publication makes coverage unavailable. A repository with
+multiple scopes has no single reported age. Selection never removes files.
 
-`status(local=...)` reports three separate observations:
+Measure allocated bytes, including incomplete or extra directories.
+Before writing, estimate the next sealed checkpoint, per-file overhead,
+readback scratch and reserve. The status estimate uses the latest verified
+manifest even after its coverage expires. With no usable manifest,
+`publication_estimate_basis` is `minimum_only`. Check the actual bundle
+again before writing. Both `ExternalBackup` and `CustodyDisposal` accept
+`host_reserve_bytes`, which defaults to 256 MiB. Match the configured host
+floor when the repository or verification scratch shares the live profile
+or conversation device. Count and age alone cannot authorize
+deletion. `status(local=...)` distinguishes the following observations.
 
 | Field | Meaning in this slice |
 | --- | --- |
 | `local_export` | `not_configured`, `local_staging_only`, or `not_supplied` when no local status was passed |
-| `external_coverage` | `none`, `incomplete`, `verified`, `damaged`, `expired`, `unavailable`, or the Core status value `not_attached` |
+| `external_coverage` | `none`, `incomplete`, `verified`, `damaged`, `expired`, `unavailable`, `multiple_scopes` or the Core status value `not_attached` |
 | `recovery_readiness` | Always `not_established` |
 
 `backup_operational` stays false. `checkpoint_age_target` and `restore_target`
@@ -236,8 +275,9 @@ but are not part of that result. Two snapshots in one hour, day or week
 resolve to the later capture, and to the greater operation id when the
 capture time is equal. Core's own
 `recovery_status` uses `external_coverage: not_attached` because the service
-has no repository and no seal. The desktop shows the same three lines and
-will not display a caller-supplied readiness or operational flag as success.
+has no repository and no seal. A verified external age older than one hour
+raises an alert. Age starts at capture, never at upload or the latest check.
+The desktop cannot promote a readiness or operational flag to success.
 
 ### External repository proposal
 
@@ -358,35 +398,66 @@ capture, or a window that is still open, refuses the handoff. Repeating the
 operation returns the original record. A second operation for the same digest
 is refused.
 
-`dispose(operation_id, checkpoint_id=..., authorize=...)` is the only path
-that removes a checkpoint directory. It requires the matching handoff, then
-`authorize(profile_id, "dispose", identity)` returning literal `True`. The
-checkpoint must be outside the 24/7/4 coverage set. Every selected current or
-required memory revision, its source dependency, and every original memory
-receipt in that copy must still be present in another readable checkpoint.
-Optional selections are not enough to retain a copy, but its original receipts
-still are. An unreadable neighbor blocks disposal, including when this copy
-itself has no memory obligations: a damaged checkpoint may still be the only
-holder of an obligation this process cannot see.
+`dispose(operation_id, checkpoint_id=..., authorize=...)` is the manual path.
+It requires the matching handoff and fresh `dispose` authority for the
+same identity. The checkpoint must be outside coverage. Preserve current
+and required selected revisions, their exact source dependencies and all
+original memory receipts in other readable copies in the same scope.
+Missing authority, an unreadable neighbor or incomplete publication blocks
+disposal. The handoff alone releases no space.
 
-Refusal leaves the files in place and reports `bytes_reclaimed: 0` and
-`capacity_freed: false`. Missing, false, or failing authority is not consent
-and does not free a checkpoint slot. `status()` classifies in-policy and
-retained copies and sets `deletes_on_rotation` false. Falling out of an hour,
-day, or week bucket does not make a younger copy disposable; that copy's own
-window has to end first.
+### Prospective automatic rotation
 
-A disposal writes an unknown ledger row before removing files. If the removal
-does not finish, the retry returns that unknown row and does not continue.
-Success replaces the row, reports the number of bytes actually unlinked, and
-writes `disposals/<checkpoint_id>.json` in the repository. That marker stops
-`ExternalBackup.publish` from recreating the same operation. The checkpoint
-slot can be used by a different operation. `capacity_freed` is true only on
-that completed row. `physical_disposal`, `guest_disks`,
-`guest_operation_journals`, and `member_files` stay `uncovered`. The manifest's
-`custody_disposal` entry stays uncovered for the same reason: this removes one
-local sealed directory, not every copy on other media, and it does not erase
-guest disks or member files.
+The ordinary `ExternalBackup.publish` path never enrolls or disposes of
+copies. To apply separately accepted prospective terms, a trusted custodian
+supplies a bounded, side-effect-free `rotation_authorize(profile_id, action,
+identity)` callback. Every applicable check requires literal `True`. The
+authority must account for all rights holders, including withdrawals,
+earlier deadlines, sealed data and other custody obligations. A model
+cannot grant this authority.
+
+1. Call `custody.preauthorize_rotation(policy_operation, profile_id=profile)`.
+   The `preauthorize_rotation` check binds the profile and repository paths,
+   identity and effective time. Repeating the same request observes its
+   original terms. Keep the custody ledger separate and private.
+2. Call `custody.publish(bundle, operation_id, expected_digest=trusted,
+   rotation_id=policy_operation)`. Only a new verified publication captured
+   strictly after the grant can pass `enroll`. Bind the policy, exact
+   checkpoint, digest, capture and publication times. Re-observing an
+   existing copy never enrolls it.
+3. A new verified point in coverage can trigger rotation of older enrolled
+   copies in that scope under the same grant. Check `rotate`, `handoff` and
+   `dispose` against current authority. Compare required memory evidence,
+   member identities and original operation evidence with verified points
+   in coverage. Hold the repository writer during the decision and change.
+   An incomplete, damaged or uncertain neighbor stops automatic disposal.
+4. Consult `status()` for `in_policy`, `retained_outside_policy`,
+   `eligible_for_rotation`, `rotation_blocked`, `incomplete`, `damaged`,
+   `unaccounted`, `reclaimed` and `reclamation_unconfirmed`. Stop if an
+   enrolled point has neither a matching live copy nor evidence of its
+   confirmed disposal. A status read cannot rotate copies. A verified
+   publication remains verified even if rotation fails.
+
+New terms may allow earlier handoff and disposal of a redundant copy.
+Older commitments keep their own conditions. The 30-day end-of-custody
+handoff starts separately at effective recorded notice. Rotation cannot
+shorten it or change a member's identity or rights.
+
+### Original operations and release
+
+Handoffs, dispositions and repository markers use separate segmented
+journals. Each chain includes the existing legacy files and has a separate
+tip. A disposal appends an unknown operation first, then records the
+repository marker against republication before unlinking any file. Success
+appends a completion for the same operation. Only that result reports
+`capacity_freed` and the sum of file lengths removed. Compare allocated
+bytes separately. Interruption leaves the original uncertain and cannot
+trigger a new removal. Keep surviving files charged. An inconsistent tip
+or missing segment requires independent reconciliation.
+
+The marker prevents republication under the same operation. Removing the
+one checkpoint leaves the staged bundle, guest disks, member files and
+physical media outside the scope of this operation.
 
 ## Remaining H2 work and acceptance
 
@@ -415,8 +486,8 @@ Offline tests exercise explicit export scope, selected revisions and source
 restrictions, busy/failed capture, original receipts, checksum failures,
 restricted staging, current-policy revocation, control-ledger gaps and
 rollbacks, sealed publication, refused secret material, incomplete retries,
-corrupt and missing sealed dependencies, retention without deletion,
-30-day handoff without renewed reads, refused disposal without authority
-or a readable preserving copy, and the absence of dispatch.
+corrupt and missing sealed dependencies, retention selection, prospective
+rotation, the separate manual handoff, refusal without authority or a
+preserving copy, and the absence of dispatch.
 They do not establish restic encryption, off-host durability, real owner
 fencing, physical disposal, or the one-hour/four-hour operational targets.

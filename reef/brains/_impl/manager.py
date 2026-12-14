@@ -20,11 +20,16 @@ from reef.brains._impl.event_capacity import can_admit
 
 class BrainManager:
     @classmethod
-    def recovery_snapshot(cls, root, context, *, members, authorize):
-        """Hold a journal barrier and export metadata without creating a manager."""
+    def recovery_snapshot(cls, root, context, *, members, authorize, emit=None, defer=False):
+        """Hold a journal barrier and export metadata without creating a manager.
+
+        With emit(section, row), return counts in place of the streamed lists.
+        With defer=True, call the yielded reader within the context after
+        acquiring all other source barriers.
+        """
         from reef.brains._impl.recovery import snapshot
 
-        return snapshot(root, context, members=members, authorize=authorize)
+        return snapshot(root, context, members=members, authorize=authorize, emit=emit, defer=defer)
 
     @classmethod
     def provision(cls, root):
