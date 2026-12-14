@@ -1,8 +1,8 @@
 # REEF | Shared Baseline
 
-> Current version H56 (2026-12-14). [D02/H9](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md), [D04/H24](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md) and [D09/H9](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md) record B128–B130 on member turns, QEMU command management and startup recovery.
+> Current version H57 (2026-12-14). [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md) records B131–B135 for recovery history, consistent capture, source contention, prospective checkpoint rotation and current control evidence.
 >
-> Supersedes H55. The [previous shared documents](Historical_Archive/D02_H9_D04_H24_D09_H9_Previous_Shared_Documents.zip) preserve guide H125, baseline H55, register H125 and integrated design H109. The manifest identifies the original design commit and its tree.
+> Supersedes H56. The [previous shared documents](Historical_Archive/D06_H17_Previous_Shared_Documents.zip) preserve guide H126, baseline H56, register H126 and integrated design H110. The manifest identifies the original design commit and its tree.
 
 <details>
 <summary>Earlier handoffs through H44 (2026-12-10)</summary>
@@ -151,6 +151,11 @@
 | B128 | Remove the tool count ceiling on member turns across all model connections. Members choose when to divide their work. | [D02/H9](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md). D02-011, item 27. Keep accounting, current admission, original operations and recovery without tool replay. |
 | B129 | Leave command duration, complete output and log management to members inside their own QEMU. A finite observation can end while the job continues. | [D04/H24](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md). D04-031, item 29. Support progress checks and reading in parts. A lost reply never authorizes a replacement. B69 and B80 stand. |
 | B130 | Keep one Laya inference for now. Distinguish loaded, busy, timed out and unavailable. Only a proven busy refusal before admission permits waiting for idle and asking once more at startup after a fresh check. | [D09/H9](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md). D09/H9, item 30. One effective judgment per interrupted activity per startup. Preserve B47, B64 and the original fallback rules. |
+| B131 | Archive settled export receipts in batches and index original operations and selected revisions without a lifetime count ceiling. | [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md). D06-014, item 31. Keep unresolved exports separate. Measure actual storage and preserve the last verified point. |
+| B132 | Extend B118 to all covered domains at one consistent cut. Stream bounded parts without aggregate row or byte ceilings and verify every part before advancing coverage. | [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md). D06-015, item 32. Preserve older formats, current rights and exclusions. Check staging and publication peaks. |
+| B133 | Retry only transient source contention before publication. Release all locks, use bounded exponential backoff with jitter and recheck authority under one original operation. | [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md). D06-016, item 33. Report timeout. Distinguish the last attempt, local capture and verified external capture. Uncertain publication permits lookup only. |
+| B134 | Allow automatic rotation of new redundant checkpoints only under explicit prospective terms and current authority. Replace the directory count limit with actual storage and peak estimates. | [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md). D06-017, item 34. Retain required evidence, prior commitments and the separate end-of-custody handoff. No retroactive consent or authority for Laya. |
+| B135 | Segment control, handoff, disposal and republication evidence without lifetime counts. Reserve capacity for withdrawal, revocation and custody termination. | [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md). D06-018, item 35. Preserve original identities, grants, uncertainty and the current witness. Deny recovery reads when current authority cannot be verified, including after restart. |
 
 ## 3. Design and archiving practices
 
