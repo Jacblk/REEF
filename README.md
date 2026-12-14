@@ -6,6 +6,10 @@ The repository contains design decisions, proposals, experimental fixtures and r
 
 ## Reading order
 
+[Recovery history and prospective rotation](REEF_Design_Documents/Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md)
+covers items 31–35. B131–B135 preserve complete recovery evidence and
+permit automatic rotation only for redundant copies under advance terms.
+
 [Member tool calls](REEF_Design_Documents/Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md),
 [commands inside QEMU](REEF_Design_Documents/Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md)
 and [decision service availability](REEF_Design_Documents/Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md)

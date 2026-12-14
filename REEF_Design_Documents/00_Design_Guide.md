@@ -1,8 +1,8 @@
 # REEF | Design Guide
 
-> Current guide version H126 (2026-12-14). [D02/H9](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md), [D04/H24](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md) and [D09/H9](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md) record B128–B130 on member turns, QEMU command management and startup recovery.
+> Current guide version H127 (2026-12-14). [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md) records B131–B135 for recovery history, consistent capture, source contention, prospective checkpoint rotation and current control evidence.
 >
-> Supersedes H125. The [previous shared documents](Historical_Archive/D02_H9_D04_H24_D09_H9_Previous_Shared_Documents.zip) preserve guide H125, baseline H55, register H125 and integrated design H109. The manifest identifies the original design commit and its tree.
+> Supersedes H126. The [previous shared documents](Historical_Archive/D06_H17_Previous_Shared_Documents.zip) preserve guide H126, baseline H56, register H126 and integrated design H110. The manifest identifies the original design commit and its tree.
 
 <details>
 <summary>Earlier handoffs through H114 (2026-12-10)</summary>
@@ -20,6 +20,7 @@
 
 | File | Purpose | Current status |
 | --- | --- | --- |
+| [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md) | Recovery continuity | B131–B135 cover receipt history, complete capture, busy sources, prospective rotation and withdrawals. |
 | [D02/H9](Topic_Conclusions/D02_Cognition_Memory_and_the_Lightweight_Self_Model_H9.md) | Member planning | B128 removes the per-turn tool count ceiling. |
 | [D04/H24](Topic_Conclusions/D04_Habitat_and_the_Execution_Environment_H24.md) | Commands and output | B129 leaves execution and complete logs inside the member's QEMU. |
 | [D09/H9](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H9.md) | Startup recovery | B130 distinguishes a refusal before admission from a decision. |
@@ -69,10 +70,10 @@
 | [Laya's authority](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H6.md) | Core executes in-scope Laya decisions with no further human approval step. Laya can never create, terminate, delete member data, or authorize copies | D09/H6. B47. Laya may re-check a queued lifecycle commit and can only block or defer. The deterministic fallback remains (applied to birth in D01/H7 and to non-birth stops, Stage-B re-check, allocation, and stale-plan rejection in D01/H8). |
 | [Who may create and who may terminate](Topic_Conclusions/D01_Individual_Identity_Birth_and_Lifecycle_H4.md) | Human-only creation and human-only termination; self-termination rejected | D01/H4. D01-002 revises B04 and D01-003 revises B06. H5 is now the current entry for the procedure. |
 | [Core local resource decisions](Topic_Conclusions/D09_Core_Local_Decision_Model_Resource_Allocation_H5.md) | Open-source local decision model inside Core, allocation candidates, adjustment authority and recovery | D09/H5. Placement and local deployment requirement confirmed; mechanisms, checkpoint and numerical settings proposed. H6 states Laya's authority. |
-| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H126 |
-| `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H56 adds B128–B130 for items 27, 29 and 30. |
-| `02_Decision_Register.md` | Sources, status and remaining decisions | H126 updates D02, D04, D09, Q09, Q22 and Q33. The latest identifiers are B130/P58/Q34/R06. |
-| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H110 adds §§109–110 on member execution and decision availability. |
+| `00_Design_Guide.md` | Topic map, reading order, templates for starting discussions and recording findings, and archiving conventions | Current entry point, H127 |
+| `01_Shared_Baseline.md` | Confirmed principles and resource conditions | H57 adds B131–B135 for items 31–35. |
+| `02_Decision_Register.md` | Sources, status and remaining decisions | H127 updates D06 and Q29. The latest identifiers are B135/P58/Q34/R06. |
+| `03_Integrated_Design.md` | Integration, dependencies and validation boundaries | H111 adds §111 on controlled recovery and copy rotation. |
 | [Member MVP](../prototypes/members/README.md) | Create and query a new identity, run its fixed first activity and recover original operations after coordinator loss | Implemented and locally tested through Session and real worker processes. A trusted local OS-account profile; no member Habitat, ongoing autonomy or model request in the bootstrap. |
 | [Unified brain connections](../prototypes/brains/README.md) | Member-bound sessions, text turns, events and capability-dependent runtime controls through registered protocols | Implemented Chat Completions text-loop and ACP subprocess adapters. Provider labels, credential strategies and execution kinds remain separate. New adapters have local fixture coverage, not live vendor acceptance. |
 | [Local member and brain validation](../prototypes/brains/VALIDATION.md) | Recorded test counts, source identity, exercised boundaries and remaining validation | Distinguishes local HTTP servers, ACP fixtures and coordinator kills from historical native Habitat and real-provider evidence. |
@@ -157,6 +158,7 @@
 | `Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H11.md` | Mapping of eight object groups, recovery starting points, enforcement points for each capability, material availability windows, worked capacity examples and counterexamples | Proposed mappings of objects and dependencies are retained. H12 further specifies recovery sessions and the contracts at enforcement points |
 | `Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H12.md` | Item-by-item checks of current status, a minimal recovery session, eight operation types, concurrency, handoff, crashes and bounded closeout | D06 recovery-session proposal. D09 takes over mapping actual sources and points of acceptance |
 | `Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H14.md` | Resource ledger admission, compaction and deletion | B101–B103 distinguish routine cleanup from human-authorized removal of final proofs. |
+| `Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md` | Controlled recovery and prospective rotation | D06-014 through D06-018 add B131–B135. |
 | `Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H16.md` | Installation recovery and current host demand | D06-013 adds B122. |
 | `Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H15.md` | Chat control records, transaction headroom and complete recovery | D06-010–012 add B116–B118. |
 | `Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H13.md` | Ordinary inbox space, admission and retention of invitation evidence | B32 confirms a shared pool with no per-inbox reservation. A dispute keeps the original evidence end point unless a separately authorized, funded extension has capacity. |
@@ -380,6 +382,8 @@ Questions to answer:
 Out of scope: promising how many Agents can be accommodated before measuring system overhead, free space, memory and actual workloads.
 
 Deliverables: resource categories, budgeting methods, retention and reclamation rules, a process for handling insufficient capacity, recovery targets and a list of measurements to obtain.
+
+Read [D06/H17](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H17.md) for verified recovery points, prospective rotation and withdrawal authority.
 
 Read [D06/H16](Topic_Conclusions/D06_Resources_Storage_Costs_and_Recovery_H16.md) for recovery of unfinished allocations and current resource commitments.
 
