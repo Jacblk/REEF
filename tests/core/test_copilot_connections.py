@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import time
 import unittest
@@ -15,10 +16,19 @@ from tests.core import test_runtime as fixtures
 
 @unittest.skipUnless(sys.platform == "linux", "The optional Core SDK adapter uses Linux pipes")
 class CopilotConnectionTests(unittest.TestCase):
-    setUp = fixtures.CoreRuntimeTests.setUp
     reopen = fixtures.CoreRuntimeTests.reopen
     member = fixtures.CoreRuntimeTests.member
     final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def setUp(self):
+        fixtures.CoreRuntimeTests.setUp(self)
+        # A CI tool cache can be group-writable. Give the synthetic adapter a
+        # private executable and keep the running interpreter's standard library.
+        self.python = self.folder / "bin" / "python"
+        self.python.parent.mkdir(mode=0o700)
+        shutil.copyfile(sys.executable, self.python)
+        self.python.chmod(0o700)
+        (self.folder / "lib").symlink_to(Path(sys.base_prefix) / "lib", target_is_directory=True)
 
     def test_host_opt_in_and_registration_never_start_the_adapter(self):
         params = {"provider": "GitHub-Copilot", "connection_id": "copilot", "auth_method": "oauth", "model": "auto"}
@@ -28,7 +38,7 @@ class CopilotConnectionTests(unittest.TestCase):
             self.assertEqual(service.request("connection_register", **params)["reason"], "copilot_adapter_unavailable")
             self.assertEqual(service.request("account_register", alias="Work", provider="GitHub-Copilot",
                                              operation_id=uuid4().hex)["reason"], "copilot_adapter_unavailable")
-        with patch.dict(os.environ, {"REEF_COPILOT_PYTHON": sys.executable}), CoreService(self.reopen()) as service, \
+        with patch.dict(os.environ, {"REEF_COPILOT_PYTHON": str(self.python)}), CoreService(self.reopen()) as service, \
                 patch("subprocess.Popen", side_effect=AssertionError("Unexpected provider process")):
             catalog = service.request("connections")["result"]
             self.assertIn("GitHub-Copilot", [p["provider"] for p in catalog["presets"]])
@@ -58,26 +68,30 @@ class CopilotConnectionTests(unittest.TestCase):
     def test_managed_core_can_discover_an_explicit_private_venv_without_environment_forwarding(self):
         python = self.root / "adapters" / "copilot" / "bin" / "python"
         python.parent.mkdir(mode=0o700, parents=True)
-        python.symlink_to(sys.executable)
+        python.symlink_to(self.python)
         with patch.dict(os.environ, {"REEF_COPILOT_PYTHON": ""}), \
                 patch("subprocess.Popen", side_effect=AssertionError("Catalog must stay offline")):
             catalog = self.reopen().connections_snapshot()
             self.assertIn("GitHub-Copilot", [p["provider"] for p in catalog["presets"]])
-            python.parent.chmod(0o777)
-            catalog = self.reopen().connections_snapshot()
-            self.assertNotIn("GitHub-Copilot", [p["provider"] for p in catalog["presets"]])
+            for path in (python.parent, self.python.parent, self.python):
+                with self.subTest(path=path):
+                    path.chmod(0o770)
+                    catalog = self.reopen().connections_snapshot()
+                    self.assertNotIn("GitHub-Copilot", [p["provider"] for p in catalog["presets"]])
+                    path.chmod(0o700)
 
     def adapter(self):
-        self.enterContext(patch.dict(os.environ, {"REEF_COPILOT_PYTHON": sys.executable,
+        self.enterContext(patch.dict(os.environ, {"REEF_COPILOT_PYTHON": str(self.python),
             "GITHUB_TOKEN": "ambient-not-authorized", "GH_TOKEN": "ambient-not-authorized",
             "COPILOT_GITHUB_TOKEN": "ambient-not-authorized", "OPENAI_API_KEY": "ambient-not-authorized"}))
         self.enterContext(patch("reef.core._impl.copilot._RUN_BRIDGE",
                                 Path(__file__).with_name("_copilot_fixture.py").read_text(encoding="utf8")))
         self.core = self.reopen()
         service = self.enterContext(CoreService(self.core))
-        account = service.request("account_register", alias="Studio", provider="GitHub-Copilot",
-                                  operation_id=uuid4().hex)["result"]["account"]
-        return service, account["account_id"]
+        registration = service.request("account_register", alias="Studio", provider="GitHub-Copilot",
+                                       operation_id=uuid4().hex)
+        self.assertEqual(registration["status"], "known", registration)
+        return service, registration["result"]["account"]["account_id"]
 
     def wait(self, service, action, operation_id, state):
         deadline = time.monotonic() + 6
