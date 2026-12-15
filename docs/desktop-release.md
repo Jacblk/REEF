@@ -1,4 +1,4 @@
-# Reef Desktop 0.1.0 for Linux x64
+# Reef Desktop 0.2.0 for Linux x64
 
 Both Linux packages include the desktop, Core, the Python bridge and a
 compressed Debian 13 guest template. Setup runs only after you choose
@@ -20,8 +20,22 @@ and inspection.
 - **Portable AppImage**. In file properties, allow execution and open the
   AppImage as your normal user. Local setup uses `/usr/bin/python3` 3.11+.
   The host needs FUSE or the AppImage extraction fallback
-  `./Reef-0.1.0.AppImage --appimage-extract-and-run`. Chromium requires a
+  `./Reef-0.2.0.AppImage --appimage-extract-and-run`. Chromium requires a
   working process sandbox. Prefer the Debian installer on restricted systems.
+
+## Upgrading from 0.1.0
+
+Install the new Debian package or replace the AppImage. Keep your existing
+profile and data directory. Closing the desktop can leave the previous Core
+running. Once active work has settled and guests have shut down safely,
+restart the managed Core before using the new settings. Rebooting the host
+and reopening Reef also starts the new Core. For a separately managed or
+SSH profile, update the bridge and Core on its host and restart that service.
+
+Open **Settings** to configure [model providers and authorization](model-authentication.md#desktop-workflow)
+or [email reminders](reminder-mailbox.md#set-up-email-in-the-desktop).
+Interactive Preview simulates changes in memory. Connect to the intended
+Core before entering any real credentials.
 
 ## First launch
 
@@ -111,7 +125,7 @@ npm audit --omit=dev
 npm run package:linux
 cd release
 cp ../build/Reef-Debian-sources.tar .
-sha256sum Reef-0.1.0.AppImage reef-desktop_0.1.0_amd64.deb Reef-Debian-sources.tar > SHA256SUMS
+sha256sum Reef-0.2.0.AppImage reef-desktop_0.2.0_amd64.deb Reef-Debian-sources.tar > SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
 
@@ -124,7 +138,7 @@ Create the version tag on a reviewed commit reachable from `main`. Create an
 empty draft release for that tag with the full commit SHA as its target.
 Pushing a dedicated branch named `release/appimage-vX.Y.Z` triggers the
 [staging workflow](../.github/workflows/linux-appimage.yml). For example,
-`release/appimage-v0.1.0` selects `refs/tags/v0.1.0`.
+`release/appimage-v0.2.0` selects `refs/tags/v0.2.0`.
 
 The read-only build job checks all three package versions, installs locked
 dependencies, runs the desktop checks and builds both packages.

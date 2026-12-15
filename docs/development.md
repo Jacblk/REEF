@@ -80,7 +80,7 @@ silently gain VM isolation when the core modules are installed.
 
 [`pyproject.toml`](../pyproject.toml) at the repository root is the install
 description for the `reef` package. It records the project name, version
-`0.1.0`, a short description, and `requires-python` of 3.11 or later. The only
+`0.2.0`, a short description, and `requires-python` of 3.11 or later. The only
 packages included are those under `reef/`. There are no required runtime
 dependencies. Experiments, verification, tests, tools, and docs stay in the
 checkout and are not installed with the package.
