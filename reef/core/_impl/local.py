@@ -122,14 +122,41 @@ def _runtime(workspace):
     return target
 
 
+def _use_private_home(standard, private):
+    """Route new installs away from group-writable default XDG parents only."""
+    group_writable = False
+    try:
+        for folder in (standard.parent, standard):
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o002:
+                return False
+            group_writable = group_writable or bool(info.st_mode & 0o020)
+        # Any existing Reef directory, even a broken link, stays subject
+        # to the normal checks. Never mask it with a second installation.
+        (standard / "reef").lstat()
+    except FileNotFoundError:
+        return group_writable or os.path.lexists(private / "local")
+    except OSError:
+        return False
+    return False
+
+
 class LocalReef:
     """Operate only on the fixed desktop profile. Operator roots stay separate."""
 
-    def __init__(self):
+    def __init__(self, *, location="auto"):
+        if location not in ("auto", "default", "home"):
+            raise ValueError("Unknown desktop location")
+        home = Path.home()
+        standard = home / ".local" / "share"
+        private = home / ".reef-desktop"
         base = Path(os.environ.get("XDG_DATA_HOME", ""))
         if not base.is_absolute():
-            base = Path.home() / ".local" / "share"
-        self.root = base / "reef" / "local" / "core"
+            base = standard
+        self.uses_private_home = location == "home" or (
+            location == "auto" and sys.platform == "linux" and base == standard
+            and _use_private_home(standard, private))
+        self.root = (private if self.uses_private_home else base / "reef") / "local" / "core"
         self._child = None
         self.catalog_available = False
 
@@ -146,6 +173,8 @@ class LocalReef:
         failure = "unsafe_location"
         try:
             with _setup_lock(workspace.parent):
+                if self.uses_private_home:
+                    _private_directory(workspace.parent)
                 first_use = not os.path.lexists(workspace)
                 if first_use:
                     if not create:

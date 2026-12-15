@@ -91,6 +91,71 @@ class LocalReefTests(unittest.TestCase):
         self.assertEqual(saved.read_text(), "keep")
         self.assertFalse(reef.root.exists())
 
+    def test_first_use_with_group_writable_xdg_parents_keeps_private_state_on_reopen(self):
+        self.track_children()
+        local_dir = self.parent / ".local"
+        share = local_dir / "share"
+        share.mkdir(parents=True)
+        private = self.parent / ".reef-desktop"
+        previous = os.umask(0o002)
+        try:
+            for outer, inner in ((0o755, 0o755), (0o775, 0o755), (0o755, 0o775), (0o775, 0o775)):
+                with self.subTest(outer=outer, inner=inner):
+                    local_dir.chmod(outer)
+                    share.chmod(inner)
+                    target = private if (outer | inner) & 0o020 else share / "reef"
+                    self.assertEqual(LocalReef().root, target / "local/core")
+                    self.assertFalse(private.exists())
+            reef = LocalReef()
+            first = reef.connect(create=True)["result"]["service"]
+        finally:
+            os.umask(previous)
+        self.assertEqual(first["state"], "ready")
+        self.assertFalse((share / "reef").exists())
+        for directory in (local_dir, share):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o775)
+            directory.chmod(0o755)
+        for directory in (private, private / "local", reef.root):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+        self.assertEqual(LocalReef().connect()["result"]["service"]["instance_id"], first["instance_id"])
+
+    def test_private_home_never_replaces_existing_data_or_bypasses_unsafe_paths(self):
+        share = self.parent / ".local/share"
+        share.mkdir(parents=True)
+        share.chmod(0o775)
+        private = self.parent / ".reef-desktop"
+        with patch("subprocess.Popen") as launch:
+            saved = share / "reef/local"
+            saved.mkdir(parents=True)
+            (saved / "preserve").write_text("keep")
+            with self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            self.assertEqual((saved / "preserve").read_text(), "keep")
+            (share / "reef").rename(self.parent / "backup")
+            with self.assertRaisesRegex(LocalReefError, "missing_profile"):
+                LocalReef(location="default").connect()
+            custom = self.parent / "custom"
+            custom.mkdir()
+            custom.chmod(0o775)
+            with patch.dict(os.environ, {"XDG_DATA_HOME": str(custom)}), \
+                    self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            self.assertFalse(private.exists())
+            private.symlink_to(self.bundle, target_is_directory=True)
+            with self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            self.assertFalse((self.bundle / "local").exists())
+            private.unlink()
+            share.chmod(0o777)
+            with self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            share.rmdir()
+            share.symlink_to(custom, target_is_directory=True)
+            with self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            self.assertFalse(private.exists())
+            launch.assert_not_called()
+
     def test_damaged_incomplete_or_redirected_bundle_never_becomes_a_profile(self):
         reef = LocalReef()
         with patch("subprocess.Popen") as launch:

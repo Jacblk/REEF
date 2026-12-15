@@ -17,6 +17,14 @@ and inspection.
   graphical software installer. Let it resolve Python 3.11+, QEMU and
   SeaBIOS, then launch **Reef** from the applications menu. The installer
   may ask for administrator approval and a connection to your OS repositories.
+  If double-clicking opens an archive or no installer is associated with
+  `.deb` files (for example on a minimal XFCE desktop), open a terminal in
+  the download folder and run the following command. Launch **Reef** as
+  your regular user after installation.
+
+  ```sh
+  sudo apt install ./reef-desktop_0.2.1_amd64.deb
+  ```
 - **Portable AppImage**. In file properties, allow execution and open the
   AppImage as your normal user. Local setup uses `/usr/bin/python3` 3.11+.
   The host needs FUSE or the AppImage extraction fallback
@@ -99,9 +107,22 @@ app, even when the selected Core is remote.
 ### Local data and recovery
 
 Reef stores the managed profile under `$XDG_DATA_HOME/reef/local/`, defaulting
-to `~/.local/share/reef/local/`. Keep the whole private directory together,
-including the template, Core stores, revision keys and versioned Python
-runtime. The runtime survives AppImage unmounts. The [account-wide port
+to `~/.local/share/reef/local/`. Some desktops use `umask 0002`, which can
+leave existing `~/.local` or `~/.local/share` directories writable by the
+user's group. On first setup with either of these permissions and no
+existing Reef directory, Reef uses `~/.reef-desktop/local/` under a private
+`0700` directory. It leaves the original permissions alone and remembers
+the location on reconnect. If 0.2.0 failed before creating the profile
+under these conditions, install 0.2.1 and choose **Create local Reef** again.
+
+Reef keeps existing profiles at their original location and respects a
+custom absolute `XDG_DATA_HOME`. The selected path must still pass the
+ownership, write access and symlink checks. If an existing profile fails
+these checks, keep it intact and ask your administrator to review the
+permissions of the data directory and its parents.
+
+Keep the whole private directory together, including the template, Core
+stores, revision keys and versioned Python runtime. The runtime survives AppImage unmounts. The [account-wide port
 catalog](habitat-operations.md#prepare-the-host-and-upgrade-existing-profiles)
 is shared with other Core profiles. Run member VMs under one Linux account
 per host network. Separate accounts cannot see each other's reservations

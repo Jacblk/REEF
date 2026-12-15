@@ -18,7 +18,8 @@ def interrupted(*_):
 
 
 def main():
-    if sys.argv[1:] not in (["--create"], ["--open"]):
+    locations = {"--create": "auto", "--open": "auto", "--open-default": "default", "--open-home": "home"}
+    if len(sys.argv) != 2 or sys.argv[1] not in locations:
         return 2
     if sys.version_info < (3, 11):
         report("python_required")
@@ -37,12 +38,15 @@ def main():
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft != resource.RLIM_INFINITY and soft < 4096:
         resource.setrlimit(resource.RLIMIT_NOFILE, (4096 if hard == resource.RLIM_INFINITY else min(4096, hard), hard))
-    reef = LocalReef()
+    os.umask(0o077)
+    reef = LocalReef(location=locations[sys.argv[1]])
     try:
         reef.connect(create=sys.argv[1] == "--create", progress=report)
     except LocalReefError as error:
         report(error.reason)
         return 1
+    if reef.uses_private_home:
+        report("private_home")
     if not reef.catalog_available:
         report("ready_without_ports")
     elif not shutil.which("qemu-system-x86_64"):
