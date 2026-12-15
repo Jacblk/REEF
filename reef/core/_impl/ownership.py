@@ -54,11 +54,11 @@ def _release(descriptor):
         os.close(descriptor)
 
 
-def _acquire(root, *, exclusive):
+def _acquire(root, *, exclusive, name="execution.lock"):
     root = safe_directory(root)
     if os.name == "posix" and (root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077):
         raise PermissionError("Core execution directory must be private")
-    path = root / "execution.lock"
+    path = root / name
     flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         descriptor = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
@@ -84,6 +84,15 @@ def _acquire(root, *, exclusive):
     except BaseException:
         os.close(descriptor)
         raise
+
+
+@contextmanager
+def exclusive_file_lock(path):
+    descriptor = _acquire(path.parent, exclusive=True, name=path.name)
+    try:
+        yield
+    finally:
+        _release(descriptor)
 
 
 class ExecutionOwnership:

@@ -11,6 +11,7 @@ import type {
 
 export interface ReefDesktopAPI {
   platform: string;
+  createLocalReef?: () => Promise<BridgeStateEvent>;
   getProfiles: () => Promise<ProfileStoreData>;
   saveProfiles: (data: ProfileStoreData) => Promise<ProfileStoreData>;
   updatePreferences: (prefs: DesktopPreferences) => Promise<ProfileStoreData>;
@@ -31,6 +32,9 @@ export interface ReefDesktopAPI {
 
 const api: ReefDesktopAPI = {
   platform: process.platform,
+  ...(process.platform === "linux" && process.arch === "x64" && {
+    createLocalReef: () => ipcRenderer.invoke("reef:local:create"),
+  }),
   getProfiles: () => ipcRenderer.invoke("reef:profiles:get"),
   saveProfiles: (data) => ipcRenderer.invoke("reef:profiles:save", data),
   updatePreferences: (prefs) => ipcRenderer.invoke("reef:preferences:update", prefs),

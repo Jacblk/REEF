@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import socket
 
-from reef._foundation import safe_directory
+from reef._foundation import safe_directory, trusted_ancestors
 from reef.habitats.contracts import PORTS_PER_MEMBER
 
 
@@ -134,11 +134,47 @@ def check_descriptors(data_disks=0):
     return required
 
 
+_SYSTEM_PORTS = Path("/var/lib/reef-qemu-ports")
+
+
+def _desktop_directory():
+    # HOME and XDG_DATA_HOME can differ across launches or Core profiles.
+    # A stopped guest must keep the same reservation in every process.
+    try:
+        import pwd
+        home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    except (ImportError, KeyError):
+        raise ValueError("habitat_port_catalog_unavailable") from None
+    if not home.is_absolute():
+        raise ValueError("habitat_port_catalog_unavailable")
+    return home / ".reef-qemu-ports"
+
+
+def desktop_catalog_available(*, initialize=False):
+    """Only a new desktop install may create the account-wide catalog root."""
+    try:
+        if initialize and not os.path.lexists(_SYSTEM_PORTS):
+            path = _desktop_directory()
+            home = safe_directory(path.parent)
+            trusted_ancestors(home)
+            if home.stat().st_uid != os.geteuid():
+                return False
+            path.mkdir(mode=0o700, exist_ok=True)
+        host_directory()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def host_directory():
     """One owner-private catalog for profiles in the same Linux network namespace."""
     # A temporary directory can disappear during a long shutdown. A private
     # directory per service can hide another profile's stopped reservations.
-    root = safe_directory(Path("/var/lib/reef-qemu-ports"))
+    if os.path.lexists(_SYSTEM_PORTS):
+        root = safe_directory(_SYSTEM_PORTS)
+    else:
+        root = safe_directory(_desktop_directory())
+        trusted_ancestors(root)
     info = root.stat()
     if info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise ValueError("habitat_port_catalog_unavailable")

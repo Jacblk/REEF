@@ -252,6 +252,23 @@ class LaunchPreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "habitat_disk_changed"):
             self.driver.check_launch(self.vm)
 
+    def test_long_desktop_paths_use_the_private_runtime_directory_for_direct_launch(self):
+        directory = self.vm.runtime_dir / ("Local, " + "海" * 36)
+        directory.mkdir(mode=0o700)
+        disk = self.vm.disk_path.rename(directory / "state.raw")
+        self.binding.rename(directory / "member.json")
+        vm = replace(self.vm, runtime_dir=directory, disk_path=disk,
+                     qmp_path=directory / "q.sock", control_path=directory / "c.sock")
+        with self.assertRaisesRegex(ValueError, "unsupported_qemu_path"):
+            self.driver.check_launch(replace(vm, control_path=directory / "bad,server=off"))
+        with self.assertRaisesRegex(AssertionError, "No VM"):
+            self.driver.launch(vm, authorize=lambda: True)
+        self.assertEqual(self.launch.call_args.kwargs["cwd"], directory)
+        command = self.launch.call_args.args[0]
+        self.assertIn("unix:q.sock,server=on,wait=off", command)
+        self.assertIn("name=opt/reef/member,file=member.json", command)
+        self.assertNotIn(str(directory), str(command))
+
     def test_missing_truncated_linked_or_exposed_data_disk_blocks_native_start(self):
         path = self.vm.runtime_dir / "data.raw"
         vm = replace(self.vm, data_disks=((path, 8),))

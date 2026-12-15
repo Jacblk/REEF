@@ -41,8 +41,7 @@ on the destination filesystem. A 20 GiB working disk and an existing
 assume sparse files or a successful reflink. Attachments are outside
 this single boot-disk operation.
 
-The host operator's existing private `/var/lib/reef-qemu-ports` directory
-also holds short-lived locked copy reservations. They are shared across
+The private host catalog directory also holds short-lived locked copy reservations. They are shared across
 profiles and network namespaces by destination filesystem. Distinct
 filesystems have independent space. A live reservation is counted at
 its full size even during copying. An unlocked receipt left by a dead
@@ -85,6 +84,19 @@ or a final seal returns it. The old identity stays closed. Port release
 and erasure each require separate authority.
 
 ## Prepare the host and upgrade existing profiles
+
+**Create local Reef** handles this for a fresh desktop installation. It
+uses the existing system catalog when present. Otherwise it prepares
+`.reef-qemu-ports` in the Core account's registered home, with mode 0700.
+Use one Core account per host network, including desktop installations.
+Every profile of that account uses the same catalog even if its environment
+or data location differs. Preserve this directory with the host. Never
+introduce a second catalog or move an existing one while reservations exist.
+A mismatched catalog binding blocks new claims and launches. Reef Desktop
+can still create the local profile and register members. Reopening a
+profile never initializes a replacement catalog for missing reservations.
+
+For a separately managed host without a desktop catalog, follow these steps.
 
 1. Before the first allocation, have the host administrator provision
    `/var/lib/reef-qemu-ports` on persistent local storage with mode 0700,

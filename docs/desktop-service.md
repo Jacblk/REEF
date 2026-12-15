@@ -1,6 +1,9 @@
 # Core service and local desktop
 
-Core runs independently of graphical login. Open the [Linux desktop package](desktop-release.md)
+For a personal installation, open the [Linux desktop package](desktop-release.md)
+and choose **Create local Reef**. It starts a private Core when needed and
+reconnects on subsequent launches. A separately managed Core can also run
+independently of graphical login. Open the desktop
 or [run the legacy client manually](#open-reef-manually)
 on the host, in a remote desktop or over SSH. Each window connects to the same
 private control interface. Conversations is the home screen with continuing
@@ -39,7 +42,8 @@ controls. It communicates with `CoreService` exclusively through
 public `CoreServiceClient` Unix socket transport (`SO_PEERCRED` authenticated)
 and never opens a network listening port:
 
-- On Linux, Electron launches `python3 -B tools/reef_desktop_bridge.py --root "$REEF_CORE_ROOT"` directly. The [Linux installer](desktop-release.md) includes the script and the Python package. Leave the local checkout field blank to use them. A successful connection requires a Core snapshot from the selected profile.
+- On Linux x64, **Create local Reef** runs a separate, fixed `tools/reef_local_setup.py` helper in isolated Python mode. It accepts only create or open, prepares the packaged template on first use, measures host capacity and verifies the service snapshot. The desktop saves the profile only after the regular bridge handshake succeeds. Existing profiles and connection tests never trigger automatic creation.
+- For a manually supplied local profile, Electron launches `python3 -B tools/reef_desktop_bridge.py --root "$REEF_CORE_ROOT"` directly. The [Linux installer](desktop-release.md) includes the script and the Python package. Leave the local checkout field blank to use them. A successful connection requires a Core snapshot from the selected profile.
 - **Remote SSH mode (Windows / macOS / remote Linux):** Electron invokes `ssh -T -o BatchMode=yes ... python3 -B <checkout>/tools/reef_desktop_bridge.py --root <core_root>` over stdio. Credentials, SQLite stores, and `control.sock` stay on the Linux host.
 - **Dual-lane safety dispatch:** Direct human containment (`lifecycle_control`), activity stop, interrupt, and receipt lookup run on a dedicated priority worker pool so a slow Stage B termination review cannot block urgent controls.
 - **OAuth browser sign-in over SSH:** Users can either copy the validated `http://127.0.0.1:<port>/auth/start?state=...` link to a host browser, or opt in to a temporary single-port SSH loopback forward (`-L 127.0.0.1:<port>:127.0.0.1:<port>`) scoped strictly to that login attempt and closed automatically on completion, cancellation, or window close.

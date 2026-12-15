@@ -8,6 +8,7 @@ import type {
   RequestLane,
   ServiceReply,
 } from "../../electron/shared";
+import { LOCAL_REEF_ID } from "../../electron/shared";
 import { getDemoBackend, getReefClient } from "../api/client";
 import { MESSAGES, resolveLanguage, ResolvedLang, translateReason } from "../i18n/translations";
 import { normalizeSnapshot, SnapshotData } from "../types/reef";
@@ -51,6 +52,7 @@ interface AppContextValue {
   loadingSnapshot: boolean;
   refreshSnapshot: (opts?: { memberCursor?: string; memberItemId?: string }) => Promise<void>;
   connectProfile: (profileId: string) => Promise<void>;
+  openLocalReef: () => Promise<void>;
   disconnect: () => Promise<void>;
   saveProfiles: (next: ProfileStoreData) => Promise<void>;
   updatePreferences: (prefs: DesktopPreferences) => Promise<void>;
@@ -275,6 +277,20 @@ export const AppProvider: React.FC<{
     [client, changeConnection, lang, pushToast]
   );
 
+  const openLocalReef = useCallback(async () => {
+    if (!client.createLocalReef || currentConnection.current.localStage) return;
+    const existing = store.profiles.some((profile) => profile.id === LOCAL_REEF_ID);
+    setRoute("chat");
+    try {
+      const next = existing ? await client.connectProfile(LOCAL_REEF_ID) : await client.createLocalReef();
+      changeConnection(next);
+      setStore(await client.getProfiles());
+      if (!existing && next.connected && next.profileId === LOCAL_REEF_ID) setRoute("onboarding");
+    } catch {
+      changeConnection({ profileId: LOCAL_REEF_ID, mode: "local", connected: false, detail: "preparation_failed" });
+    }
+  }, [changeConnection, client, store.profiles]);
+
   const disconnect = useCallback(async () => {
     const next = await client.disconnect();
     changeConnection(next);
@@ -355,6 +371,7 @@ export const AppProvider: React.FC<{
     loadingSnapshot,
     refreshSnapshot,
     connectProfile,
+    openLocalReef,
     disconnect,
     saveProfiles,
     updatePreferences,

@@ -21,6 +21,16 @@ def digest(value):
     return hashlib.sha256(canonical(value).encode("ascii")).hexdigest()
 
 
+def release_file_cache(descriptor):
+    """Let Linux reclaim clean pages after one-off image reads and writes."""
+    try:
+        os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError):
+        # Filesystems may decline this hint. Integrity and admission checks
+        # always run independently of whether the kernel reclaimed any pages.
+        pass
+
+
 def safe_directory(path):
     path = Path(path).absolute()
     if path.resolve() != path or not path.is_dir():
@@ -29,6 +39,31 @@ def safe_directory(path):
         if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
             raise ValueError("Redirected member directories are not supported")
     return path
+
+
+def trusted_ancestors(directory):
+    """Reject a storage location another account could redirect on Linux."""
+    for parent in (directory, *directory.parents):
+        info = parent.stat()
+        root_sticky = info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+        if info.st_uid not in {0, os.geteuid()} or info.st_mode & 0o022 and not root_sticky:
+            raise PermissionError("Storage ancestors must prevent replacement by other accounts")
+
+
+@contextmanager
+def unix_socket_address(path):
+    """Address the same private Linux socket even under a long home directory."""
+    if len(os.fsencode(path)) < 108:
+        yield str(path)
+        return
+    # Pin the canonical directory for the syscall without changing cwd or
+    # moving the socket outside its original private directory.
+    parent = safe_directory(path.parent)
+    descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield f"/proc/self/fd/{descriptor}/{path.name}"
+    finally:
+        os.close(descriptor)
 
 
 def check_sqlite_sidecars(database, *, exact_mode=None):

@@ -1,9 +1,13 @@
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import type { LocalSetup } from "./local";
 import {
   BridgeStateEvent,
   ConnectionProfile,
+  isLocalWarning,
+  LOCAL_REEF_ID,
+  LocalWarning,
   posixShellQuote,
   RequestLane,
   ServiceReply,
@@ -27,6 +31,12 @@ export function buildSpawnSpec(profile: ConnectionProfile, localRepoRoot: string
   }
 
   if (profile.mode === "local") {
+    if (profile.id === LOCAL_REEF_ID) {
+      return {
+        command: "/usr/bin/python3",
+        args: ["-I", "-B", path.join(localRepoRoot, "tools", "reef_desktop_bridge.py"), "--root", coreRoot],
+      };
+    }
     const repo = (profile.repoPath || localRepoRoot).trim();
     const bridgeScript = path.join(repo, "tools", "reef_desktop_bridge.py");
     return {
@@ -115,6 +125,7 @@ export class BridgeManager {
   private child: ChildProcessWithoutNullStreams | null = null;
   private state: BridgeStateEvent = { connected: false, profileId: null, mode: null, detail: null };
   private buffer = "";
+  private generation = 0;
   private pending = new Map<string, PendingCall>();
   private stateListener: ((event: BridgeStateEvent) => void) | null = null;
   private readonly spawnFn: SpawnFn;
@@ -139,14 +150,27 @@ export class BridgeManager {
     return this.state;
   }
 
-  private changeState(profile: ConnectionProfile | null, connected: boolean, detail: string | null) {
-    this.state = { connected, profileId: profile?.id ?? null, mode: profile?.mode ?? null, detail };
+  private changeState(profile: ConnectionProfile | null, connected: boolean, detail: string | null,
+                      extra: Pick<BridgeStateEvent, "localStage" | "localWarning"> = {}) {
+    this.state = { connected, profileId: profile?.id ?? null, mode: profile?.mode ?? null, detail, ...extra };
     this.stateListener?.(this.state);
     return this.state;
   }
 
-  async connect(profile: ConnectionProfile): Promise<BridgeStateEvent> {
+  async connect(profile: ConnectionProfile, setup?: LocalSetup): Promise<BridgeStateEvent> {
+    if (setup && this.state.localStage) return this.state;
     this.disconnect();
+    const generation = this.generation;
+    let localWarning: LocalWarning | undefined;
+    if (setup) {
+      this.changeState(profile, false, null, { localStage: "checking" });
+      const outcome = await setup.prepare((localStage) => {
+        if (generation === this.generation) this.changeState(profile, false, null, { localStage });
+      }).catch(() => "preparation_failed");
+      if (generation !== this.generation) return this.state;
+      if (isLocalWarning(outcome)) localWarning = outcome;
+      else if (outcome !== "ready") return this.changeState(profile, false, outcome);
+    }
     if (profile.mode === "demo") {
       return this.changeState(profile, true, "Preview workspace");
     }
@@ -159,7 +183,7 @@ export class BridgeManager {
       return this.changeState(profile, false, "invalid_connection_profile");
     }
     this.child = child;
-    this.changeState(profile, false, null);
+    this.changeState(profile, false, null, setup ? { localStage: "connecting" } : {});
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
@@ -189,7 +213,20 @@ export class BridgeManager {
       lost(snapshot.status === "rejected" && snapshot.reason ? snapshot.reason : "service_unavailable");
       return this.state;
     }
-    return this.changeState(profile, true, null);
+    if (setup) {
+      const service = snapshot.result.service as { state?: string } | undefined;
+      if (service?.state !== "ready") {
+        lost("service_start_failed");
+        return this.state;
+      }
+      try {
+        setup.save();
+      } catch {
+        lost("profile_save_failed");
+        return this.state;
+      }
+    }
+    return this.changeState(profile, true, null, localWarning ? { localWarning } : {});
   }
 
   async testConnection(profile: ConnectionProfile): Promise<ServiceReply> {
@@ -212,7 +249,18 @@ export class BridgeManager {
     if (!this.state.connected) {
       return Promise.resolve({ status: "rejected", result: null, reason: "service_unavailable" });
     }
-    return this.send(action, args, lane);
+    const current = this.state;
+    return this.send(action, args, lane).then((reply) => {
+      // A living bridge may outlast its Core. Let the owner explicitly reopen
+      // the managed Reef without replaying any outstanding mutations.
+      if (this.state === current && current.profileId === LOCAL_REEF_ID && action === "snapshot_bundle"
+          && reply.status === "rejected" && reply.reason === "service_unavailable") {
+        this.stopChild();
+        this.state = { ...current, connected: false, detail: "local_service_lost" };
+        this.stateListener?.(this.state);
+      }
+      return reply;
+    });
   }
 
   private send(
@@ -266,6 +314,7 @@ export class BridgeManager {
   }
 
   disconnect(): void {
+    this.generation++;
     this.stopChild();
     if (this.state.profileId !== null) this.changeState(null, false, null);
   }

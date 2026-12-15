@@ -1,3 +1,4 @@
+import { LOCAL_REEF_ID } from "../../../electron/shared";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
@@ -36,6 +37,7 @@ export const OnboardingView: React.FC = () => {
   } = useApp();
 
   const births = snapshot?.births ?? [];
+  const first = connection.profileId === LOCAL_REEF_ID && !births.length && snapshot?.members.length === 0;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [proposeOpen, setProposeOpen] = useState(false);
   const [approveConfirm, setApproveConfirm] = useState<string | null>(null);
@@ -226,11 +228,16 @@ export const OnboardingView: React.FC = () => {
 
       {/* Right Proposal Detail */}
       <section className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-app)] p-6">
+        {connection.localWarning && (
+          <p role="status" className="mx-auto max-w-lg rounded-xl bg-[var(--bg-subtle)] p-3 text-sm text-[var(--text-secondary)]">
+            {t.local[connection.localWarning]}
+          </p>
+        )}
         {!selected ? (
           <EmptyState
             icon={<UserPlus className="h-5 w-5" />}
-            title={t.onboarding.title}
-            body={t.onboarding.subtitle}
+            title={first ? t.local.next : t.onboarding.title}
+            body={first ? t.local.first : t.onboarding.subtitle}
             action={
               <Button variant="primary" onClick={() => setProposeOpen(true)}>
                 <Plus className="h-4 w-4" />

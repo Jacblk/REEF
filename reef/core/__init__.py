@@ -6,6 +6,7 @@ from ._impl.decision import DecisionModel, LocalDecisionAdapter
 from ._impl.guest import GuestChannel, GuestWorkspaceAdapter
 from ._impl.runtime import Core
 from ._impl.service import CoreService, CoreServiceClient
+from ._impl.local import LocalReef, LocalReefError
 from ._impl.recovery import RecoveryView
 from ._impl.recovery_controls import RecoveryControls
 from ._impl.external_backup import ExternalBackup
@@ -13,6 +14,7 @@ from ._impl.custody_disposal import CustodyDisposal
 from ._impl.reminder_mailbox import ReminderMailbox, ReminderMailboxError
 
 __all__ = ["Core", "CoreApiKeyAccess", "CoreModelAccess", "CustodyDisposal", "DecisionModel",
-           "GuestChannel", "GuestWorkspaceAdapter", "LocalDecisionAdapter", "ReminderMailbox",
+           "GuestChannel", "GuestWorkspaceAdapter", "LocalDecisionAdapter", "LocalReef", "LocalReefError",
+           "ReminderMailbox",
            "ReminderMailboxError", "CoreService",
            "CoreServiceClient", "ExternalBackup", "RecoveryControls", "RecoveryView"]

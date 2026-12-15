@@ -1,6 +1,7 @@
 import React from "react";
-import { Plug, Sparkles } from "lucide-react";
+import { LoaderCircle, Monitor, Plug, Sparkles } from "lucide-react";
 import type { ReefDesktopAPI } from "../electron/preload";
+import { LOCAL_REEF_ID } from "../electron/shared";
 import { AppProvider, useApp } from "./state/AppContext";
 import { translateReason } from "./i18n/translations";
 import { AppShell } from "./components/Layout";
@@ -26,13 +27,31 @@ const Workspace: React.FC = () => {
     store,
     saveProfiles,
     connectProfile,
+    openLocalReef,
+    client,
   } = useApp();
+
+  if (connection.localStage) {
+    return (
+      <div role="status" className="flex flex-1 items-center justify-center bg-[var(--bg-app)]">
+        <EmptyState
+          icon={<LoaderCircle className="h-6 w-6 animate-spin text-indigo-500" />}
+          title={t.local.opening}
+          body={t.local[connection.localStage]}
+        />
+      </div>
+    );
+  }
 
   if (route === "settings") {
     return <SettingsView />;
   }
 
   if (!connection.connected) {
+    const local = !!client.createLocalReef;
+    const saved = store.profiles.some((p) => p.id === LOCAL_REEF_ID);
+    const failed = connection.profileId === LOCAL_REEF_ID && !!connection.detail;
+    const connecting = !!connection.profileId && !connection.detail;
     const launchDemo = async () => {
       const existing = store.profiles.find((p) => p.mode === "demo");
       if (existing) {
@@ -56,13 +75,19 @@ const Workspace: React.FC = () => {
     return (
       <div className="flex flex-1 items-center justify-center bg-[var(--bg-app)]">
         <EmptyState
-          icon={<Plug className="h-6 w-6 text-indigo-500" />}
-          title={connection.profileId && !connection.detail ? t.app.connecting : t.app.noConnectionTitle}
-          body={connection.detail ? translateReason(connection.detail, lang) : t.app.noConnectionBody}
+          icon={local ? <Monitor className="h-6 w-6 text-indigo-500" /> : <Plug className="h-6 w-6 text-indigo-500" />}
+          title={connecting ? t.app.connecting : local && !saved ? t.local.welcome : t.app.noConnectionTitle}
+          body={connection.detail ? translateReason(connection.detail, lang) : local && !saved ? t.local.intro : t.app.noConnectionBody}
           action={
             <div className="flex flex-wrap justify-center gap-2">
+              {local && (
+                <Button variant="primary" disabled={connecting} onClick={() => void openLocalReef()} className="w-full">
+                  <Monitor className="h-4 w-4" />
+                  <span>{failed ? t.local.retry : saved ? t.local.open : t.local.create}</span>
+                </Button>
+              )}
               <Button
-                variant="primary"
+                variant={local ? "secondary" : "primary"}
                 onClick={() => {
                   setSettingsSection("profiles");
                   setRoute("settings");
@@ -71,7 +96,7 @@ const Workspace: React.FC = () => {
                 <Plug className="h-4 w-4" />
                 <span>{t.app.openConnectionSettings}</span>
               </Button>
-              <Button variant="secondary" onClick={() => void launchDemo()}>
+              <Button variant={local ? "ghost" : "secondary"} onClick={() => void launchDemo()}>
                 <Sparkles className="h-4 w-4" />
                 <span>{t.app.launchPreview}</span>
               </Button>

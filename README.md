@@ -16,10 +16,12 @@ English | [简体中文](README.zh-CN.md)
 
 ## Quick Start
 
-Choose the path that fits what you want to do first:
+**To create a local Reef on Linux x64**, open the [Debian package](https://github.com/Jacblk/REEF/releases/latest) in your software installer. Launch **Reef** from the applications menu, choose **Create local Reef**, then propose your first member. Setup verifies the included Debian 13 image, prepares private storage and starts Core. It works offline after installation. Reopening Reef reconnects to that profile automatically.
+
+Other ways to get started
 
 1. [Explore the Desktop UI (no Linux VM or API key required)](#1-explore-the-desktop-ui-fastest)
-2. [Full Linux setup (Core service + Desktop app)](#2-full-linux-setup-core-service--desktop-app)
+2. [Manage your own Linux Core or an SSH host](#2-full-linux-setup-core-service--desktop-app)
 3. [Try the minimal offline CLI (Member Registry only)](#3-try-the-minimal-offline-cli-no-vm-or-api-key)
 
 ---
@@ -30,19 +32,7 @@ You can open the desktop app right away and click **Open Interactive Preview** t
 
 #### Option A: Linux x64 prebuilt package
 
-Download the latest `.AppImage` or `.deb` package along with `SHA256SUMS` from [GitHub Releases](https://github.com/Jacblk/REEF/releases), verify the checksum, and launch:
-
-```sh
-sha256sum --check --ignore-missing SHA256SUMS
-
-# Portable AppImage
-chmod +x Reef-0.1.0.AppImage
-./Reef-0.1.0.AppImage
-
-# Or install on Debian/Ubuntu
-sudo apt install ./reef-desktop_0.1.0_amd64.deb
-reef-desktop
-```
+The [release page](https://github.com/Jacblk/REEF/releases) includes the Debian installer, a portable AppImage and checksums. The installer resolves Python, QEMU and BIOS dependencies. The AppImage uses system Python 3.11+ for local setup. Running a member VM requires QEMU and KVM access. You can register members without a running VM or a provider account.
 
 > These early builds are unsigned. See the [Linux desktop release guide](docs/desktop-release.md) for AppImage FUSE fallback options, uninstall instructions, and local packaging steps.
 
@@ -60,7 +50,7 @@ npm run dev:electron
 
 ### 2. Full Linux setup (Core service + Desktop app)
 
-To run real AI members with isolated VMs and persistent chat, run the **Core service** on a non-root Linux x64 account and connect to it with the desktop app (locally or over SSH from macOS/Windows/Linux).
+These advanced steps are for operators building their own guest disk and running a separate service, including SSH hosts. If you chose **Create local Reef** in the [Linux desktop package](docs/desktop-release.md), skip this section.
 
 #### Prerequisites
 
@@ -81,7 +71,7 @@ python3 -I -B tools/build_debian_guest.py "$DEBIAN_IMAGE"
 
 #### Step 2: Initialize a private Core profile
 
-Pick a short private directory path (Unix socket paths have a system length limit):
+Choose a private directory for the operator profile.
 
 ```sh
 export REEF_CORE_ROOT="$HOME/.reef-core"
