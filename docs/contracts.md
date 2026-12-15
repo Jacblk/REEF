@@ -563,7 +563,7 @@ The member controls the entire Debian 13 amd64 guest as root, including the
 kernel, dispatcher and guest journal. Core binds each workspace mutation ID to
 a request digest before sending it. A repeated ID can only look up the original
 request, even after guest rollback. Guest evidence grants no host authority.
-The guest has user-mode NAT with a fixed 1024-port TCP and UDP forwarding
+The guest has user-mode NAT with a fixed 128-port TCP and UDP forwarding
 block. Core provides no host filesystem share or model credentials.
 
 The member-scoped `habitat` capability accepts `read`, `snapshot`, `restore`

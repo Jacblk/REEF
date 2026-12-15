@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-PORTS_PER_MEMBER = 1024
+PORTS_PER_MEMBER = 128
 
 
 @dataclass(frozen=True)

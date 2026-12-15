@@ -1,6 +1,7 @@
 """Lifecycle operations are core authority, separate from member guest tools."""
 
 from reef.capabilities.contracts import CommandSpec, Field
+from reef.habitats.contracts import PORTS_PER_MEMBER
 
 
 _MEMBER = {"member_id": Field(str, pattern="[0-9a-f]{32}")}
@@ -29,7 +30,7 @@ class HabitatsAdapter:
         {**_HARDWARE, "append_disk_mb": _DISK_MB}, mutating=True,
         effects=("hardware_configuration", "storage_reservation"))
 
-    _block = Field(int, minimum=1024, maximum=64512)
+    _block = Field(int, minimum=1024, maximum=65536 - PORTS_PER_MEMBER)
     commands["migrate_ports"] = CommandSpec(
         "Move a confirmed offline guest from an expected assignment to another whole block.",
         {**_MEMBER, "expected_first": _block, "target_first": _block},

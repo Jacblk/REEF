@@ -529,7 +529,7 @@ Use one fresh operation ID per mutation and wait for each original receipt.
 ### Expected result
 
 The guest reports UID 0, Debian 13 (trixie), amd64 and 41,943,040 sectors of
-512 bytes. QEMU receives 1024 MiB of RAM. The same 1024 host ports remain
+512 bytes. QEMU receives 1024 MiB of RAM. The same 128 host ports remain
 assigned across starts and restores, with no overlap with the host ephemeral
 range. Record external routing limitations separately. The restored marker
 contains the value saved before the change.

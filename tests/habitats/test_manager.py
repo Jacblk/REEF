@@ -135,8 +135,8 @@ class HabitatTests(HabitatFixture):
         self.assertTrue(self.manager.verify(one))
         self.assertTrue(self.session.operation_complete(first["operation"], first))
         self.assertTrue(second["result"]["habitat"]["external_network"])
-        self.assertEqual((one.host_port_start, two.host_port_start), (31744, 30720))
-        self.assertEqual(two.public()["host_port_end"], 31743)
+        self.assertEqual((one.host_port_start, two.host_port_start), (32640, 32512))
+        self.assertEqual(two.public()["host_port_end"], 32639)
         self.assertEqual(one.memory_mb, 1024)
         self.assertEqual(one.disk_path.stat().st_size, 32 * 1048576)
         self.assertFalse(second["result"]["habitat"]["host_filesystem_shared"])
@@ -174,7 +174,7 @@ class HabitatTests(HabitatFixture):
         with self.image.open("r+b") as stream:
             stream.write(first)
         retry = self.session.execute("habitats", command)
-        self.assertEqual(retry["result"]["habitat"]["host_port_start"], 31744)
+        self.assertEqual(retry["result"]["habitat"]["host_port_start"], 32640)
 
     def test_allocation_replay_does_not_reinstall_the_image_or_change_the_network(self):
         command = self.command("allocate")
@@ -193,7 +193,7 @@ class HabitatTests(HabitatFixture):
             refused = self.session.execute("habitats", command)
             self.assertEqual(refused["reason"], "habitat_ports_unavailable")
             self.assertEqual(self.driver.launches, [])
-        self.assertEqual(self.session.execute("habitats", command)["result"]["habitat"]["host_port_start"], 31744)
+        self.assertEqual(self.session.execute("habitats", command)["result"]["habitat"]["host_port_start"], 32640)
 
     def test_lost_start_receipt_reconciles_original_without_second_launch(self):
         self.allocate()
