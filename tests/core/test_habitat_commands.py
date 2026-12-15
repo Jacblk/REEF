@@ -72,16 +72,16 @@ class HabitatCommandTests(unittest.TestCase):
             self.assertEqual(vm["disk_bytes"], 48 * 1048576)
             self.assertEqual(vm["data_disk_bytes"], [32 * 1048576])
             reply = self.invoke(root, "habitat-capacity")["result"]
-            self.assertEqual(reply["ports"]["available_blocks"], 30)
+            self.assertEqual(reply["ports"]["available_blocks"], 247)
             self.assertEqual(reply["habitats"]["reserved_disk_bytes"], (48 * 2 + 32) * 1048576)
             self.assertGreater(reply["storage"]["habitats_allocated_bytes"], 0)
             self.assertNotIn(member, str(reply))
             change = self.invoke(root, "migrate-ports", "--member", member, "--operation-id", uuid4().hex,
-                                 "--expected-first", "31744", "--target-first", "2048")
+                                 "--expected-first", "32640", "--target-first", "2048")
             self.assertEqual(change["result"]["habitat"]["host_port_start"], 2048)
             query = self.invoke(root, "habitat-capacity", "--member", member)["result"]
             self.assertEqual(query["ports"]["assignment"],
-                             {"state": "held", "host_port_start": 2048, "host_port_end": 3071})
+                             {"state": "held", "host_port_start": 2048, "host_port_end": 2175})
             plan = self.invoke(root, "preview-deployment", "--memory-mb", "1536")["result"]
             self.assertEqual(plan["affected"][0]["member_id"], member)
             versions = ("--expected-version", plan["current_version"], "--target-version", plan["target_version"])
@@ -153,7 +153,7 @@ class HabitatServiceTests(unittest.TestCase):
             self.assertNotIn(str(self.root), str(query))
             self.assertEqual(service.request("habitat_capacity", member_id=uuid4().hex)["status"], "rejected")
             self.assertEqual(view["host_port_start"], allocation.host_port_start)
-            self.assertEqual(view["host_port_end"], allocation.host_port_start + 1023)
+            self.assertEqual(view["host_port_end"], allocation.host_port_start + 127)
             self.assertEqual(view["memory_mb"], allocation.memory_mb)
             self.assertEqual(view["disk_bytes"], allocation.disk_bytes)
             self.assertNotIn(str(self.root), str(view))
@@ -230,7 +230,7 @@ class HabitatServiceTests(unittest.TestCase):
             with patch("reef.habitats._impl.network.bound_ports", return_value={1125}):
                 moved = uuid4().hex
                 result = service.request("migrate_ports", member_id=member, operation_id=moved,
-                                         expected_first=31744, target_first=2048)
+                                         expected_first=32640, target_first=2048)
                 self.assertEqual(result["status"], "known", result)
                 self.assertEqual(self.wait_receipt(service, moved, "settled")["outcome"]["status"], "known")
                 pending = service.request("habitat", member_id=member)["result"]

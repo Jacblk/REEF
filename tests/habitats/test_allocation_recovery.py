@@ -35,7 +35,7 @@ class AllocationRecoveryTests(HabitatFixture):
                 restored = fresh.resume_allocation(self.context, member, reference["operation_id"])
                 self.assertEqual(restored.status, "known", restored)
                 self.assertEqual(restored.result, self.session.lookup(reference)["result"])
-                self.assertEqual(restored.result["habitat"]["host_port_start"], 32768 - 1024 * index)
+                self.assertEqual(restored.result["habitat"]["host_port_start"], 32768 - 128 * index)
                 self.assertEqual(restored.result["habitat"]["disk_bytes"], 33 * 1048576)
                 self.assertEqual(restored.result["habitat"]["memory_mb"], 768)
                 for name, inode in before.items():
@@ -86,7 +86,7 @@ class AllocationRecoveryTests(HabitatFixture):
         self.allowed = False
         self.assertEqual(self.manager.resume_allocation(self.context, self.member, op).status, "rejected")
         self.allowed = True
-        with patch("reef.habitats._impl.network.bound_ports", return_value={31800}):
+        with patch("reef.habitats._impl.network.bound_ports", return_value={32650}):
             self.assertEqual(self.manager.resume_allocation(self.context, self.member, op).status, "unknown")
         self.assertFalse((folder / "snapshot.raw").exists())
         self.assertEqual(self.make_manager().resume_allocation(self.context, self.member, op).status, "known")
@@ -101,8 +101,8 @@ class AllocationRecoveryTests(HabitatFixture):
                 folder = self.manager.root / member
                 before = {p.name: p.stat().st_ino for p in folder.glob("*")}
                 request = self.command("migrate_ports", member)
-                request["arguments"].update(expected_first=31744, target_first=4096 * index)
-                with patch("reef.habitats._impl.network.bound_ports", return_value={31744}):
+                request["arguments"].update(expected_first=32640, target_first=4096 * index)
+                with patch("reef.habitats._impl.network.bound_ports", return_value={32640}):
                     interrupted = self.manager.resume_allocation(self.context, member, original["operation_id"])
                     self.assertEqual(interrupted.status, "unknown")
                     moved = self.session.execute("habitats", request)
@@ -121,9 +121,9 @@ class AllocationRecoveryTests(HabitatFixture):
         with self.manager._db(write=True) as db:
             db.execute("INSERT INTO guest_dispatches VALUES (?,?,?)", (self.member, uuid4().hex, "a" * 64))
         request = self.command("migrate_ports")
-        request["arguments"].update(expected_first=31744, target_first=2048)
+        request["arguments"].update(expected_first=32640, target_first=2048)
         self.assertEqual(self.session.execute("habitats", request)["status"], "rejected")
-        self.assertEqual(self.manager.port_capacity(self.context)["next_block"], 30720)
+        self.assertEqual(self.manager.port_capacity(self.context)["next_block"], 32512)
 
     def test_a_rewound_step_cannot_hide_a_missing_committed_file(self):
         import json

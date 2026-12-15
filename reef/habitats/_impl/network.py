@@ -9,9 +9,9 @@ from reef._foundation import safe_directory, trusted_ancestors
 from reef.habitats.contracts import PORTS_PER_MEMBER
 
 
-# A saved assignment may still occupy any aligned block from 1024 through 64512.
+# A saved assignment may still occupy any aligned block from 1024 through 65408.
 _BLOCKS = range(1024, 65536, PORTS_PER_MEMBER)
-# New claims stay inside registered ports 1024-49151. 48128 + 1023 = 49151.
+# New claims stay inside registered ports 1024-49151. 49024 + 127 = 49151.
 _ALLOCATABLE = range(1024, 49152, PORTS_PER_MEMBER)
 _BASE_DESCRIPTORS = 2 * PORTS_PER_MEMBER + 128
 
@@ -37,7 +37,7 @@ def _overlaps(first, low, high):
 
 
 def allocate_ports(occupied, *, busy=(), probe=False):
-    """Choose the highest free 1024-port block inside 1024-49151."""
+    """Choose the highest free 128-port block inside 1024-49151."""
     reservations = set()
     for first in occupied:
         if type(first) is not int or first not in _BLOCKS or first in reservations:

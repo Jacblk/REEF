@@ -3,6 +3,7 @@
 from pathlib import Path
 import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.core import Core
@@ -67,32 +68,35 @@ class EnrollmentTests(TestCase):
         self.assertTrue(self.core.check_resources()["result"]["available_slots"])
 
     def test_exhausting_registered_blocks_admits_another_identity_and_reuses_only_a_released_block(self):
-        members = [self.register()["result"]["member"]["member_id"] for _ in range(32)]
-        starts = []
-        for member in members[:31]:
-            installed = self.core.execute("habitats", "allocate", {"member_id": member}, uuid4().hex)
-            self.assertEqual(installed["status"], "known", installed)
-            habitat = installed["result"]["habitat"]
-            starts.append(habitat["host_port_start"])
-            self.assertEqual(habitat["host_port_end"] - habitat["host_port_start"] + 1, 1024)
-        self.assertEqual(starts, list(range(31744, 1023, -1024)))
-        self.core = self.reopen()
-        last, operation = {"member_id": members[-1]}, uuid4().hex
-        self.assertEqual(self.core.execute("habitats", "allocate", last, operation)["reason"], "habitat_ports_exhausted")
-        self.assertEqual(self.core.remove_member(members[0], uuid4().hex)["status"], "known")
-        self.assertEqual(self.core.execute("habitats", "allocate", last, operation)["reason"], "habitat_ports_exhausted")
-        summary = self.core.habitat_capacity()
-        self.assertEqual((summary["enrollment"]["occupied_members"], summary["ports"]["available_blocks"]), (31, 0))
-        self.assertEqual(summary["habitats"]["preparing"], 0)
-        self.assertNotIn("assignment", summary["ports"])
-        previous = self.core.habitat_capacity(members[0])["ports"]["assignment"]
-        self.assertEqual(previous, {"state": "held", "host_port_start": 31744, "host_port_end": 32767})
-        release = {"member_id": members[0], "expected_first": previous["host_port_start"]}
-        self.assertEqual(self.core.execute("habitats", "release_ports", release, uuid4().hex)["status"], "known")
-        final = self.core.execute("habitats", "allocate", last, operation)
-        self.assertEqual(final["result"]["habitat"]["host_port_start"], 31744)
-        self.assertEqual(self.core.habitat_capacity()["ports"]["assigned_blocks"], 31)
-        self.assertEqual(self.reopen().habitat_capacity(members[0])["ports"]["assignment"], {"state": "released"})
+        with patch("reef.habitats._impl.network._ephemeral_range", return_value=(2048, 60999)):
+            members = [self.register()["result"]["member"]["member_id"] for _ in range(9)]
+            starts = []
+            for member in members[:8]:
+                installed = self.core.execute("habitats", "allocate", {"member_id": member}, uuid4().hex)
+                self.assertEqual(installed["status"], "known", installed)
+                habitat = installed["result"]["habitat"]
+                starts.append(habitat["host_port_start"])
+                self.assertEqual(habitat["host_port_end"] - habitat["host_port_start"] + 1, 128)
+            self.assertEqual(starts, list(range(1920, 1023, -128)))
+            self.core = self.reopen()
+            last, operation = {"member_id": members[-1]}, uuid4().hex
+            self.assertEqual(self.core.execute("habitats", "allocate", last, operation)["reason"],
+                             "habitat_ports_exhausted")
+            self.assertEqual(self.core.remove_member(members[0], uuid4().hex)["status"], "known")
+            self.assertEqual(self.core.execute("habitats", "allocate", last, operation)["reason"],
+                             "habitat_ports_exhausted")
+            summary = self.core.habitat_capacity()
+            self.assertEqual((summary["enrollment"]["occupied_members"], summary["ports"]["available_blocks"]), (8, 0))
+            self.assertEqual(summary["habitats"]["preparing"], 0)
+            self.assertNotIn("assignment", summary["ports"])
+            previous = self.core.habitat_capacity(members[0])["ports"]["assignment"]
+            self.assertEqual(previous, {"state": "held", "host_port_start": 1920, "host_port_end": 2047})
+            release = {"member_id": members[0], "expected_first": previous["host_port_start"]}
+            self.assertEqual(self.core.execute("habitats", "release_ports", release, uuid4().hex)["status"], "known")
+            final = self.core.execute("habitats", "allocate", last, operation)
+            self.assertEqual(final["result"]["habitat"]["host_port_start"], 1920)
+            self.assertEqual(self.core.habitat_capacity()["ports"]["assigned_blocks"], 8)
+            self.assertEqual(self.reopen().habitat_capacity(members[0])["ports"]["assignment"], {"state": "released"})
 
     def test_only_final_exit_releases_an_enrollment_and_never_authorizes_a_restart(self):
         self.core.set_enrollment_limit(1, uuid4().hex)
@@ -110,9 +114,9 @@ class EnrollmentTests(TestCase):
         self.assertEqual(self.core.execute("habitats", "start", {"member_id": member}, uuid4().hex)["reason"],
                          "member_execution_held")
         result = self.core.execute("habitats", "release_ports",
-                                   {"member_id": member, "expected_first": 31744}, uuid4().hex)
+                                   {"member_id": member, "expected_first": 32640}, uuid4().hex)
         self.assertEqual(result["status"], "known", result)
-        self.assertEqual(self.core.habitat_capacity()["ports"]["available_blocks"], 31)
+        self.assertEqual(self.core.habitat_capacity()["ports"]["available_blocks"], 248)
 
     def test_retained_guest_storage_still_counts_after_exit_and_release_of_its_ports(self):
         for formal in (False, True):

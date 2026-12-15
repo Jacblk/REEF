@@ -41,7 +41,7 @@ class MemberHabitatTests(unittest.TestCase):
         view = owner.execute("habitat", command("read"))
         self.assertEqual(view["status"], "known", view)
         self.assertEqual(view["result"]["habitat"]["host_port_end"] -
-                         view["result"]["habitat"]["host_port_start"], 1023)
+                         view["result"]["habitat"]["host_port_start"], 127)
         self.assertNotIn("pid", view["result"]["habitat"])
         self.assertNotIn(str(self.root), json.dumps(view))
         foreign = owner.execute("habitat", command("restore", member_id=second))

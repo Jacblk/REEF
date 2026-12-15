@@ -28,7 +28,7 @@ class DeploymentTests(HabitatFixture):
                     value = reply["result"]["habitat"]
                     self.assertEqual((value["memory_mb"], value["vcpus"], value["data_disk_bytes"],
                                       value["disk_bytes"], value["host_port_start"]),
-                                     (1536, 2, [32 * 1048576], 32 * 1048576, 31744))
+                                     (1536, 2, [32 * 1048576], 32 * 1048576, 32640))
                     self.assertEqual(value["deployment_version"], guest["deployment_version"])
                 command = LinuxQemuDriver(qemu_binary="replacement").command(self.driver.launches[-1])
                 self.assertEqual(command[0], str(self.program))
@@ -68,7 +68,7 @@ class DeploymentTests(HabitatFixture):
         self.assertEqual(self.make_session(upgraded).execute("habitats", request), result)
         current = upgraded.allocation(self.context, self.member)
         self.assertEqual((current.memory_mb, current.vcpus, current.data_disks, current.image_sha256,
-                          current.host_port_start), (768, 3, guest.data_disks, guest.image_sha256, 31744))
+                          current.host_port_start), (768, 3, guest.data_disks, guest.image_sha256, 32640))
         back = self.action(upgraded, "rollback_deployment", expected_version=plan["target_version"],
                            target_version=item["version"])
         self.assertEqual(back["status"], "known", back)

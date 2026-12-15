@@ -23,41 +23,41 @@ class PortRangeTests(unittest.TestCase):
         with socket.socket() as reserved, patch.object(network, "bound_ports", return_value=set()):
             reserved.bind(("127.0.0.1", 0))
             port = reserved.getsockname()[1]
-            first = port - port % 1024
+            first = port - port % 128
             with self.assertRaisesRegex(ValueError, "^habitat_ports_in_use$"):
                 network.check_ports_free(first)
 
     def test_allocation_walks_registered_blocks_from_high_to_low(self):
         with patch.object(Path, "read_text", return_value="32768\t60999\n"):
-            self.assertEqual(allocate_ports([]), 31744)
-            self.assertEqual(allocate_ports([31744]), 30720)
-            self.assertEqual(allocate_ports([1024]), 31744)
-            below = list(range(1024, 32768, 1024))
-            below.remove(30720)
-            self.assertEqual(allocate_ports(below), 30720)
+            self.assertEqual(allocate_ports([]), 32640)
+            self.assertEqual(allocate_ports([32640]), 32512)
+            self.assertEqual(allocate_ports([1024]), 32640)
+            below = list(range(1024, 32768, 128))
+            below.remove(32512)
+            self.assertEqual(allocate_ports(below), 32512)
             with self.assertRaises(ValueError):
-                allocate_ports(range(1024, 49152, 1024))
+                allocate_ports(range(1024, 49152, 128))
 
-        # 48128–49151 is the highest whole block inside 1024–49151.
+        # 49024–49151 is the highest whole block inside 1024–49151.
         # 49152 stays a saved alignment and is not a new claim.
         with patch.object(Path, "read_text", return_value="1024 4095"):
-            self.assertEqual(allocate_ports([]), 48128)
-            self.assertEqual(allocate_ports([48128, 49152, 64512]), 47104)
+            self.assertEqual(allocate_ports([]), 49024)
+            self.assertEqual(allocate_ports([49024, 49152, 65408]), 48896)
             validate_ports(49152)
-            validate_ports(64512)
+            validate_ports(65408)
             with self.assertRaises(ValueError):
-                allocate_ports([*range(1024, 49152, 1024), 49152])
+                allocate_ports([*range(1024, 49152, 128), 49152])
 
         # The endpoints are inclusive, even when one ephemeral port
         # straddles the end or the beginning of an otherwise free block.
-        with patch.object(Path, "read_text", return_value="2047 3072"):
-            self.assertEqual(allocate_ports([]), 48128)
-            for first in (1024, 2048, 3072):
+        with patch.object(Path, "read_text", return_value="1151 1280"):
+            self.assertEqual(allocate_ports([]), 49024)
+            for first in (1024, 1152, 1280):
                 with self.subTest(first=first), self.assertRaises(ValueError):
                     validate_ports(first)
-            validate_ports(4096)
-            validate_ports(48128)
-            validate_ports(64512)
+            validate_ports(1408)
+            validate_ports(49024)
+            validate_ports(65408)
 
     def test_bad_host_or_corrupt_ledger_never_defaults_to_a_guess(self):
         for value in ("", "1024", "65535 1", "1 65536", "0 1", "a b", "1 2 3", "1_0 20"):
@@ -85,13 +85,13 @@ def _allocation(directory):
         member_id="a" * 32, scope="reef", state="starting", memory_mb=1024, vcpus=1,
         disk_bytes=20 * 1024**3, runtime_dir=directory, disk_path=directory / "state.raw",
         image_sha256="b" * 64, start_id="c" * 32, vm_uuid="cccccccc-cccc-cccc-cccc-cccccccccccc",
-        qmp_path=directory / "q.sock", control_path=directory / "c.sock", host_port_start=64512)
+        qmp_path=directory / "q.sock", control_path=directory / "c.sock", host_port_start=65408)
 
 
 class LaunchTests(unittest.TestCase):
     def test_public_range_is_inclusive_and_hides_host_storage(self):
         public = _allocation(Path("/private/fixture")).public()
-        self.assertEqual(public["host_port_start"], 64512)
+        self.assertEqual(public["host_port_start"], 65408)
         self.assertEqual(public["host_port_end"], 65535)
         self.assertTrue(public["external_network"])
         self.assertFalse(public["host_filesystem_shared"])
@@ -114,9 +114,9 @@ class LaunchTests(unittest.TestCase):
         self.assertLess(len(backend.encode("ascii")), 131072)
         name, identifier, *rules = backend.split(",")
         self.assertEqual((name, identifier), ("user", "id=reefnet"))
-        self.assertEqual(len(rules), 2048)
+        self.assertEqual(len(rules), 256)
         self.assertEqual(set(rules), {f"hostfwd={protocol}:0.0.0.0:{port}-:{port}"
-            for protocol in ("tcp", "udp") for port in range(64512, 65536)})
+            for protocol in ("tcp", "udp") for port in range(65408, 65536)})
 
     def test_changed_ephemeral_range_and_option_injection_refuse_command(self):
         allocation = _allocation(Path("/private/fixture"))
@@ -172,7 +172,7 @@ class LaunchPreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^habitat_ports_unavailable$"):
             self.driver.check_launch(self.vm)
         self.sockets.clear()
-        self.fd_limit.return_value = (1024, 4096)
+        self.fd_limit.return_value = (383, 4096)
         with self.assertRaisesRegex(ValueError, "qemu_file_limit_too_low"):
             self.driver.check_launch(self.vm)
         self.launch.assert_not_called()
@@ -208,7 +208,7 @@ class LaunchPreflightTests(unittest.TestCase):
             self.assertIn("--user", commands[0])
             self.assertIn("--expand-environment=no", commands[0])
             self.assertIn("-i", commands[0])
-            self.assertIn("hostfwd=tcp:0.0.0.0:64512-:64512", " ".join(commands[0]))
+            self.assertIn("hostfwd=tcp:0.0.0.0:65408-:65408", " ".join(commands[0]))
         with patch("subprocess.run", side_effect=OSError()):
             with self.assertRaisesRegex(ValueError, "guest_manager_unavailable"):
                 managed.check_launch(self.vm)

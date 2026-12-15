@@ -134,25 +134,25 @@ For a separately managed host without a desktop catalog, follow these steps.
    Resolve the storage or namespace issue before retrying. Never rebuild
    the shared inventory from just one profile.
 
-A new guest needs **1,024 consecutive port numbers** inside 1,024–49,151,
-starting on a multiple of 1,024 from 1,024 through 48,128. The highest block
-is 48,128–49,151. The next aligned block, 49,152–50,175, is not a new claim.
+A new guest needs **128 consecutive port numbers** inside 1,024–49,151,
+starting on a multiple of 128 from 1,024 through 49,024. The highest block
+is 49,024–49,151. The next aligned block, 49,152–49,279, is not a new claim.
 QEMU forwards both TCP and UDP on all IPv4 interfaces. See
-[network exposure](core-habitats.md#network-and-ports). There are 47 aligned
+[network exposure](core-habitats.md#network-and-ports). There are 376 aligned
 blocks before exclusions, and Core selects from high to low. If the inclusive
-Linux ephemeral range is 32,768–60,999, sixteen of those blocks overlap it
-and 31 remain, from 1,024 through 31,744. The first new claim is then
-31,744–32,767. Local bindings at 1,234 and 3,389 exclude the blocks that
+Linux ephemeral range is 32,768–60,999, 128 of those blocks overlap it
+and 248 remain, from 1,024 through 32,640. The first new claim is then
+32,640–32,767. Local bindings at 1,234 and 3,389 exclude the blocks that
 contain them. An existing assignment above 49,151 stays until an operator
 moves or releases it. `migrate-ports` still accepts an aligned block from
-1,024 through 64,512.
+1,024 through 65,408.
 Core checks local TCP and UDP sockets across IPv4 and IPv6. To find
 TCP sockets that are bound but absent from the kernel's connection
 tables, it also briefly tries wildcard TCP binds on candidate ports.
 It never listens, connects or keeps the test sockets. A block already
 reserved and busy counts only once.
 
-Check the descriptor soft limit against 2,176 plus the number of attached
+Check the descriptor soft limit against 384 plus the number of attached
 data disks. Allocation and launch both check the host. A competing process
 may still bind a port after inspection. QEMU's actual bind is decisive.
 Exhaustion refuses a new allocation without a partial claim. Existing
