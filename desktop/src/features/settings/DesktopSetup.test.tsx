@@ -17,9 +17,9 @@ async function launch(state = empty) {
   const desktop: LinuxDesktopAPI = {
     check: vi.fn(async (first?: boolean) => {
       if (first && seen) return null;
-      seen = true;
       return state;
     }),
+    async shown() { seen = true; },
     createShortcut: vi.fn().mockResolvedValue("present"),
     install: vi.fn().mockResolvedValue("cancelled"),
   };

@@ -105,14 +105,21 @@ function connectLocal(create: boolean) {
 
 function registerDesktopSetup(): void {
   const userData = app.getPath("userData");
+  let directory = "";
+  try {
+    directory = app.getPath("desktop");
+  } catch {
+    // The rest of the app is available even when the desktop folder is disabled.
+  }
+  const { APPIMAGE, APPDIR } = process.env;
   const desktop = linuxDesktop({
     home: app.getPath("home"),
-    directory: app.getPath("desktop"),
+    directory,
     userData,
-    appImage: process.env.APPIMAGE && process.env.APPDIR ? {
-      executable: process.env.APPIMAGE,
+    appImage: APPIMAGE && APPDIR && path.dirname(process.execPath) === path.resolve(APPDIR) ? {
+      executable: APPIMAGE,
+      runtimeDirectory: APPDIR,
       icon: path.join(app.getAppPath(), "dist", "installer-icon.svg"),
-      userData,
       extract: process.env.APPIMAGE_EXTRACT_AND_RUN === "1",
     } : undefined,
   }, systemChineseSupport(), async packages => {
@@ -135,6 +142,7 @@ function registerDesktopSetup(): void {
     bridge.getState().mode !== "demo";
 
   ipcMain.handle("reef:desktop:check", (event, first) => allowed(event) ? desktop.check(first === true) : null);
+  ipcMain.handle("reef:desktop:shown", event => allowed(event) ? desktop.shown() : undefined);
   ipcMain.handle("reef:desktop:shortcut", event => allowed(event) ? desktop.createShortcut() : "unavailable");
   ipcMain.handle("reef:desktop:install", (event, choice) => allowed(event) ? desktop.install(choice) : "unavailable");
 }

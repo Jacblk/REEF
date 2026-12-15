@@ -6,19 +6,20 @@ import { afterEach, expect, it } from "vitest";
 import { desktopShortcut, linuxDesktop } from "./linuxDesktop";
 import { ChineseSupport } from "./chineseSupport";
 
+const linuxTest = it.runIf(process.platform === "linux");
 const homes: string[] = [];
 function desktop() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "reef-desktop-"));
+  const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "reef-desktop-"));
   homes.push(home);
   const directory = path.join(home, "桌面");
   fs.mkdirSync(directory);
-  return { home, directory, file: path.join(directory, "Reef.desktop") };
+  return { home, userData: home, directory, file: path.join(directory, "Reef.desktop") };
 }
 afterEach(() => {
   for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
 });
 
-it("checks a localized desktop without writing and creates an executable launcher only on request", () => {
+linuxTest("checks a localized desktop without writing and creates an executable launcher only on request", () => {
   const paths = desktop();
   expect(desktopShortcut(paths)).toBe("absent");
   expect(fs.readdirSync(paths.directory)).toEqual([]);
@@ -28,7 +29,7 @@ it("checks a localized desktop without writing and creates an executable launche
   expect(desktopShortcut(paths)).toBe("present");
 });
 
-it("preserves an existing shortcut or symlink, including a dangling link", () => {
+linuxTest("preserves an existing shortcut or symlink, including a dangling link", () => {
   const paths = desktop();
   fs.writeFileSync(paths.file, "My own shortcut");
   expect(desktopShortcut(paths, true)).toBe("conflict");
@@ -41,7 +42,7 @@ it("preserves an existing shortcut or symlink, including a dangling link", () =>
   expect(fs.existsSync(paths.file)).toBe(false);
 });
 
-it("leaves a disabled, missing or redirected desktop untouched", () => {
+linuxTest("leaves a disabled, missing or redirected desktop untouched", () => {
   const paths = desktop();
   const other = desktop();
   const link = path.join(paths.home, "shortcut");
@@ -53,13 +54,13 @@ it("leaves a disabled, missing or redirected desktop untouched", () => {
   expect(fs.existsSync(other.file)).toBe(false);
 });
 
-it("points a portable shortcut at the actual AppImage, with a persistent icon and no auto-integration", () => {
+linuxTest("points a portable shortcut at the actual AppImage, with a persistent icon and no auto-integration", () => {
   const paths = desktop();
   const executable = path.join(paths.home, "新版本 Reef 0.2.1.AppImage");
   const icon = path.join(paths.home, "app.svg");
   fs.writeFileSync(executable, "fixture", { mode: 0o700 });
   fs.writeFileSync(icon, "<svg/>");
-  const portable = { ...paths, appImage: { executable, icon, userData: paths.home } };
+  const portable = { ...paths, appImage: { executable, icon } };
   expect(desktopShortcut(portable)).toBe("absent");
   expect(fs.existsSync(path.join(paths.home, "Reef.svg"))).toBe(false);
   expect(desktopShortcut(portable, true)).toBe("present");
@@ -69,12 +70,12 @@ it("points a portable shortcut at the actual AppImage, with a persistent icon an
   expect(fs.readFileSync(path.join(paths.home, "Reef.svg"), "utf8")).toBe("<svg/>");
 });
 
-it("refuses invalid or ambiguous launcher paths without writing desktop entries", () => {
+linuxTest("refuses invalid or ambiguous launcher paths without writing desktop entries", () => {
   for (const name of ["Reef\nExec=other", 'Reef" arg"', "Reef%f", "Reef\\file", "Reef$HOME", "Reef=path"]) {
     const paths = desktop();
     const executable = path.join(paths.home, name + ".AppImage");
     fs.writeFileSync(executable, "fixture", { mode: 0o700 });
-    const appImage = { executable, icon: executable, userData: paths.home };
+    const appImage = { executable, icon: executable };
     expect(desktopShortcut({ ...paths, appImage }, true)).toBe("unavailable");
     expect(fs.existsSync(paths.file)).toBe(false);
   }
@@ -171,11 +172,14 @@ it("serializes approvals, permits cancellation and returns a safe error if the p
   expect(await support.install("fonts", async () => false)).toBe("cancelled");
 });
 
-it("shows first-run choices once per user, leaves the desktop untouched, and supports a later manual action", async () => {
+linuxTest("shows first-run choices once per user, leaves the desktop untouched, and supports a later manual action", async () => {
   const paths = desktop();
-  const open = () => linuxDesktop({ ...paths, userData: paths.home },
+  const open = () => linuxDesktop(paths,
     new ChineseSupport(system("", "apt\tinstalled\n")), async () => false);
   expect(await open().check(true)).toMatchObject({ shortcut: "absent", fonts: "missing", input: "missing" });
+  // A check interrupted before the renderer presents the choices must be retryable.
+  expect(await open().check(true)).toMatchObject({ shortcut: "absent" });
+  await open().shown();
   expect(await open().check(true)).toBeNull();
   expect(fs.readdirSync(paths.directory)).toEqual([]);
   expect(await open().createShortcut()).toBe("present");
@@ -183,4 +187,13 @@ it("shows first-run choices once per user, leaves the desktop untouched, and sup
   fs.unlinkSync(paths.file);
   expect(await open().check(true)).toBeNull();
   expect(fs.existsSync(paths.file)).toBe(false);
+});
+
+linuxTest("preserves command-line AppImage extraction when the runtime clears its environment flag", () => {
+  const paths = desktop();
+  const executable = path.join(paths.home, "Reef.AppImage");
+  fs.writeFileSync(executable, "fixture", { mode: 0o700 });
+  const appImage = { executable, icon: executable, runtimeDirectory: "/tmp/appimage_extracted_00d7e07f398f" };
+  expect(desktopShortcut({ ...paths, appImage }, true)).toBe("present");
+  expect(fs.readFileSync(paths.file, "utf8")).toContain('Exec="' + executable + '" --appimage-extract-and-run\n');
 });

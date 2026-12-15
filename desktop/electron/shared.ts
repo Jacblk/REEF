@@ -160,6 +160,7 @@ export interface DesktopSetupStatus extends ChineseSupportStatus {
 
 export interface LinuxDesktopAPI {
   check(firstRun?: boolean): Promise<DesktopSetupStatus | null>;
+  shown(): Promise<void>;
   createShortcut(): Promise<ShortcutStatus>;
   install(choice: SupportChoice): Promise<InstallResult>;
 }

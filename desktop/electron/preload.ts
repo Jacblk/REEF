@@ -37,6 +37,7 @@ const api: ReefDesktopAPI = {
   ...(process.platform === "linux" && process.argv.includes("--reef-linux-desktop") && {
     linuxDesktop: {
       check: first => ipcRenderer.invoke("reef:desktop:check", first),
+      shown: () => ipcRenderer.invoke("reef:desktop:shown"),
       createShortcut: () => ipcRenderer.invoke("reef:desktop:shortcut"),
       install: choice => ipcRenderer.invoke("reef:desktop:install", choice),
     } satisfies LinuxDesktopAPI,

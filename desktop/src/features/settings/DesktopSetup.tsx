@@ -26,6 +26,11 @@ function Setup({ api, firstRun }: { api: LinuxDesktopAPI; firstRun: boolean }) {
     return () => { active = false; };
   }, [api, firstRun]);
 
+  const visible = !!status;
+  useEffect(() => {
+    if (firstRun && visible) void api.shown().catch(() => {});
+  }, [api, firstRun, visible]);
+
   if (!status) return null;
   const close = () => { if (!busy) setStatus(null); };
   const shortcut = async () => {
