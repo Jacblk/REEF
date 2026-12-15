@@ -183,7 +183,10 @@ def _validate_state(value):
             _error("Reminder mailbox state is invalid")
         correlations.append(dict(item))
     cursor = value["imap"]
-    if cursor is not None and (type(cursor) is not dict or set(cursor) != {"uidvalidity", "last_seen_uid"}
+    keys = {"uidvalidity", "last_seen_uid"}
+    if cursor is not None and (type(cursor) is not dict or set(cursor) not in (keys, keys | {"scope"})
+            or "scope" in cursor and (type(cursor["scope"]) is not str
+                                      or re.fullmatch(r"[0-9a-f]{64}", cursor["scope"]) is None)
             or type(cursor["uidvalidity"]) is not int or cursor["uidvalidity"] < 1
             or type(cursor["last_seen_uid"]) is not int or cursor["last_seen_uid"] < 0):
         _error("Reminder mailbox state is invalid")
@@ -204,6 +207,10 @@ class ReminderMailbox:
         self._imap_factory = imap_factory
         self._lock = threading.RLock()
         self._state = self._read_state()
+
+    @property
+    def has_imap(self):
+        return "imap" in self._config
 
     def __repr__(self):
         return "ReminderMailbox(configured=True)"
@@ -438,7 +445,11 @@ class ReminderMailbox:
                 if uidvalidity < 1:
                     _error("Reminder reply folder has no valid UID validity")
                 previous = self._state["imap"]
-                last_seen = previous["last_seen_uid"] if previous and previous["uidvalidity"] == uidvalidity else 0
+                # UIDs belong to one mailbox. Re-scan legacy cursors and moved
+                # inboxes while retaining the durable consumed correlations.
+                scope = digest([settings[k] for k in ("host", "port", "username", "folder")])
+                same_inbox = previous and previous.get("scope") == scope and previous["uidvalidity"] == uidvalidity
+                last_seen = previous["last_seen_uid"] if same_inbox else 0
                 search = client.uid("SEARCH", "ALL")
                 if not self._response_ok(search) or type(search[1]) is not list or not search[1]:
                     _error("Reminder reply search failed")
@@ -481,7 +492,7 @@ class ReminderMailbox:
                                 counts[kind + "_clock_stopped_count"] += 1
                             break
                     last_seen = max(last_seen, uid)
-                self._state["imap"] = {"uidvalidity": uidvalidity, "last_seen_uid": last_seen}
+                self._state["imap"] = {"uidvalidity": uidvalidity, "last_seen_uid": last_seen, "scope": scope}
                 self._write_state()
                 return {"state": "polled", "candidate_count": len(pending), **counts}
             except ReminderMailboxError:

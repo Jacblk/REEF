@@ -367,24 +367,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs shadow-lg"
             >
               <div className="flex items-center gap-2">
-                <StatusPill
-                  tone={
-                    toast.tone === "danger"
-                      ? "danger"
-                      : toast.tone === "warning"
-                        ? "warning"
-                        : toast.tone === "success"
-                          ? "success"
-                          : "info"
-                  }
-                  dot
-                >
-                  {toast.tone}
+                <StatusPill tone={toast.tone} dot>
+                  {lang === "zh" ? { danger: "错误", warning: "注意", success: "成功", info: "提示" }[toast.tone]
+                    : { danger: "Error", warning: "Warning", success: "Success", info: "Info" }[toast.tone]}
                 </StatusPill>
                 <span className="text-[var(--text-primary)]">{toast.message}</span>
               </div>
               <button
                 type="button"
+                aria-label={t.app.close}
                 onClick={() => dismissToast(toast.id)}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >

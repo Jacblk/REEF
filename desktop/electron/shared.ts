@@ -76,6 +76,8 @@ export interface OAuthOpenResult {
   error?: string;
 }
 
+export const GITHUB_DEVICE_URL = "https://github.com/login/device";
+
 /**
  * Validate the Core listener's non-credential public login entry URL.
  * Mirrors `public_login_url` in `tools/reef_desktop.py`.

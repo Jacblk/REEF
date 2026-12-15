@@ -9,7 +9,7 @@ English | [简体中文](README.zh-CN.md)
 ## What REEF does
 
 - **Give each AI member its own Linux VM (Habitat):** Every member can be assigned an independent Debian QEMU/KVM virtual machine with root access inside the guest. It can install packages, write and run code, and manage background services without touching your host system or other members.
-- **Keep API keys and accounts strictly on the host:** Model credentials (API keys and optional OpenAI OAuth tokens) stay inside the private Core host directory. They are never copied into guest images, VM disks, tool messages, or shared folders.
+- **Keep API keys and accounts strictly on the host:** Model credentials (saved API keys and subscription sessions) stay inside the private Core host directory. They are never copied into guest images, VM disks, tool messages, or shared folders.
 - **Bring your own models — no forced default:** Connect to OpenAI, Anthropic, DeepSeek, Gemini, OpenRouter, Kimi, Qwen, GLM, MiniMax, xAI, Groq, Mistral, custom HTTPS gateways, or local loopback servers such as **Ollama** and **LM Studio** (no API key required). Each member explicitly binds to a model connection.
 - **Ongoing chat, mixed groups, and autonomous wake:** Talk to members in continuing 1-on-1 chats or mixed human/agent group chats with `@` mentions, inspect and control long-term memory, and let members follow their own wake/rest schedules even when the desktop window is closed.
 - **Zero-dependency Python core:** The `reef` Python package runs entirely on the Python 3.11+ standard library.
@@ -102,7 +102,15 @@ python3 -B -m reef.core --root "$REEF_CORE_ROOT" set-api-key --connection my-gat
 python3 -B -m reef.core --root "$REEF_CORE_ROOT" connections
 ```
 
-Optional OpenAI OAuth browser sign-in is also supported via the Desktop **Accounts** page or CLI; see [model connections and authentication](docs/model-authentication.md) and [browser sign-in](docs/browser-signin.md).
+Once connected, you can also use **Settings & System → Model providers**.
+Manage API keys, OpenAI browser sign-in and optional GitHub Copilot device
+sign-in under **Authorization center**. Use **Members → Change model** to
+select a connection and its account. See [model connections and authentication](docs/model-authentication.md)
+and [browser sign-in](docs/browser-signin.md).
+
+For approval reminders, use **Settings & System → Email & notifications →
+Set up email**. [SMTP and optional IMAP](docs/reminder-mailbox.md) are off by
+default. Interactive Preview simulates changes without sending email.
 
 #### Step 4: Start the Core background service
 

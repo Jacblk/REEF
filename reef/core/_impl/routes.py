@@ -1,9 +1,22 @@
 """Canonical route-authentication predicates for Core connections.
 
-Separates the optional OpenAI OAuth subscription route from API-key routes
+Separates supported OAuth subscription routes from API-key routes
 (including OpenAI API-key connections) and loopback unauthenticated local
 routes. Call sites use these predicates instead of duplicating comparisons.
 """
+
+
+COPILOT = "GitHub-Copilot"
+SUBSCRIPTION_PROVIDERS = {"OpenAI": "openai", COPILOT: "github-copilot"}
+
+
+def matches_subscription(connection, binding):
+    """An account must belong to the provider of the selected subscription."""
+    provider, auth_method = _provider_and_auth(connection)
+    prefix = SUBSCRIPTION_PROVIDERS.get(provider)
+    reference = binding.get("account_ref")
+    return (auth_method == "oauth" and prefix is not None and type(reference) is str
+            and reference.startswith(prefix + ":"))
 
 
 def _provider_and_auth(connection):
@@ -13,9 +26,9 @@ def _provider_and_auth(connection):
 
 
 def subscription_route(connection):
-    """True when this connection uses the optional OpenAI OAuth subscription route."""
+    """True when this connection uses the subscription account configured for its provider."""
     provider, auth_method = _provider_and_auth(connection)
-    return provider == "OpenAI" and auth_method == "oauth"
+    return type(provider) is str and provider in SUBSCRIPTION_PROVIDERS and auth_method == "oauth"
 
 
 def api_key_route(connection):

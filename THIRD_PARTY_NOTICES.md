@@ -8,6 +8,9 @@ following third-party open-source project.
 - Source: <https://github.com/microsoft/FreeHand>
 - License: MIT License
 - Copyright: Copyright (c) Microsoft Corporation.
+- The optional operator-installed Copilot adapter uses the
+  [FreeHand bridge protocol](https://github.com/microsoft/FreeHand/blob/a5e3ebefb17393649549ff855551e4fd74bccadc/src/freehand/copilot_bridge.py)
+  in an external environment. REEF does not bundle the bridge or SDK.
 - Adapted modules under `reef/brains/_impl/` and `reef/core/_impl/`:
   - `reef/brains/_impl/abortable_http.py` (adapted from `src/freehand/runtime/providers.py`)
   - `reef/brains/_impl/anthropic_messages.py` (wire format and cache-point selection adapted from `src/freehand/runtime/providers.py`)

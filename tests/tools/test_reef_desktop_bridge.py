@@ -261,6 +261,38 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertEqual(reply["reason"], "service_reply_unknown")
         self.assertNotIn(secret, json.dumps(reply))
 
+    def test_owner_configuration_only_reaches_core_and_transport_failures_stay_private(self):
+        submitted = []
+        configuration = {"sender_address": "fixture@example.invalid",
+                         "smtp": {"password": "offline-smtp"}, "imap": {"password": "offline-imap"}}
+
+        def handler(action, arguments):
+            submitted.append((action, arguments))
+            if action in {"mailbox_configure", "connection_set_key"}:
+                raise RuntimeError("Private diagnostics: " + str(arguments))
+            return {"status": "known", "result": {"source": "none"}, "reason": None}
+
+        actions = {
+            "mailbox_status": {}, "mailbox_configure": {"expected_revision": None, "configuration": configuration},
+            "mailbox_disable": {"expected_revision": "a" * 32}, "connection_set_default": {"clear": True},
+            "connection_assign": {"member_id": "a" * 32}, "connection_set_key": {"api_key": "sample-secret"},
+            "account_status": {"account_id": "b" * 32}, "account_logout": {"operation_id": "c" * 32},
+        }
+        source = "".join(json.dumps({"id": str(idx), "action": action, "arguments": args}) + "\n"
+                         for idx, (action, args) in enumerate(actions.items()))
+        out = _PipeStream()
+        service = bridge.DesktopBridge(Path("/tmp/unused-core"), client_factory=lambda *_: _FakeClient(handler),
+                                       input_stream=io.BytesIO(source.encode()), output_stream=out)
+        self.assertEqual(service.serve_forever(), 0)
+        replies = out.wait_for(len(actions))
+        self.assertEqual(dict(submitted), actions)
+        self.assertEqual(len(replies), len(actions))
+        for item in replies:
+            expected = "unknown" if list(actions)[int(item["id"])] in {"mailbox_configure", "connection_set_key"} else "known"
+            self.assertEqual(item["reply"]["status"], expected)
+        for text in ("fixture@", "offline-", "sample-secret", "Private diagnostics"):
+            self.assertNotIn(text, json.dumps(replies))
+
     def test_redact_arguments_strips_private_fields(self):
         redacted = bridge.redact_arguments({
             "conversation_id": "c1",
@@ -268,6 +300,9 @@ class DesktopBridgeTests(unittest.TestCase):
             "initial_note": "private initial note",
             "reviewer_note": "private reviewer note",
             "api_key": "sk-secret",
+            "endpoint": "https://endpoint.example.invalid/private-route",
+            "password": "test-password",
+            "configuration": {"smtp": {"password": "test-password"}, "recipient_address": "private@example.invalid"},
             "url": "http://127.0.0.1:1234/auth/start?state=abc",
         })
         self.assertEqual(redacted, {"conversation_id": "c1"})

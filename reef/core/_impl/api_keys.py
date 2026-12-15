@@ -157,7 +157,7 @@ class _ApiKeyStore:
         except Exception:
             raise AuthRequired("api_credential_unavailable") from None
 
-    def save(self, key):
+    def save(self, key, *, create_only=False):
         key = _token(key)
         self._prepare()
         if os.path.lexists(self.path):
@@ -179,7 +179,12 @@ class _ApiKeyStore:
             _directory(self.root)
             if os.path.lexists(self.path):
                 _file(self.path.lstat())
-            os.replace(temporary, self.path)
+            if create_only:
+                # Link the fully flushed file without replacing a concurrent first save.
+                os.link(temporary, self.path)
+                temporary.unlink()
+            else:
+                os.replace(temporary, self.path)
             _sync_directory(self.root)
         finally:
             if temporary.exists():
@@ -286,11 +291,11 @@ class CoreApiKeyAccess(_MemberModelPolicy):
         """Inspect local credential availability; never contact the provider."""
         return {"state": self.credential_status()["state"]}
 
-    def set_key(self, value):
+    def set_key(self, value, *, create_only=False):
         """Install an operator-supplied key; blank input never clears a valid key."""
         if self._auth_method == "none":
             raise ValueError("An API-key connection is required")
-        self._store.save(value)
+        self._store.save(value, create_only=create_only)
         return {"state": "ready"}
 
     def remove_key(self):

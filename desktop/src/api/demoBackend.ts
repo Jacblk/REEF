@@ -7,7 +7,8 @@ import type {
   RequestLane,
   ServiceReply,
 } from "../../electron/shared";
-import { generateOperationId } from "../types/reef";
+import { demoPresets } from "./demoPresets";
+import { generateOperationId, type AccountBinding } from "../types/reef";
 
 const nowNs = () => Date.now() * 1_000_000;
 const minsAgo = (m: number) => (Date.now() - m * 60_000) * 1_000_000;
@@ -29,9 +30,9 @@ export class DemoCoreBackend {
       autonomy: { state: "running", reason: null },
       connection: {
         connection_id: "anthropic-main",
-        provider: "anthropic",
+        provider: "Anthropic",
         model: "claude-sonnet-4-5",
-        auth_method: "api_key",
+        auth_method: "api_credentials",
       },
       activity: {
         operation_id: "aa000000000000000000000000000001",
@@ -70,7 +71,7 @@ export class DemoCoreBackend {
       autonomy: { state: "resting", reason: null },
       connection: {
         connection_id: "local-ollama",
-        provider: "local",
+        provider: "Ollama",
         model: "qwen2.5-coder:32b",
         auth_method: "none",
       },
@@ -108,7 +109,7 @@ export class DemoCoreBackend {
       autonomy: { state: "eligible", reason: null },
       connection: {
         connection_id: "openai-oauth",
-        provider: "openai",
+        provider: "OpenAI",
         model: "gpt-5.2",
         auth_method: "oauth",
       },
@@ -345,6 +346,7 @@ export class DemoCoreBackend {
   ];
 
   private accounts: Array<{
+    provider: string;
     account_id: string;
     alias: string;
     state: string;
@@ -353,6 +355,7 @@ export class DemoCoreBackend {
   }> = [
     {
       account_id: "acc00000000000000000000000000001",
+      provider: "OpenAI",
       alias: "Primary Research OAuth",
       state: "verified",
       account_ref: "acct_ref_01a9f2",
@@ -360,7 +363,8 @@ export class DemoCoreBackend {
     },
   ];
 
-  private bindings = [
+  private memberGenerations = new Map<string, number>();
+  private bindings: AccountBinding[] = [
     {
       member_id: "33333333333333333333333333333333",
       account_id: "acc00000000000000000000000000001",
@@ -371,34 +375,52 @@ export class DemoCoreBackend {
     },
   ];
 
+  private mailbox = { revision: null as string | null, source: "none", configured: false, imap: false };
+  private origins = new Map<string, string>();
+  private defaultConnection: string | null = "anthropic-main";
   private connections = [
     {
       connection_id: "anthropic-main",
-      provider: "anthropic",
+      provider: "Anthropic",
       model: "claude-sonnet-4-5",
-      auth_method: "api_key",
-      endpoint: "https://api.anthropic.com",
+      auth_method: "api_credentials",
+      protocol: "anthropic",
+      allow_env: false,
       ready: true,
     },
     {
       connection_id: "local-ollama",
-      provider: "local",
+      provider: "Ollama",
       model: "qwen2.5-coder:32b",
       auth_method: "none",
-      endpoint: "http://127.0.0.1:11434/v1",
+      protocol: "openai-chat",
+      allow_env: false,
       ready: true,
     },
     {
       connection_id: "openai-oauth",
-      provider: "openai",
+      provider: "OpenAI",
       model: "gpt-5.2",
       auth_method: "oauth",
-      endpoint: "https://chatgpt.com/backend-api",
+      protocol: "openai-responses",
+      allow_env: false,
       ready: true,
     },
   ];
 
+  private connectionRows() {
+    return this.connections.map(({ ready, ...c }) => ({
+      ...c,
+      credential: {
+        ready: c.auth_method === "oauth" ? this.accounts.some((a) => a.provider === c.provider && a.state === "verified") : ready,
+        saved: ready && c.auth_method === "api_credentials",
+        source: ready ? (c.auth_method === "api_credentials" ? "saved" : c.auth_method) : "",
+      },
+    }));
+  }
+
   private receipts = new Map<string, Record<string, unknown>>();
+  private signedOut = new Set<string>();
   private loginAttempts = new Map<string, { account_id: string; state: string; url: string }>();
 
   async request(
@@ -422,7 +444,7 @@ export class DemoCoreBackend {
         result: {
           registered_members: this.members.length,
           totals: { members: this.members.length },
-          default_connection: "anthropic-main",
+          default_connection: this.defaultConnection,
           decision_model_configured: true,
           status_pages: 1,
           host_pressure: {
@@ -439,16 +461,19 @@ export class DemoCoreBackend {
               admission_closed: false,
             },
           },
-          members: this.members.map(({ habitat: _h, ...rest }) => rest),
+          members: this.members.map(({ habitat: _h, ...rest }) => ({
+            ...rest, brain_generation: this.memberGenerations.get(rest.member_id) ?? (rest.connection.connection_id ? 1 : 0),
+          })),
           births: {
-            mailbox_configured: false,
+            mailbox_configured: this.mailbox.configured,
             requests: this.births.map(({ reviewer_note_plaintext: _secret, ...rest }) => rest),
           },
           lifecycle: {
             active_controls: this.activeControls,
             terminations: { counts: { stage_a: stageA, sealed, b55_suspended: 0 } },
             state_loss: { affected_member_count: stateLoss },
-            reminders: { configured: false, state: "paused_unconfigured" },
+            reminders: { mailbox_configured: this.mailbox.configured,
+              state: this.mailbox.configured ? "configured" : "paused_unconfigured" },
             retained_storage: {
               capacity_bytes: 10_737_418_240,
               occupied_bytes: 540_000_000,
@@ -460,8 +485,14 @@ export class DemoCoreBackend {
             },
           },
           accounts: this.accounts,
-          account_bindings: this.bindings,
-          connections: this.connections.map(({ ready, ...c }) => ({ ...c, credential: { ready } })),
+          login_attempts: Array.from(this.loginAttempts, ([operation_id, item]) => ({
+            operation_id, account_id: item.account_id, state: item.state,
+          })),
+          account_bindings: this.members.map(({ member_id }) =>
+            this.bindings.find((b) => b.member_id === member_id) ?? {
+              member_id, state: "unbound", version: 0, account_id: null, account_ref: null,
+            }),
+          connections: this.connectionRows(),
           recovery: {
             state: "local_staging_only",
             last_local_capture_ns: minsAgo(55),
@@ -485,15 +516,15 @@ export class DemoCoreBackend {
               {
                 route_id: "anthropic-main",
                 account_ref: null,
-                status: "ready",
+                status: "available",
                 reason: null,
                 observed_at_ns: minsAgo(2),
               },
               {
-                route_id: "openai-oauth",
+                route_id: "acc00000000000000000000000000001",
                 account_ref: "acct_ref_01a9f2",
                 status: "verified_local",
-                reason: "subscription_evidence_unconfigured",
+                reason: "subscription_source_not_configured",
                 observed_at_ns: minsAgo(5),
               },
             ],
@@ -1021,24 +1052,155 @@ export class DemoCoreBackend {
       return { status: "known", reason: null, result: { operation_id: args.operation_id } };
     }
 
+    if (action === "mailbox_status") {
+      return { status: "known", reason: null, result: { ...this.mailbox } };
+    }
+    if (action === "mailbox_configure" || action === "mailbox_disable") {
+      if (args.expected_revision !== this.mailbox.revision) {
+        return { status: "rejected", result: null, reason: "stale_mailbox_configuration" };
+      }
+      // The preview keeps flags only. Addresses, hosts and secrets never enter its snapshot.
+      const configured = action === "mailbox_configure";
+      this.mailbox = { revision: generateOperationId(), source: configured ? "desktop" : "none", configured,
+        imap: configured && Boolean((args.configuration as Record<string, unknown>)?.imap) };
+      return { status: "known", reason: null, result: { ...this.mailbox } };
+    }
+    if (action === "connections") {
+      return { status: "known", reason: null, result: {
+        presets: demoPresets, connections: this.connectionRows(), default_connection: this.defaultConnection,
+      } };
+    }
+
+    if (action === "connection_origin") {
+      const connection_id = String(args.connection_id);
+      const origin = this.origins.get(connection_id);
+      return origin ? { status: "known", reason: null, result: { connection_id, origin } }
+        : { status: "rejected", result: null, reason: "invalid_api_endpoint" };
+    }
+
+    if (action === "connection_register") {
+      const connection_id = String(args.connection_id);
+      const preset = demoPresets.find((p) => p.provider === args.provider &&
+        (p.auth_method === args.auth_method || p.provider === "Custom"));
+      if (!preset || !args.model || this.connections.some((c) => c.connection_id === connection_id)) {
+        return { status: "rejected", result: null, reason: "invalid_service_request" };
+      }
+      const auth_method = String(args.auth_method);
+      if (preset.provider === "Custom") {
+        try { this.origins.set(connection_id, new URL(String(args.endpoint)).origin); }
+        catch { return { status: "rejected", result: null, reason: "invalid_api_endpoint" }; }
+      }
+      this.connections.push({
+        connection_id, provider: preset.provider, protocol: String(args.protocol || preset.protocol),
+        model: String(args.model), auth_method, allow_env: args.allow_env === true,
+        ready: auth_method === "none" || (auth_method === "oauth" && this.accounts.some((a) => a.state === "verified")),
+      });
+      return { status: "known", reason: null, result: { connection_id } };
+    }
+
+    if (action === "connection_set_key" || action === "connection_remove_key") {
+      const target = this.connections.find((c) => c.connection_id === args.connection_id);
+      if (target?.auth_method !== "api_credentials") {
+        return { status: "rejected", result: null, reason: "invalid_api_auth" };
+      }
+      // Never retain key material, even for the lifetime of the simulator.
+      if (args.create_only && target.ready) {
+        return { status: "rejected", result: null, reason: "connection_key_changed" };
+      }
+      target.ready = action === "connection_set_key";
+      return { status: "known", reason: null, result: { connection_id: target.connection_id } };
+    }
+
+    if (action === "connection_set_default") {
+      if (this.defaultConnection !== args.expected_default) {
+        return { status: "rejected", reason: "stale_default_connection", result: null };
+      }
+      this.defaultConnection = args.clear ? null : String(args.connection_id);
+      return { status: "known", reason: null, result: { connection_id: this.defaultConnection } };
+    }
+
     if (action === "account_register") {
+      const operation_id = String(args.operation_id);
+      const prior = this.receipts.get(operation_id);
+      if (prior) return prior.action === action ? prior.outcome as ServiceReply
+        : { status: "rejected", result: null, reason: "operation_conflict" };
+      const account_id = generateOperationId();
       const created = {
-        account_id: generateOperationId(),
+        account_id,
         alias: String(args.alias ?? "Account"),
+        provider: String(args.provider ?? "OpenAI"),
         state: "unverified",
         account_ref: null,
-        canonical_account_id: null,
+        canonical_account_id: account_id,
       };
       this.accounts.push(created);
-      return { status: "known", reason: null, result: created };
+      const outcome = { status: "known", reason: null, result: { account: { ...created } } } as const;
+      this.receipts.set(operation_id, { operation_id, action, state: "settled", outcome });
+      return outcome;
     }
 
-    if (action === "account_verify" || action === "account_refresh") {
+    if (action === "preview_login_approve") {
+      const attempt = this.loginAttempts.get(String(args.operation_id));
+      const account = this.accounts.find((a) => a.account_id === attempt?.account_id);
+      if (!attempt || attempt.state !== "waiting" || !account) return { status: "rejected", result: null, reason: "login_attempt_not_found" };
+      attempt.state = "succeeded";
+      account.state = "verified";
+      account.account_ref = "demo:" + account.account_id;
+      this.signedOut.delete(account.account_id);
+      return { status: "known", result: { state: "succeeded" }, reason: null };
+    }
+
+    if (["account_status", "account_verify", "account_refresh", "account_logout", "subscription_check"].includes(action)) {
       const acc = this.accounts.find((a) => a.account_id === args.account_id);
-      if (acc) acc.state = "verified";
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      if (!acc) return { status: "rejected", result: null, reason: "account_action_unavailable" };
+      const account_id = acc.account_id;
+      if (action === "account_logout") this.signedOut.add(account_id);
+      const ready = acc.state === "verified" && !this.signedOut.has(account_id);
+      const state = ready ? "ready" : "auth_required";
+      if (action === "account_status") return { status: "known", result: { account_id, state }, reason: null };
+      if (action === "subscription_check") return { status: "rejected", result: null, reason: "subscription_source_not_configured" };
+      const operation_id = String(args.operation_id);
+      const outcome = action === "account_logout"
+        ? { status: "known", result: { account_id, revoked: true }, reason: null }
+        : ready ? { status: "known", result: action === "account_verify" ? { account: { ...acc } }
+          : { account_id, authorization: { state } }, reason: null }
+        : { status: "rejected", result: null, reason: "account_authorization_unavailable" };
+      const receipt = { operation_id, action, state: "settled", outcome };
+      this.receipts.set(operation_id, receipt);
+      return { status: "known", reason: null, result: receipt };
     }
 
+    if (action === "connection_assign") {
+      const operation_id = String(args.operation_id);
+      const prior = this.receipts.get(operation_id);
+      if (prior) return prior.action === action
+        ? prior.outcome as ServiceReply
+        : { status: "rejected", result: null, reason: "operation_conflict" };
+      const member = this.members.find((m) => m.member_id === args.member_id);
+      const route = this.connections.find((c) => c.connection_id === args.connection_id);
+      if (!member || !route) return { status: "rejected", result: null, reason: "model_not_configured" };
+      if (member.activity) return { status: "rejected", result: null, reason: "member_busy" };
+      const { member_id } = member;
+      const generation = this.memberGenerations.get(member_id) ?? (member.connection.connection_id ? 1 : 0);
+      const version = this.bindings.find((b) => b.member_id === member_id)?.version ?? 0;
+      if (args.expected_generation !== generation || args.expected_version !== version) {
+        return { status: "rejected", result: null, reason: "stale_account_binding" };
+      }
+      const account = this.accounts.find((a) => a.account_id === args.account_id && a.state === "verified");
+      if (route.auth_method === "oauth" ? account?.provider !== route.provider : args.account_id !== undefined) {
+        return { status: "rejected", result: null, reason: "account_not_verified" };
+      }
+      const binding = { member_id, version: version + 1, account_id: account?.account_id ?? null,
+        account_ref: account?.account_ref ?? null, state: account ? "bound" : "unbound", pending_operation_id: null };
+      this.bindings = [...this.bindings.filter((b) => b.member_id !== member_id), binding];
+      this.memberGenerations.set(member_id, generation + 1);
+      const { connection_id, provider, model, auth_method } = route;
+      member.connection = { connection_id, provider, model, auth_method };
+      member.model_hold_reason = null;
+      const result = { binding, generation: generation + 1 };
+      this.receipts.set(operation_id, { operation_id, action, member_id, state: "settled", outcome: { status: "known", result, reason: null } });
+      return { status: "known", reason: null, result };
+    }
     if (action === "account_bind") {
       const memberId = String(args.member_id ?? "");
       const accountId = String(args.account_id ?? "");
@@ -1061,6 +1223,10 @@ export class DemoCoreBackend {
     }
 
     if (action === "login_start") {
+      const account = this.accounts.find((a) => a.account_id === args.account_id);
+      if (account?.provider === "GitHub-Copilot" && args.allow_plaintext !== true) {
+        return { status: "rejected", result: null, reason: "copilot_storage_consent_required" };
+      }
       const opId = String(args.operation_id ?? generateOperationId());
       const state = generateOperationId() + "demo";
       const url = `http://127.0.0.1:43210/auth/start?state=${state}`;
@@ -1076,18 +1242,23 @@ export class DemoCoreBackend {
       const opId = String(args.operation_id ?? "");
       const attempt = this.loginAttempts.get(opId);
       if (!attempt) return { status: "rejected", result: null, reason: "operation_not_found" };
+      const device = this.accounts.find((a) => a.account_id === attempt.account_id)?.provider === "GitHub-Copilot";
       return {
         status: "known",
         reason: null,
-        result: { operation_id: opId, state: attempt.state, public_url: attempt.state === "waiting" ? attempt.url : undefined },
+        result: { operation_id: opId, account_id: attempt.account_id, state: attempt.state,
+          ...(attempt.state !== "waiting" ? {} : device ?
+            { verification_uri: "https://github.com/login/device", device_code: "DEMO-ONLY" } : { public_url: attempt.url }) },
       };
     }
 
     if (action === "login_cancel") {
       const target = String(args.target_operation_id ?? "");
       const attempt = this.loginAttempts.get(target);
-      if (attempt) attempt.state = "cancelled";
-      return { status: "known", reason: null, result: { operation_id: args.operation_id, state: "cancelled" } };
+      if (!attempt) return { status: "unknown", reason: "login_attempt_not_found", result: null };
+      if (attempt.state === "waiting") attempt.state = "cancelled";
+      return { status: "known", reason: null, result: { operation_id: target, account_id: attempt.account_id,
+        cancel_operation_id: args.operation_id, state: attempt.state } };
     }
 
     return { status: "known", reason: null, result: {} };

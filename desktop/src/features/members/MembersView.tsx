@@ -13,6 +13,7 @@ import {
   TechnicalDetails,
 } from "../../components/ui/Primitives";
 import { MemberEnvironmentTab } from "./MemberEnvironmentTab";
+import { MemberConnection } from "./MemberConnection";
 import { MemberSafetyTab } from "./MemberSafetyTab";
 
 type FilterMode = "all" | "active" | "attention" | "sealed";
@@ -132,7 +133,7 @@ export const MembersView: React.FC = () => {
   return (
     <div className="flex h-full w-full overflow-hidden">
       {/* Left Member Directory */}
-      <section className="flex w-80 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <section className="flex w-64 lg:w-72 xl:w-80 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         <div className="p-3.5 space-y-2.5 border-b border-[var(--border-subtle)]">
           <div>
             <h1 className="text-base font-semibold tracking-tight">{t.members.title}</h1>
@@ -257,7 +258,7 @@ export const MembersView: React.FC = () => {
       </section>
 
       {/* Right Member Workspace */}
-      <section className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-app)] p-6">
+      <section className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-app)] p-4 xl:p-6">
         {!selected ? (
           <EmptyState
             icon={<Users className="h-5 w-5" />}
@@ -268,10 +269,10 @@ export const MembersView: React.FC = () => {
           <div className="mx-auto w-full max-w-3xl space-y-5">
             {/* Member header */}
             <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5">
+              <div className="flex min-w-0 items-center gap-3.5">
                 <Avatar name={selected.name} size="lg" active={selected.brain_state === "running"} />
-                <div>
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0 break-words">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-xl font-semibold tracking-tight">{selected.name}</h2>
                     <StatusPill
                       tone={
@@ -332,13 +333,13 @@ export const MembersView: React.FC = () => {
                   key={tabKey}
                   type="button"
                   onClick={() => setSelectedMemberTab(tabKey)}
-                  className={`flex items-center gap-1.5 border-b-2 px-3.5 py-2 text-sm font-medium transition-colors cursor-pointer ${
+                  className={`flex items-center gap-1.5 border-b-2 px-2 py-2 text-xs xl:px-3.5 xl:text-sm font-medium transition-colors cursor-pointer ${
                     selectedMemberTab === tabKey
                       ? "border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-300"
                       : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {icon}
+                  <span className="hidden xl:inline">{icon}</span>
                   <span>{label}</span>
                 </button>
               ))}
@@ -371,9 +372,10 @@ export const MembersView: React.FC = () => {
                     <div className="text-xs font-medium text-[var(--text-muted)]">
                       {t.members.modelConnection}
                     </div>
-                    <div className="text-sm font-medium">
+                    <div className="text-sm font-medium break-words">
                       {selected.connection_model || t.members.noModelConfigured}
                     </div>
+                    <MemberConnection key={selected.member_id} member={selected} />
                     {selected.model_hold_reason && (
                       <p className="text-xs text-amber-700 dark:text-amber-300">
                         {t.members.modelHoldLabel}: {translateReason(selected.model_hold_reason, lang)}

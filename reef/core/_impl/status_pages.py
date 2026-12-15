@@ -69,11 +69,19 @@ def window(arguments):
 
 def registrations(snapshot):
     """Whitelist the non-secret registration and binding fields on every read path."""
-    return {name: [{key: row[key] for key in allowed if key in row} for row in snapshot[name]]
+    data = {name: [{key: row[key] for key in allowed if key in row} for row in snapshot[name]]
             for name, allowed in (
-                ("accounts", ("account_id", "alias", "state", "account_ref", "canonical_account_id")),
+                ("accounts", ("account_id", "alias", "provider", "state", "account_ref", "canonical_account_id")),
                 ("bindings", ("member_id", "account_id", "account_ref", "state", "version",
                               "pending_operation_id")))}
+    for binding, row in zip(data["bindings"], snapshot["bindings"]):
+        pending = row.get("pending_assignment")
+        if binding.get("state") == "pending" and type(pending) is dict:
+            binding["pending_assignment"] = {
+                key: pending[key] for key in ("connection_id", "account_id", "expected_generation",
+                                              "expected_version")
+                if key in pending and type(pending[key]) in (str, int)}
+    return data
 
 
 class Sections:

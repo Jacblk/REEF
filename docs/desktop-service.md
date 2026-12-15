@@ -24,7 +24,7 @@ as unconfigured. An unavailable status remains unknown. Local export failures
 and stale or damaged repository copies still need attention. Operational
 recovery readiness remains unverified. The optional
 [Core reminder mailbox](reminder-mailbox.md) remains paused unless an operator
-explicitly supplies an owner-private configuration.
+enables it in the desktop or supplies an owner-private startup configuration.
 
 The `reef` package still uses only the Python standard library. The
 cross-platform Electron desktop client (`desktop/`), the stdio bridge
@@ -57,6 +57,30 @@ npm run test
 npm run build
 npx --no-install electron . --root "$REEF_CORE_ROOT"
 ```
+
+### Manage a connected Core
+
+Use matching desktop, bridge and Core versions. Open **Settings & System**.
+
+- **Model providers** lists the connected Core's supported presets. Search or
+  filter them, create a connection, save a key or choose a default. Changing a
+  default leaves existing member bindings intact.
+- **Authorization center** manages subscription accounts and saved API keys.
+  The OpenAI browser callback uses the loopback flow above. Optional GitHub
+  Copilot uses a device code and the fixed GitHub verification page. See
+  [model connections and authentication](model-authentication.md).
+- **Email & notifications** enables fixed reminders from a dedicated mailbox
+  and optional reply polling. See [reminder mailbox](reminder-mailbox.md).
+
+In **Members**, choose a member, open its overview and use **Change model**.
+Select a connection and, for a subscription, a verified account from that
+provider. An interrupted assignment must use the original operation ID.
+Changing the binding does not start work.
+
+**Interactive Preview** uses local example data and simulated actions. Avoid
+entering real keys or passwords there. Local and SSH profiles use the selected
+Core's private storage. Entered secrets travel over the protected request
+channel and never appear in snapshots or operation lookups.
 
 The execution service began with Stage 1 of the accepted
 [Core browser and chat design](https://chatgpt.com/space/page_4a30168d5ef88191a8dbb26728c9f085).

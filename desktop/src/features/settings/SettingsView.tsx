@@ -1,23 +1,26 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   Activity,
   Check,
-  Copy,
-  ExternalLink,
   HeartPulse,
   KeyRound,
+  Mail,
   Palette,
   Plug,
   Plus,
+  Boxes,
   Search,
   Server,
   Trash2,
 } from "lucide-react";
-import { LOCAL_REEF_ID, type ConnectionMode, type ConnectionProfile, validatePublicLoginUrl, validateSshHost, validateSshUser } from "../../../electron/shared";
+import { LOCAL_REEF_ID, type ConnectionMode, type ConnectionProfile, validateSshHost, validateSshUser } from "../../../electron/shared";
 import { SettingsSection, useApp } from "../../state/AppContext";
 import { translateReason, translateState } from "../../i18n/translations";
-import { formatBytes, formatTimestamp, generateOperationId } from "../../types/reef";
+import { formatBytes, formatTimestamp } from "../../types/reef";
 import { Button, Card, Modal, StatusPill, TechnicalDetails } from "../../components/ui/Primitives";
+import { AuthorizationPanel } from "./AuthorizationPanel";
+import { MailboxPanel } from "./MailboxPanel";
+import { ProvidersPanel } from "./ProvidersPanel";
 
 export const SettingsView: React.FC = () => {
   const {
@@ -35,11 +38,11 @@ export const SettingsView: React.FC = () => {
     saveProfiles,
     updatePreferences,
     request,
-    refreshSnapshot,
     pushToast,
     copyText,
   } = useApp();
 
+  const [accountProvider, setAccountProvider] = useState("");
   const recovery = snapshot?.recovery;
   const coverage = recovery?.external_coverage ?? "unknown";
   // Add profile modal
@@ -55,70 +58,15 @@ export const SettingsView: React.FC = () => {
   const [pSshKey, setPSshKey] = useState("");
   const [testingId, setTestingId] = useState<string | null>(null);
 
-  // OAuth & Accounts state
-  const [newAlias, setNewAlias] = useState("");
-  const [selectedAccountId, setSelectedAccountId] = useState("");
-  const [bindMemberId, setBindMemberId] = useState("");
-  const [loginOpId, setLoginOpId] = useState<string | null>(null);
-  const [loginState, setLoginState] = useState<string | null>(null);
-  const [loginUrl, setLoginUrl] = useState<string | null>(null);
-
   // Receipt Lookup state
   const [lookupId, setLookupId] = useState("");
   const [lookupResult, setLookupResult] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!selectedAccountId && snapshot?.accounts.length) {
-      setSelectedAccountId(snapshot.accounts[0].account_id);
-    }
-    if (!bindMemberId && snapshot?.members.length) {
-      setBindMemberId(snapshot.members[0].member_id);
-    }
-  }, [snapshot, selectedAccountId, bindMemberId]);
-
-  // The durable login receipt omits the URL. Only the live waiting attempt
-  // can supply a short-lived public link for the user's browser.
-  const loginPending = loginState === "starting" || loginState === "waiting";
-  useEffect(() => {
-    if (!loginOpId || !loginPending || !connection.connected || settingsSection !== "accounts") {
-      setLoginUrl(null);
-      return;
-    }
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      const reply = await request("login_status", { operation_id: loginOpId });
-      if (!active) return;
-      const result = reply.status === "known" && reply.result?.operation_id === loginOpId ? reply.result : null;
-      const state = String(result?.state ?? "unknown");
-      setLoginState(state);
-      let url: string | null = null;
-      if (state === "waiting" && result?.public_url) {
-        try {
-          url = validatePublicLoginUrl(result.public_url).url;
-        } catch {
-          // Never display, copy or open a link that fails validation.
-          setLoginState("failed");
-        }
-      }
-      setLoginUrl(url);
-      if (state === "starting" || state === "waiting") {
-        timer = setTimeout(poll, 2000);
-      } else {
-        void refreshSnapshot();
-      }
-    };
-    void poll();
-    return () => {
-      active = false;
-      clearTimeout(timer);
-      void client.closeLoginTunnel();
-    };
-  }, [loginOpId, loginPending, connection.connected, settingsSection, request, client, refreshSnapshot]);
-
   const sections: Array<{ id: SettingsSection; label: string; icon: React.ReactNode }> = [
     { id: "profiles", label: t.settings.navProfiles, icon: <Plug className="h-4 w-4" /> },
+    { id: "providers", label: t.settings.navProviders, icon: <Boxes className="h-4 w-4" /> },
     { id: "accounts", label: t.settings.navAccounts, icon: <KeyRound className="h-4 w-4" /> },
+    { id: "mailbox", label: t.settings.navMailbox, icon: <Mail className="h-4 w-4" /> },
     { id: "resources", label: t.settings.navResources, icon: <Activity className="h-4 w-4" /> },
     { id: "health", label: t.settings.navHealth, icon: <HeartPulse className="h-4 w-4" /> },
     { id: "preferences", label: t.settings.navPreferences, icon: <Palette className="h-4 w-4" /> },
@@ -179,71 +127,6 @@ export const SettingsView: React.FC = () => {
     }
   };
 
-  const handleRegisterAccount = async () => {
-    if (!newAlias.trim()) return;
-    const reply = await request("account_register", {
-      alias: newAlias.trim(),
-      operation_id: generateOperationId(),
-    });
-    if (reply.status === "known") {
-      setNewAlias("");
-      pushToast("success", lang === "zh" ? "账号标签已注册。" : "Account label registered.");
-      await refreshSnapshot();
-    } else {
-      pushToast("warning", translateReason(reply.reason, lang));
-    }
-  };
-
-  const handleStartOAuth = async () => {
-    if (!selectedAccountId) return;
-    const opId = generateOperationId();
-    const reply = await request<Record<string, unknown>>("login_start", {
-      account_id: selectedAccountId,
-      operation_id: opId,
-    });
-    if (reply.status !== "rejected") {
-      setLoginOpId(opId);
-      setLoginUrl(null);
-      setLoginState("starting");
-    } else {
-      pushToast("warning", translateReason(reply.reason, lang));
-    }
-  };
-
-  const handleCancelOAuth = async () => {
-    if (!loginOpId || !loginPending) return;
-    setLoginState("unknown");
-    setLoginUrl(null);
-    const reply = await request(
-      "login_cancel",
-      { operation_id: generateOperationId(), target_operation_id: loginOpId },
-      "priority"
-    );
-    if (reply.status === "known") {
-      setLoginState(String(reply.result?.state ?? "cancelled"));
-      pushToast("info", lang === "zh" ? "已处理取消登录请求。" : "Sign-in cancellation processed.");
-    } else {
-      pushToast("warning", translateReason(reply.reason, lang));
-    }
-  };
-
-  const handleBindAccount = async () => {
-    if (!bindMemberId || !selectedAccountId) return;
-    const current = snapshot?.account_bindings.find((b) => b.member_id === bindMemberId);
-    const reply = await request("account_bind", {
-      member_id: bindMemberId,
-      account_id: selectedAccountId,
-      expected_version: current?.version ?? 0,
-      operation_id: generateOperationId(),
-    });
-    if (reply.status === "known") {
-      pushToast("success", lang === "zh" ? "成员绑定已更新。" : "Member binding updated.");
-      await refreshSnapshot();
-    } else {
-      pushToast("warning", translateReason(reply.reason, lang));
-    }
-  };
-
   const handleLookupReceipt = async () => {
     const clean = lookupId.trim().toLowerCase();
     if (!/^[0-9a-f]{32}$/.test(clean)) {
@@ -257,7 +140,7 @@ export const SettingsView: React.FC = () => {
   return (
     <div className="flex h-full w-full overflow-hidden">
       {/* Settings left sub-nav */}
-      <aside className="w-60 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-1">
+      <aside className="w-48 xl:w-56 shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-1">
         <div className="px-2.5 py-2">
           <h1 className="text-base font-semibold tracking-tight">{t.settings.title}</h1>
         </div>
@@ -265,21 +148,21 @@ export const SettingsView: React.FC = () => {
           <button
             key={s.id}
             type="button"
-            onClick={() => setSettingsSection(s.id)}
-            className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
+            onClick={() => { setAccountProvider(""); setSettingsSection(s.id); }}
+            className={`flex w-full items-center gap-2 xl:gap-2.5 rounded-xl px-2 py-2 text-left text-xs xl:px-3 xl:text-sm font-medium transition-colors cursor-pointer ${
               settingsSection === s.id
                 ? "bg-[var(--accent-soft)] text-[var(--accent-fg)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
-            {s.icon}
+            <span className="shrink-0">{s.icon}</span>
             <span>{s.label}</span>
           </button>
         ))}
       </aside>
 
       {/* Settings main panel */}
-      <section className="flex-1 overflow-y-auto bg-[var(--bg-app)] p-6">
+      <section className="min-w-0 flex-1 overflow-y-auto bg-[var(--bg-app)] p-4 lg:p-6">
         <div className="mx-auto max-w-3xl space-y-5">
           {/* 1. Connections */}
           {settingsSection === "profiles" && (
@@ -375,186 +258,11 @@ export const SettingsView: React.FC = () => {
             </>
           )}
 
-          {/* 2. Models & Accounts */}
-          {settingsSection === "accounts" && (
-            <>
-              <div>
-                <h2 className="text-lg font-semibold">{t.settings.accountsTitle}</h2>
-                <p className="text-xs text-[var(--text-muted)] mt-0.5">{t.settings.accountsSubtitle}</p>
-              </div>
+          {settingsSection === "providers" && <ProvidersPanel key={connection.profileId}
+            manage={(provider) => { setAccountProvider(provider); setSettingsSection("accounts"); }} />}
 
-              <Card className="p-5 space-y-3">
-                <h3 className="text-sm font-semibold">{t.settings.configuredConnections}</h3>
-                {!snapshot?.connections.length ? (
-                  <p className="text-xs text-[var(--text-muted)]">{t.settings.noConnections}</p>
-                ) : (
-                  <div className="divide-y divide-[var(--border-subtle)]">
-                    {snapshot.connections.map((c) => (
-                      <div key={c.connection_id} className="flex items-center justify-between py-2.5 text-xs">
-                        <div>
-                          <div className="font-medium text-sm text-[var(--text-primary)]">{c.connection_id}</div>
-                          <div className="text-[var(--text-muted)]">
-                            {c.provider} · {c.model || "—"} · {c.auth_method}
-                          </div>
-                        </div>
-                        <StatusPill tone={c.ready ? "success" : "warning"} dot>
-                          {c.ready ? (lang === "zh" ? "就绪" : "Ready") : lang === "zh" ? "未就绪" : "Not ready"}
-                        </StatusPill>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </Card>
-
-              <Card className="p-5 space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold">{t.settings.oauthTitle}</h3>
-                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">{t.settings.oauthNotice}</p>
-                </div>
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={newAlias}
-                    onChange={(e) => setNewAlias(e.target.value)}
-                    placeholder={t.settings.accountAliasPlaceholder}
-                    className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs"
-                  />
-                  <Button size="sm" variant="secondary" onClick={() => void handleRegisterAccount()}>
-                    {t.settings.registerAccount}
-                  </Button>
-                </div>
-
-                {snapshot && snapshot.accounts.length > 0 && (
-                  <div className="space-y-3">
-                    <div className="space-y-1.5">
-                      {snapshot.accounts.map((acc) => {
-                        const isSel = selectedAccountId === acc.account_id;
-                        return (
-                          <button
-                            key={acc.account_id}
-                            type="button"
-                            onClick={() => setSelectedAccountId(acc.account_id)}
-                            className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left text-xs cursor-pointer ${
-                              isSel
-                                ? "border-indigo-500 bg-[var(--accent-soft)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)]"
-                            }`}
-                          >
-                            <div>
-                              <div className="font-medium text-sm">{acc.alias}</div>
-                              <div className="font-mono text-[11px] text-[var(--text-muted)]">
-                                {acc.account_ref || acc.account_id}
-                              </div>
-                            </div>
-                            <StatusPill tone={acc.state === "verified" ? "success" : "neutral"} dot>
-                              {translateState(acc.state, lang)}
-                            </StatusPill>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      <Button size="sm" variant="primary" disabled={loginPending || !selectedAccountId} onClick={() => void handleStartOAuth()}>
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        <span>{t.settings.signInBrowser}</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() =>
-                          void request("account_verify", {
-                            account_id: selectedAccountId,
-                            operation_id: generateOperationId(),
-                          }).then(() => refreshSnapshot())
-                        }
-                      >
-                        {t.settings.checkSaved}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() =>
-                          void request("account_refresh", {
-                            account_id: selectedAccountId,
-                            operation_id: generateOperationId(),
-                          }).then(() => refreshSnapshot())
-                        }
-                      >
-                        {t.settings.refreshSession}
-                      </Button>
-                    </div>
-
-                    {loginOpId && (
-                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs space-y-2 dark:border-indigo-500/30 dark:bg-indigo-500/10">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold">{translateState(loginState, lang)}</span>
-                          {loginPending && (
-                            <Button size="sm" variant="ghost" onClick={() => void handleCancelOAuth()}>
-                              {t.settings.cancelSignIn}
-                            </Button>
-                          )}
-                        </div>
-                        {connection.mode === "ssh" && (
-                          <p className="text-[var(--text-secondary)]">{t.settings.sshOAuthHint}</p>
-                        )}
-                        {loginUrl && (
-                          <div className="flex flex-wrap gap-2">
-                            {connection.mode === "ssh" ? (
-                              <Button
-                                size="sm"
-                                variant="primary"
-                                onClick={() => void client.openLoginUrl(loginUrl, { useSshTunnel: true })}
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                                <span>{t.settings.openViaSshTunnel}</span>
-                              </Button>
-                            ) : (
-                              <Button
-                                size="sm"
-                                variant="primary"
-                                disabled={connection.mode !== "local"}
-                                onClick={() => void client.openLoginUrl(loginUrl, { useSshTunnel: false })}
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                                <span>{t.settings.openLocalBrowser}</span>
-                              </Button>
-                            )}
-                            <Button size="sm" variant="secondary" onClick={() => void copyText(loginUrl)}>
-                              <Copy className="h-3.5 w-3.5" />
-                              <span>{t.settings.copySignInLink}</span>
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Member binding row */}
-                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
-                      <div className="text-xs font-semibold">{t.settings.bindTitle}</div>
-                      <div className="flex gap-2">
-                        <select
-                          value={bindMemberId}
-                          onChange={(e) => setBindMemberId(e.target.value)}
-                          className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs"
-                        >
-                          {snapshot.members.map((m) => (
-                            <option key={m.member_id} value={m.member_id}>
-                              {m.name}
-                            </option>
-                          ))}
-                        </select>
-                        <Button size="sm" variant="secondary" onClick={() => void handleBindAccount()}>
-                          {t.settings.bindAction}
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </Card>
-            </>
-          )}
+          {settingsSection === "accounts" && <AuthorizationPanel key={connection.profileId} initialProvider={accountProvider} />}
+          {settingsSection === "mailbox" && <MailboxPanel key={connection.profileId} />}
 
           {/* 3. Resources & Activity */}
           {settingsSection === "resources" && (
@@ -654,6 +362,7 @@ export const SettingsView: React.FC = () => {
                   <p className="text-xs font-medium text-[var(--text-primary)]">
                     {snapshot?.mailbox_configured ? t.settings.emailConfigured : t.settings.emailPaused}
                   </p>
+                  <Button size="sm" onClick={() => setSettingsSection("mailbox")}>{t.settings.navMailbox}</Button>
                 </Card>
               </div>
 

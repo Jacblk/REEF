@@ -293,7 +293,7 @@ def validate_catalog(providers):
     return providers
 
 
-def preset_catalog(providers=None):
+def preset_catalog(providers=None, *, copilot=False):
     """Non-secret preset summary for CLI and desktop service responses."""
     table = API_KEY_PROVIDERS if providers is None else providers
     items = [
@@ -305,6 +305,7 @@ def preset_catalog(providers=None):
             "auth_method": row.auth_method,
             "api_key_env": row.api_key_env,
             "suggested_model": row.default_model,
+            "reasoning_efforts": list(row.reasoning_efforts),
         }
         for row in table
         if type(row) is ApiKeyProvider
@@ -317,7 +318,14 @@ def preset_catalog(providers=None):
         "auth_method": "oauth",
         "api_key_env": "",
         "suggested_model": None,
+        "reasoning_efforts": list(_OPENAI_EFFORTS),
     })
+    if copilot:
+        items.append({
+            "service_id": "github-copilot", "provider": "GitHub-Copilot", "label": "GitHub Copilot",
+            "protocol": "copilot-sdk", "auth_method": "oauth", "api_key_env": "",
+            "suggested_model": "auto", "reasoning_efforts": [],
+        })
     items.append({
         "service_id": "custom",
         "provider": "Custom",
@@ -326,6 +334,7 @@ def preset_catalog(providers=None):
         "auth_method": "api_credentials",
         "api_key_env": "",
         "suggested_model": None,
+        "reasoning_efforts": list(_OPENAI_EFFORTS),
     })
     return items
 

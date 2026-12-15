@@ -3,6 +3,7 @@ import net from "node:net";
 import {
   ConnectionProfile,
   OAuthOpenResult,
+  GITHUB_DEVICE_URL,
   validatePublicLoginUrl,
   validateSshHost,
   validateSshUser,
@@ -36,11 +37,14 @@ export class OAuthTunnelManager {
     openExternal: (url: string) => Promise<void>,
     options: { useSshTunnel?: boolean } = {}
   ): Promise<OAuthOpenResult> {
-    const { url, port } = validatePublicLoginUrl(rawUrl);
-
     if (!profile || profile.mode === "demo") {
       return { opened: false, tunneled: false, error: "service_unavailable" };
     }
+    if (rawUrl === GITHUB_DEVICE_URL) {
+      await openExternal(GITHUB_DEVICE_URL);
+      return { opened: true, tunneled: false };
+    }
+    const { url, port } = validatePublicLoginUrl(rawUrl);
     if (profile.mode === "local") {
       await openExternal(url);
       return { opened: true, tunneled: false };

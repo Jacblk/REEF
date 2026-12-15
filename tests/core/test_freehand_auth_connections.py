@@ -206,6 +206,55 @@ class TestCoreMultiProviderAndService(unittest.TestCase):
     def open_core(self) -> Core:
         return Core(self.root, habitat_factory=QemuManager)
 
+    def test_desktop_can_choose_and_clear_a_default_without_overwriting_another_operator(self):
+        with CoreService(self.open_core()) as service:
+            catalog = service.request("connections")["result"]["presets"]
+            rows = {item["service_id"]: item for item in catalog}
+            self.assertIn("medium", rows["openai"]["reasoning_efforts"])
+            self.assertNotIn("medium", rows["deepseek"]["reasoning_efforts"])
+            for name in ("local-a", "local-b"):
+                reply = service.request("connection_register", provider="Ollama",
+                                        connection_id=name, model="llama3.2")
+                self.assertEqual(reply["status"], "known", reply)
+            choose = service.request("connection_set_default", connection_id="local-a", expected_default=None)
+            self.assertEqual(choose["status"], "known", choose)
+            stale = service.request("connection_set_default", connection_id="local-b", expected_default=None)
+            self.assertEqual(stale["reason"], "stale_default_connection")
+            self.assertEqual(service.request("snapshot")["result"]["default_connection"], "local-a")
+            for extra in ({}, {"clear": False}, {"connection_id": "local-b", "clear": True}):
+                self.assertEqual(service.request("connection_set_default", expected_default="local-a",
+                                                 **extra)["status"], "rejected")
+            cleared = service.request("connection_set_default", expected_default="local-a", clear=True)
+            self.assertEqual(cleared["status"], "known", cleared)
+            self.assertIsNone(service.request("connections")["result"]["default_connection"])
+
+    def test_creation_never_replaces_a_concurrently_registered_connection_or_key(self):
+        core = self.open_core()
+        options = {"connection_id": "shared", "model": "fixture", "provider": "Custom",
+                   "auth_method": "api_credentials", "endpoint": "https://gateway.example.test/v1/chat/completions",
+                   "protocol": "openai-chat"}
+        with CoreService(core) as service:
+            first = service.request("connection_register", **options, create_only=True)
+            self.assertEqual(first["status"], "known", first)
+            self.assertEqual(service.request("connection_register", **options, create_only=True)["reason"],
+                             "connection_already_registered")
+            self.assertEqual(service.request("connection_register", **options)["status"], "known")
+            self.assertEqual(service.request("connection_set_key", connection_id="shared", api_key="sample-one",
+                                             create_only=True)["status"], "known")
+            stale = service.request("connection_set_key", connection_id="shared", api_key="sample-two",
+                                    create_only=True)
+            self.assertEqual(stale["reason"], "connection_key_changed")
+            self.assertEqual(core.model_access("shared")._load_key(), "sample-one")
+            public = service.request("connections")["result"]["connections"][0]
+            self.assertNotIn("endpoint", public)
+            self.assertNotIn("gateway.example.test", json.dumps(public))
+            observed = service.request("connection_origin", connection_id="shared")["result"]
+            self.assertEqual(observed, {"connection_id": "shared", "origin": "https://gateway.example.test"})
+            self.assertNotIn("sample-", json.dumps([stale, observed, public]))
+            self.assertEqual(service.request("connection_set_key", connection_id="shared", api_key="sample-three")
+                             ["status"], "known")
+            self.assertEqual(core.model_access("shared")._load_key(), "sample-three")
+
     def test_presets_have_optional_default_model_and_local_routes(self) -> None:
         row = ApiKeyProvider("NoDefault", "https://api.nodefault.test/v1/chat/completions", protocol="openai-chat")
         self.assertIsNone(row.default_model)

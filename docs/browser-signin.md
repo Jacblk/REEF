@@ -1,10 +1,12 @@
-# System-browser account sign-in (optional OpenAI OAuth)
+# Subscription account sign-in
 
-Stage 2 adds an Accounts page to the [local desktop](desktop-service.md) for
-managing optional OpenAI OAuth accounts alongside multi-provider API-key and
-local loopback connections (see
-[model connections and authentication](model-authentication.md)).
-**Sign in with OpenAI OAuth** opens the normal system browser in the local
+The [desktop](desktop-service.md) groups subscription accounts under
+**Settings & System → Authorization center**. API keys and local models can
+be used independently. For GitHub Copilot, see the
+[optional device sign-in instructions](model-authentication.md#optional-github-copilot-adapter-on-linux).
+The following browser callback instructions apply to OpenAI.
+
+**Sign in via browser** opens the normal system browser in the local
 graphical session. Core owns the callback and validates the result. Opening the
 browser does not establish a saved account or permission to make a model
 request.
@@ -19,17 +21,17 @@ does not add paid API fallback, chat sending, or automatic member activity.
 
 ## Local use
 
-1. Connect the desktop to the existing Core service and open Accounts.
+1. Connect the desktop to the existing Core service and open the authorization center.
 2. Select the existing OAuth registration or register a separately labeled
    account. Registration alone neither opens a browser nor changes member
    routing.
-3. For an existing working credential, use **Check saved account** to record its
+3. For an existing working credential, use **Verify saved account** to record its
    verified identity without signing in again. For a new or expired session,
-   use **Sign in with OpenAI OAuth** and complete the normal browser flow.
+   use **Sign in via browser** and complete the normal browser flow.
 4. Wait for Core to report success. Browser launch, callback arrival and a
    successful credential exchange are separate observations.
-5. Select an OpenAI OAuth member and explicitly bind it to the verified
-   registration. A stale binding version, active turn or unresolved work refuses
+5. In **Members**, open the member overview and select **Change model**.
+   Choose the subscription connection and a verified registration. A stale binding version, active turn or unresolved work refuses
    this change. API-key and local loopback (`auth_method="none"`) members use
    their connection configuration directly and do not require browser sign-in.
 
@@ -83,14 +85,15 @@ for additional registrations.
 OAuth account registrations start empty until an operator registers one
 explicitly (`account_register`). Members start with no OAuth account binding
 (`state: "unbound"`); API-key and local no-auth members do not need an OAuth
-account, while OpenAI OAuth members bind an explicit verified registration.
+account. Each subscription connection requires a verified registration for
+its own provider.
 Registration metadata is separate from model connections, member identity and
 credentials. Each registration uses its own owner-private credential directory
 under `accounts/<account_id>` and preserves the Core host's OAuth host
 identifier.
 
-After validating saved provider identity, Core derives a canonical `account_ref`
-from issuer and subject. Repeated registrations of that identity share this
+For OpenAI, after validating the saved identity, Core derives a canonical
+`account_ref` from issuer and subject. Repeated registrations of that identity share this
 reference for accounting and whole-turn ownership. Their issued
 client IDs and token sets remain separate; Core never silently switches the
 selected registration's workspace or credentials. The canonical reference is
@@ -107,6 +110,15 @@ it cannot replay model or guest work. Every model step checks the effective
 account and binding version. Run/resume service receipts retain the account
 attribution accepted for the original activity, including after recovery.
 
+For `connection_assign`, the service journals the non-secret selection before
+updating the account registry. At startup and on lookup, it checks the original
+request against the registry receipt. A completed change can recover its
+result without issuing a second change. A missing registry intent proves
+the change was never applied only if both the binding version and brain
+generation still match the original selection and no binding is pending.
+If the state is still uncertain, keep the operation ID and parameters for
+**Check original change**.
+
 `verified` means a saved identity was validated. It does not mean the grant is
 currently unexpired, a request will be admitted, or subscription quota remains.
 Normal account snapshots read local metadata without contacting OAuth or the
@@ -122,12 +134,13 @@ characters; assign each new mutation its own ID and retain it for lookup.
 | --- | --- | --- |
 | `accounts` | Optional `cursor` (empty for first page) | Up to 32 registrations and 32 bindings per page, counts and `next_cursor` |
 | `subscription_check` | `account_id` | Check the verified account against its [configured subscription evidence](activity-admission.md#subscription-evidence-during-service) |
-| `account_register` | `alias`, `operation_id` | A new unverified registration; exact repeats return the original result |
+| `account_register` | `alias`, `operation_id`, optional `provider` | Registers OpenAI by default or `GitHub-Copilot` when enabled. Exact repeats return the original result |
 | `account_verify` | `account_id`, `operation_id` | Background receipt for checking a saved identity |
 | `account_refresh` | `account_id`, `operation_id` | Background receipt for explicit token maintenance |
 | `account_bind` | `member_id`, `account_id`, `expected_version`, `operation_id` | Durable binding result or explicit refusal/uncertainty |
-| `login_start` | `account_id`, `operation_id` | The original login attempt |
-| `login_status` | `operation_id` | Attempt state and, while waiting, its in-memory public entry link |
+| `connection_assign` | `member_id`, `connection_id`, `expected_generation`, `expected_version`, `operation_id`, subscription `account_id` | Assign a connection and its account together. Continue an interrupted change only with the same parameters and original ID |
+| `login_start` | `account_id`, `operation_id`, `allow_plaintext=true` only for Copilot | The original login attempt |
+| `login_status` | `operation_id` | Attempt state and, while waiting, its in-memory public entry link or device challenge |
 | `login_cancel` | `operation_id`, `target_operation_id` | The target attempt and the original cancellation ID |
 | `lookup` | `operation_id` | Safe service receipt, without a browser link or credentials |
 

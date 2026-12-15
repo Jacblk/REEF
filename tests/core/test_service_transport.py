@@ -3,9 +3,12 @@
 from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
+import select
 import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -144,6 +147,33 @@ class CoreServiceTransportTests(unittest.TestCase):
             time.sleep(.01)
         self.fail("Receipt did not reach " + state + ": " + str(result))
 
+    def test_slow_account_check_does_not_block_an_original_stop(self):
+        member = self.member(start=False)
+        account_id = self.core.member_account(member)["account_id"]
+        entered, release = threading.Event(), threading.Event()
+        results = []
+
+        def slow():
+            entered.set()
+            release.wait(4)
+            return {"state": "ready", "email": "never-return@example.invalid"}
+
+        with self.serving() as client, patch.object(self.core, "account_access") as access:
+            access.return_value.status.side_effect = slow
+            worker = threading.Thread(target=lambda: results.append(
+                client.request("account_status", account_id=account_id)))
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                response = client.request("activity_stop", member_id=member, operation_id=uuid4().hex,
+                                          target_operation_id=uuid4().hex)
+                self.assertIn(response["status"], {"known", "rejected"}, response)
+                self.assertTrue(worker.is_alive())
+            finally:
+                release.set()
+                worker.join(5)
+            self.assertEqual(results[0]["result"], {"account_id": account_id, "state": "ready"})
+
     def test_a_slow_status_page_does_not_block_an_original_stop(self):
         member = self.member(start=False)
         entered, release = threading.Event(), threading.Event()
@@ -167,6 +197,67 @@ class CoreServiceTransportTests(unittest.TestCase):
             finally:
                 release.set()
                 worker.join(5)
+
+    def test_desktop_bridge_round_trip_changes_the_selected_core_without_echoing_secrets(self):
+        member = self.member(start=False, bind_account=False)
+        script = Path(__file__).resolve().parents[2] / "tools" / "reef_desktop_bridge.py"
+        args = [sys.executable, "-I", "-B", str(script), "--root", str(self.root)]
+        key, password, path = "offline-fixture-key", "offline-fixture-password", "private-fixture-path"
+        sender, recipient = "team@example.invalid", "human@example.invalid"
+        with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")), \
+                self.serving(), subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                 stderr=subprocess.PIPE, text=True) as child:
+            def request(action, **arguments):
+                req_id = uuid4().hex
+                child.stdin.write(json.dumps({"id": req_id, "action": action, "arguments": arguments}) + "\n")
+                child.stdin.flush()
+                self.assertTrue(select.select([child.stdout], [], [], 10)[0], action)
+                line = child.stdout.readline()
+                for private in (key, password, sender, recipient, path):
+                    self.assertNotIn(private, line)
+                frame = json.loads(line)
+                self.assertEqual(frame["id"], req_id)
+                self.assertEqual(frame["reply"]["status"], "known", frame["reply"].get("reason"))
+                return frame["reply"]["result"]
+
+            try:
+                before = request("snapshot_bundle")
+                params = dict(connection_id="fixture")
+                request("connection_register", provider="Custom", auth_method="api_credentials", model="fixture",
+                        endpoint="https://gateway.example.invalid/" + path, protocol="openai-chat",
+                        create_only=True, **params)
+                self.assertEqual(request("connection_origin", **params)["origin"], "https://gateway.example.invalid")
+                request("connection_set_key", api_key=key, create_only=True, **params)
+                request("connection_set_default", expected_default=before["default_connection"], **params)
+                original = uuid4().hex
+                request("connection_assign", member_id=member, expected_generation=0, expected_version=0,
+                        operation_id=original, **params)
+                self.assertEqual(request("lookup", operation_id=original)["state"], "settled")
+                settings = request("mailbox_configure", expected_revision=None, configuration={
+                    "sender_address": sender, "recipient_address": recipient, "smtp": {
+                        "host": "smtp.example.invalid", "port": 465, "security": "ssl", "username": sender,
+                        "password": password}})
+                after = request("snapshot_bundle")
+                self.assertEqual(after["default_connection"], "fixture")
+                self.assertEqual(after["members"][0]["connection"]["connection_id"], "fixture")
+                self.assertTrue(after["births"]["mailbox_configured"])
+                self.assertTrue(next(c for c in after["connections"] if c["connection_id"] == "fixture")
+                                ["credential"]["saved"])
+                request("mailbox_disable", expected_revision=settings["revision"])
+                request("connection_remove_key", **params)
+                self.assertFalse(request("mailbox_status")["configured"])
+                self.assertFalse(self.model_requests)
+                self.assertFalse(self.credential_binds)
+            finally:
+                child.stdin.close()
+                if child.poll() is None:
+                    try:
+                        child.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        raise
+            self.assertEqual(child.returncode, 0)
+            self.assertEqual(child.stderr.read(), "")
 
     def test_same_uid_client_reads_an_owner_private_socket_without_model_calls(self):
         member_id = self.member(start=False)

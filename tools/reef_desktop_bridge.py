@@ -49,6 +49,9 @@ SLOW_ACTIONS = frozenset({
     "conversation_send",
     "conversation_history",
     "group_read",
+    "account_status",
+    "account_logout",
+    "subscription_check",
     "account_verify",
     "account_refresh",
 })
@@ -95,19 +98,27 @@ CORE_ALLOWED_ACTIONS = frozenset({
     # Accounts, connections & browser OAuth
     "accounts",
     "account_register",
+    "account_status",
     "account_bind",
     "account_verify",
     "account_refresh",
     "account_logout",
     "subscription_check",
     "connections",
+    "connection_set_default",
     "connection_register",
+    "connection_origin",
     "connection_set_key",
     "connection_remove_key",
     "connection_bind_member",
+    "connection_assign",
     "login_start",
     "login_status",
     "login_cancel",
+    # Owner-only reminder mailbox
+    "mailbox_status",
+    "mailbox_configure",
+    "mailbox_disable",
     # Birth queue & two-step approval
     "birth_submit",
     "birth_precheck",
@@ -146,6 +157,9 @@ SENSITIVE_ARG_KEYS = frozenset({
     "initial_note",
     "reviewer_note",
     "api_key",
+    "endpoint",
+    "password",
+    "configuration",
     "url",
 })
 

@@ -29,7 +29,7 @@ from .decision import consult
 _CONTROL_HEADROOM = 4 * 1024 * 1024
 _EVENTS = 2048
 _ID = re.compile(r"[0-9a-f]{32}\Z")
-_ACCOUNT = re.compile(r"openai:[0-9a-f]{64}\Z")
+_ACCOUNT = re.compile(r"(?:openai|github-copilot):[0-9a-f]{64}\Z")
 _STATES = {"active", "held", "unknown", "ended"}
 
 
@@ -1364,7 +1364,8 @@ class CoreResources:
             observations = [{"account_ref": row[0], "route_id": row[1] or None, **json.loads(row[2])}
                 for row in db.execute("SELECT account_ref,route_id,data FROM observations ORDER BY account_ref,route_id")
                 if member_id is None or (row[0], row[1] or None) in references]
-            observations = [self._dated(item) for item in observations]
+            observations = [dict(self._dated(item), admission_reason=self.provider_reason(item))
+                            for item in observations]
             return {"revision": self._setting(db, "revision", 0), "supply": self._setting(db, "supply"),
                 "operation_prefix": self._setting(db, "operation_prefix", ""),
                 "occupancy": {"workers": db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0],
