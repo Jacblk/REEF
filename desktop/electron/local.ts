@@ -14,7 +14,12 @@ type Progress = (stage: LocalStage) => void;
 
 type SetupCommand = "--create" | "--open" | "--open-default" | "--open-home";
 
-export function runSetup(repo: string, command: SetupCommand, report: Progress): Promise<{ result: string; privateHome: boolean }> {
+function isReady(result: string) {
+  return result === "ready" || isLocalWarning(result);
+}
+
+export function runSetup(repo: string, command: SetupCommand, report: Progress):
+  Promise<{ result: string; privateHome: boolean }> {
   return new Promise((resolve) => {
     let privateHome = false;
     const finish = (result: string) => resolve({ result, privateHome });
@@ -49,7 +54,7 @@ export function runSetup(repo: string, command: SetupCommand, report: Progress):
       }
     });
     child.on("close", (code) => {
-      if (code === 0 && (last === "ready" || isLocalWarning(last))) finish(last);
+      if (code === 0 && isReady(last)) finish(last);
       else if (code !== 0 && failures.has(last)) finish(last);
       else finish("preparation_failed");
     });
@@ -77,7 +82,7 @@ export function localSetup(store: ProfileStore, repo: string, create: boolean, r
       }
       const command = existing ? (pinnedHome ? "--open-home" : "--open-default") : (create ? "--create" : "--open");
       const { result, privateHome } = await run(repo, command, report);
-      if (result === "ready" || isLocalWarning(result)) {
+      if (isReady(result)) {
         const root = privateHome ? privateRoot : standard;
         if (existing && existing.coreRoot !== root) return "profile_unavailable";
         profile.coreRoot = root;

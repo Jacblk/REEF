@@ -7,6 +7,8 @@ import { ProfileStore } from "./profiles";
 import { LOCAL_REEF_ID } from "./shared";
 
 const tmp: string[] = [];
+const localHost = process.platform === "linux" && process.arch === "x64";
+const hasPython = process.platform === "linux" && fs.existsSync("/usr/bin/python3");
 
 function temporaryHome() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "Reef user, "));
@@ -21,7 +23,7 @@ afterEach(() => {
 });
 
 describe("Desktop local setup", () => {
-  it("uses only the installed helper, preserves unrelated profiles and never recreates a saved profile", async () => {
+  it.runIf(localHost)("uses only the installed helper, preserves unrelated profiles and never recreates a saved profile", async () => {
     const root = temporaryHome();
     const store = new ProfileStore(root);
     const preview = { id: "demo", name: "Preview", mode: "demo" as const, coreRoot: "" };
@@ -47,8 +49,7 @@ describe("Desktop local setup", () => {
     expect(run).toHaveBeenCalledTimes(2);
   });
 
-  it("pins a verified private home on reopen without accepting paths from the helper", async () => {
-    if (process.platform !== "linux") return;
+  it.runIf(localHost && hasPython)("pins a verified private home on reopen without accepting paths from the helper", async () => {
     const root = temporaryHome();
     vi.stubEnv("HOME", root);
     vi.stubEnv("XDG_DATA_HOME", "");
@@ -89,8 +90,7 @@ describe("Desktop local setup", () => {
     expect(localSetup(store, "/packaged", true).profile.coreRoot).toBe(path.join(home, "reef/local/core"));
   });
 
-  it("reads only allowlisted events and ignores diagnostics and inherited Python overrides", async () => {
-    if (process.platform !== "linux") return;
+  it.runIf(hasPython)("reads only allowlisted events and ignores diagnostics and inherited Python overrides", async () => {
     const root = temporaryHome();
     vi.stubEnv("PYTHONPATH", "/private-path");
     fs.mkdirSync(path.join(root, "tools"));

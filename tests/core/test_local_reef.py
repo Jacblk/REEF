@@ -93,31 +93,35 @@ class LocalReefTests(unittest.TestCase):
 
     def test_first_use_with_group_writable_xdg_parents_keeps_private_state_on_reopen(self):
         self.track_children()
-        local_dir = self.parent / ".local"
-        share = local_dir / "share"
-        share.mkdir(parents=True)
-        private = self.parent / ".reef-desktop"
-        previous = os.umask(0o002)
-        try:
-            for outer, inner in ((0o755, 0o755), (0o775, 0o755), (0o755, 0o775), (0o775, 0o775)):
-                with self.subTest(outer=outer, inner=inner):
-                    local_dir.chmod(outer)
-                    share.chmod(inner)
-                    target = private if (outer | inner) & 0o020 else share / "reef"
-                    self.assertEqual(LocalReef().root, target / "local/core")
-                    self.assertFalse(private.exists())
-            reef = LocalReef()
-            first = reef.connect(create=True)["result"]["service"]
-        finally:
-            os.umask(previous)
-        self.assertEqual(first["state"], "ready")
-        self.assertFalse((share / "reef").exists())
-        for directory in (local_dir, share):
-            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o775)
-            directory.chmod(0o755)
-        for directory in (private, private / "local", reef.root):
-            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
-        self.assertEqual(LocalReef().connect()["result"]["service"]["instance_id"], first["instance_id"])
+        for outer, inner in ((0o755, 0o755), (0o775, 0o755), (0o755, 0o775), (0o775, 0o775)):
+            home = self.parent / f"home-{outer:o}-{inner:o}"
+            home.mkdir(mode=0o700)
+            with self.subTest(home=home.name), patch.dict(os.environ, {"HOME": str(home)}):
+                local_dir = home / ".local"
+                share = local_dir / "share"
+                share.mkdir(parents=True)
+                local_dir.chmod(outer)
+                share.chmod(inner)
+                private = home / ".reef-desktop"
+                standard = share / "reef"
+                target = standard if outer == inner == 0o755 else private
+                previous = os.umask(0o002)
+                try:
+                    reef = LocalReef()
+                    self.assertEqual(reef.root, target / "local/core")
+                    self.assertFalse(target.exists())
+                    first = reef.connect(create=True)["result"]["service"]
+                finally:
+                    os.umask(previous)
+                self.assertEqual(first["state"], "ready")
+                self.assertFalse((standard if target == private else private).exists())
+                for directory, expected in ((local_dir, outer), (share, inner)):
+                    self.assertEqual(stat.S_IMODE(directory.stat().st_mode), expected)
+                    directory.chmod(0o755)
+                for directory in (target, target / "local", reef.root):
+                    self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+                again = LocalReef().connect()["result"]["service"]
+                self.assertEqual(again["instance_id"], first["instance_id"])
 
     def test_private_home_never_replaces_existing_data_or_bypasses_unsafe_paths(self):
         share = self.parent / ".local/share"
