@@ -1,4 +1,4 @@
-# Reef Desktop 0.2.0 for Linux x64
+# Reef Desktop 0.2.1 for Linux x64
 
 Both Linux packages include the desktop, Core, the Python bridge and a
 compressed Debian 13 guest template. Setup runs only after you choose
@@ -20,10 +20,10 @@ and inspection.
 - **Portable AppImage**. In file properties, allow execution and open the
   AppImage as your normal user. Local setup uses `/usr/bin/python3` 3.11+.
   The host needs FUSE or the AppImage extraction fallback
-  `./Reef-0.2.0.AppImage --appimage-extract-and-run`. Chromium requires a
+  `./Reef-0.2.1.AppImage --appimage-extract-and-run`. Chromium requires a
   working process sandbox. Prefer the Debian installer on restricted systems.
 
-## Upgrading from 0.1.0
+## Upgrading from 0.2.0 or 0.1.0
 
 Install the new Debian package or replace the AppImage. Keep your existing
 profile and data directory. Closing the desktop can leave the previous Core
@@ -38,6 +38,11 @@ Interactive Preview simulates changes in memory. Connect to the intended
 Core before entering any real credentials.
 
 ## First launch
+
+The first time this Linux account opens a packaged build with desktop setup,
+Reef offers [optional desktop settings](#optional-desktop-settings).
+Choose **Skip for now** to leave the desktop and system packages unchanged.
+The same prompt can appear once after upgrading from an earlier release.
 
 1. Choose **Create local Reef** on the welcome screen or under
    **Settings → Connections**. The app prepares and checks the disk, measures
@@ -59,6 +64,37 @@ snapshot slot. Check [capacity and network exposure](habitat-operations.md)
 before starting guests. Running a member VM requires access to KVM and
 `qemu-system-x86_64` on the host. An unavailable hypervisor leaves your
 local records accessible.
+
+### Optional desktop settings
+
+Revisit **Settings → Appearance & Language** at any time outside Interactive
+Preview. These controls affect only the Linux computer running the desktop
+app, even when the selected Core is remote.
+
+- **Create shortcut** adds `Reef.desktop` only when you click it. The desktop
+  directory must already exist under your home directory. Disabled or
+  redirected directories and existing files are left alone. If your desktop
+  asks, right-click the icon and allow launching. Some desktop environments
+  hide desktop icons. You can always use the applications menu for the Debian
+  package. Keep the AppImage in a fixed location. If you move or replace it,
+  remove the old launcher and create a new one. You can delete the shortcut
+  at any time, including after uninstalling Reef.
+- **Chinese fonts** checks Fontconfig for Simplified Chinese coverage.
+  **Chinese input** checks installed Debian packages for common Chinese
+  engines such as Pinyin and Rime. Detection does not confirm which input
+  method is active. Custom installations can be missed. **Unknown** means
+  the check could not establish a result.
+- On Debian and Ubuntu, select the missing items you want and click
+  **Install selected**. Review the package list before approving. The
+  choices are Noto CJK fonts and Pinyin for IBus or Fcitx 5. Reef uses the
+  system package manager with a graphical authorization agent. It never
+  asks you to type an administrator password into Reef. Installing optional
+  packages requires access to the distribution repositories and can add
+  dependencies. Skipping or cancelling leaves local Reef setup available.
+- If automatic installation is unavailable, use your distribution's
+  software manager, then click **Check again**. Add Chinese in your
+  desktop's input settings if needed. You may need to sign out and back in.
+  Reef does not change the selected input source.
 
 ### Local data and recovery
 
@@ -125,7 +161,7 @@ npm audit --omit=dev
 npm run package:linux
 cd release
 cp ../build/Reef-Debian-sources.tar .
-sha256sum Reef-0.2.0.AppImage reef-desktop_0.2.0_amd64.deb Reef-Debian-sources.tar > SHA256SUMS
+sha256sum Reef-0.2.1.AppImage reef-desktop_0.2.1_amd64.deb Reef-Debian-sources.tar > SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
 
@@ -138,7 +174,7 @@ Create the version tag on a reviewed commit reachable from `main`. Create an
 empty draft release for that tag with the full commit SHA as its target.
 Pushing a dedicated branch named `release/appimage-vX.Y.Z` triggers the
 [staging workflow](../.github/workflows/linux-appimage.yml). For example,
-`release/appimage-v0.2.0` selects `refs/tags/v0.2.0`.
+`release/appimage-v0.2.1` selects `refs/tags/v0.2.1`.
 
 The read-only build job checks all three package versions, installs locked
 dependencies, runs the desktop checks and builds both packages.

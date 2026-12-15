@@ -140,3 +140,26 @@ export function validateSshUser(user: string): string {
   }
   return trimmed;
 }
+
+export type Detection = "present" | "missing" | "unknown";
+export interface ChineseSupportStatus {
+  fonts: Detection;
+  input: Detection;
+  engine: "ibus" | "fcitx5";
+  canInstall: boolean;
+}
+
+export type SupportChoice = "fonts" | "input" | "both";
+export type InstallResult = "installed" | "unchanged" | "cancelled" | "unavailable" | "failed" | "busy";
+
+export type ShortcutStatus = "absent" | "present" | "unavailable" | "conflict";
+export interface DesktopSetupStatus extends ChineseSupportStatus {
+  shortcut: ShortcutStatus;
+  portable: boolean;
+}
+
+export interface LinuxDesktopAPI {
+  check(firstRun?: boolean): Promise<DesktopSetupStatus | null>;
+  createShortcut(): Promise<ShortcutStatus>;
+  install(choice: SupportChoice): Promise<InstallResult>;
+}

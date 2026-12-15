@@ -1,5 +1,8 @@
-import { app, BrowserWindow, clipboard, ipcMain, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { linuxDesktop } from "./linuxDesktop";
+import { systemChineseSupport } from "./chineseSupport";
 import { isDeepStrictEqual } from "node:util";
 import { BridgeManager } from "./bridge";
 import { localSetup } from "./local";
@@ -18,6 +21,8 @@ import {
 app.enableSandbox();
 
 let mainWindow: BrowserWindow | null = null;
+const packagedLinux = app.isPackaged && process.platform === "linux" && process.arch === "x64";
+const rendererPath = path.join(__dirname, "..", "dist", "index.html");
 // A packaged AppImage can mount at a different path on each launch.
 const localRepoRoot = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "..", "..");
 const bridge = new BridgeManager(localRepoRoot);
@@ -68,6 +73,7 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: true,
+      additionalArguments: packagedLinux ? ["--reef-linux-desktop"] : [],
     },
   });
 
@@ -80,7 +86,7 @@ function createWindow(): void {
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
   } else {
-    void mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+    void mainWindow.loadFile(rendererPath);
   }
 
   mainWindow.on("closed", () => {
@@ -97,7 +103,44 @@ function connectLocal(create: boolean) {
   return bridge.connect(setup.profile, setup);
 }
 
+function registerDesktopSetup(): void {
+  const userData = app.getPath("userData");
+  const desktop = linuxDesktop({
+    home: app.getPath("home"),
+    directory: app.getPath("desktop"),
+    userData,
+    appImage: process.env.APPIMAGE && process.env.APPDIR ? {
+      executable: process.env.APPIMAGE,
+      icon: path.join(app.getAppPath(), "dist", "installer-icon.svg"),
+      userData,
+      extract: process.env.APPIMAGE_EXTRACT_AND_RUN === "1",
+    } : undefined,
+  }, systemChineseSupport(), async packages => {
+    const owner = mainWindow;
+    if (!owner || owner.isDestroyed() || bridge.getState().mode === "demo") return false;
+    const language = profileStore.load().preferences.language;
+    const zh = language === "zh" || (language === "auto" && app.getLocale().startsWith("zh"));
+    const { response } = await dialog.showMessageBox(owner, {
+      type: "question", title: "Reef", defaultId: 0, cancelId: 0,
+      message: zh ? "在本机 Linux 系统上安装所选软件包？" : "Install these packages on this Linux desktop?",
+      detail: packages.join(", ") + "\n\n" + (zh
+        ? "系统会安装所需依赖，并可能要求管理员授权。Reef 不会读取密码。"
+        : "Your system will install dependencies and may ask for administrator approval. Reef cannot read your password."),
+      buttons: zh ? ["取消", "安装"] : ["Cancel", "Install"],
+    });
+    return response === 1 && owner === mainWindow && bridge.getState().mode !== "demo";
+  });
+  const allowed = (event: IpcMainInvokeEvent) => mainWindow && !mainWindow.isDestroyed() &&
+    event.senderFrame === mainWindow.webContents.mainFrame && event.senderFrame?.url === pathToFileURL(rendererPath).href &&
+    bridge.getState().mode !== "demo";
+
+  ipcMain.handle("reef:desktop:check", (event, first) => allowed(event) ? desktop.check(first === true) : null);
+  ipcMain.handle("reef:desktop:shortcut", event => allowed(event) ? desktop.createShortcut() : "unavailable");
+  ipcMain.handle("reef:desktop:install", (event, choice) => allowed(event) ? desktop.install(choice) : "unavailable");
+}
+
 function registerIpc(): void {
+  if (packagedLinux) registerDesktopSetup();
   bridge.onStateChange((event: BridgeStateEvent) => {
     if (!event.connected) oauthTunnel.close();
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
