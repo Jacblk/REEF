@@ -182,10 +182,14 @@ class AccountStore:
                     or account.get("canonical_account_id") not in value["accounts"]):
                 raise ValueError("Invalid account registration")
             reference = account.get("account_ref")
-            if (account["state"] == "unverified" and reference is not None
+            provider = account.get("provider", "OpenAI")
+            # Historical OpenAI identities remain readable but never match a Codex route.
+            prefix = "(?:openai|codex)" if provider == "OpenAI" else SUBSCRIPTION_PROVIDERS[provider]
+            if (type(account.get("codex_linked", False)) is not bool
+                    or account.get("codex_linked") and not str(reference).startswith("codex:")
+                    or account["state"] == "unverified" and reference is not None
                     or account["state"] == "verified" and (type(reference) is not str
-                    or re.fullmatch(SUBSCRIPTION_PROVIDERS[account.get("provider", "OpenAI")]
-                                    + r":[0-9a-f]{64}", reference) is None)):
+                    or re.fullmatch(prefix + r":[0-9a-f]{64}", reference) is None)):
                 raise ValueError("Invalid verified account identity")
         for member_id, binding in value["bindings"].items():
             identifier(member_id)

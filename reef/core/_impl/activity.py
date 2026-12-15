@@ -224,11 +224,13 @@ def reserve(core, member_id, operation_id, objective, *, recovering_turn=False, 
                 connection_id=connection["connection_id"], demand_hash=demand_hash,
                 request_kind=request_kind)
             return result, None
+        issue = core._codex.binding_issue(connection, binding) if _unrecorded(prior) else None
         if binding["state"] != "bound" or not matches_subscription(connection, binding):
-            return reply("rejected", reason="account_binding_unresolved"), binding
+            return reply("rejected", reason=issue or "account_binding_unresolved"), binding
         result = core._resources.admit(member_id, binding.get("account_ref"), operation_id,
             binding_version=binding["version"], demand_hash=demand_hash,
-            route_id=binding["account_id"], request_kind=request_kind, recovering_turn=recovering_turn)
+            route_id=binding["account_id"], request_kind=request_kind, recovering_turn=recovering_turn,
+            binding_issue=issue)
         return result, binding
 
 

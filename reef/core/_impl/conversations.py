@@ -449,7 +449,9 @@ class ConversationStore:
             else:
                 named = json.loads(row["legacy_mentions"])[start:start + _DETAIL_ROWS + 1]
             item["mentions"] = named[:_DETAIL_ROWS]
-            wakes = db.execute("SELECT target_id AS member_id,state,reason FROM wakes "
+            # Only the human sender may correlate a mention with its service receipt.
+            identity = ",operation_id" if actor == self.human_id == row["author_id"] else ""
+            wakes = db.execute(f"SELECT target_id AS member_id,state,reason{identity} FROM wakes "
                 "WHERE message_id=? AND operation_id IS NOT NULL AND (? OR target_id=?) "
                 "ORDER BY target_id LIMIT ? OFFSET ?",
                 (row["message_id"], actor == self.human_id, actor, _DETAIL_ROWS + 1, start)).fetchall()

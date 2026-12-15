@@ -381,7 +381,7 @@ class BirthRequestTests(unittest.TestCase):
         m1 = m1_created["result"]["member"]["member_id"]
 
         acc = core.register_account("M1 account", self.op())["result"]["account"]
-        identities[acc["account_id"]] = {"provider": "openai", "account_identity": "a" * 64}
+        identities[acc["account_id"]] = {"provider": "codex", "account_identity": "a" * 64}
         core.verify_account(acc["account_id"])
         bound = core.bind_account(m1, acc["account_id"], 0, self.op())
         self.assertEqual(bound["status"], "known", bound)

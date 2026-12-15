@@ -495,10 +495,8 @@ synthetic fallback when no model capacity metadata is configured, without
 claiming that fallback proves provider capacity. A compatible Responses transport
 writes the reserved output cap and binds final admission to normalized input,
 tools, output cap and actual serialized body size via `guard.for_request`.
-The direct ChatGPT route currently rejects `max_output_tokens`; its adapter
-refuses a required cap as `subscription_output_limit_unsupported` without sending
-the request or silently removing the safeguard. Such synthetic input-budget
-profiles do not establish ChatGPT compatibility.
+Client-managed subscriptions reject a required `max_output_tokens` cap
+as `subscription_output_limit_unsupported` when the client cannot enforce it.
 Known-unsent budget rejection cannot consume a model step or become an uncertain
 effect. A compaction trigger is a compression preference, not a request limit.
 
@@ -520,19 +518,16 @@ oversized indivisible inputs fail explicitly or enter a recoverable memory hold
 rather than being silently dropped.
 See [context compaction](reef-agent.md#context-compaction) for limits and sources.
 
-`OpenAIPlanOAuth` supplies a separate Reef application identity and protected
-direct ChatGPT-plan credentials through the existing CredentialBroker.
-`OpenAIResponsesModel` implements one supported public Responses request with
-namespaced tools and validated streaming completion. The standalone agent uses
-explicit login and refresh. The [agent guide](reef-agent.md) records configuration, account-route
-restrictions, dynamic capabilities, runner isolation responsibilities and checks.
+`OpenAIResponsesModel` implements API-key Responses requests with validated
+streaming completion. `CodexCLI` uses the installed official app-server for
+isolated ChatGPT model steps. It checks identity, tool isolation, model,
+effort and included usage before sending input. See the [agent guide](reef-agent.md).
 
-In the core-managed mode, `CoreModelAccess` owns these authentication instances
-and protected credentials. Its member-bound proxy validates the existing registry
-identity, configured models, per-request budgets, current member
-authorization and the harness's operation guard. Only model observations return
-to the caller. Core may renew an expired OAuth credential once before an
-authorized model send. Login and account management remain operator actions.
+In Core, `CoreModelAccess` binds the account and workspace digest without
+reading CLI credentials. Its member proxy validates the registry identity,
+chosen model, request budgets, current member authorization and the harness
+guard. Only model observations return to the caller. The host CLI manages
+login and renewal. Linking and disconnecting are operator actions.
 Guest tools cannot select or acquire a credential. See
 [model access interruptions](model-authentication.md#model-access-interruptions).
 
@@ -609,14 +604,14 @@ stopping a selected original activity, private chats and authorized group chats.
 See [desktop contract and acceptance](desktop-service.md).
 
 The service also exposes explicit account registration, saved-identity checks,
-refresh, member binding, and Core-owned login attempts. Account IDs identify
+refresh, member binding, and device login attempts and Codex links. Account IDs identify
 independent registrations; a canonical verified provider reference groups their
 accounting domain without combining credentials. A member has one versioned
 binding, checked again at model dispatch. Rebinding preserves prior attribution
-and refuses active or unresolved member work. Login URLs stay outside ordinary
-snapshots, receipt events and durable records. Check/refresh commands run as
-background operations; desktop closure never cancels them. See the
-[account and browser contract](browser-signin.md) for states, limits and pending
+and refuses active or unresolved member work. Device challenges stay outside ordinary
+snapshots, receipt events and durable records. Verification and refresh use
+background receipts. Closing the desktop leaves them running. See the
+[subscription account contract](browser-signin.md) for states, limits and pending
 native acceptance.
 
 [Scoped recovery](restricted-recovery.md) adds public journal capture
@@ -693,7 +688,7 @@ forbid in-place edits and excluded goal/model/credential/copy/manual-quota
 fields, separate non-private management metadata and append-only `birth_events`
 from uncommitted `initial_note` drafts and human-only `reviewer_note` bodies,
 and commit globally serially from one birth queue without requiring an
-external model or OAuth configuration; queued birth reminders track 24-hour
+external model or account configuration; queued birth reminders track 24-hour
 readiness while waiting without silent withdrawal while mailbox credentials
 remain unconfigured. A human terminates in two stages; the re-check before
 Stage B can only block or defer. Member emergency stops run only when the backend

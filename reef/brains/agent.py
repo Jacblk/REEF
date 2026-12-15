@@ -1,4 +1,4 @@
-"""Local operator for the Reef-owned loop and direct ChatGPT-plan OAuth.
+"""Local operator for the Reef-owned loop and the official Codex CLI.
 
 The workspace capability is deliberately filesystem-only in this CLI. Trusted
 embeddings can inject a process runner with an independently enforced boundary.
@@ -11,37 +11,35 @@ from pathlib import Path
 import re
 import time
 from uuid import uuid4
-import webbrowser
 
 from reef._foundation import safe_directory
 from reef.capabilities import Context, Session, WorkspaceAdapter
 from reef.members import MemberRegistry, MembersAdapter
 from reef.brains import (AuthRequired, BrainConnection, BrainManager, BrainsAdapter,
-                         CredentialBroker, ProtocolRegistry, RefreshUnknown)
+                         CodexCLI, ProtocolRegistry, RefreshUnknown)
 from reef.brains._impl.operator import current_principal, read_json, write_new_json, bounded_seconds
 from reef.brains._impl.harness import ReefAgentBackend
-from reef.brains._impl.openai_oauth import OpenAIPlanOAuth
 from reef.brains.contracts import ModelStepError
 
 
 FORMAT = "reef-agent-operator-v1"
 
 
+def _linked(root):
+    if (root / "codex-linked.json").exists():
+        return read_json(root / "codex-account.json")["account_ref"]
+    return None
+
+
 def direct_model(root):
-    from reef.brains._impl.responses_model import OpenAIResponsesModel
-    broker = CredentialBroker()
-    try:
-        oauth_profile(root).bind(broker, "reef-openai")
-    except AuthRequired:
-        # Read and recovery inspection remain available without credentials.
-        pass
-    return OpenAIResponsesModel(broker)
+    reference = _linked(root)
+    return CodexCLI(root).model(reference, None, linked=lambda: _linked(root) == reference)
 
 
-def oauth_profile(root):
-    configuration = read_json(root / "operator.json")
-    directory = safe_directory(configuration.get("oauth_profile", root / "oauth"))
-    return OpenAIPlanOAuth(directory)
+def _separate_workspace(root, workspace):
+    login = CodexCLI(root).login_home.resolve()
+    if login == workspace or workspace in login.parents or login in workspace.parents:
+        raise ValueError("Codex home and workspace must be separate")
 
 
 def profile_at(root, principal):
@@ -50,7 +48,7 @@ def profile_at(root, principal):
     if (profile.get("format") != FORMAT or profile.get("principal") != principal
             or profile.get("enabled") is not True):
         raise PermissionError("Operator profile unavailable")
-    safe_directory(profile["workspace"])
+    _separate_workspace(root, safe_directory(profile["workspace"]))
     return profile
 
 
@@ -64,18 +62,14 @@ def initialize(options, principal):
         raise ValueError("Invalid agent budget")
     if workspace == root or root in workspace.parents or workspace in root.parents:
         raise ValueError("Workspace and private profile must be separate")
-    auth_root = safe_directory(options.oauth_profile) if options.oauth_profile else root / "oauth"
-    if auth_root == workspace or workspace in auth_root.parents or auth_root in workspace.parents:
-        raise ValueError("OAuth profile and workspace must be separate")
+    _separate_workspace(root, workspace)
     root.mkdir(mode=0o700)
     MemberRegistry.provision(root / "members", max_members=1, max_active=1, max_retention_seconds=None)
     BrainManager.provision(root / "brains")
     ReefAgentBackend.provision(root / "harness")
     (root / "tool-operations").mkdir(mode=0o700)
-    OpenAIPlanOAuth(auth_root)
     profile = {"format": FORMAT, "principal": principal, "enabled": True,
                "profile_id": uuid4().hex, "create_operation": uuid4().hex,
-               "oauth_profile": str(auth_root),
                "workspace": str(workspace), "model": options.model,
                "max_steps": options.max_steps, "max_tool_calls": options.max_tool_calls,
                "timeout_seconds": options.model_timeout_seconds,
@@ -226,16 +220,13 @@ def parser():
     init = commands.add_parser("init")
     init.add_argument("--workspace", type=Path, required=True)
     init.add_argument("--model", required=True, help="Account-visible model slug")
-    init.add_argument("--oauth-profile", type=Path, help="Reuse an existing Reef OAuth registration without copying credentials")
     init.add_argument("--max-steps", type=int, default=12)
     init.add_argument("--max-tool-calls", type=int, default=24)
     init.add_argument("--model-timeout-seconds", type=bounded_seconds, default=60)
     init.add_argument("--max-elapsed-seconds", type=bounded_seconds, default=300)
     init.add_argument("--max-total-tokens", type=int, default=32768)
-    login = commands.add_parser("login", help="Sign in with OpenAI OAuth")
-    login.add_argument("--open-browser", action="store_true")
-    login.add_argument("--wait-seconds", type=bounded_seconds, default=300)
-    for action in ("logout", "status", "refresh", "models", "probe", "read"):
+    commands.add_parser("login", help="Link this profile to the current Codex CLI ChatGPT account")
+    for action in ("logout", "status", "models", "probe", "read"):
         commands.add_parser(action)
     events = commands.add_parser("events")
     events.add_argument("--cursor", type=int, default=0)
@@ -256,25 +247,28 @@ def run(options):
     profile = profile_at(options.root, principal)
     if options.action in {"run", "resume", "interrupt", "read", "events"}:
         return execute(options, principal, profile)
-    oauth = oauth_profile(options.root)
-    if options.action == "login":
-        attempt = oauth.begin_login()
-        try:
-            print("OpenAI OAuth sign-in URL: " + attempt.public_url, flush=True)
-            if options.open_browser:
-                webbrowser.open(attempt.authorization_url)
-            return {"status": "known", "result": attempt.finish(timeout_seconds=options.wait_seconds)}
-        finally:
-            attempt.close()
+    root = options.root
+    pin = root / "codex-account.json"
+    marker = root / "codex-linked.json"
     if options.action == "logout":
-        return {"status": "known", "result": oauth.logout()}
+        marker.unlink(missing_ok=True)
+        return {"status": "known", "result": {"linked": False}}
     if options.action == "status":
-        return {"status": "known", "result": oauth.status()}
-    if options.action == "refresh":
-        return {"status": "known", "result": oauth.refresh()}
+        return {"status": "known", "result": {"linked": _linked(root) is not None}}
+    if options.action in {"login", "models"}:
+        if options.action == "models" and not _linked(root):
+            raise AuthRequired("codex_cli_login_required")
+        expected = read_json(pin)["account_ref"] if pin.exists() else None
+        report = CodexCLI(root).inspect(expected)
+        if report["reason"]:
+            return {"status": "rejected", "reason": report["reason"]}
+        if options.action == "login":
+            if not expected:
+                write_new_json(pin, {"account_ref": report["account_ref"]})
+            if not marker.exists():
+                write_new_json(marker, {"linked": True})
+        return {"status": "known", "result": {"models": report["models"], "plan": report["plan"]}}
     model = direct_model(options.root)
-    if options.action == "models":
-        return {"status": "known", "result": {"models": model.catalog("reef-openai")}}
     step = model.step(model=profile["model"], credential_ref="reef-openai",
         input_items=[{"role": "user", "content": "Reply with exactly REEF_OK."}], tools=[],
         guard=lambda *_: profile_at(options.root, principal) == profile,

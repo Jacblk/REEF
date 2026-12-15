@@ -5,9 +5,10 @@ import { Button, Card, Modal, StatusPill } from "../../components/ui/Primitives"
 import { translateReason, translateState } from "../../i18n/translations";
 import { useApp } from "../../state/AppContext";
 import { formatTimestamp, generateOperationId, type AccountRegistration } from "../../types/reef";
+import { CodexStatus, codexProblem } from "./CodexStatus";
 import { AccountActions } from "./AccountActions";
 import { ProviderKey } from "./ProviderKey";
-import { subscriptionName, useProviderCatalog } from "./useProviderCatalog";
+import { cliSetup, subscriptionName, useProviderCatalog } from "./useProviderCatalog";
 
 type Registration = { account: AccountRegistration };
 type RegistrationReceipt = {
@@ -34,7 +35,12 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
 
   const account = snapshot.accounts.find((item) => item.account_id === selectedId) ?? snapshot.accounts[0];
   const service = providers.find((p) => p.provider === provider) ?? providers[0];
-  const supported = account && providers.some((p) => p.provider === account.provider);
+  const supported = account && providers.find((p) => p.provider === account.provider);
+  const codex = account?.provider === "OpenAI";
+  const retired = codex && codexProblem(account) === "codex_relink_required";
+  const instructions = zh
+    ? "在 Core 主机上用运行 Core 的系统用户执行 codex login，选择 ChatGPT 登录。Reef 通过官方 CLI 调用模型，不复制登录凭证。"
+    : "On the Core host, run codex login as the Core user and choose ChatGPT. Reef uses the official CLI and does not copy its credentials.";
   const keys = snapshot.connections.filter((c) => c.auth_method === "api_credentials");
   const members = account ? snapshot.account_bindings.filter((item) => item.account_id === account.account_id) : [];
   const observation = account?.account_ref ? snapshot.resources?.observations.find((o) =>
@@ -42,7 +48,7 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
   const add = zh ? "添加账号" : "Add account";
   const pending = uncertainOps.find((op) => op.kind === "registration" && op.profileId === connection.profileId);
   const register = async () => {
-    if (busy || (!pending && (!alias.trim() || !service))) return;
+    if (busy || (!pending && (!alias.trim() || !service || service.available === false))) return;
     setBusy(true);
     setError("");
     const operation_id = pending?.operationId ?? generateOperationId();
@@ -123,26 +129,38 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
                 <span className="block text-sm font-medium break-all">{item.alias}</span>
                 <span className="text-xs text-[var(--text-muted)]">{subscriptionName(item.provider)} · #{item.account_id.slice(-8)}</span>
               </span>
-              <StatusPill dot tone={item.state === "verified" ? "success" : "neutral"} className="shrink-0">
+              {item.provider === "OpenAI" && item.state === "verified" ? (
+                <StatusPill dot tone={codexProblem(item) ? "warning" : "success"} className="shrink-0">
+                  {codexProblem(item) ? (zh ? "需要检查" : "Check required") : (zh ? "订阅可用" : "Available")}
+                </StatusPill>
+              ) : <StatusPill dot tone={item.state === "verified" ? "success" : "neutral"} className="shrink-0">
                 {item.state === "verified" ? (zh ? "身份已验证" : "Verified identity") : translateState(item.state, lang)}
-              </StatusPill>
+              </StatusPill>}
             </button>
           ))}
         </div>
         {account && (
           <>
-            {supported && <AccountActions account={account} key={account.account_id} />}
+            {codex && (retired || account.subscription?.linked) && <CodexStatus account={account} />}
+            {codex && !retired && supported && !account.subscription?.linked && supported.available !== false &&
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{instructions}</p>}
+            {codex && !retired && presets && !supported && <p className="reef-error">
+              {translateReason("codex_core_update_required", lang)}
+            </p>}
+            {supported && !retired && (supported.available === false
+              ? <p className="reef-error">{cliSetup(account.provider, zh)}</p>
+              : <AccountActions account={account} key={account.account_id} />)}
             {presets && !supported && account.provider === "GitHub-Copilot" && <p className="reef-error">
               {translateReason("copilot_adapter_unavailable", lang)}
             </p>}
             <div className="border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--text-secondary)] space-y-2">
-              <p>{zh ? "订阅可用性" : "Subscription availability"} · {observation ?
+              {(!codex || observation?.reason && observation.reason !== account.subscription?.reason) && <><p>{zh ? "订阅可用性" : "Subscription availability"} · {observation ?
                 translateState(observation.status, lang) : zh ? "尚无记录" : "Not observed"}</p>
               {observation?.reason && <p>{translateReason(observation.reason, lang)}</p>}
               {observation?.observed_at_ns && <p className="text-[var(--text-muted)]">
                 {zh ? "上次检查 " : "Checked "}{formatTimestamp(observation.observed_at_ns, lang)}
                 {observation.expires_at_ns && <> · {zh ? "有效期至 " : "Expires "}{formatTimestamp(observation.expires_at_ns, lang)}</>}
-              </p>}
+              </p>}</>}
               <div className="flex flex-wrap items-center gap-2">
                 <span>{zh ? "已绑定成员" : "Bound members"} · {members.length}</span>
                 {members.map((binding) => {
@@ -182,17 +200,25 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
               {providers.map((p) => <option key={p.service_id} value={p.provider}>{subscriptionName(p.provider)}</option>)}
             </select>
           </label>
-          {!providers.some((p) => p.provider === "GitHub-Copilot") && <p className="text-xs text-[var(--text-muted)]">
-            {translateReason("copilot_adapter_unavailable", lang)}
+          {service?.available === false && <p role="status" className="text-xs break-words leading-relaxed text-[var(--text-secondary)]">
+            {cliSetup(service.provider, zh)}
+          </p>}
+          {service?.available !== false && (service?.provider === "Grok" || service?.provider === "Kimi-Code") &&
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+              {zh ? "Core 会通过官方 CLI 完成设备码登录和模型调用。登录后还需检查订阅额度。" :
+                "Core uses the official CLI for device sign-in and model requests. Check your subscription after signing in."}
+            </p>}
+          {service?.provider === "OpenAI" && service.available !== false && <p className="text-xs text-[var(--text-muted)]">
+            {instructions}
           </p>}
           <label className="reef-label">{zh ? "账号标签" : "Account label"}
             <input autoFocus className="reef-field" value={alias} maxLength={80} required onChange={(e) => setAlias(e.target.value)}
               placeholder={zh ? "例如，研究账号" : "e.g. Research"} />
           </label>
-          <p className="text-xs text-[var(--text-muted)]">{zh ? "标签只用来区分账号。注册后再通过浏览器登录。" :
-            "This label identifies the account. Sign in through your browser after registration."}</p>
+          <p className="text-xs text-[var(--text-muted)]">{zh ? "标签只用来区分账号。登记后再单独授权。" :
+            "The label identifies the account. Authorize it after registration."}</p>
           {error && <p role="alert" className="reef-error">{error}</p>}
-          <Button type="submit" variant="primary" loading={busy} disabled={!service || !alias.trim()}>{t.settings.registerAccount}</Button>
+          <Button type="submit" variant="primary" loading={busy} disabled={!service || service.available === false || !alias.trim()}>{t.settings.registerAccount}</Button>
         </form>
       </Modal>
     </>

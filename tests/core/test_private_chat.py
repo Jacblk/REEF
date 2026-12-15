@@ -167,6 +167,11 @@ class PrivateChatTests(unittest.TestCase):
                 self.assertEqual(blocked["status"], "known", blocked)
                 self.assertTrue(blocked["result"]["saved"], blocked)
                 self.assertEqual(blocked["result"]["wake"]["reason"], "member_busy", blocked)
+                page = service.request("conversation_history", conversation_id=conversation, before=0, limit=32)
+                by_body = {row["body"]: row for row in page["result"]["messages"]}
+                self.assertEqual(by_body["a private question"]["wake"]["activity_state"], "running")
+                wake = by_body["a later question"]["wake"]
+                self.assertEqual((wake["state"], wake["reason"]), ("refused", "member_busy"))
             finally:
                 release.set()
             self.assertEqual(self.completed(service, first["result"]["wake"]["operation_id"])["result"]["state"], "settled")
@@ -181,6 +186,10 @@ class PrivateChatTests(unittest.TestCase):
 
         with CoreService(self.reopen()) as service:
             self.assertEqual(service.request("conversation_lookup", operation_id=blocked_op)["result"]["wake"]["reason"], "member_busy")
+            page = service.request("conversation_history", conversation_id=conversation, before=0, limit=32)
+            by_body = {row["body"]: row for row in page["result"]["messages"]}
+            self.assertEqual(by_body["a private question"]["wake"]["activity_state"], "completed")
+            self.assertEqual(by_body["a later question"]["wake"]["reason"], "member_busy")
         self.assertEqual(len(self.model_requests), 1)
 
     def test_no_allowance_keeps_message_and_recovery_never_replays_wake(self):

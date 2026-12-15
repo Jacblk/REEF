@@ -9,7 +9,7 @@ on the host, in a remote desktop or over SSH. Each window connects to the same
 private control interface. Conversations is the home screen with continuing
 private chats and authorized mixed groups.
 Members and Core status show scoped metadata. The second slice adds
-[system-browser account sign-in and binding](browser-signin.md). The third adds
+[subscription sign-in and binding](browser-signin.md). The third adds
 [resource observations, account ownership and activity stopping](activity-admission.md).
 The fourth adds [private messages and ordinary selected memory](private-chat.md).
 The fifth adds [groups, invitations, roles and directed mention wakes](group-chat.md).
@@ -46,7 +46,7 @@ and never opens a network listening port:
 - For a manually supplied local profile, Electron launches `python3 -B tools/reef_desktop_bridge.py --root "$REEF_CORE_ROOT"` directly. The [Linux installer](desktop-release.md) includes the script and the Python package. Leave the local checkout field blank to use them. A successful connection requires a Core snapshot from the selected profile.
 - **Remote SSH mode (Windows / macOS / remote Linux):** Electron invokes `ssh -T -o BatchMode=yes ... python3 -B <checkout>/tools/reef_desktop_bridge.py --root <core_root>` over stdio. Credentials, SQLite stores, and `control.sock` stay on the Linux host.
 - **Dual-lane safety dispatch:** Direct human containment (`lifecycle_control`), activity stop, interrupt, and receipt lookup run on a dedicated priority worker pool so a slow Stage B termination review cannot block urgent controls.
-- **OAuth browser sign-in over SSH:** Users can either copy the validated `http://127.0.0.1:<port>/auth/start?state=...` link to a host browser, or opt in to a temporary single-port SSH loopback forward (`-L 127.0.0.1:<port>:127.0.0.1:<port>`) scoped strictly to that login attempt and closed automatically on completion, cancellation, or window close.
+- **Account access over SSH** stays on the Core host. The desktop can open a provider's fixed device verification page. Codex uses the official client on the host. No login port forwarding is needed.
 - **Privacy & non-destructive close:** Closing the desktop window disconnects the bridge without stopping Core or cancelling workers. Private `reviewer_note` text is fetched on demand into local modal memory only and cleared immediately on close, blur, disconnect, or unmount.
 
 ```sh
@@ -66,9 +66,11 @@ Use matching desktop, bridge and Core versions. Open **Settings & System**.
   filter them, create a connection, save a key or choose a default. Changing a
   default leaves existing member bindings intact.
 - **Authorization center** manages subscription accounts and saved API keys.
-  The OpenAI browser callback uses the loopback flow above. Optional GitHub
-  Copilot uses a device code and the fixed GitHub verification page. See
-  [model connections and authentication](model-authentication.md).
+  Link the host's Codex CLI login for OpenAI. GitHub Copilot,
+  Grok Build and Kimi Code use a device code on a provider-specific page
+  without an SSH tunnel. Install [the official coding clients](model-authentication.md#grok-build-and-kimi-code-on-linux)
+  on the Linux host that runs Core. An unavailable client has setup instructions
+  in the provider picker.
 - **Email & notifications** enables fixed reminders from a dedicated mailbox
   and optional reply polling. See [reminder mailbox](reminder-mailbox.md).
 
@@ -114,9 +116,9 @@ execution lock for that private Core root. A second service or a competing Core
 facade cannot start member execution, mutate Habitat state or change the guarded
 Core configuration. Ordinary foreground facades retain their shared mutation
 claims and existing transactional concurrency rules when no service owns the
-profile. Public metadata reads remain available. Existing OAuth
-maintenance keeps its separate credential lock and can continue independently;
-the execution lock does not grant another process ownership of rotating tokens.
+profile. Public metadata reads remain available. The Codex CLI manages
+its own credentials. The service checks linked accounts independently of
+snapshot reads.
 
 The service communicates over an owner-private filesystem Unix socket named
 `control.sock` inside the existing Core root. Both peers check the operating
@@ -242,9 +244,9 @@ durable turns keep their original policy. Individual request timeouts
 and evidence/storage safeguards remain. Service run, resume, allocation, and
 autonomous activity admit an API-key member when that connection's key is ready
 and the host has a free worker. Those paths do not read the ChatGPT subscription
-ledger, included-only ratios, or ChatGPT error codes. An OpenAI OAuth route still
+ledger, included-only ratios, or ChatGPT error codes. The Codex CLI route
 requires current trusted evidence of included-only coverage and any selected
-experiment enforcement; OAuth alone does not satisfy those gates. A direct
+experiment enforcement. A verified login alone cannot satisfy those gates. A direct
 foreground `brain()` call for an API-key member keeps that member's explicit
 route and does not enter the worker ledger unless service or allocation already
 reserved a worker. Direct
@@ -312,6 +314,46 @@ The panel shows separate custody figures and warns about low chat storage,
 blocked local exports and unconfirmed export receipts. These warnings contain
 no message text. An unused chat store need not exist. Estimated headroom
 does not reserve hardware.
+
+## Review an interrupted DeepSeek request
+
+A saved message does not prove a successful wake or reply. In the Electron
+desktop, open the affected member and select **Review original request**.
+The review reads the original receipts and local execution state without
+calling the provider or VM. Local records cannot establish whether DeepSeek
+processed or billed the request. A lost stream can remain unknown even
+after other tools in the same turn finished successfully.
+
+For an idle DeepSeek API-key turn, including startup and member-authorized
+wakes, Core requires the same current member, turn, connection and
+generation, exactly one uncertain
+model or compaction dispatch and no unsettled tools. An active worker, an
+unverified route, missing receipts or stale confirmation blocks recovery.
+Only after checking the original ID and possible billing consequences may
+the operator choose **Isolate and allow new work**.
+
+The protected interface offers the same steps. Supply the original run ID,
+review the response, then use its exact `confirmation` value and a fresh
+control operation ID for the second command.
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" service model_recovery_check \
+  --member "$MEMBER_ID" --target-operation-id "$RUN_ID"
+python -B -m reef.core --root "$REEF_CORE_ROOT" service model_recovery_fence \
+  --member "$MEMBER_ID" --target-operation-id "$RUN_ID" \
+  --operation-id "$FENCE_ID" --confirmation "$CONFIRMATION"
+```
+
+Core journals the control intent and fences the old generation. Only a
+matching completed rotation to the same connection can release local
+ownership. The affected run or resume receipt retains the unknown outcome
+and the isolation ID. Earlier pauses and the original dispatch stay on record. Nothing resends a message, repeats a model or tool
+request, undoes an effect or claims a refund. A new objective needs its own
+authorization. On a lost reply, use `service lookup --operation-id "$FENCE_ID"`.
+If the desktop reconnects while confirmation is pending, reviewing that
+same turn recovers the control ID for lookup. Core rejects another
+isolation request until the original one is resolved. Startup and lookup
+can reconcile a recorded rotation without initiating one.
 
 ## First-version lifecycle and state-loss control
 
@@ -583,9 +625,9 @@ or WAL sidecar, Core stays up and reports `conversations_database_malformed`
 once on standard error. It preserves the file. Moving it aside and
 starting again is an explicit operator recovery.
 
-Keep [scheduled OAuth maintenance](core-habitats.md#scheduled-oauth-maintenance)
-under its existing separately authorized timer. Starting the Core service does
-not install that timer or start a browser. Admitted startup invitations and
+For upgrades, see [Codex CLI maintenance](core-habitats.md#codex-cli-maintenance).
+The service can check linked accounts in the background without inference.
+Admitted startup invitations and
 recovered turns can contact the member's configured provider.
 
 ## Open Reef manually
@@ -640,8 +682,8 @@ check the client X server, SSH settings and `xauth`, then reconnect.
 Do not set `DISPLAY=:0` or disable X access controls. Reef accepts loopback
 X11 forwarding in an SSH session and refuses direct network displays.
 Only the window is forwarded. Core and the Unix socket stay on the host.
-Keep SSH connected while using the window. For [browser sign-in](browser-signin.md),
-use a browser running on the Reef host.
+Keep SSH connected while using the window. For [Codex sign-in](browser-signin.md),
+run `codex login` on the Reef host as the user running Core.
 
 ### Windows Remote Desktop
 

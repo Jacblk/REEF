@@ -19,7 +19,7 @@ from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model import (
     _Denied, _check_direct_status, _exchange, _json_object, _invalid_number, _payload_guard, _refusal_error)
-from reef.brains._impl.responses_model import OpenAIResponsesModel, _context_metadata
+from reef.brains._impl.responses_model import _context_metadata
 from reef.brains._impl.responses_stream import (
     StreamTerminalFailure, StreamUnconfirmed, _StreamTerminal, parse_responses_sse)
 from reef.brains.contracts import ModelStepError, valid_model_name
@@ -80,7 +80,7 @@ class DeepSeekResponsesModel:
         try:
             status, data = self.transport(urlsplit("https://api.deepseek.com/models"), None, headers,
                 {"timeout_seconds": 30, "max_response_bytes": 1048576}, lambda *args: True, {}, method="GET")
-            OpenAIResponsesModel._status(status)
+            _check_direct_status(status, data)
             value = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
             if type(value) is not dict or type(value.get("data")) is not list:
                 raise ValueError("Invalid model catalog")

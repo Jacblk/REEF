@@ -14,6 +14,7 @@ import {
 } from "../../components/ui/Primitives";
 import { MemberEnvironmentTab } from "./MemberEnvironmentTab";
 import { MemberConnection } from "./MemberConnection";
+import { ModelRecovery } from "./ModelRecovery";
 import { MemberSafetyTab } from "./MemberSafetyTab";
 
 type FilterMode = "all" | "active" | "attention" | "sealed";
@@ -50,6 +51,7 @@ export const MembersView: React.FC = () => {
       if (filter === "active" && m.brain_state !== "running" && m.habitat_state !== "running") return false;
       if (
         filter === "attention" &&
+        m.activity_state !== "unknown" &&
         m.lifecycle.termination_stage !== "stage_a" &&
         m.lifecycle.active_control_count === 0 &&
         !(m.lifecycle.state_loss.disclosure_count > 0 && !m.lifecycle.state_loss.continued_after_total_state_loss)
@@ -387,20 +389,23 @@ export const MembersView: React.FC = () => {
                 <Card className="p-5 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold">{t.members.currentActivity}</h3>
-                    {selected.active_started_at_ns && (
+                    {selected.activity_state === "active" && selected.active_started_at_ns && (
                       <StatusPill tone="info">
                         {t.members.runningFor.replace("{elapsed}", formatElapsed(selected.active_started_at_ns))}
                       </StatusPill>
                     )}
                   </div>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    {selected.active_operation_id
+                    {selected.activity_state === "unknown" || selected.activity_state === "held"
+                      ? translateReason(selected.activity_reason, lang) || translateState(selected.activity_state, lang)
+                      : selected.active_operation_id
                       ? lang === "zh"
                         ? "该成员当前正在执行一项已受理的活动。你可以随时请求停止，Core 会等待确认结束后再释放资源。"
                         : "An admitted activity is currently running. You can request a stop at any time; Core waits for confirmed termination before freeing resources."
                       : t.members.noActiveWork}
                   </p>
 
+                  <ModelRecovery member={selected} key={selected.member_id + selected.active_operation_id} />
                   <TechnicalDetails
                     label={t.app.technicalDetails}
                     onCopy={(v) => void copyText(v)}

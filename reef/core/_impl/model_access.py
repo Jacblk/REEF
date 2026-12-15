@@ -1,63 +1,15 @@
-"""Core-owned OAuth and model access bound to existing Reef member identities.
-
-Instances and their member proxies stay in the core process. A guest receives
-model observations through its existing core channel, never this object, a token,
-a credential record, or a credential-loader callback. This module composes the
-public brains adapters; it does not create another identity or permission store.
-"""
+"""Core model policy and member-bound access to the host Codex CLI."""
 
 import math
-from pathlib import Path
 import sys
 import threading
 import time
 
-from reef.brains import (AuthRequired, CredentialBroker, ModelStepError,
-                         OpenAIPlanOAuth, OpenAIResponsesModel, RefreshUnknown)
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelRequestPolicy, valid_model_name
+from reef.brains import AuthRequired, CodexCLI, ModelStepError, RefreshUnknown
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelRequestBlocked, ModelRequestPolicy, valid_model_name
 from reef.capabilities import Context
 from reef.capabilities.contracts import json_copy
 from reef.members import retention_allows_activity
-
-
-_CREDENTIAL = "reef-core-openai-plan"
-
-
-class _StepCredentials:
-    """Renew only at credential acquisition, after the adapter admits the payload."""
-
-    def __init__(self, broker, check):
-        self._broker, self._check = broker, check
-        self._first_lease = True
-
-    def acquire(self, reference, auth_method):
-        if not self._first_lease or auth_method != "oauth":
-            return self._broker.acquire(reference, auth_method)
-        self._first_lease = False
-        try:
-            return self._acquire_oauth(reference)
-        except RefreshUnknown as error:
-            # The credential exchange may have happened, but the adapter has
-            # not yet received a lease with which to send this model request.
-            error.model_not_sent = True
-            raise
-
-    def _acquire_oauth(self, reference):
-        try:
-            return self._broker.acquire(reference, "oauth")
-        except AuthRequired as error:
-            if str(error) != "credential_expired":
-                raise
-        # The same subject-pinned broker rechecks expiry under the profile lock
-        # and journals the exchange. No model request is ever retried here.
-        self._check()
-        result = self._broker.refresh(reference)
-        if result["state"] == "unknown":
-            raise RefreshUnknown(result["reason"])
-        if result["state"] != "ready":
-            raise AuthRequired(result["reason"])
-        self._check()
-        return self._broker.acquire(reference, "oauth")
 
 
 class _MemberModelPolicy:
@@ -101,8 +53,12 @@ class _MemberModelPolicy:
         context = Context(member_id, self._context.scope, self._context.guest_boot)
         return _MemberModel(self, context, authorize)
 
-    def _step_model(self, check):
-        return self._model()
+    def _step_model(self):
+        try:
+            return self._model()
+        except RefreshUnknown:
+            # Adapter construction precedes every possible inference send.
+            raise ModelRequestBlocked("credential_exchange_unconfirmed") from None
 
     def context_limits(self, model):
         """Explicit operator-only catalog lookup; never available on member proxies."""
@@ -120,97 +76,31 @@ class _MemberModelPolicy:
 
 
 class CoreModelAccess(_MemberModelPolicy):
-    """Trusted OAuth operator interface with a shared member-bound model policy.
+    """A registered connection alone cannot authorize the CLI login."""
 
-    ``root`` is the core's private OAuth profile, outside every guest image and
-    shared directory. Only operator auth actions or a model request open it.
-    The durable harness owns per-turn budgets; this seam caps each model step.
-    Explicit reasoning effort is trusted configuration using a supported wire
-    value; client delegation policies such as ultra are rejected. None retains
-    the original provider default.
-    """
-
-    _credential_ref = _CREDENTIAL
-    endpoint = OpenAIResponsesModel.endpoint
+    _credential_ref = None
+    endpoint = "codex-cli"
 
     def __init__(self, root, *, members, context, models,
                  max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
-                 timeout_seconds=60, oauth_factory=OpenAIPlanOAuth,
-                 model_factory=OpenAIResponsesModel, reasoning_effort=None, clock=time.time_ns,
-                 oauth_host_id=None):
-        if not callable(oauth_factory):
-            raise ValueError("A trusted OAuth factory is required")
+                 timeout_seconds=60, reasoning_effort=None, clock=time.time_ns,
+                 client=None, expected_ref=None, linked=lambda: False):
         if reasoning_effort is not None and (type(reasoning_effort) is not str or reasoning_effort not in {
                 "none", "minimal", "low", "medium", "high", "xhigh", "max"}):
             raise ValueError("Invalid core OpenAI reasoning effort")
+        client = client or CodexCLI(root)
         super().__init__(members=members, context=context, models=models,
             max_context_bytes=max_context_bytes, max_response_bytes=max_response_bytes,
-            timeout_seconds=timeout_seconds, model_factory=model_factory, clock=clock)
-        self._oauth_factory, self._oauth_root = oauth_factory, Path(root).absolute()
-        self._oauth_host_id = oauth_host_id
-        self._oauth_instance, self._oauth_lock = None, threading.Lock()
-        self._reasoning_effort = reasoning_effort
+            timeout_seconds=timeout_seconds, model_factory=client.model, clock=clock)
+        self._expected_ref, self._linked, self._effort = expected_ref, linked, reasoning_effort
 
-    @property
-    def _oauth(self):
-        # A core read or guest-tool request must not open the credential profile
-        # or contend with an interactive login. Only explicit auth/model actions
-        # acquire its storage lock; concurrent first model steps share one owner.
-        with self._oauth_lock:
-            if self._oauth_instance is None:
-                options = {} if self._oauth_host_id is None else {"host_id": self._oauth_host_id}
-                self._oauth_instance = self._oauth_factory(self._oauth_root, **options)
-            return self._oauth_instance
-
-    def status(self):
-        """Operator-only account status; no login, refresh or inference occurs."""
-        return self._oauth.status()
-
-    def identity(self):
-        """Return only the verified opaque identity used for account grouping."""
-        return self._oauth.identity()
-
-    def host_identity(self):
-        """Trusted non-secret host identity shared by new account registrations."""
-        return self._oauth.host_identity()
-
-    def begin_login(self, *, port=0):
-        """Prepare a core-local callback listener before presenting its public URL."""
-        return self._oauth.begin_login(port=port)
-
-    def refresh(self, *, refresh_window_seconds=30):
-        """Explicit operator renewal, serialized by the existing OAuth profile."""
-        return self._oauth.refresh(refresh_window_seconds=refresh_window_seconds)
-
-    def logout(self):
-        """Revoke the saved refresh token when possible and clear OAuth tokens."""
-        return self._oauth.logout()
-
-    def catalog(self):
-        """Operator-only account choices, filtered by the core's model policy."""
-        if not self._models:
-            raise ModelStepError("model_not_configured")
-        return [item for item in self._model().catalog(_CREDENTIAL) if item["slug"] in self._models]
-
-    def _step_model(self, check):
-        return self._model(refresh_guard=check)
-
-    def _model(self, *, refresh_guard=None):
-        broker = CredentialBroker(clock=self._clock, refresh_window_seconds=0)
-        try:
-            self._oauth.bind(broker, _CREDENTIAL)
-        except RefreshUnknown as error:
-            if refresh_guard is not None:
-                error.model_not_sent = True
-            raise
-        if refresh_guard is not None:
-            broker = _StepCredentials(broker, refresh_guard)
-        if self._reasoning_effort is not None:
-            return self._model_factory(broker, reasoning_effort=self._reasoning_effort)
-        return self._model_factory(broker)
+    def _model(self):
+        if not self._expected_ref:
+            raise AuthRequired("codex_cli_login_required")
+        return self._model_factory(self._expected_ref, self._effort, linked=self._linked)
 
     def __repr__(self):
-        return "CoreModelAccess(credentials=<core-owned>)"
+        return "CoreModelAccess(client=CodexCLI)"
 
 
 class _MemberModel:
@@ -317,7 +207,7 @@ class _MemberModel:
 
         check()
         try:
-            adapter = owner._step_model(check)
+            adapter = owner._step_model()
             transport_options = dict(output_options)
             if attempt is not None and getattr(adapter, "supports_request_policy", False) is True:
                 transport_options["attempt"] = attempt

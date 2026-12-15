@@ -6,10 +6,10 @@ import { systemChineseSupport } from "./chineseSupport";
 import { isDeepStrictEqual } from "node:util";
 import { BridgeManager } from "./bridge";
 import { localSetup } from "./local";
-import { OAuthTunnelManager } from "./oauthTunnel";
 import { ProfileStore } from "./profiles";
 import {
   BridgeStateEvent,
+  openDevicePage,
   ConnectionProfile,
   DesktopPreferences,
   LOCAL_REEF_ID,
@@ -26,7 +26,6 @@ const rendererPath = path.join(__dirname, "..", "dist", "index.html");
 // A packaged AppImage can mount at a different path on each launch.
 const localRepoRoot = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "..", "..");
 const bridge = new BridgeManager(localRepoRoot);
-const oauthTunnel = new OAuthTunnelManager();
 let profileStore: ProfileStore;
 
 function parseCliRoot(argv: string[]): string | null {
@@ -92,13 +91,11 @@ function createWindow(): void {
   mainWindow.on("closed", () => {
     // A disconnect emits a final state event after the WebContents is gone.
     mainWindow = null;
-    oauthTunnel.close();
     bridge.disconnect();
   });
 }
 
 function connectLocal(create: boolean) {
-  oauthTunnel.close();
   const setup = localSetup(profileStore, localRepoRoot, create);
   return bridge.connect(setup.profile, setup);
 }
@@ -150,7 +147,6 @@ function registerDesktopSetup(): void {
 function registerIpc(): void {
   if (packagedLinux) registerDesktopSetup();
   bridge.onStateChange((event: BridgeStateEvent) => {
-    if (!event.connected) oauthTunnel.close();
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send("reef:bridge:state-changed", event);
     }
@@ -179,7 +175,6 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("reef:bridge:connect", async (_event, profileId: string) => {
-    oauthTunnel.close();
     const current = profileStore.load();
     const target = current.profiles.find((p) => p.id === profileId);
     if (!target) {
@@ -197,7 +192,6 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("reef:bridge:disconnect", () => {
-    oauthTunnel.close();
     bridge.disconnect();
     return bridge.getState();
   });
@@ -216,33 +210,11 @@ function registerIpc(): void {
     ) => bridge.request(payload.action, payload.args ?? {}, payload.lane ?? "normal")
   );
 
-  ipcMain.handle(
-    "reef:oauth:open",
-    async (_event, payload: { url: string; options?: { useSshTunnel?: boolean } }) => {
-      const connected = bridge.getState();
-      const activeProfile = profileStore.load().profiles.find((p) => p.id === connected.profileId);
-      if (!connected.connected || !activeProfile || connected.mode === "demo" || connected.mode !== activeProfile.mode) {
-        return { opened: false, tunneled: false, error: "service_unavailable" };
-      }
-      try {
-        return await oauthTunnel.openLoginUrl(
-          payload.url,
-          activeProfile,
-          (validatedUrl) => shell.openExternal(validatedUrl),
-          payload.options
-        );
-      } catch (err) {
-        return {
-          opened: false,
-          tunneled: false,
-          error: err instanceof Error ? err.message : "oauth_open_failed",
-        };
-      }
-    }
-  );
-
-  ipcMain.handle("reef:oauth:close-tunnel", () => {
-    oauthTunnel.close();
+  ipcMain.handle("reef:device:open", async (_event, url: string) => {
+    const state = bridge.getState();
+    const profile = profileStore.load().profiles.find((p) => p.id === state.profileId);
+    if (!state.connected || !profile || state.mode !== profile.mode) return false;
+    return openDevicePage(url, profile, (target) => shell.openExternal(target));
   });
 
   ipcMain.handle("reef:clipboard:write", (_event, text: string) => {
@@ -275,7 +247,6 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-  oauthTunnel.close();
   bridge.disconnect();
   if (process.platform !== "darwin") {
     app.quit();

@@ -71,7 +71,8 @@ def registrations(snapshot):
     """Whitelist the non-secret registration and binding fields on every read path."""
     data = {name: [{key: row[key] for key in allowed if key in row} for row in snapshot[name]]
             for name, allowed in (
-                ("accounts", ("account_id", "alias", "provider", "state", "account_ref", "canonical_account_id")),
+                ("accounts", ("account_id", "alias", "provider", "state", "account_ref", "canonical_account_id",
+                              "subscription")),
                 ("bindings", ("member_id", "account_id", "account_ref", "state", "version",
                               "pending_operation_id")))}
     for binding, row in zip(data["bindings"], snapshot["bindings"]):

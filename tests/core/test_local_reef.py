@@ -301,7 +301,7 @@ class LocalReefTests(unittest.TestCase):
         profile = json.loads(saved)
         self.assertEqual(profile["image_sha256"], self.digest)
         self.assertEqual(profile["image"], str(raw))
-        self.assertEqual(profile["oauth_profile"], str(reef.root / "oauth"))
+        self.assertNotIn("oauth_profile", profile)
         self.assertNotIn(str(self.bundle), repr(profile))
         self.bundle.rename(self.parent / "unmounted")
         again = LocalReef().connect(create=True)["result"]

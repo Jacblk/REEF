@@ -384,9 +384,8 @@ class ConnectionAndFallbackViewTests(unittest.TestCase):
         self.assertNotIn("reef-test-secret-never-exposed", summary)
 
     def test_accounts_use_provider_neutral_copy_and_redact_credentials(self):
-        self.assertEqual(desktop.OAUTH_SIGN_IN_BUTTON, "Sign in with OpenAI OAuth")
         self.assertEqual(desktop.ACCOUNT_SECTION_NOTICE,
-                         "Manage model connections and optional OpenAI OAuth accounts.")
+                         "Manage model connections and subscription accounts.")
         payload = response()
         payload["result"]["connections"] = [
             {
@@ -415,7 +414,7 @@ class ConnectionAndFallbackViewTests(unittest.TestCase):
             "auth_method": "oauth", "model": "gpt-6.1-sol",
             "credential": {"state": "ready", "source": "oauth", "ready": True}}], "members": []})
         self.assertIn("openai-sub (OpenAI, gpt-6.1-sol, oauth, ready)", oauth)
-        self.assertIn("optional OpenAI OAuth", oauth)
+        self.assertIn("Codex CLI", oauth)
         self.assertNotIn("set-api-key", oauth)
         self.assertNotIn("ChatGPT", oauth)
 

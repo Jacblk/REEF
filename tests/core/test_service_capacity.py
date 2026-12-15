@@ -175,9 +175,13 @@ class ServiceCapacityTests(unittest.TestCase):
             self.assertEqual(service.request("snapshot_page", section="members", cursor=cursor)["reason"],
                              "snapshot_changed")
 
+    def _device_registration(self):
+        self.core._copilot_python = "unavailable-fixture"
+        route = self.core.register_account("Device", uuid4().hex, provider="GitHub-Copilot")
+        return route["result"]["account"]["account_id"]
+
     def test_activity_and_login_pages_include_older_records_by_original_id(self):
-        from tests.core._resource_fixture import default_account_id
-        account = default_account_id(self.core)
+        account = self._device_registration()
         with CoreService(self.core) as service:
             for i in range(129):
                 op = f"{i + 1:032x}"
@@ -189,7 +193,7 @@ class ServiceCapacityTests(unittest.TestCase):
             oldest = service.request("snapshot_page", section="activities", item_id=f"{1:032x}")
             self.assertEqual(oldest["result"]["items"][0]["operation_id"], f"{1:032x}")
             attempt = uuid4().hex
-            service.request("login_start", account_id=account, operation_id=attempt)
+            service.request("login_start", allow_plaintext=True, account_id=account, operation_id=attempt)
             for section in ("login_attempts", "operations"):
                 page = service.request("snapshot_page", section=section, item_id=attempt)
                 self.assertEqual(page["result"]["items"][0]["operation_id"], attempt)
@@ -197,16 +201,15 @@ class ServiceCapacityTests(unittest.TestCase):
                 self.assertNotIn("outcome", str(page))
 
     def test_legal_account_and_login_history_keeps_snapshot_transport_available(self):
+        account_id = self._device_registration()
         with CoreService(self.core) as service:
-            for _ in range(127):
+            for _ in range(126):
                 registered = service.request("account_register", alias="\U0001f600" * 80,
                                              operation_id=uuid4().hex)
                 self.assertEqual(registered["status"], "known", registered)
-            from tests.core._resource_fixture import default_account_id
-            account_id = default_account_id(self.core)
             for _ in range(128):
                 operation = uuid4().hex
-                service.request("login_start", account_id=account_id, operation_id=operation)
+                service.request("login_start", allow_plaintext=True, account_id=account_id, operation_id=operation)
                 deadline = time.monotonic() + 2
                 while service.request("login_status", operation_id=operation)["result"]["state"] in {"starting", "waiting"}:
                     self.assertLess(time.monotonic(), deadline)

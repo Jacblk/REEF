@@ -12,6 +12,16 @@ async function openSettings(page: string, client = createBrowserClient(new DemoC
   return user;
 }
 
+async function startDeviceSignIn(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Add account" }));
+  const form = within(screen.getByRole("dialog"));
+  await user.selectOptions(form.getByLabelText("Subscription provider"), "Grok Build");
+  await user.type(form.getByLabelText("Account label"), "Device");
+  await user.click(form.getByRole("button", { name: "Register account" }));
+  await user.click(await screen.findByRole("button", { name: "Sign in with device code" }));
+  await user.click(screen.getByRole("button", { name: "Allow and continue" }));
+}
+
 describe("Model providers", () => {
   it("checks the registered origin before sending a key to a custom service", async () => {
     const client = createBrowserClient(new DemoCoreBackend());
@@ -138,7 +148,7 @@ describe("Authorization center", () => {
     expect(calls.mock.calls.find(([action]) => action === "lookup")?.[1]).toEqual({ operation_id: writes[0][1]?.operation_id });
   });
 
-  it("recovers a lost login reply without starting another browser flow", async () => {
+  it("recovers a lost device sign-in reply without starting another flow", async () => {
     const client = createBrowserClient(new DemoCoreBackend());
     const request = client.request;
     const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
@@ -147,7 +157,7 @@ describe("Authorization center", () => {
       return reply;
     });
     const user = await openSettings("Authorization center", client);
-    await user.click(await screen.findByRole("button", { name: "Sign in via browser" }));
+    await startDeviceSignIn(user);
     await user.click(await screen.findByRole("button", { name: "Check original sign-in" }));
     await user.click(await screen.findByRole("button", { name: "Simulate approval" }));
     expect(await screen.findByText("Sign-in complete")).toBeInTheDocument();
@@ -169,15 +179,15 @@ describe("Authorization center", () => {
       return reply;
     });
     const user = await openSettings("Authorization center", client);
-    await user.click(await screen.findByRole("button", { name: "Refresh session" }));
+    await user.click(await screen.findByRole("button", { name: "Recheck Codex CLI" }));
     expect(await screen.findByRole("button", { name: "Check original operation" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Email & notifications" }));
     await user.click(screen.getByRole("button", { name: "Authorization center" }));
-    expect(await screen.findByRole("button", { name: "Refresh session" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Recheck Codex CLI" })).toBeDisabled();
     unavailable = false;
     await user.click(await screen.findByRole("button", { name: "Check original operation" }));
-    expect(await screen.findByText("Session ready")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh session" })).toBeEnabled();
+    expect(await screen.findByText("Subscription check passed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Recheck Codex CLI" })).toBeEnabled();
     const changes = calls.mock.calls.filter(([action]) => action === "account_refresh");
     expect(changes).toHaveLength(1);
     const checks = calls.mock.calls.filter(([action]) => action === "lookup");
@@ -218,21 +228,81 @@ describe("Authorization center", () => {
       return { ...reply, result: { ...reply.result, ...mismatch } };
     });
     const user = await openSettings("Authorization center", client);
-    await user.click(await screen.findByRole("button", { name: "Sign in via browser" }));
+    await startDeviceSignIn(user);
     expect(await screen.findByRole("button", { name: "Check original sign-in" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy sign-in link" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Sign in via browser" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Sign in with device code" })).toBeDisabled();
     expect(document.body.textContent).not.toContain("auth/start");
   });
 
-  it("consents separately to Copilot device login and shows only accounts matching the chosen model", async () => {
+  it("withholds a Grok device code when the challenge points at Kimi Code and rechecks the same login", async () => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    let mismatch = true;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      const reply = await request(action, args, lane);
+      if (action !== "login_status" || !reply.result || !mismatch) return reply;
+      return { ...reply, result: { ...reply.result, verification_uri: "https://www.kimi.com/code/authorize_device" } };
+    });
+    const user = await openSettings("Authorization center", client);
+    await user.click(await screen.findByRole("button", { name: "Add account" }));
+    const form = within(screen.getByRole("dialog"));
+    await user.selectOptions(form.getByLabelText("Subscription provider"), "Grok Build");
+    await user.type(form.getByLabelText("Account label"), "Work");
+    await user.click(form.getByRole("button", { name: "Register account" }));
+    await user.click(await screen.findByRole("button", { name: "Sign in with device code" }));
+    await user.click(screen.getByRole("button", { name: "Allow and continue" }));
+    const retry = await screen.findByRole("button", { name: "Check original sign-in" });
+    expect(screen.queryByText("DEMO-ONLY")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy sign-in link" })).toBeNull();
+    mismatch = false;
+    await user.click(retry);
+    expect(await screen.findByText("DEMO-ONLY")).toBeInTheDocument();
+    expect(calls.mock.calls.filter(([action]) => action === "login_start")).toHaveLength(1);
+  });
+
+  it("explains how to enable a missing CLI on Core and disables registration and model creation", async () => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      const reply = await request(action, args, lane);
+      if (action !== "connections" || !Array.isArray(reply.result?.presets)) return reply;
+      const presets = reply.result.presets.map((p) => p.provider === "Kimi-Code" ? { ...p, available: false } : p);
+      return { ...reply, result: { ...reply.result, presets } };
+    });
+    const user = await openSettings("Authorization center", client);
+    await user.click(await screen.findByRole("button", { name: "Add account" }));
+    const form = within(screen.getByRole("dialog"));
+    await user.selectOptions(form.getByLabelText("Subscription provider"), "Kimi Code");
+    expect(form.getByText(/REEF_KIMI_CLI/)).toBeInTheDocument();
+    await user.type(form.getByLabelText("Account label"), "My Kimi");
+    expect(form.getByRole("button", { name: "Register account" })).toBeDisabled();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getAllByRole("button", { name: "Model providers" })[0]);
+    await user.click(await screen.findByRole("button", { name: "Add provider" }));
+    const picker = within(screen.getByRole("dialog"));
+    await user.click(picker.getByRole("button", { name: /Kimi Code/ }));
+    expect(picker.getByText(/REEF_KIMI_CLI/)).toBeInTheDocument();
+    expect(picker.getByRole("button", { name: "Save connection" })).toBeDisabled();
+    expect(calls.mock.calls.some(([action]) => action === "account_register" || action === "connection_register")).toBe(false);
+  });
+
+  it.each([
+    ["GitHub Copilot", "github-copilot", "auto"],
+    ["Grok Build", "grok", "grok-4.7"],
+    ["Kimi Code", "kimi-code", "kimi-for-coding"],
+  ])("consents to %s device sign-in and only binds the corresponding account", async (name, slug, model) => {
+    const alias = "Work " + name;
     const client = createBrowserClient(new DemoCoreBackend());
     const calls = vi.spyOn(client, "request");
     const user = await openSettings("Authorization center", client);
     await user.click(await screen.findByRole("button", { name: "Add account" }));
     const form = within(screen.getByRole("dialog"));
-    await user.selectOptions(form.getByLabelText("Subscription provider"), "GitHub Copilot");
-    await user.type(form.getByLabelText("Account label"), "Work Copilot");
+    await user.selectOptions(form.getByLabelText("Subscription provider"), name);
+    if (slug !== "github-copilot") {
+      expect(form.getByText(/official CLI/)).toHaveTextContent(/subscription/i);
+    }
+    await user.type(form.getByLabelText("Account label"), alias);
     await user.click(form.getByRole("button", { name: "Register account" }));
     const login = await screen.findByRole("button", { name: "Sign in with device code" });
     await user.click(login);
@@ -245,29 +315,72 @@ describe("Authorization center", () => {
     await user.click(screen.getByRole("button", { name: "Simulate approval" }));
     expect(await screen.findByText("Sign-in complete")).toBeInTheDocument();
     expect(screen.queryByText("DEMO-ONLY")).toBeNull();
+    if (slug === "kimi-code") {
+      await user.click(screen.getByRole("button", { name: "Check session" }));
+      expect(await screen.findByText(/Saved locally/)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Refresh session" }));
+      expect(await screen.findByText(/Available K2 models.*kimi-for-coding/)).toBeInTheDocument();
+      const refresh = calls.mock.calls.find(([action]) => action === "account_refresh")?.[1];
+      expect(refresh?.operation_id).toMatch(/^[0-9a-f]{32}$/);
+      calls.mockImplementationOnce(async () => ({ status: "known", reason: null, result: {} }))
+        .mockImplementationOnce(async (_, args) => ({ status: "known", reason: null, result: {
+          action: "account_refresh", state: "settled", operation_id: args?.operation_id,
+          outcome: { status: "known", result: { account_id: refresh?.account_id,
+            authorization: { state: "ready", eligible_models: [] } } },
+        } }));
+      await user.click(screen.getByRole("button", { name: "Refresh session" }));
+      expect(await screen.findByText(/No verified K2 model/)).toBeInTheDocument();
+    }
     await user.click(screen.getAllByRole("button", { name: "Model providers" })[0]);
     await user.click(await screen.findByRole("button", { name: "Add provider" }));
     const picker = within(screen.getByRole("dialog"));
-    await user.click(picker.getByRole("button", { name: /GitHub Copilot/ }));
+    await user.click(picker.getByRole("button", { name: new RegExp(name) }));
     expect(picker.queryByLabelText("API key")).toBeNull();
-    expect(picker.getByLabelText("Model ID")).toHaveValue("auto");
+    expect(picker.getByLabelText("Model ID")).toHaveValue(model);
+    expect(picker.queryByLabelText("Reasoning effort")).toBeNull();
+    if (slug === "kimi-code") {
+      const input = picker.getByLabelText("Model ID");
+      expect(picker.getByText(/Refresh session/)).toHaveTextContent("K2");
+      await user.clear(input);
+      await user.type(input, "kimi-k3.1-pro");
+      expect(picker.getByRole("button", { name: "Save connection" })).toBeDisabled();
+      await user.clear(input);
+      await user.type(input, model);
+    }
     await user.click(picker.getByRole("button", { name: "Save connection" }));
-    expect(await screen.findByRole("article", { name: "github-copilot" })).toBeInTheDocument();
+    expect(await screen.findByRole("article", { name: slug })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^Members/ }));
     await user.click(screen.getByRole("button", { name: /Linden/ }));
     await user.click(screen.getByRole("button", { name: "Change model" }));
     const member = within(screen.getByRole("dialog"));
-    await user.selectOptions(member.getByLabelText("Model Connection"), "github-copilot");
-    expect(member.getByRole("option", { name: "Work Copilot" })).toBeInTheDocument();
-    expect(member.queryByRole("option", { name: /Primary Research OAuth/ })).toBeNull();
-    await user.selectOptions(member.getByLabelText("Verified account"), "Work Copilot");
+    await user.selectOptions(member.getByLabelText("Model Connection"), slug);
+    expect(member.getByRole("option", { name: alias })).toBeInTheDocument();
+    expect(member.queryByRole("option", { name: /Primary Research Codex/ })).toBeNull();
+    await user.selectOptions(member.getByLabelText("Verified account"), alias);
     await user.click(member.getByRole("button", { name: "Apply to member" }));
-    expect(await screen.findByText("Work Copilot")).toBeInTheDocument();
+    expect(await screen.findByText("Member connection updated.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByText(alias)).toBeInTheDocument();
+    const assignments = calls.mock.calls.filter(([action]) => action === "connection_assign");
+    expect(assignments).toHaveLength(1);
+    expect(assignments[0][1]).toMatchObject({ connection_id: slug,
+      account_id: calls.mock.calls.find(([action]) => action === "login_start")?.[1]?.account_id });
+    if (slug !== "github-copilot") {
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      await user.click(screen.getByRole("button", { name: "Authorization center" }));
+      await user.click(await screen.findByRole("button", { name: new RegExp(alias) }));
+      await user.click(await screen.findByRole("button", { name: "Sign out" }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+      expect(await screen.findByText(/Signed out locally/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Linden" })).toBeInTheDocument();
+      await user.click(screen.getAllByRole("button", { name: "Model providers" })[0]);
+      expect(await screen.findByRole("article", { name: slug })).toHaveTextContent("Needs access");
+    }
   });
 
   it("links account selection to the correct login and keeps the member assignment separate from sign-out", async () => {
     const user = await openSettings("Authorization center");
-    expect(await screen.findByText("Primary Research OAuth")).toBeInTheDocument();
+    expect(await screen.findByText("Primary Research Codex")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rowan" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Add account" }));
     const form = within(screen.getByRole("dialog"));
@@ -275,18 +388,81 @@ describe("Authorization center", () => {
     await user.click(form.getByRole("button", { name: "Register account" }));
     expect(await screen.findByRole("button", { name: /Studio/, pressed: true })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Rowan" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Sign in via browser" }));
-    await user.click(await screen.findByRole("button", { name: "Simulate approval" }));
-    expect(await screen.findByText("Sign-in complete")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Primary Research OAuth/ }));
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
-    expect(await screen.findByText("Signed out")).toBeInTheDocument();
+    expect(screen.getByText(/codex login/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Link Codex CLI" }));
+    expect(await screen.findByText("Codex CLI linked")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Primary Research Codex/ }));
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(/Codex CLI stays signed in/);
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect" }));
+    expect(await screen.findByText("Disconnected from Reef")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rowan" })).toBeInTheDocument();
   });
 });
 
 describe("Member model assignment", () => {
+  it.each(["missing", "unsupported", "expired"])("blocks %s Codex evidence and checks again before allowing assignment", async (fault) => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    let checked = false;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      const reply = await request(action, args, lane);
+      if (action === "subscription_check") checked = true;
+      if (checked || action !== "snapshot_bundle" || !Array.isArray(reply.result?.accounts)) return reply;
+      const [account] = reply.result.accounts;
+      const subscription = fault === "missing" ? undefined : { ...account.subscription,
+        ...(fault === "expired" ? { expires_at_ns: 1000 } : { models: { "gpt-5.2": ["low"] } }) };
+      return { ...reply, result: { ...reply.result, accounts: [{ ...account, subscription }] } };
+    });
+    const user = userEvent.setup();
+    render(<App clientOverride={client} />);
+    await user.click(await screen.findByRole("button", { name: /^Members(?: \d+)?$/ }));
+    await user.click(screen.getByRole("button", { name: /Linden/ }));
+    await user.click(screen.getByRole("button", { name: "Change model" }));
+    const form = within(screen.getByRole("dialog"));
+    await user.selectOptions(form.getByLabelText("Model Connection"), "codex");
+    await user.selectOptions(form.getByLabelText("Verified account"), "Primary Research Codex");
+    const apply = form.getByRole("button", { name: "Apply to member" });
+    expect(apply).toBeDisabled();
+    expect(form.getByText(/Cannot use this model/)).toBeInTheDocument();
+    expect(form.getByText(fault === "missing" ? /availability is unknown/ :
+      fault === "unsupported" ? /model or reasoning effort/ : /evidence has expired/)).toBeInTheDocument();
+    await user.click(form.getByRole("button", { name: "Check subscription" }));
+    expect(await form.findByText("Ready to use this model")).toBeInTheDocument();
+    expect(apply).toBeEnabled();
+    expect(calls.mock.calls.filter(([name]) => name === "subscription_check")).toHaveLength(1);
+    expect(calls.mock.calls.some(([name]) => name === "connection_assign")).toBe(false);
+  });
+
+  it("holds a previously ready selection after a lost or conflicting subscription check", async () => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    let attempts = 0;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action === "subscription_check" && ++attempts === 1) {
+        return { status: "unknown", result: null, reason: "service_reply_unknown" };
+      }
+      return request(action, args, lane);
+    });
+    const user = userEvent.setup();
+    render(<App clientOverride={client} />);
+    await user.click(await screen.findByRole("button", { name: /^Members(?: \d+)?$/ }));
+    await user.click(screen.getByRole("button", { name: /Linden/ }));
+    await user.click(screen.getByRole("button", { name: "Change model" }));
+    const form = within(screen.getByRole("dialog"));
+    await user.selectOptions(form.getByLabelText("Model Connection"), "codex");
+    await user.selectOptions(form.getByLabelText("Verified account"), "Primary Research Codex");
+    const apply = form.getByRole("button", { name: "Apply to member" });
+    expect(apply).toBeEnabled();
+    await user.click(form.getByRole("button", { name: "Check subscription" }));
+    expect(apply).toBeDisabled();
+    expect(form.queryByText("Ready to use this model")).toBeNull();
+    await user.click(form.getByRole("button", { name: "Check subscription" }));
+    expect(await form.findByText("Ready to use this model")).toBeInTheDocument();
+    expect(apply).toBeEnabled();
+    expect(calls.mock.calls.some(([name]) => name === "connection_assign")).toBe(false);
+  });
+
   it("distinguishes verified registrations that use the same display name", async () => {
     const client = createBrowserClient(new DemoCoreBackend());
     const request = client.request;
@@ -303,10 +479,10 @@ describe("Member model assignment", () => {
     await user.click(await screen.findByRole("button", { name: /Linden/ }));
     await user.click(screen.getByRole("button", { name: "Change model" }));
     const form = within(screen.getByRole("dialog"));
-    await user.selectOptions(form.getByLabelText("Model Connection"), "openai-oauth");
-    expect(form.getByRole("option", { name: "Primary Research OAuth · #00000001" }))
+    await user.selectOptions(form.getByLabelText("Model Connection"), "codex");
+    expect(form.getByRole("option", { name: "Primary Research Codex · #00000001" }))
       .toHaveValue("acc00000000000000000000000000001");
-    expect(form.getByRole("option", { name: "Primary Research OAuth · #22222222" })).toHaveValue("2".repeat(32));
+    expect(form.getByRole("option", { name: "Primary Research Codex · #22222222" })).toHaveValue("2".repeat(32));
   });
 
   it("keeps an interrupted selection until the original operation confirms the correct member", async () => {
@@ -349,20 +525,20 @@ describe("Member model assignment", () => {
     const change = screen.getByRole("button", { name: "Change model" });
     await user.click(change);
     const form = within(screen.getByRole("dialog"));
-    await user.selectOptions(form.getByLabelText("Model Connection"), "openai-oauth");
+    await user.selectOptions(form.getByLabelText("Model Connection"), "codex");
     expect(form.getByRole("button", { name: "Apply to member" })).toBeDisabled();
-    await user.selectOptions(form.getByLabelText("Verified account"), "Primary Research OAuth");
+    await user.selectOptions(form.getByLabelText("Verified account"), "Primary Research Codex");
     await user.click(form.getByRole("button", { name: "Apply to member" }));
-    expect(await screen.findByText("Primary Research OAuth")).toBeInTheDocument();
+    expect(await screen.findByText("Primary Research Codex")).toBeInTheDocument();
     await user.click(change);
     const next = within(screen.getByRole("dialog"));
     await user.selectOptions(next.getByLabelText("Model Connection"), "anthropic-main");
     expect(next.queryByLabelText("Verified account")).toBeNull();
     await user.click(next.getByRole("button", { name: "Apply to member" }));
-    expect(screen.queryByText("Primary Research OAuth")).toBeNull();
+    expect(screen.queryByText("Primary Research Codex")).toBeNull();
     const writes = calls.mock.calls.filter(([action]) => action === "connection_assign").map(([, args]) => args);
     expect(writes).toEqual([
-      expect.objectContaining({ connection_id: "openai-oauth", expected_generation: 1, expected_version: 0,
+      expect.objectContaining({ connection_id: "codex", expected_generation: 1, expected_version: 0,
         account_id: "acc00000000000000000000000000001" }),
       expect.objectContaining({ connection_id: "anthropic-main", expected_generation: 2, expected_version: 1 }),
     ]);

@@ -78,8 +78,9 @@ def parser():
         "habitat_capacity", "migrate_ports", "release_ports", "resume_allocation",
         "preview_deployment", "migrate_deployment", "rollback_deployment",
         "accounts", "account_register", "account_bind", "account_verify", "account_refresh",
+        "account_logout", "account_status",
         "login_start", "login_status", "login_cancel", "resources", "subscription_check",
-        "resource_events", "activity_stop", "conversation_open",
+        "resource_events", "activity_stop", "model_recovery_check", "model_recovery_fence", "conversation_open",
         "conversations", "conversation_history", "conversation_send",
         "conversation_lookup", "group_create", "group_read", "group_manage",
         "invitations", "invitation_respond", "recovery_status",
@@ -101,7 +102,8 @@ def parser():
     service.add_argument("--target-first", type=int)
     service.add_argument("--destination", help="New private local recovery staging directory")
     service.add_argument("--operation-id")
-    service.add_argument("--target-operation-id", help="Original active service request to interrupt")
+    service.add_argument("--target-operation-id", help="Original activity for interruption or review")
+    service.add_argument("--confirmation", help="Exact model_recovery_check confirmation for isolation")
     service.add_argument("--objective")
     service.add_argument("--account", dest="account_id")
     service.add_argument("--alias")
@@ -184,15 +186,14 @@ def parser():
     init = commands.add_parser("init")
     init.add_argument("--image", type=Path, required=True,
                       help="Trusted bootable minimal Debian 13 amd64 raw disk matching --disk-mb")
-    init.add_argument("--oauth-profile", type=Path, help="Reuse a private Reef OAuth profile on the same core host")
     init.add_argument("--max-members", type=int, help="Optional live enrollment ceiling")
     init.add_argument("--memory-mb", type=int, default=1024, help="Guest RAM in MiB (default 1024)")
     init.add_argument("--vcpus", type=int, default=1)
     init.add_argument("--disk-mb", type=int, default=20480, help="Guest disk size in MiB (default 20480)")
     login = commands.add_parser("login",
-        help="Configure a provider connection (API key, local loopback, or optional OpenAI OAuth)")
-    login.add_argument("service", nargs="?", default=None,
-        help="Service preset id (e.g. openai, anthropic, deepseek, gemini, openrouter, ollama, custom, or openai-oauth)")
+        help="Configure a provider connection (API key, local loopback, or Codex CLI)")
+    login.add_argument("service",
+        help="Service preset id (e.g. openai, anthropic, deepseek, gemini, openrouter, ollama, custom, or codex)")
     login.add_argument("--connection", default=None,
         help="Connection id to register or update (defaults to the service id)")
     login.add_argument("--model", default=None, help="Explicit model id to store for this connection")
@@ -207,19 +208,15 @@ def parser():
         help="Reasoning effort level accepted by this provider")
     login.add_argument("--stdin", action="store_true",
         help="Read the API key from a trusted pipe, never a command argument")
-    login.add_argument("--port", type=int, default=0,
-        help="Core loopback callback port for OpenAI OAuth; forward the same port over SSH")
-    login.add_argument("--wait-seconds", type=float, default=900)
+    login.add_argument("--account", help="Registered account ID to link to the current Codex CLI login")
     logout = commands.add_parser("logout",
-        help="Remove a saved API key or revoke and clear optional OpenAI OAuth tokens")
+        help="Remove a saved API key or disconnect a subscription registration")
     logout.add_argument("--connection", default=None, help="API-key connection whose saved key should be removed")
-    logout.add_argument("--account", default=None, help="OAuth account registration id to sign out")
+    logout.add_argument("--account", default=None, help="Subscription account ID to disconnect")
     commands.add_parser("status")
     models_cmd = commands.add_parser("models", help="List available models for a configured connection")
     models_cmd.add_argument("--connection", default=None, help="Registered connection id (defaults to fallback connection if configured)")
-    refresh = commands.add_parser("refresh", help="Explicitly renew the core's optional OpenAI OAuth session near expiry")
-    refresh.add_argument("--refresh-window-seconds", type=int, default=30, metavar="SECONDS",
-                         help="Renew when at most this many seconds remain (0-300; default: 30)")
+    models_cmd.add_argument("--account", help="Linked Codex account ID for a subscription catalog")
     commands.add_parser("migrate-connections", help="Verify and move legacy connection records offline")
     request_status = commands.add_parser("request-status", help="Read a connection's inference limits offline")
     request_status.add_argument("--connection", required=True)
@@ -272,7 +269,7 @@ def parser():
     local_cmd.add_argument("--provider", default="Ollama", help="Local preset (Ollama, LMStudio, or Custom)")
     local_cmd.add_argument("--endpoint", default=None, help="Loopback endpoint URL (for Custom local servers)")
     local_cmd.add_argument("--reasoning-effort", default="max")
-    provider = commands.add_parser("register-openai", help="Register an immutable model profile using the optional core OpenAI OAuth account")
+    provider = commands.add_parser("register-openai", help="Register an immutable model profile using the Codex CLI account")
     provider.add_argument("--connection", required=True)
     provider.add_argument("--model", required=True)
     provider.add_argument("--reasoning-effort", required=True,
@@ -409,7 +406,7 @@ def run(options):
         arguments = {name: getattr(options, name) for name in (
             "section", "item_id", "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb", "expected_first", "target_first",
             "target_version", "verified_runtime",
-            "member_id", "operation_id", "target_operation_id", "objective", "account_id", "alias", "expected_version",
+            "member_id", "operation_id", "target_operation_id", "confirmation", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
             "request_id", "stage_a_id", "intent", "display_name", "reason", "scope", "expires_at_ns",
             "terms_hash", "withdrawal_seconds", "evidence_until_ns",
@@ -504,12 +501,10 @@ def run(options):
         finally:
             for number, handler in previous.items():
                 signal.signal(number, handler)
-    if options.action == "refresh" and not 0 <= options.refresh_window_seconds <= 300:
-        raise ValueError("Invalid OAuth refresh window")
     if options.action == "init":
         Core.provision(options.root, image=options.image,
             max_members=options.max_members, memory_mb=options.memory_mb, vcpus=options.vcpus,
-            disk_mb=options.disk_mb, oauth_profile=options.oauth_profile)
+            disk_mb=options.disk_mb)
         return {"status": "known", "result": {"initialized": True}}
     core = Core(options.root)
     if options.action == "recovery-status":
@@ -640,15 +635,13 @@ def run(options):
             "current_binding_command": "read --member MEMBER_ID"}}
     if options.action == "login":
         service = options.service.strip().lower() if isinstance(options.service, str) else None
-        if service is None or service == "openai-oauth":
-            if not .1 <= options.wait_seconds <= 900:
-                raise ValueError("Invalid login wait budget")
-            attempt = core.models.begin_login(port=options.port)
-            try:
-                print("OpenAI OAuth sign-in URL: " + attempt.public_url, flush=True)
-                return {"status": "known", "result": attempt.finish(timeout_seconds=options.wait_seconds)}
-            finally:
-                attempt.close()
+        if service == "codex":
+            if (not options.account or options.connection or options.model or options.endpoint or options.protocol
+                    or options.auth_method or options.allow_env or options.stdin):
+                return {"status": "rejected", "reason": "codex_account_required"}
+            return core.check_codex(options.account, link=True)
+        if options.account:
+            raise ValueError("An account ID is only accepted for Codex")
         connection_id = options.connection or service
         if service == "custom":
             registered = _register_api_key(
@@ -684,17 +677,20 @@ def run(options):
     if options.action == "logout":
         if options.connection:
             return {"status": "known", "result": core.remove_api_key(options.connection)}
-        return {"status": "known", "result": core.logout_oauth(options.account)}
-    if options.action == "refresh":
-        return {"status": "known", "result": core.models.refresh(
-            refresh_window_seconds=options.refresh_window_seconds)}
+        if not options.account:
+            return {"status": "rejected", "reason": "account_required"}
+        return {"status": "known", "result": core.logout_account(options.account)}
     if options.action == "status":
-        return {"status": "known", "result": core.models.status()}
+        return {"status": "known", "result": core.accounts_snapshot()}
     if options.action == "models":
         connection_id = options.connection or core.default_connection()
         if connection_id is None:
             return {"status": "rejected", "reason": "model_not_configured"}
         access = core.model_access(connection_id)
+        if access.endpoint == "codex-cli":
+            if not options.account:
+                return {"status": "rejected", "reason": "codex_account_required"}
+            return core.check_codex(options.account)
         return {"status": "known", "result": access.catalog()}
     if options.action == "create":
         return core.create_member(options.name, options.note, options.operation_id, connection_id=options.connection)

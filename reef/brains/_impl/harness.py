@@ -26,7 +26,7 @@ from reef.brains._impl import memory_context as lineage
 from reef.brains._impl import input_budget as capacity
 from reef.brains._impl import inference, journal_capacity, journal_evidence, transcripts
 from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, MODEL_REQUEST_MAX_BYTES,
-                                  InputBudgetPolicy, ModelRequestPolicy, ModelStepError)
+                                  InputBudgetPolicy, ModelRequestBlocked, ModelRequestPolicy, ModelStepError)
 from reef.capabilities import Session
 from reef.capabilities.contracts import json_copy, response
 
@@ -1167,9 +1167,9 @@ class ReefAgentBackend:
                         turn=document["model_steps"],
                     )
                 result = self._infer(call, key, document, settings, model_guard, payload)
-            except AuthRequired as error:
+            except (AuthRequired, ModelRequestBlocked) as error:
                 if self.trace is not None and trace_n is not None:
-                    self.trace.response(trace_n, ok=False, error="AuthRequired")
+                    self.trace.response(trace_n, ok=False, error=type(error).__name__)
                 self._provider_refused(call, key, document, error)
                 return self._result(call, document, confirms=confirms)
             except RefreshUnknown:
@@ -1367,7 +1367,7 @@ class ReefAgentBackend:
             model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings,
                                             "compaction", dispatch_id)
             result = self._infer(call, key, document, settings, model_guard, payload, summary_step=step)
-        except AuthRequired as error:
+        except (AuthRequired, ModelRequestBlocked) as error:
             self._provider_refused(call, key, document, error)
             return False
         except RefreshUnknown:
@@ -1451,7 +1451,8 @@ class ReefAgentBackend:
         reason = "credential_required" if credential_error else error.reason
         # The trusted adapter can confirm a pending credential exchange
         # preceded model dispatch. A raw RefreshUnknown has no such guarantee.
-        not_sent = (missing or reason == "credential_exchange_unconfirmed") and not step.get("possible_duplicate_charge")
+        refused_before_send = missing or isinstance(error, ModelRequestBlocked) or reason == "credential_exchange_unconfirmed"
+        not_sent = refused_before_send and not step.get("possible_duplicate_charge")
         if not_sent:
             document["model_steps"] -= 1
         step.update(phase="not_sent" if not_sent else "completed", rejection_reason=reason,

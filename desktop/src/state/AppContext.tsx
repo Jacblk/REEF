@@ -25,9 +25,10 @@ export interface ToastItem {
 export interface PendingOperation {
   operationId: string;
   profileId: string | null;
-  kind: "message" | "hardware" | "stop" | "assignment" | "account" | "login" | "registration";
+  kind: "message" | "recovery" | "hardware" | "stop" | "assignment" | "account" | "login" | "registration";
   maintenance?: "account_refresh" | "account_verify" | "account_logout";
   assignment?: ConnectionAssignment;
+  recoveryTarget?: string;
   targetId: string;
 }
 

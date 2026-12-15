@@ -35,6 +35,8 @@ export interface MemberSummary {
   can_stop: boolean;
   active_operation_id: string | null;
   active_started_at_ns: number | null;
+  activity_state?: string;
+  activity_reason?: string;
   restart_recovery: string | null;
   lifecycle: MemberLifecycleSummary;
   unavailable: string[];
@@ -78,7 +80,20 @@ export interface BirthRequestSummary {
   }>;
 }
 
+export interface CodexSubscription {
+  eligible: boolean;
+  linked: boolean;
+  plan: string | null;
+  reason: string | null;
+  observed_at_ns: number | null;
+  expires_at_ns: number | null;
+  models: Record<string, string[]>;
+  primary?: { used_percent: number; minutes: number | null };
+  secondary?: { used_percent: number; minutes: number | null };
+}
+
 export interface AccountRegistration {
+  subscription?: CodexSubscription;
   provider: string;
   account_id: string;
   alias: string;
@@ -119,6 +134,7 @@ export interface ConnectionEntry {
   model: string | null;
   auth_method: string;
   endpoint: string | null;
+  reasoning_effort?: string;
   credential_state: string;
   ready: boolean;
   protocol: string;
@@ -129,6 +145,7 @@ export interface ConnectionEntry {
 }
 
 export interface ProviderPreset {
+  available?: boolean;
   service_id: string;
   provider: string;
   label: string;
@@ -238,7 +255,17 @@ export interface ConversationItem {
   state?: string;
 }
 
+export interface WakeReceipt {
+  member_id: string;
+  operation_id?: string | null;
+  state: string;
+  activity_state?: string;
+  reason?: string | null;
+}
+
 export interface ChatMessage {
+  wake?: WakeReceipt;
+  wakes?: WakeReceipt[];
   message_id: string;
   conversation_id: string;
   author_id: string;
@@ -380,6 +407,27 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+export function codexCheck(raw: unknown, id: unknown): CodexSubscription | undefined {
+  const check = record(raw);
+  if (!id || check.account_id !== id) return undefined;
+  const models = Object.fromEntries(Object.entries(record(check.models)).flatMap(([model, efforts]) =>
+    Array.isArray(efforts) && efforts.every((s) => typeof s === "string") ? [[model, efforts]] : []));
+  const window = (raw: unknown) => {
+    const data = record(raw);
+    const percent = numberOrNull(data.used_percent);
+    return percent !== null && percent >= 0 && percent <= 100
+      ? { used_percent: percent, minutes: numberOrNull(data.minutes) } : undefined;
+  };
+  return {
+    eligible: check.eligible === true && check.reason === null && check.linked === true,
+    linked: check.linked === true, models,
+    plan: typeof check.plan === "string" ? check.plan : null,
+    reason: typeof check.reason === "string" ? check.reason : null,
+    observed_at_ns: numberOrNull(check.observed_at_ns), expires_at_ns: numberOrNull(check.expires_at_ns),
+    primary: window(check.primary), secondary: window(check.secondary),
+  };
+}
+
 function subscriptionObservation(o: Record<string, unknown>) {
   // Only Core can decide whether evidence is fresh for the selected account.
   const raw = String(o.availability ?? o.status ?? "unknown");
@@ -461,6 +509,8 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
               : null,
         active_operation_id: typeof activity.operation_id === "string" ? activity.operation_id : null,
         active_started_at_ns: numberOrNull(activity.created_at_ns),
+        activity_state: typeof activity.state === "string" ? activity.state : undefined,
+        activity_reason: typeof activity.reason === "string" ? activity.reason : undefined,
         can_stop: activity.stop_state === "none" && typeof activity.operation_id === "string",
         restart_recovery: typeof m.restart_recovery === "string" ? m.restart_recovery : null,
         lifecycle: {
@@ -568,6 +618,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       account_id: String(a.account_id ?? ""),
       alias: String(a.alias ?? a.account_id ?? "Account"),
       provider: String(a.provider ?? "OpenAI"),
+      subscription: codexCheck(a.subscription, a.account_id),
       state: String(a.state ?? "unverified"),
       account_ref: typeof a.account_ref === "string" ? a.account_ref : null,
       canonical_account_id: typeof a.canonical_account_id === "string" ? a.canonical_account_id : null,
@@ -594,6 +645,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       model: typeof c.model === "string" ? c.model : null,
       auth_method: c.auth_method === "api_key" ? "api_credentials" : String(c.auth_method ?? ""),
       endpoint: typeof c.endpoint === "string" ? c.endpoint : null,
+      reasoning_effort: typeof c.reasoning_effort === "string" ? c.reasoning_effort : undefined,
       credential_state: String(record(c.credential).state ?? ""),
       ready: record(c.credential).ready === true,
       protocol: String(c.protocol ?? ""),

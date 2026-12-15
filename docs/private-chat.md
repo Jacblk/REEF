@@ -99,6 +99,18 @@ Group visibility continues to require joining the group.
 
 ## Saving and waking are different effects
 
+The desktop shows **Saved** for local retention. Outgoing history also shows
+each wake and, when available, the state and reason from its original activity
+receipt. A failed wake can coexist with a saved message. A running turn,
+an access hold, an execution failure and an unknown result are different
+states. A group mention has a separate result for each targeted member.
+A resume updates the status shown for its original activity. If history
+cannot be loaded after a send, the desktop still distinguishes the saved
+receipt and any wake refusal from a failure to read the conversation.
+History joins only the sender's original attempts. Reopening the chat cannot
+wake a member or retry a model call. For eligible interrupted DeepSeek calls
+see [review and isolation](desktop-service.md#review-an-interrupted-deepseek-request).
+
 A private message first acquires durable history acceptance for each
 participant. Only target acceptance permits a direct wake. Core then makes one
 immediate attempt under the existing member/account/resource admission rules.

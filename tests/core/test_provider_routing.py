@@ -16,7 +16,8 @@ from uuid import uuid4
 
 from reef.brains import BrainManager, ModelStepError, OpenAIResponsesModel, DeepSeekResponsesModel
 from reef.capabilities import Context, Session, WorkspaceAdapter
-from reef.core import Core, CoreApiKeyAccess, CoreModelAccess
+from reef.core import Core, CoreApiKeyAccess
+from tests.core._subscription_access import SyntheticSubscriptionAccess
 from reef.habitats import QemuManager
 from tests.habitats._image import raw_image
 
@@ -87,10 +88,7 @@ class ProviderRoutingTests(unittest.TestCase):
 
             def bind(self, broker, reference):
                 owner.oauth_bindings.append(reference)
-                record = {"subject": "oauth-owner", "access_token": "oauth-fixture-key",
-                    "refresh_token": "oauth-fixture-refresh", "expires_ns": time.time_ns() + 3_600_000_000_000}
-                broker.register_oauth(reference, load=lambda: record, save=lambda value: None,
-                    refresh=lambda value: owner.fail("Unexpected credential refresh"), expected_subject="oauth-owner")
+                broker.register_api(reference, lambda: "oauth-fixture-key")
 
         def transport(provider):
             def send(endpoint, body, headers, settings, guard, arguments, **options):
@@ -112,10 +110,10 @@ class ProviderRoutingTests(unittest.TestCase):
             return send
 
         def oauth_access(root, **configuration):
-            result = CoreModelAccess(root, **configuration, oauth_factory=OAuthIO,
+            result = SyntheticSubscriptionAccess(root, **configuration, oauth_factory=OAuthIO,
                 model_factory=lambda broker, **options: OpenAIResponsesModel(
                     broker, **options, transport=transport("OpenAI")))
-            result.identity = lambda: {"provider": "openai",
+            result.identity = lambda: {"provider": "codex",
                 "account_identity": self.account_identities.get(Path(root).name, "a" * 64)}
             result.host_identity = lambda: "urn:uuid:00000000-0000-4000-8000-000000000001"
             return result
@@ -368,8 +366,12 @@ class ProviderRoutingTests(unittest.TestCase):
         member = self.create("Waiting")
         self.start(member)
         operation = uuid4().hex
-        self.steps["OpenAI"].append(b'data: {"type":"response.failed","response":{"error":'
-                                    b'{"code":"subscription_sharing_usage_limit_exceeded"}}}\n\n')
+        def refusal(payload):
+            failure = ModelStepError("model_quota_exhausted")
+            failure.provider_observation = {"code": failure.reason, "phase": "response"}
+            raise failure
+
+        self.steps["OpenAI"].append(refusal)
         result = self.run_member(member, "Wait for renewed allowance", operation)
         self.assertEqual(result["result"]["operation_state"], "held", result)
         self.core.configure_request("reef-core", first_response_seconds=30, max_response_bytes=8192)

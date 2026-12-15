@@ -63,13 +63,13 @@ documents still print those commands; do not run them.
 Core habitats, documented in [core and habitats](core-habitats.md) and
 [model connections and authentication](model-authentication.md), are the
 core-managed path with multi-provider API-key presets, local loopback servers
-(`auth_method="none"`), and optional OpenAI OAuth.
+(`auth_method="none"`), and optional client-managed subscriptions.
 
 `python -B -m reef.brains.agent --help` remains a separate filesystem-only
 operator CLI for the Reef-owned loop, member capability sessions and durable
 local harness. See the [agent guide](reef-agent.md) for configuration,
-delegated tools and recovery. External runtimes connect via `ACPBackend`; the
-earlier Codex app-server adapter has been retired.
+delegated tools and recovery. External runtimes connect via `ACPBackend`.
+The Codex CLI supplies individual model steps inside the Reef-owned loop.
 
 The [core/habitat architecture](core-habitats.md) assigns credential ownership
 and model execution to core and tool execution to independent member QEMU guests.

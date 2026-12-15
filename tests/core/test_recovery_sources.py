@@ -24,7 +24,7 @@ class RecoverySourceTests(unittest.TestCase):
             self.assertEqual(captured["version"], 1)
             self.assertEqual(captured["conversations"], {"state": "not_enabled"})
             self.assertEqual(captured["service"], {"state": "not_enabled"})
-            self.assertEqual(captured["accounts"]["accounts"][0]["account_ref"], "openai:" + "a" * 64)
+            self.assertEqual(captured["accounts"]["accounts"][0]["account_ref"], "codex:" + "a" * 64)
             self.assertEqual(captured["resources"]["state"], "captured")
             self.assertEqual(captured["autonomy"]["policies"], [])
         self.assertFalse((self.root / "conversations").exists())
@@ -69,7 +69,7 @@ class RecoverySourceTests(unittest.TestCase):
             grant = next(row for row in captured["resources"]["grants"] if row["operation_id"] == original)
             self.assertEqual(grant["state"], "unknown")
             self.assertEqual(grant["member_id"], member)
-            self.assertEqual(grant["account_ref"], "openai:" + "a" * 64)
+            self.assertEqual(grant["account_ref"], "codex:" + "a" * 64)
             self.assertEqual(grant["execution_id"], before["execution_id"])
             self.assertEqual(grant["turn_id"], before["turn_id"])
             dispatches = captured["resources"]["dispatches"]

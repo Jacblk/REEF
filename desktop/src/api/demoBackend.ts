@@ -2,12 +2,12 @@ import type {
   BridgeStateEvent,
   ConnectionProfile,
   DesktopPreferences,
-  OAuthOpenResult,
   ProfileStoreData,
   RequestLane,
   ServiceReply,
 } from "../../electron/shared";
 import { demoPresets } from "./demoPresets";
+import { acceptsCodingModel, deviceLoginPages } from "../../electron/shared";
 import { generateOperationId, type AccountBinding } from "../types/reef";
 
 const nowNs = () => Date.now() * 1_000_000;
@@ -108,7 +108,7 @@ export class DemoCoreBackend {
       habitat_state: "ready",
       autonomy: { state: "eligible", reason: null },
       connection: {
-        connection_id: "openai-oauth",
+        connection_id: "codex",
         provider: "OpenAI",
         model: "gpt-5.2",
         auth_method: "oauth",
@@ -256,7 +256,7 @@ export class DemoCoreBackend {
       accepted_ns: number;
       expires_ns: number;
       mentions: string[];
-      wakes: Array<{ member_id: string; status: string }>;
+      wakes: Array<{ member_id: string; state: string }>;
       retention_saved: boolean;
     }>
   > = {
@@ -312,7 +312,7 @@ export class DemoCoreBackend {
         accepted_ns: minsAgo(22),
         expires_ns: daysFromNow(7),
         mentions: ["22222222222222222222222222222222"],
-        wakes: [{ member_id: "22222222222222222222222222222222", status: "queued" }],
+        wakes: [{ member_id: "22222222222222222222222222222222", state: "queued" }],
         retention_saved: true,
       },
     ],
@@ -356,7 +356,7 @@ export class DemoCoreBackend {
     {
       account_id: "acc00000000000000000000000000001",
       provider: "OpenAI",
-      alias: "Primary Research OAuth",
+      alias: "Primary Research Codex",
       state: "verified",
       account_ref: "acct_ref_01a9f2",
       canonical_account_id: "canon_01a9f2",
@@ -398,30 +398,40 @@ export class DemoCoreBackend {
       ready: true,
     },
     {
-      connection_id: "openai-oauth",
+      connection_id: "codex",
       provider: "OpenAI",
       model: "gpt-5.2",
       auth_method: "oauth",
-      protocol: "openai-responses",
+      protocol: "codex-cli",
+      reasoning_effort: "high",
       allow_env: false,
       ready: true,
     },
   ];
 
+  private codexCheck(account_id: string, state: string) {
+    const linked = state === "verified" && !this.signedOut.has(account_id);
+    return { account_id, linked, eligible: linked, reason: linked ? null : "codex_cli_login_required",
+      plan: linked ? "plus" : null, models: linked ? { "gpt-5.2": ["high", "max"] } : {},
+      primary: linked ? { used_percent: 18, minutes: 300 } : null,
+      observed_at_ns: linked ? nowNs() : null, expires_at_ns: linked ? nowNs() + 600e9 : null };
+  }
+
   private connectionRows() {
-    return this.connections.map(({ ready, ...c }) => ({
-      ...c,
-      credential: {
-        ready: c.auth_method === "oauth" ? this.accounts.some((a) => a.provider === c.provider && a.state === "verified") : ready,
+    return this.connections.map(({ ready: configured, ...c }) => {
+      const ready = c.auth_method === "oauth" ? this.accounts.some((a) =>
+        a.provider === c.provider && a.state === "verified" && !this.signedOut.has(a.account_id)) : configured;
+      return { ...c, credential: {
+        ready,
         saved: ready && c.auth_method === "api_credentials",
         source: ready ? (c.auth_method === "api_credentials" ? "saved" : c.auth_method) : "",
-      },
-    }));
+      } };
+    });
   }
 
   private receipts = new Map<string, Record<string, unknown>>();
   private signedOut = new Set<string>();
-  private loginAttempts = new Map<string, { account_id: string; state: string; url: string }>();
+  private loginAttempts = new Map<string, { account_id: string; state: string }>();
 
   async request(
     action: string,
@@ -484,7 +494,8 @@ export class DemoCoreBackend {
               admission_frozen: false,
             },
           },
-          accounts: this.accounts,
+          accounts: this.accounts.map((a) => a.provider === "OpenAI"
+            ? { ...a, subscription: this.codexCheck(a.account_id, a.state) } : a),
           login_attempts: Array.from(this.loginAttempts, ([operation_id, item]) => ({
             operation_id, account_id: item.account_id, state: item.state,
           })),
@@ -597,7 +608,7 @@ export class DemoCoreBackend {
         accepted_ns: nowNs(),
         expires_ns: daysFromNow(7),
         mentions,
-        wakes: mentions.map((id) => ({ member_id: id, status: "queued" })),
+        wakes: mentions.map((id) => ({ member_id: id, state: "queued" })),
         retention_saved: true,
       };
       list.push(msg);
@@ -1082,7 +1093,8 @@ export class DemoCoreBackend {
       const connection_id = String(args.connection_id);
       const preset = demoPresets.find((p) => p.provider === args.provider &&
         (p.auth_method === args.auth_method || p.provider === "Custom"));
-      if (!preset || !args.model || this.connections.some((c) => c.connection_id === connection_id)) {
+      if (!preset || !args.model || (preset.auth_method === "oauth" && !acceptsCodingModel(preset.provider, String(args.model))) ||
+          this.connections.some((c) => c.connection_id === connection_id)) {
         return { status: "rejected", result: null, reason: "invalid_service_request" };
       }
       const auth_method = String(args.auth_method);
@@ -1092,8 +1104,9 @@ export class DemoCoreBackend {
       }
       this.connections.push({
         connection_id, provider: preset.provider, protocol: String(args.protocol || preset.protocol),
+        ...(args.reasoning_effort ? { reasoning_effort: String(args.reasoning_effort) } : {}),
         model: String(args.model), auth_method, allow_env: args.allow_env === true,
-        ready: auth_method === "none" || (auth_method === "oauth" && this.accounts.some((a) => a.state === "verified")),
+        ready: auth_method === "none",
       });
       return { status: "known", reason: null, result: { connection_id } };
     }
@@ -1155,15 +1168,27 @@ export class DemoCoreBackend {
       if (!acc) return { status: "rejected", result: null, reason: "account_action_unavailable" };
       const account_id = acc.account_id;
       if (action === "account_logout") this.signedOut.add(account_id);
+      if (acc.provider === "OpenAI") {
+        if (action === "account_verify") {
+          acc.state = "verified";
+          acc.account_ref = acc.account_ref || "demo:" + account_id;
+          this.signedOut.delete(account_id);
+        }
+        if (action === "subscription_check") {
+          const check = this.codexCheck(account_id, acc.state);
+          return { status: "known", reason: check.reason, result: check };
+        }
+      }
       const ready = acc.state === "verified" && !this.signedOut.has(account_id);
       const state = ready ? "ready" : "auth_required";
       if (action === "account_status") return { status: "known", result: { account_id, state }, reason: null };
       if (action === "subscription_check") return { status: "rejected", result: null, reason: "subscription_source_not_configured" };
       const operation_id = String(args.operation_id);
       const outcome = action === "account_logout"
-        ? { status: "known", result: { account_id, revoked: true }, reason: null }
+        ? { status: "known", result: { account_id, revoked: false }, reason: null }
         : ready ? { status: "known", result: action === "account_verify" ? { account: { ...acc } }
-          : { account_id, authorization: { state } }, reason: null }
+          : { account_id, authorization: { state,
+              ...(acc.provider === "Kimi-Code" ? { eligible_models: ["kimi-for-coding"] } : {}) } }, reason: null }
         : { status: "rejected", result: null, reason: "account_authorization_unavailable" };
       const receipt = { operation_id, action, state: "settled", outcome };
       this.receipts.set(operation_id, receipt);
@@ -1224,16 +1249,17 @@ export class DemoCoreBackend {
 
     if (action === "login_start") {
       const account = this.accounts.find((a) => a.account_id === args.account_id);
-      if (account?.provider === "GitHub-Copilot" && args.allow_plaintext !== true) {
-        return { status: "rejected", result: null, reason: "copilot_storage_consent_required" };
+      if (account && deviceLoginPages(account.provider) && args.allow_plaintext !== true) {
+        return { status: "rejected", result: null, reason: account.provider === "GitHub-Copilot"
+          ? "copilot_storage_consent_required" : "coding_cli_storage_consent_required" };
       }
       const opId = String(args.operation_id ?? generateOperationId());
-      const state = generateOperationId() + "demo";
-      const url = `http://127.0.0.1:43210/auth/start?state=${state}`;
+      if (!account || !deviceLoginPages(account.provider)) {
+        return { status: "rejected", result: null, reason: "codex_cli_login_required" };
+      }
       this.loginAttempts.set(opId, {
         account_id: String(args.account_id ?? ""),
         state: "waiting",
-        url,
       });
       return { status: "known", reason: null, result: { operation_id: opId, state: "starting" } };
     }
@@ -1242,13 +1268,12 @@ export class DemoCoreBackend {
       const opId = String(args.operation_id ?? "");
       const attempt = this.loginAttempts.get(opId);
       if (!attempt) return { status: "rejected", result: null, reason: "operation_not_found" };
-      const device = this.accounts.find((a) => a.account_id === attempt.account_id)?.provider === "GitHub-Copilot";
+      const device = deviceLoginPages(this.accounts.find((a) => a.account_id === attempt.account_id)?.provider ?? "")?.[0];
       return {
         status: "known",
         reason: null,
         result: { operation_id: opId, account_id: attempt.account_id, state: attempt.state,
-          ...(attempt.state !== "waiting" ? {} : device ?
-            { verification_uri: "https://github.com/login/device", device_code: "DEMO-ONLY" } : { public_url: attempt.url }) },
+          ...(attempt.state === "waiting" && device ? { verification_uri: device, device_code: "DEMO-ONLY" } : {}) },
       };
     }
 
@@ -1355,11 +1380,8 @@ export function createBrowserClient(backend = new DemoCoreBackend()) {
     ): Promise<ServiceReply<T>> {
       return (await backend.request(action, args, lane)) as ServiceReply<T>;
     },
-    async openLoginUrl(_url: string, options?: { useSshTunnel?: boolean }): Promise<OAuthOpenResult> {
-      return { opened: true, tunneled: Boolean(options?.useSshTunnel) };
-    },
-    async closeLoginTunnel(): Promise<void> {
-      return;
+    async openDevicePage() {
+      return false;
     },
     async copyToClipboard(text: string): Promise<void> {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {

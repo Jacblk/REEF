@@ -4,7 +4,7 @@ REEF separates **model connections** (provider, wire protocol, endpoint, and
 model ID) from **core-owned credentials** (saved API keys or optional subscription
 accounts). A Core root initializes with no top-level `model` field in
 `core.json`, no `default_model` field in `service snapshot`, and an empty
-`accounts.json` (no implicit all-zero OAuth account); each member binds to an
+`accounts.json` (no implicit subscription account); each member binds to an
 explicit connection.
 
 ## Authentication methods
@@ -13,8 +13,9 @@ explicit connection.
 | --- | --- | --- | --- |
 | Provider API key | `api_credentials` | Core-private `credentials/<connection_id>/api-key.json` (`0o600`, DPAPI on Windows); optional opt-in host env var via `--allow-env` | Official HTTPS presets (OpenAI, Anthropic, DeepSeek, OpenRouter, Gemini, Kimi, Qwen, GLM, MiniMax, xAI, Groq, Mistral) and Custom HTTPS/loopback endpoints |
 | Local loopback server | `none` | None required | Loopback-only local servers (`localhost`, `127.0.0.1`, `::1`), including Ollama, LM Studio, and Custom loopback Chat Completions servers |
-| OpenAI OAuth (optional) | `oauth` | Core-private OAuth profile (`0o700`/`0o600`, DPAPI on Windows) | Optional OpenAI OAuth subscription route (`register-openai`, browser sign-in, explicit refresh, and `logout` revocation) |
+| OpenAI via Codex CLI | `oauth` | The official CLI on the Linux Core host owns the ChatGPT login. Reef pins a user and workspace digest | ChatGPT subscription via `register-openai` and a linked CLI account |
 | GitHub Copilot (optional) | `oauth` | Per-registration SDK storage under the Core root, enabled by the host owner | GitHub device authorization with explicit file storage consent |
+| Grok Build or Kimi Code (optional) | `oauth` | A private home per registration on the Linux Core host | Official CLI device authorization with explicit file storage consent |
 
 Saved credentials remain on the Core host. They are never written to
 `core.json`, guest images, guest disks, service snapshots, events, or receipts.
@@ -32,7 +33,7 @@ does not rewrite member selections.
   center**. Check the origin before saving a key for a custom endpoint.
   Environment lookup is opt-in and uses the Core service environment.
 - For a local server, loopback means the Core host, including over SSH.
-- For a subscription, register and sign in through **Authorization center**.
+- For a subscription, register in **Authorization center**. Link the Core host's Codex CLI login or use the device sign-in offered for the selected provider.
   Select a verified registration explicitly in **Members → Change model**.
   Switching to a direct connection releases the previous account binding.
   Verification alone does not establish subscription availability, spending
@@ -44,7 +45,7 @@ The layout draws on [CC Switch's authorization center](https://github.com/farion
 REEF uses its own Core-owned profiles and member bindings. It does not import
 third-party CLI credentials or rewrite another application's configuration.
 
-## Built-in service presets
+## Built-in direct service presets
 
 Presets live in [`reef/core/_impl/api_providers.py`](../reef/core/_impl/api_providers.py)
 and map each vendor to its wire protocol (`openai-responses`, `anthropic`,
@@ -84,9 +85,9 @@ python -B -m reef.core --root "$CORE_ROOT" set-api-key --connection my-gateway
 # Inspect registered connections, presets, and non-secret readiness
 python -B -m reef.core --root "$CORE_ROOT" connections
 
-# Remove a saved API key (or revoke and clear optional OpenAI OAuth tokens)
+# Remove a saved API key or disconnect a specific subscription registration
 python -B -m reef.core --root "$CORE_ROOT" logout --connection anthropic
-python -B -m reef.core --root "$CORE_ROOT" logout
+python -B -m reef.core --root "$CORE_ROOT" logout --account "$ACCOUNT_ID"
 ```
 
 By default, API-key connections read only Core's private `api-key.json`. Pass
@@ -101,7 +102,7 @@ Core moves the growing records out of `core.json`. The small version 2
 bootstrap selects an owner-private `connections-<id>.sqlite` store.
 Keep it with its matching profile. Connection IDs, creation intents, member
 bindings, context windows and request policies live there. API keys and
-OAuth tokens stay in their existing stores. Restoring the bootstrap alone
+subscription credentials stay in their existing stores. Restoring the bootstrap alone
 cannot restore those records.
 
 To verify and migrate an existing installation explicitly, stop other Core
@@ -205,14 +206,17 @@ billing paths automatically.
   server's own availability still apply.
 - **API keys** require a valid key for the selected connection. An operator
   replaces a rejected key or restores provider access.
-- **OAuth** can renew an expired access token once while acquiring credentials
-  for an already authorized model request. The broker verifies the original
-  subject, serializes rotation and records a pending marker before exchange.
-  A failed or uncertain exchange requires human intervention. Reads never
-  initiate renewal. A 401 after sending does not trigger an automatic resend.
-  Renewal cannot restore a subscription or certify available allowance.
+- **OpenAI via Codex CLI** checks the signed-in user, workspace, provider,
+  model, reasoning effort, tool isolation and ordinary usage before dispatch.
+  Core accepts only the CLI's own dated evidence on this route. A failed
+  check blocks the request. The CLI handles renewal.
+- **Client-managed subscriptions** rely on the provider's SDK or CLI to
+  maintain credentials. Grok Build and Kimi Code check the signed-in identity
+  before each request. A Grok access restriction or an unavailable Kimi
+  model holds the turn before dispatch. An unconfirmed CLI result after
+  dispatch can represent billable work and remains uncertain.
 
-Authenticated routes recognize explicit credential, subscription and billing
+Authenticated HTTP routes recognize explicit credential, subscription and billing
 refusals both in HTTP errors and in complete terminal error events on HTTP 200
 streams. A generic 429 indicates rate limiting and says nothing about the
 remaining balance.
@@ -224,21 +228,25 @@ settled tools are preserved. After any permitted live retry, an unresolved
 model send remains `unknown` and cannot be resumed as a confirmed refusal. An activity refused before admission
 has no saved turn to resume. Its original refusal stands.
 
-## Optional OpenAI OAuth sign-in
+## OpenAI via Codex CLI on Linux
 
-When using an OpenAI OAuth connection (`register-openai`), browser sign-in,
-explicit refresh, and revocation remain opt-in operator actions:
+Use the [setup and migration guide](browser-signin.md#local-use). Sign in once
+on the Core host as its service user. Register an account in the authorization
+center. Use the [protected commands](browser-signin.md#protected-command-interface)
+while the service runs. For direct operator access with the service stopped
+and an existing registration, an example is shown below.
 
 ```sh
-python -B -m reef.core --root "$CORE_ROOT" login openai-oauth
-python -B -m reef.core --root "$CORE_ROOT" refresh
-python -B -m reef.core --root "$CORE_ROOT" logout
+codex login
+python -B -m reef.core --root "$CORE_ROOT" login codex --account "$ACCOUNT_ID"
+python -B -m reef.core --root "$CORE_ROOT" register-openai --connection codex --model "$MODEL" --reasoning-effort "$EFFORT"
+python -B -m reef.core --root "$CORE_ROOT" models --connection codex --account "$ACCOUNT_ID"
 ```
 
-`logout` queries OpenAI's OIDC discovery document to revoke the stored refresh
-token when possible and clears local tokens while keeping the registered
-`client_id` and `ext_agent_host_id`. See [browser-signin.md](browser-signin.md)
-for desktop-managed OAuth account registration and member binding.
+The `codex` preset uses `codex-cli`. The stored `auth_method="oauth"` category
+preserves connection fingerprints across upgrades. Only a linked CLI account
+with a current, positive check can be assigned. `login openai` still configures
+a separately billed API key. No automatic fallback connects the two routes.
 
 ## Optional GitHub Copilot adapter on Linux
 
@@ -286,10 +294,118 @@ to execute tools. A required output-token cap that the adapter cannot express
 blocks the request. An uncertain reply cannot authorize automatic replay.
 Offline tests use a synthetic bridge and never exercise a real subscription.
 
+## Grok Build and Kimi Code on Linux
+
+**Grok Build** and **Kimi Code** use the official clients for both device
+sign-in and member requests. The separate **xAI**, **Kimi** and **Kimi-CN**
+API-key presets keep their existing behavior. REEF never imports the user's
+normal CLI login. Review the [subscription provider research](subscription-provider-research.md)
+for the scope of the offline checks.
+
+### Install on the Core host
+
+Use the Linux account that runs Core. Set `REEF_CORE_ROOT` to its existing
+absolute profile directory. Install either or both clients. These examples
+use empty adapter directories, Node.js 24.15 or newer and the npm releases
+tested with REEF. Separate prefixes and disabled install scripts keep this
+setup apart from other global CLI installations.
+
+```sh
+umask 077
+: "${REEF_CORE_ROOT:?Set the absolute path of the existing Core profile}"
+
+# Grok Build. Let the npm launcher unpack one shared executable.
+adapter="$REEF_CORE_ROOT/adapters/grok"
+npm install --global --ignore-scripts --prefix "$adapter/npm" @xai-official/grok@1.0.112
+GROK_HOME="$adapter" "$adapter/npm/bin/grok" --no-auto-update --version
+test -x "$adapter/bin/grok"
+
+# Kimi Code. Make Node available in the client's restricted search path.
+adapter="$REEF_CORE_ROOT/adapters/kimi-code"
+npm install --global --ignore-scripts --prefix "$adapter" @moonshot-ai/kimi-code@2.10.0
+ln -s "$(command -v node)" "$adapter/bin/node"
+```
+
+Alternatively, supply an absolute executable path in the **Core service**
+environment. The desktop cannot select a host executable.
+
+| Account | Default path under the Core root | Environment override | Service provider ID | Protocol |
+| --- | --- | --- | --- | --- |
+| Grok Build | `adapters/grok/bin/grok` | `REEF_GROK_CLI` | `Grok` | `grok-cli` |
+| Kimi Code | `adapters/kimi-code/bin/kimi` | `REEF_KIMI_CLI` | `Kimi-Code` | `kimi-code-cli` |
+
+The entry point, its directory, linked executables and Node runtime must
+be controlled by the Core user or root. Core starts the CLI with a private
+home, a fresh work directory and a restricted environment. It searches the
+entry point's directory and the system executable path for Node. Shell
+profiles, ambient API keys, endpoint overrides and proxy variables are
+excluded. Use the current TypeScript Kimi Code CLI with Kimi Agent Protocol
+(KAP) 1.0.0. An older Python `kimi` executable cannot supply this service.
+
+Restart Core after installation. **Add account** shows both providers
+even when a client is missing. A disabled registration shows the installation
+path. Startup checks the path without launching the program. The first
+login checks the protocol. The Grok example shares the native executable
+across accounts. Pointing `REEF_GROK_CLI` at the npm launcher instead may
+unpack about 200 MiB in every private login home.
+
+### Sign in and assign a model
+
+1. In **Settings & System → Authorization center → Add account**, choose
+   the provider and a label. Select **Sign in with device code**. Continue
+   only if you trust this host to store **unencrypted** credentials in the
+   private profile. Enter or confirm the code on the displayed provider page.
+   Device login works across SSH without forwarding a port.
+2. **Check session** inspects the local registration without starting a CLI.
+   Use **Refresh session** for a live identity check and any required renewal.
+   For Kimi Code this also lists the available K2 model IDs. An empty list
+   keeps the registration and blocks inference. K3, automatic model
+   selection and aliases with an unconfirmed family are unsupported.
+3. In **Model providers → Add provider**, choose the matching subscription.
+   Supply an explicit model ID, for example `grok-4.7` or `kimi-for-coding`.
+   The latter must identify a K2 model in the official catalog and the
+   private configuration. Core waits for a successful catalog refresh
+   and checks the CLI's selected session before sending any member content.
+   A provider can still change the model served behind an alias.
+4. In **Members → Change model**, select the connection and verified account.
+   Use **Check subscription** with a configured
+   [subscription evidence source](activity-admission.md#subscription-evidence-during-service).
+   Each registration requires independent evidence for admission. Login
+   cannot certify plan coverage or prevent provider-side overage charges.
+   Check the plan and disable paid fallback at the provider.
+
+### Session and request boundaries
+
+Core stages each login under `accounts/<account_id>/<provider-slug>/`.
+It checks the provider subject before replacing the active home. Grok
+identity includes the principal type, ID and team. Kimi Code identity
+includes the user ID, region and current personal or business workspace.
+Cancellation and rejected account changes preserve the previous login.
+The CLI handles token renewal during authenticated checks. **Sign out**
+clears a confirmed local session while retaining the member binding. Use
+the provider's settings to revoke remote access.
+
+Grok Build uses its device command, authenticated ACP account inspection and
+single-turn JSON output. Kimi Code runs a temporary loopback-only KAP server
+with a process-specific bearer token and an agent profile with no tools or
+subagents. Both clients receive one member request at a time. Core applies
+the byte budget to the serialized CLI input. Set `max_response_bytes` high
+enough for the full reply. Kimi's turn record includes the echoed input,
+reasoning and protocol metadata. The provider's internal wire format and
+added system instructions are outside REEF's control.
+
+The model proposes a single REEF tool call or returns a final answer. REEF
+checks the declared tool and retains authority over execution. Core removes
+local session history, logs and Kimi's session index after the process exits
+and on the next profile open. A mandatory output-token cap blocks dispatch.
+An incomplete or ambiguous response cannot authorize automatic replay.
+These clients run as the Core user. Install trusted releases only and
+recheck tool isolation and model selection before upgrading them.
+
 ## Local Core service RPC (`control.sock`)
 
 Over the owner-private Unix domain socket (`SO_PEERCRED`-verified), `CoreService`
-exposes non-secret connection management alongside OAuth accounts:
+exposes non-secret connection management alongside subscription accounts.
 
 | Action | Arguments | Behavior |
 | --- | --- | --- |
@@ -301,5 +417,6 @@ exposes non-secret connection management alongside OAuth accounts:
 | `connection_origin` | `connection_id` | Returns only the scheme and authority of a custom endpoint for confirmation |
 | `connection_set_default` | `expected_default` and either `connection_id` or `clear=true` | Checks the current default before changing it |
 | `connection_assign` | `member_id`, `connection_id`, `expected_generation`, `expected_version`, `operation_id`, plus `account_id` for subscriptions | Changes the member route and account together with stale-state and work guards |
-| `account_status` | `account_id` | Returns credential state without revealing the provider identity |
+| `account_status` | `account_id` | Returns local credential state without revealing the provider identity |
+| `account_refresh` | `account_id`, `operation_id` | Checks and renews access through a background operation. A ready Kimi Code session reports up to 32 verified K2 IDs in `authorization.eligible_models` |
 | `account_logout` | `account_id`, `operation_id` for background sign-out | Clears the selected session and attempts provider revocation where supported |

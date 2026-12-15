@@ -79,6 +79,8 @@ CORE_ALLOWED_ACTIONS = frozenset({
     "invitations",
     "invitation_respond",
     # Activity & execution controls
+    "model_recovery_check",
+    "model_recovery_fence",
     "run",
     "resume",
     "interrupt",
@@ -95,7 +97,7 @@ CORE_ALLOWED_ACTIONS = frozenset({
     "habitat_snapshot",
     "habitat_restore",
     "resume_allocation",
-    # Accounts, connections & browser OAuth
+    # Accounts, connections and device login
     "accounts",
     "account_register",
     "account_status",

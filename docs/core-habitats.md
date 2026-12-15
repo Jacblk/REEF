@@ -9,7 +9,7 @@ second principal or grant authority beyond the member's existing policy.
 
 | Location | Responsibility | Data retained there |
 | --- | --- | --- |
-| Core host | Credential management (API keys, local loopback routes, optional OpenAI OAuth), model requests, agent loop, authorization, habitat allocation and recovery | Protected core credential store, member/brain/habitat journals and full harness context |
+| Core host | Credential management (API keys, local loopback routes, official subscription clients), model requests, agent loop, authorization, habitat allocation and recovery | Protected core credential store, member/brain/habitat journals and full harness context |
 | Member QEMU guest | Capability validation and delegated file/process execution | Member workspace and original guest-tool operation journal |
 | Model provider (remote HTTPS or local loopback) | One requested inference step under the connection's configured protocol | The request context allowed by the connection's route |
 
@@ -255,9 +255,7 @@ another operation or investigate missing private activity. The Core journal
 records host dispatch separately from the member-controlled guest journal.
 A completed turn can include an unconfirmed guest effect.
 
-Core can renew an expired OAuth credential before an admitted model request.
-The [maintenance timer](#scheduled-oauth-maintenance) can also renew it in
-advance. Both use the same serialized rotating-token exchange.
+The official subscription client handles its own login and renewal.
 Lost model responses retain the same limitations as the stateless Responses
 route: absence of local completion evidence is not permission to replay inference.
 
@@ -317,33 +315,20 @@ a three-person experiment. Omit it for no enrollment ceiling. Physical
 capacity remains finite. See [enrollment, ports and upgrades](habitat-operations.md).
 
 Then configure one or more explicit provider connections — an API-key preset, a
-local loopback endpoint (`auth_method=none`), or an optional OpenAI OAuth route
+local loopback endpoint (`auth_method=none`), or an official subscription client
 (see [Model authentication](model-authentication.md)):
 
 ```sh
 python -m reef.core --root "$CORE_ROOT" login anthropic --model "$MODEL"
 python -m reef.core --root "$CORE_ROOT" login ollama --model "$LOCAL_MODEL"
 python -m reef.core --root "$CORE_ROOT" register-openai --connection openai-main --model "$OPENAI_MODEL" --reasoning-effort max
-python -m reef.core --root "$CORE_ROOT" login openai-oauth --port "$CALLBACK_PORT"
-python -m reef.core --root "$CORE_ROOT" models --connection openai-main
+python -m reef.core --root "$CORE_ROOT" login codex --account "$ACCOUNT_ID"
+python -m reef.core --root "$CORE_ROOT" models --connection openai-main --account "$ACCOUNT_ID"
 ```
 
-The login listener runs on the core host's loopback interface. For a remote core,
-forward `CALLBACK_PORT` from the operator computer to the same loopback port on
-the core over SSH before opening the printed link. `CORE_SSH_HOST` identifies the
-configured SSH host and `CORE_CALLBACK_HOST` is its loopback address:
-
-```sh
-ssh -N -L "${CALLBACK_PORT}:${CORE_CALLBACK_HOST}:${CALLBACK_PORT}" "$CORE_SSH_HOST"
-```
-
-Login and refresh belong to the core profile. Do not copy another application's
-credentials or a platform-protected profile from another machine. Use `refresh`
-when renewal is needed, manually or through an installed maintenance timer.
-A model catalog is not an inference test.
-When rebuilding a core configuration on the same host, `init --oauth-profile`
-can reference an existing private Reef-owned OAuth directory without copying its
-credentials. That directory must remain outside guest images and shared paths.
+For Codex, first use `codex login` on the Linux Core host and register a
+label in the [authorization center](browser-signin.md#local-use). Use that
+registration's `ACCOUNT_ID`. A model catalog does not establish entitlement.
 
 Choose and retain a distinct 32-character lowercase hexadecimal operation ID for
 each mutation below. Read `MEMBER_ID` from the original create result. Commands
@@ -394,10 +379,8 @@ Existing durable turns retain their saved policies and elapsed origin.
 These are local safeguards. The route does not
 promise server-enforced completion-token limits. Subscription activity also
 requires the [account and resource admission gates](activity-admission.md). The
-default OpenAI OAuth connection, present when `init` was given `--model`, does not
-set `reasoning.effort`; its provider default reasoning strength is not reported
-as a verified value. Named OAuth
-profiles can explicitly select model and reasoning effort as described below.
+Codex connection requires a model and reasoning effort listed by the linked
+CLI. A failed or expired check prevents inference.
 
 `lookup --capability habitats --operation-id "$START_OP"` observes the original
 launch. Brain `resume` and `interrupt` accept a member and a new control operation
@@ -411,91 +394,19 @@ persistent disk and still checks member eligibility. Member age never prevents
 restart in a Core profile. Restart
 does not replay an unfinished guest or model operation or restore VM memory.
 
-## Scheduled OAuth maintenance
+## Codex CLI maintenance
 
-An operator-installed systemd user timer can maintain the existing core-owned
-ChatGPT OAuth registration. Each invocation uses the ordinary `refresh` action
-with a five-minute advance window:
-
-```sh
-python -B -m reef.core --root "$CORE_ROOT" refresh --refresh-window-seconds 300
-```
-
-The advance window is bounded to 0 through 300 seconds; omitting the option keeps
-the existing 30-second default. A credential outside the selected window causes
-no token exchange. The timer checks every minute so renewal can begin before
-expiry. This is scheduled authority to refresh, not implicit renewal by reads:
-`status`, member `read`, and `events` retain their existing read behavior. The
-maintenance action neither starts a VM nor runs or resumes a member task.
-OpenAI's [refresh guidance](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions#refreshing-tokens)
-calls for renewal near expiry and serialized exchanges for a rotating session.
-The 300-second advance window is Reef's maintenance configuration.
-
-The [service example](../tools/reef-oauth-refresh.service.example) uses
-`Type=oneshot`, a 120-second start timeout, a private umask, and no immediate
-restart policy. The [timer example](../tools/reef-oauth-refresh.timer.example)
-combines a calendar check every minute with `OnStartupSec=30s`,
-`Persistent=true`, and `AccuracySec=1s`. A missed calendar check is caught up once
-when the timer becomes active again. The startup trigger also runs after the
-user manager starts; enabling it after the startup deadline triggers it
-immediately. These settings do not promise that network connectivity is ready.
-See the [systemd timer reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html).
-
-Install as the same non-root OS account that owns the existing core profile.
-Run the following copy commands from the project root:
-
-```sh
-install -d -m 700 "$HOME/.config/systemd/user"
-install -m 600 tools/reef-oauth-refresh.service.example "$HOME/.config/systemd/user/reef-oauth-refresh.service"
-install -m 600 tools/reef-oauth-refresh.timer.example "$HOME/.config/systemd/user/reef-oauth-refresh.timer"
-```
-
-Before enabling the timer, edit the installed service's `WorkingDirectory` and
-`ExecStart` to use the existing source checkout, Python executable, and private
-`CORE_ROOT`. The example's `%h/.local/share/reef/source` and
-`%h/.local/share/reef/core` are deployment placeholders, not instructions to move
-or copy credential files. The selected core profile continues to own its
-configured OAuth registration.
-
-User lingering must be enabled if maintenance should start at boot without an
-interactive login and continue after logout. Check it first, and run
-`loginctl enable-linger "$USER"` if needed and authorized by the host's policy.
-This behavior is documented by
-[loginctl](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html).
-Then verify the installed units and enable the timer:
-
-```sh
-loginctl show-user "$USER" -p Linger
-systemd-analyze --user verify "$HOME/.config/systemd/user/reef-oauth-refresh.service" "$HOME/.config/systemd/user/reef-oauth-refresh.timer"
-systemctl --user daemon-reload
-systemctl --user enable --now reef-oauth-refresh.timer
-systemctl --user list-timers --all reef-oauth-refresh.timer
-systemctl --user status reef-oauth-refresh.service reef-oauth-refresh.timer
-journalctl --user -u reef-oauth-refresh.service -n 20 --no-pager
-```
-
-Credential readers wait up to 120 seconds for an active maintenance exchange to
-settle before inspecting the saved state. This wait does not initiate refresh;
-exceeding it leaves credential access unavailable. A pending marker left by an interrupted
-exchange remains `unknown` after the lock is released.
-
-Refresh still uses the profile lock and the durable pending marker around the
-rotating-token exchange. If login holds the lock, this invocation reports
-`oauth_profile_busy` without exchanging tokens; the next scheduled check tries
-again. A lost or interrupted exchange remains `unknown` with its pending marker.
-Later timer invocations do not resend that uncertain exchange. A confirmed
-invalid grant, revoked token, or missing credential reports `auth_required` and
-requires operator sign-in. These outcomes remain visible in the service journal;
-the timer neither clears pending state nor starts an interactive login.
-
-To stop future scheduled checks:
+The CLI manages sign-in and renewal. The service rechecks usage evidence for
+linked accounts without running inference. A Core upgrade does not modify
+the operator's systemd units. If an old Reef OAuth timer was installed,
+stop it under the service user's account and let any running job settle.
 
 ```sh
 systemctl --user disable --now reef-oauth-refresh.timer
 ```
 
-Disabling the timer does not interrupt an already-running refresh. Allow that
-bounded invocation to settle before maintenance of the credential profile.
+Follow the [account migration guide](browser-signin.md#upgrade-from-the-retired-openai-sign-in)
+to create the new link. Preserve prior private stores and receipt history.
 
 ## Add an API-key or local-model member
 
@@ -566,7 +477,7 @@ The new member can be created and its QEMU started before filling the key. Missi
 credentials stop model inference with `auth_required`; they do not block reads or
 guest tool access. Service run/resume, allocation, and autonomous activity admit
 that member when the key is ready and the host has a free worker. They do not
-read the OpenAI OAuth subscription ledger. A registered connection with no key still
+read the Codex subscription ledger. A registered connection with no key still
 loads; those paths refuse it with `auth_required` until `set-api-key`.
 `bind-model` can assign a registered connection to an unbound
 member, but it cannot replace an existing brain binding or initial assignment.
@@ -578,7 +489,7 @@ binding and model assignment share the configuration lock; model and guest I/O
 run outside that lock.
 
 DeepSeek uses flat function tools and the current stateless context with plain reasoning
-items. The provider adapter does not reuse OpenAI's OAuth-specific request fields
+items. The provider adapter does not reuse Codex CLI request fields
 or forward credentials to another endpoint. Its default server-side output limit
 is 8,192 tokens per request, including thinking; `max` controls thinking effort,
 not an unlimited token budget. Reef still enforces its per-turn budgets and
@@ -662,11 +573,11 @@ crash recovery, bounded-input failures and summary-quality limitations.
 ## Change model profiles and display names
 
 An operator can register an immutable OpenAI model profile that shares the core's
-existing OAuth account. Model and explicit reasoning effort belong to the new
+linked Codex CLI account. Model and explicit reasoning effort belong to the new
 connection fingerprint and are passed to the provider without substitution.
 Existing default and DeepSeek connection fingerprints remain unchanged. Profile
 registration does not prove provider admission: an account catalog can advertise
-an effort that the Responses endpoint rejects. A rejected effort is never silently
+an effort that the server rejects. A rejected effort is never silently
 changed to another value.
 Literal `ultra` is not an accepted Responses reasoning effort. Codex implements
 that client policy with effort normalization and proactive task delegation;

@@ -1,4 +1,4 @@
-"""Core-owned browser login attempts with durable, non-secret observations.
+"""Core-owned device login attempts with durable, non-secret observations.
 
 The live public entry URL stays in memory. Reopening a desktop observes the
 same attempt; restarting Core leaves unfinished attempts unknown, never replayed.
@@ -23,8 +23,9 @@ from reef.brains import AuthRequired, RefreshUnknown
 
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _PENDING = {"starting", "waiting"}
-_FAILURES = {"oauth_access_denied", "oauth_callback_error", "oauth_client_rejected",
-             "credential_subject_mismatch", "id_token_rejected", "chatgpt_plan_permission_missing",
+_FAILURES = {"credential_subject_mismatch",
+             "coding_cli_unavailable", "coding_cli_storage_consent_required", "coding_cli_login_required",
+             "coding_cli_invalid_challenge",
              "copilot_storage_consent_required", "copilot_adapter_unavailable", "copilot_login_required"}
 
 
@@ -49,8 +50,8 @@ class CoreSignIn:
     """Use under the Core execution owner; this class never launches a browser.
 
     access_for_account and on_success are trusted Core adapters. Only the former
-    supplies OAuth instances; only the latter registers the verified identity.
-    The default callback deadline is five minutes, independent of UI lifetime.
+    supplies device challenges. The latter registers the verified identity.
+    The default login deadline is five minutes, independent of UI lifetime.
     """
 
     def __init__(self, root, *, access_for_account, on_success, clock=time.time_ns,
@@ -140,10 +141,7 @@ class CoreSignIn:
         result = dict(row)
         live = self._live.get(row["operation_id"])
         if include_url and row["state"] == "waiting" and live is not None:
-            if getattr(live, "device_code", None):
-                result.update(device_code=live.device_code, verification_uri=live.verification_uri)
-            else:
-                result["public_url"] = live.public_url
+            result.update(device_code=live.device_code, verification_uri=live.verification_uri)
         return result
 
     def lookup(self, operation_id, *, include_url=False):
@@ -173,6 +171,11 @@ class CoreSignIn:
     def snapshot(self):
         return self.status_window()[0]
 
+    def busy(self, account_id):
+        """Cancellation settles before the old worker releases its profile."""
+        with self._lock:
+            return any(item["account_id"] == account_id for item in self._workers.values())
+
     def begin(self, operation_id, account_id, *, allow_plaintext=False):
         if not _identifier(operation_id) or not _identifier(account_id):
             return _reply("rejected", reason="invalid_identifier")
@@ -187,7 +190,7 @@ class CoreSignIn:
                     return _reply("rejected", reason="operation_id_conflict")
                 if self._closed:
                     return _reply("rejected", reason="sign_in_stopping")
-                if (any(item["account_id"] == account_id for item in self._workers.values())
+                if (self.busy(account_id)
                         or db.execute("SELECT 1 FROM attempts WHERE account_id=? AND state IN "
                                       "('starting','waiting')", (account_id,)).fetchone()):
                     return _reply("rejected", reason="login_already_pending")

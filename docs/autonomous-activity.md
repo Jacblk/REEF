@@ -123,7 +123,7 @@ The allocator retains persistent member rotation and bounded bypass. It does
 not rank members by productivity or relationships, promise a minimum share, or
 preempt an existing account owner. One subscription account belongs to one
 member's whole activity at a time; Reef adds no provider request-count limit.
-For a ChatGPT OAuth member, unknown allowance, unverified included-only use,
+For a member using Codex CLI, unknown allowance, unverified included-only use,
 unverified experimental enforcement, and exhausted or occupied resources remain
 blocking facts. An API-key member is gated on a ready key and local worker
 capacity, and is not blocked by those ChatGPT allowance facts.

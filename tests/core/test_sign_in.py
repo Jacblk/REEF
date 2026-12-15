@@ -19,8 +19,8 @@ from reef.core._impl.sign_in import CoreSignIn
 
 
 class _Attempt:
-    public_url = "http://127.0.0.1:42345/auth/start?state=public-entry-nonce"
-    authorization_url = "https://auth.example.invalid?secret-id-token-hint"
+    verification_uri = "https://github.com/login/device"
+    device_code = "TEST-ABCD"
 
     def __init__(self):
         self.ready = threading.Event()
@@ -88,11 +88,11 @@ class SignInTests(unittest.TestCase):
         operation = uuid4().hex
         self.assertEqual(self.manager.begin(operation, self.account)["status"], "known")
         pending = self.wait(operation, "waiting")
-        self.assertEqual(pending["public_url"], _Attempt.public_url)
+        self.assertEqual(pending["device_code"], _Attempt.device_code)
         duplicate = self.manager.begin(operation, self.account)
         self.assertEqual(duplicate["result"]["operation_id"], operation)
         self.assertEqual(len(self.access.attempts), 1)
-        self.assertNotIn("public_url", json.dumps(self.manager.snapshot()))
+        self.assertNotIn("device_code", json.dumps(self.manager.snapshot()))
         self.assertNotIn("secret-id-token", json.dumps(pending))
         self.access.attempts[0].ready.set()
         self.wait(operation, "succeeded")
@@ -111,7 +111,7 @@ class SignInTests(unittest.TestCase):
         self.assertEqual(len(self.access.attempts), 1)
 
     def test_denial_mismatch_and_unknown_are_distinct_without_private_error_text(self):
-        for failure, expected in [(AuthRequired("oauth_access_denied"), "failed"),
+        for failure, expected in [(AuthRequired("copilot_login_required"), "failed"),
                                   (AuthRequired("credential_subject_mismatch"), "failed"),
                                   (RefreshUnknown("secret-token-in-transport"), "unknown")]:
             with self.subTest(state=expected):
@@ -132,7 +132,7 @@ class SignInTests(unittest.TestCase):
         self.manager.begin(operation, self.account)
         self.wait(operation, "timed_out")
         self.assertEqual(self.verified, [])
-        self.assertNotIn("public_url", self.manager.lookup(operation, include_url=True)["result"])
+        self.assertNotIn("device_code", self.manager.lookup(operation, include_url=True)["result"])
 
     def test_legacy_full_histories_do_not_block_a_new_login_or_cancellation(self):
         with sqlite3.connect(self.root / "attempts.sqlite3") as db:
@@ -217,7 +217,7 @@ threading.Event().wait(30)
         result = self.manager.lookup(operation, include_url=True)["result"]
         self.assertEqual(result["state"], "unknown")
         self.assertEqual(result["reason"], "core_restarted")
-        self.assertNotIn("public_url", result)
+        self.assertNotIn("device_code", result)
         self.assertEqual(self.manager.begin(operation, self.account)["result"]["state"], "unknown")
         self.assertEqual(self.access.attempts, [])
 

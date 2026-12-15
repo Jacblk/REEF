@@ -18,7 +18,6 @@ following third-party open-source project.
   - `reef/brains/_impl/chat_tools_model.py` (SSE delta merging, loopback no-auth mode, and wire translation adapted from `src/freehand/runtime/providers.py`)
   - `reef/brains/_impl/harness_helpers.py` (adapted from `src/freehand/runtime/agent.py` and `src/freehand/runtime/providers.py`)
   - `reef/brains/_impl/model_metadata.py` (adapted from `src/freehand/modelmetadata.py` and `src/freehand/runtime/agent.py`)
-  - `reef/brains/_impl/openai_oauth.py` (`logout` token revocation adapted from `src/freehand/runtime/auth.py`)
   - `reef/brains/_impl/progress.py` (adapted from `src/freehand/runtime/progress.py`)
   - `reef/brains/_impl/protocol_convert.py` (adapted from `src/freehand/runtime/providers.py`)
   - `reef/brains/_impl/responses_model.py` (API-key mode and `/v1/models` `data` listing adapted from `src/freehand/runtime/auth.py`)

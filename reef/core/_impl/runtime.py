@@ -39,7 +39,10 @@ from .memory_context import SyntheticMemoryContext
 from .ownership import ExecutionOwnership, OwnedSession, owned_command, owned_mutation
 from .accounts import AccountStore, account_directory, identifier, reply as account_reply
 from .copilot import CopilotAccess, configured_python
-from .routes import (COPILOT, SUBSCRIPTION_PROVIDERS, api_key_route, direct_route,
+from .client_profiles import ClientProfile
+from .coding_cli import CodingAccess, accepts_model, configured_clients
+from .codex_subscriptions import CodexSubscriptions
+from .routes import (CODING_PROVIDERS, COPILOT, SUBSCRIPTION_PROVIDERS, api_key_route, direct_route,
                      matches_subscription, subscription_route)
 
 
@@ -121,7 +124,7 @@ class Core:
     def provision(cls, root, *, image, max_members=None, memory_mb=1024,
                   vcpus=1, disk_mb=20480, timeout_seconds=90, max_elapsed_seconds=None,
                   max_model_steps=None, max_tool_calls=None, max_total_tokens=32768,
-                  principal=None, oauth_profile=None, memory_profile=None):
+                  principal=None, memory_profile=None):
         if memory_profile is not None and type(memory_profile) is not SyntheticMemoryProfile:
             raise ValueError("An explicit finite synthetic memory profile is required")
         if principal is None:
@@ -145,14 +148,9 @@ class Core:
         image, image_sha256 = QemuManager.pin_image(image, disk_mb)
         root = Path(root).absolute()
         safe_directory(root.parent)
-        oauth_root = safe_directory(oauth_profile) if oauth_profile is not None else root / "oauth"
-        if oauth_profile is not None and os.name == "posix":
-            if oauth_root.stat().st_uid != os.geteuid() or oauth_root.stat().st_mode & 0o077:
-                raise PermissionError("Reused OAuth must belong to the private core account")
         root.mkdir(mode=0o700)
         profile = {"format": LEGACY, "principal": principal, "enabled": True,
             "profile_id": uuid4().hex, "image": str(image), "image_sha256": image_sha256,
-            "oauth_profile": str(oauth_root),
             "max_members": max_members, "memory_slots": min(8, max_members or 8),
             "memory_mb": memory_mb, "vcpus": vcpus, "disk_mb": disk_mb,
             "budgets": {"timeout_seconds": timeout_seconds, "max_elapsed_seconds": max_elapsed_seconds,
@@ -200,6 +198,8 @@ class Core:
             host_boot = host_boot or actual_boot
         self.root = safe_directory(root)
         self._copilot_python = configured_python(self.root)
+        self._coding_clients = configured_clients(self.root)
+        self._codex = CodexSubscriptions(self, _configuration_lock, enabled=model_access_factory is CoreModelAccess)
         self._execution = ExecutionOwnership(self.root)
         self._brain_sessions = {}
         self._activity_instance = uuid4().hex
@@ -263,7 +263,7 @@ class Core:
                 self._save_profile({**self.profile, "ordinary_memory": {"version": 1, **asdict(profile)},
                                     "ordinary_memory_pending": True})
                 self._open_ordinary_memory()
-        self.models = model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
+        self.models = model_access_factory(self.root,
             members=self.members, context=self.context, models=(),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"])
         self._habitat_factory = habitat_factory
@@ -586,6 +586,8 @@ class Core:
         account = self._accounts.account(self._accounts.read(), account_id)
         if not account.get("account_ref"):
             return account_reply("rejected", reason="account_identity_unverified")
+        if self._codex.applies(account):
+            return account_reply("rejected", reason="codex_cli_check_required")
         return self._resources.observe(account["account_ref"], observation, operation_id, route_id=account_id)
 
     def resource_operation_id(self):
@@ -799,9 +801,9 @@ class Core:
                     "admission": "api_key", "connection_id": connection["connection_id"],
                     "demand_hash": digest(request["objective"])})
             elif subscription_route(connection):
-                account = self.member_account(member)
-                if account["state"] != "bound" or not matches_subscription(connection, account):
-                    return account_reply("rejected", reason="account_identity_unverified"), None
+                account, issue = self._subscription_binding(member, connection)
+                if issue:
+                    return account_reply("rejected", reason=issue), None
                 candidates.append({"member_id": member, "operation_id": original,
                     "account_ref": account["account_ref"], "binding_version": account["version"],
                     "route_id": account["account_id"],
@@ -1030,6 +1032,13 @@ class Core:
                 waiting.append(candidate)
         return account_reply("known", {"candidates": self._resources.autonomy_batch(result, waiting=waiting)})
 
+    def _subscription_binding(self, member, connection):
+        account = self.member_account(member)
+        issue = self._codex.binding_issue(connection, account)
+        if account["state"] != "bound" or not matches_subscription(connection, account):
+            issue = issue or "account_identity_unverified"
+        return account, issue
+
     def _wake_block(self, member, operation_id, *, require_guest):
         """Check member access and current supply without making a reservation."""
         from .activity import api_key_ready
@@ -1045,9 +1054,9 @@ class Core:
                 return "auth_required"
             request.update(connection_id=connection["connection_id"], admission="api_key")
         elif subscription_route(connection):
-            account = self.member_account(member)
-            if account["state"] != "bound" or not matches_subscription(connection, account):
-                return "account_identity_unverified"
+            account, issue = self._subscription_binding(member, connection)
+            if issue:
+                return issue
             request.update(account_ref=account["account_ref"], binding_version=account["version"],
                            route_id=account["account_id"])
         else:
@@ -1968,12 +1977,11 @@ class Core:
         """Bind a freshly provisioned desktop profile to its final location."""
         with self.execution_owner(), _configuration_lock(self.root):
             image = self.root.parent / "debian.raw"
-            if (self.profile["image"] != str(image) or self.profile["oauth_profile"] != str(self.root / "oauth")
+            if (self.profile["image"] != str(image)
                     or "local_desktop" in self.profile or os.path.lexists(destination.parent)):
                 raise ValueError("Unexpected desktop installation state")
             self._save_profile({**self.profile, "local_desktop": 1,
-                                "image": str(destination.parent / image.name),
-                                "oauth_profile": str(destination / "oauth")})
+                                "image": str(destination.parent / image.name)})
 
     def migrate_connections(self):
         """Verify and import legacy connection state with exclusive offline ownership."""
@@ -2268,7 +2276,10 @@ class Core:
         copilot = (configured.get("provider") == COPILOT and subscription_route(configured)
             and configured.get("endpoint") == "" and valid_model_name(configured.get("model"))
             and not allow_env and not {"reasoning_effort", "protocol"}.intersection(configured))
-        if not (preset_ok or custom_ok or openai or copilot):
+        coding = (configured.get("provider") in CODING_PROVIDERS and subscription_route(configured)
+            and set(configured) == {"provider", "auth_method", "model", "endpoint"}
+            and configured["endpoint"] == "" and accepts_model(configured["provider"], configured["model"]))
+        if not (preset_ok or custom_ok or openai or copilot or coding):
             raise PermissionError("Registered model connection unavailable")
         return {"connection_id": connection_id, **configured}
 
@@ -2278,8 +2289,21 @@ class Core:
         default_id = self._default_connection_id()
         # Connection readiness does not depend on listing every member binding.
         oauth_accounts = self._accounts.read()["accounts"].values()
-        verified_providers = {item.get("provider", "OpenAI") for item in oauth_accounts
-                              if item.get("state") == "verified"}
+        codex_checks = []
+        verified_providers = set()
+        for item in oauth_accounts:
+            provider = item.get("provider", "OpenAI")
+            if self._codex.applies(item):
+                if item.get("codex_linked"):
+                    codex_checks.append(self._codex.summary(item))
+                continue
+            if item.get("state") != "verified" or provider in verified_providers:
+                continue
+            # Signing out preserves the verified identity and member binding.
+            if provider in CODING_PROVIDERS and not ClientProfile.saved(
+                    self.root / "accounts" / item["account_id"] / CODING_PROVIDERS[provider].slug):
+                continue
+            verified_providers.add(provider)
         items = []
         for connection_id in self._connection_ids():
             try:
@@ -2287,21 +2311,25 @@ class Core:
             except (PermissionError, ModelNotConfigured):
                 continue
             auth_method = configured["auth_method"]
-            proto = "openai-responses" if auth_method == "oauth" else (
+            proto = "codex-cli" if auth_method == "oauth" else (
                 protocol_for(configured, self._api_key_providers) or "")
             if auth_method == "oauth":
                 oauth_verified = configured["provider"] in verified_providers
-                available = configured["provider"] != COPILOT or bool(self._copilot_python)
+                available = self._codex.available if configured["provider"] == "OpenAI" else bool(self._copilot_python)
                 if configured["provider"] == COPILOT:
                     proto = "copilot-sdk"
-                credential = {
-                    "state": ("adapter_unavailable" if not available else
-                              "ready" if oauth_verified else "auth_required"),
-                    "source": "oauth" if oauth_verified else "",
-                    "ready": available and oauth_verified,
-                    "saved": oauth_verified,
-                    "variable": "",
-                }
+                elif configured["provider"] in CODING_PROVIDERS:
+                    proto = CODING_PROVIDERS[configured["provider"]].protocol
+                    available = configured["provider"] in self._coding_clients
+                state = "ready" if oauth_verified else "auth_required"
+                source = "oauth" if oauth_verified else ""
+                if configured["provider"] == "OpenAI" and self._codex.enabled and codex_checks:
+                    issues = [self._codex.issue(check, configured) for check in codex_checks]
+                    state = "ready" if None in issues else issues[0]
+                    source = "codex_cli"
+                credential = {"state": state if available else "adapter_unavailable",
+                              "source": source, "ready": available and state == "ready",
+                              "saved": oauth_verified, "variable": ""}
             elif auth_method == "none":
                 credential = {"state": "ready", "source": "none", "ready": True, "saved": False, "variable": ""}
             else:
@@ -2331,7 +2359,8 @@ class Core:
         return {
             "connections": items,
             "default_connection": default_id,
-            "presets": preset_catalog(self._api_key_providers, copilot=bool(self._copilot_python)),
+            "presets": preset_catalog(self._api_key_providers, copilot=bool(self._copilot_python),
+                                      coding_clients=self._coding_clients, codex=self._codex.available),
         }
 
     def set_api_key(self, connection_id, value, *, create_only=False):
@@ -2352,16 +2381,20 @@ class Core:
         status = access.remove_key()
         return {**configured, **status}
 
-    def logout_oauth(self, account_id=None):
-        """Revoke and clear OAuth tokens for a registered OAuth account or host profile."""
+    def check_codex(self, account_id, *, link=False):
+        """Verify or explicitly link the Core operator's Codex CLI account."""
+        return self._codex.check(account_id, link=link)
+
+    def logout_account(self, account_id):
+        """Disconnect a registration. The host CLI keeps its own login."""
         self._current()
-        if account_id is None:
-            return self.models.logout()
+        if self._codex.applies(self._accounts.account(self._accounts.read(), account_id)):
+            return self._codex.disconnect(account_id)
         return self.account_access(account_id).logout()
 
     @owned_mutation
     def register_openai(self, connection_id, *, model, reasoning_effort="max"):
-        """Register an immutable OpenAI OAuth profile; account availability is separate."""
+        """Register an immutable Codex CLI model selection. account availability is separate."""
         if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
                 or type(model) is not str
                 or not valid_model_name(model)
@@ -2380,6 +2413,15 @@ class Core:
                 or not valid_model_name(model)):
             raise ValueError("Invalid Copilot model configuration")
         return self._save_subscription(connection_id, {"provider": COPILOT, "auth_method": "oauth",
+                                                       "model": model, "endpoint": ""})
+
+    @owned_mutation
+    def register_coding_cli(self, connection_id, *, provider, model):
+        """A coding subscription selects one host client and an explicit model."""
+        if (type(connection_id) is not str or not _CONNECTION_ID.fullmatch(connection_id)
+                or not accepts_model(provider, model) or provider not in self._coding_clients):
+            raise ValueError("Invalid coding subscription configuration")
+        return self._save_subscription(connection_id, {"provider": provider, "auth_method": "oauth",
                                                        "model": model, "endpoint": ""})
 
     def _save_subscription(self, connection_id, configured):
@@ -2414,6 +2456,8 @@ class Core:
                 return account_reply("rejected", reason="account_storage_headroom")
             if provider == COPILOT and not self._copilot_python:
                 return account_reply("rejected", reason="copilot_adapter_unavailable")
+            if provider in CODING_PROVIDERS and provider not in self._coding_clients:
+                return account_reply("rejected", reason="coding_cli_unavailable")
             account_id = uuid4().hex
             account = {"account_id": account_id, "alias": alias, "state": "unverified",
                        "account_ref": None, "canonical_account_id": account_id}
@@ -2426,22 +2470,30 @@ class Core:
             return response
 
     def account_access(self, account_id):
-        """Trusted operator access to this registration's original OAuth profile."""
+        """Trusted access to a provider-managed device login."""
         self._current()
         account = self._accounts.account(self._accounts.read(), account_id)
+        if account.get("provider") in CODING_PROVIDERS:
+            return self._coding_access(account["provider"], account_id, account["account_ref"], ())
         if account.get("provider") == COPILOT:
             if not self._copilot_python:
                 raise PermissionError("Copilot adapter unavailable")
             return CopilotAccess(account_directory(self.root, account_id), python=self._copilot_python,
                 expected_ref=account["account_ref"], members=self.members, context=self.context, models=())
+        if self._codex.applies(account):
+            raise PermissionError("Use the registered Codex subscription check")
         return self._model_access_factory(account_directory(self.root, account_id),
             members=self.members, context=self.context, models=(),
-            timeout_seconds=self.profile["budgets"]["timeout_seconds"],
-            oauth_host_id=self.models.host_identity())
+            timeout_seconds=self.profile["budgets"]["timeout_seconds"])
 
     @owned_mutation
     def verify_account(self, account_id):
         """Associate a verified provider identity without copying any credentials."""
+        if self._codex.applies(self._accounts.account(self._accounts.read(), account_id)):
+            linked = self._codex.check(account_id, link=True)
+            if linked["status"] != "known":
+                raise PermissionError(linked["reason"])
+            return linked["result"]["account"]
         identity = self.account_access(account_id).identity()
         if (type(identity) is not dict or identity.get("provider") not in SUBSCRIPTION_PROVIDERS.values()
                 or type(identity.get("account_identity")) is not str
@@ -2492,7 +2544,13 @@ class Core:
     def _registrations(self, members):
         self._current()
         value = self._accounts.read()
-        return {"accounts": list(value["accounts"].values()),
+        accounts = []
+        for item in value["accounts"].values():
+            account = {key: field for key, field in item.items() if key != "subscription"}
+            if self._codex.applies(item):
+                account["subscription"] = self._codex.summary(item)
+            accounts.append(account)
+        return {"accounts": accounts,
                 "bindings": [self._accounts.binding(value, member["member_id"]) for member in members]}
 
     def accounts_snapshot(self):
@@ -2576,14 +2634,22 @@ class Core:
                         configured = self.connection(connection_id)
                     except ModelNotConfigured:
                         return account_reply("rejected", reason="model_not_configured")
-                    if subscription_route(configured) and account_id is None:
-                        return account_reply("rejected", reason="account_not_verified")
-                    if configured["provider"] == COPILOT and not self._copilot_python:
-                        return account_reply("rejected", reason="copilot_adapter_unavailable")
-                    if subscription_route(configured) and not matches_subscription(
-                            configured, self._accounts.account(value, account_id)):
-                        return account_reply("rejected", reason="account_provider_mismatch")
-                    if not subscription_route(configured) and account_id is not None:
+                    if subscription_route(configured):
+                        provider = configured["provider"]
+                        if account_id is None:
+                            return account_reply("rejected", reason="account_not_verified")
+                        if provider == COPILOT and not self._copilot_python:
+                            return account_reply("rejected", reason="copilot_adapter_unavailable")
+                        if provider in CODING_PROVIDERS and provider not in self._coding_clients:
+                            return account_reply("rejected", reason="coding_cli_unavailable")
+                        account = self._accounts.account(value, account_id)
+                        if self._codex.applies(account) and provider == "OpenAI":
+                            issue = self._codex.issue(self._codex.summary(account), configured)
+                            if issue:
+                                return account_reply("rejected", reason=issue)
+                        if not matches_subscription(configured, account):
+                            return account_reply("rejected", reason="account_provider_mismatch")
+                    elif account_id is not None:
                         return account_reply("rejected", reason="account_requires_oauth_model")
                     if not self._accounts.can_admit(value):
                         return account_reply("rejected", reason="account_storage_headroom")
@@ -2644,6 +2710,11 @@ class Core:
                 self._accounts.write(value)
                 return response
 
+    def _coding_access(self, provider, account_id, expected_ref, models, **limits):
+        root = account_directory(self.root, account_id) if account_id is not None else None
+        return CodingAccess(root, provider=provider, executable=self._coding_clients.get(provider),
+            expected_ref=expected_ref, members=self.members, context=self.context, models=models, **limits)
+
     def _member_model_access(self, member_id, connection_id):
         configured = self.connection(connection_id)
         if configured["auth_method"] != "oauth":
@@ -2652,25 +2723,41 @@ class Core:
         account_id = binding["account_id"]
         if not account_id or not matches_subscription(configured, binding):
             raise PermissionError("Member OAuth account binding required")
+        if configured["provider"] in CODING_PROVIDERS:
+            access = self._coding_access(configured["provider"], account_id, binding["account_ref"],
+                (configured["model"],), **self._request_limits(connection_id))
+            return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
         if configured["provider"] == COPILOT:
             access = CopilotAccess(account_directory(self.root, account_id), python=self._copilot_python,
                 members=self.members, context=self.context, models=(configured["model"],),
                 expected_ref=binding["account_ref"], **self._request_limits(connection_id))
             return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
         options = {"reasoning_effort": configured["reasoning_effort"]} if "reasoning_effort" in configured else {}
-        access = self._model_access_factory(account_directory(self.root, account_id),
+        root = self.root
+        if self._codex.enabled:
+            def linked():
+                account = self._accounts.account(self._accounts.read(), account_id)
+                return (account.get("codex_linked") is True and account["account_ref"] == binding["account_ref"]
+                        and self.member_account(member_id) == binding)
+            options.update(client=self._codex.client, expected_ref=binding["account_ref"], linked=linked)
+        else:
+            root = account_directory(self.root, account_id)
+        access = self._model_access_factory(root,
             members=self.members, context=self.context, models=(configured["model"],),
             **self._request_limits(connection_id), **options)
         return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
 
     def model_access(self, connection_id):
         configured = self.connection(connection_id)
-        if configured["provider"] == COPILOT:
+        if subscription_route(configured) and configured["provider"] in CODING_PROVIDERS:
+            return self._coding_access(configured["provider"], None, None, (configured["model"],),
+                                       **self._request_limits(connection_id))
+        if subscription_route(configured) and configured["provider"] == COPILOT:
             # A connection profile grants no authority to use an account.
             return CopilotAccess(None, python=None, expected_ref=None, members=self.members,
                 context=self.context, models=(configured["model"],), **self._request_limits(connection_id))
         if configured["auth_method"] == "oauth":
-            return self._model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
+            return self._model_access_factory(self.root,
                 members=self.members, context=self.context, models=(configured["model"],),
                 reasoning_effort=configured["reasoning_effort"], **self._request_limits(connection_id))
         protocol = protocol_for(configured, self._api_key_providers)

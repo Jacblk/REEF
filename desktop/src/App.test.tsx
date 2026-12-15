@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -150,6 +150,7 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
             conversation_id: "chat", author_id: args?.before ? "viewer" : member,
             message_id: args?.before ? "m1" : "m2", sequence: args?.before ? 12 : 21,
             body: args?.before ? "A previous message" : "Incoming from Core",
+            wake: args?.before ? { member_id: member, state: "refused", reason: "original_operation_unresolved" } : undefined,
             expires_ns: (Date.now() + 60000) * 1e6,
           }],
         });
@@ -167,12 +168,47 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     expect(calls).toHaveBeenCalledWith("conversations", { cursor: "" }, "normal");
     await user.click(screen.getByRole("button", { name: "Load older messages" }));
     expect(await screen.findByText("A previous message")).toBeInTheDocument();
+    expect(screen.getByText("Saved")).toBeInTheDocument();
+    expect(screen.getByText(/Wake failed/)).toBeInTheDocument();
+    expect(screen.getByText(/previous activity is unresolved/i)).toBeInTheDocument();
     expect(calls).toHaveBeenCalledWith("conversation_history", {
       conversation_id: "chat", before: 18, limit: 32,
     }, "normal");
     expect(screen.getByText("You")).toBeInTheDocument();
     await user.click(screen.getByLabelText("Invitations"));
     expect(await screen.findByText("Design")).toBeInTheDocument();
+  });
+
+  it.each(["send", "lookup"])("keeps the saved and refused wake receipt if history fails after %s", async source => {
+    const user = userEvent.setup();
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    let receipt: Record<string, unknown> | null = null;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action === "conversation_send") {
+        receipt = { operation_id: args?.operation_id, conversation_id: args?.conversation_id, saved: true,
+          wake: { member_id: "1".repeat(32), state: "refused", reason: "original_operation_unresolved" } };
+        if (source === "lookup") throw new Error("Lost acknowledgement");
+        return { status: "known", reason: null, result: receipt };
+      }
+      if (action === "conversation_history" && receipt) {
+        return { status: "unknown", reason: "service_reply_unknown", result: null };
+      }
+      if (action === "conversation_lookup") {
+        expect(args?.operation_id).toEqual(receipt?.operation_id);
+        return { status: "known", reason: null, result: receipt };
+      }
+      return request(action, args, lane);
+    });
+    render(<App clientOverride={client} />);
+    await screen.findByText(/Debian 13 guest setup/i);
+    await user.type(screen.getByPlaceholderText(/Write a message/i), "Check delivery{Enter}");
+    if (source === "lookup") await user.click(await screen.findByRole("button", { name: "Check original receipt" }));
+    expect(await screen.findByText("Wake failed")).toBeInTheDocument();
+    expect(screen.getByText(/Latest message saved/)).toBeInTheDocument();
+    expect(screen.getByText(MESSAGES.en.reasons.original_operation_unresolved)).toBeInTheDocument();
+    expect(screen.getByText(/Conversation history unavailable/)).toBeInTheDocument();
+    expect(calls.mock.calls.filter(([action]) => action === "conversation_send")).toHaveLength(1);
   });
 
   it("preserves original operation_id and offers lookup when conversation_send returns unknown", async () => {
@@ -270,31 +306,87 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     expect(screen.getByText("Current private note")).toBeInTheDocument();
   });
 
-  it("uses the waiting login_status public_url only for the original attempt", async () => {
+  it("links Codex on Core without starting an OpenAI browser callback", async () => {
     const user = userEvent.setup();
     const client = createBrowserClient(new DemoCoreBackend());
-    const request = client.request;
-    const url = "http://127.0.0.1:4444/auth/start?state=" + "x".repeat(40);
-    let accountId: unknown;
-    const open = vi.spyOn(client, "openLoginUrl");
-    const copy = vi.spyOn(client, "copyToClipboard").mockResolvedValue(undefined);
-    vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
-      if (action !== "login_status" && action !== "login_start") return request(action, args, lane);
-      if (action === "login_start") accountId = args?.account_id;
-      const state = action === "login_start" ? "starting" : "waiting";
-      return { status: "known", reason: null, result: {
-        state, operation_id: args?.operation_id, account_id: accountId, public_url: state === "waiting" ? url : undefined,
-      } };
-    });
+    const calls = vi.spyOn(client, "request");
     render(<App clientOverride={client} />);
     await user.click(await screen.findByRole("button", { name: "Settings" }));
     await user.click(screen.getByRole("button", { name: "Authorization center" }));
-    await user.click(await screen.findByRole("button", { name: "Sign in via browser" }));
-    await user.click(await screen.findByRole("button", { name: "Copy sign-in link" }));
-    expect(copy).toHaveBeenCalledWith(url);
-    expect(open).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Cancel sign-in" }));
-    expect(screen.queryByRole("button", { name: "Copy sign-in link" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Add account" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("option", { name: "OpenAI · Codex CLI" })).toBeInTheDocument();
+    expect(dialog.getByText(/codex login/)).toHaveTextContent("Core host");
+    await user.type(dialog.getByLabelText("Account label"), "Local");
+    await user.click(dialog.getByRole("button", { name: "Register account" }));
+    await user.click(await screen.findByRole("button", { name: "Link Codex CLI" }));
+    expect(await screen.findByText("Codex CLI linked")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign in via browser" })).toBeNull();
+    expect(calls.mock.calls.some(([action]) => action === "login_start")).toBe(false);
+    expect(calls.mock.calls.filter(([action]) => action === "account_verify")).toHaveLength(1);
+  });
+
+  it.each(["uncertain", "disconnected", "pending after restart"])("checks the original isolation receipt when the reply is %s", async failure => {
+    const user = userEvent.setup();
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    const target = "aa000000000000000000000000000001";
+    const member = "1".repeat(32);
+    let lookups = 0;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action === "snapshot_bundle") {
+        const result = (await request(action, args, lane)).result!;
+        const fern = (result.members as Record<string, unknown>[])[0];
+        return { status: "known", reason: null, result: { ...result,
+          members: [{ ...fern, brain_state: "unknown", brain_generation: 3,
+            connection: { provider: "DeepSeek", model: "deepseek-flash", auth_method: "api_credentials",
+              connection_id: "deepseek-flash" } }],
+          resources: { activities: [{ operation_id: target, member_id: member,
+            state: "unknown", reason: "model_stream_unconfirmed", stop_state: "none" }] },
+        } };
+      }
+      if (action === "model_recovery_check" && failure === "pending after restart") {
+        return { status: "unknown", reason: "model_recovery_pending", result: {
+          member_id: member, target_operation_id: target, operation_id: "c".repeat(32),
+        } };
+      }
+      if (action === "model_recovery_check") return { status: "known", reason: null, result: {
+        member_id: member, target_operation_id: target, generation: 3, model_requests: 17,
+        provider: "DeepSeek", model: "deepseek-flash", connection_id: "deepseek-flash", request_kind: "autonomous",
+        reason: "model_stream_unconfirmed", confirmation: "a".repeat(64),
+      } };
+      if (action === "model_recovery_fence") {
+        if (failure === "disconnected") throw new Error("Connection closed");
+        return { status: "unknown", result: null, reason: "service_reply_unknown" };
+      }
+      if (action === "lookup") return { status: "known", reason: null, result: {
+        member_id: member, operation_id: args?.operation_id, action: "model_recovery_fence", state: "settled",
+        outcome: { status: "known", operation_state: "isolated", target_operation_id: lookups++ ? target : "b".repeat(32) },
+      } };
+      return request(action, args, lane);
+    });
+    render(<App clientOverride={client} />);
+    await user.click(await screen.findByRole("button", { name: /^Members(?: \d+)?$/ }));
+    await user.click(await screen.findByRole("button", { name: "Review original request" }));
+    if (failure === "pending after restart") {
+      await user.click(await screen.findByRole("button", { name: "Look up receipt" }));
+      expect(calls).toHaveBeenCalledWith("lookup", { operation_id: "c".repeat(32) }, "priority");
+      expect(calls.mock.calls.some(([action]) => action === "model_recovery_fence")).toBe(false);
+      return;
+    }
+    expect(await screen.findByText(/17 model requests/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toHaveTextContent(/automatic activity.*deepseek-flash/i);
+    expect(screen.getByText(/may have been billed/i)).toBeInTheDocument();
+    expect(calls.mock.calls.some(([action]) => action === "model_recovery_fence")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Isolate and allow new work" }));
+    const applied = calls.mock.calls.find(([action]) => action === "model_recovery_fence");
+    expect(applied?.[1]).toMatchObject({ member_id: member, target_operation_id: target, confirmation: "a".repeat(64) });
+    await user.click(await screen.findByRole("button", { name: "Look up receipt" }));
+    expect(calls).toHaveBeenCalledWith("lookup", { operation_id: applied?.[1]?.operation_id }, "priority");
+    expect(screen.queryByText(MESSAGES.en.members.isolatedModel)).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Look up receipt" }));
+    expect(await screen.findByText(MESSAGES.en.members.isolatedModel)).toBeInTheDocument();
+    expect(calls.mock.calls.filter(([action]) => action === "model_recovery_fence")).toHaveLength(1);
   });
 
   it("checks the original stop receipt across navigation without submitting another stop", async () => {

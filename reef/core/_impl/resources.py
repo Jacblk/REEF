@@ -24,12 +24,13 @@ from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_dire
 from . import resource_history
 from .control_storage import headroom
 from .decision import consult
+from .routes import SUBSCRIPTION_PROVIDERS
 
 
 _CONTROL_HEADROOM = 4 * 1024 * 1024
 _EVENTS = 2048
 _ID = re.compile(r"[0-9a-f]{32}\Z")
-_ACCOUNT = re.compile(r"(?:openai|github-copilot):[0-9a-f]{64}\Z")
+_ACCOUNT = re.compile("(?:openai|" + "|".join(map(re.escape, SUBSCRIPTION_PROVIDERS.values())) + r"):[0-9a-f]{64}\Z")
 _STATES = {"active", "held", "unknown", "ended"}
 
 
@@ -256,7 +257,7 @@ class CoreResources:
             return self._reject_capacity(db, operation_id, request)
         return _reply("rejected", reason=blocked) if blocked is not None else None
 
-    def _check_grant_request(self, db, operation_id, request, *, continuing):
+    def _check_grant_request(self, db, operation_id, request, *, continuing, binding_issue=None):
         prior = self._prior(db, operation_id, request, continuing=continuing)
         if prior is not None:
             return prior
@@ -264,12 +265,15 @@ class CoreResources:
         if refused is not None:
             return refused
         member = request["member_id"]
-        capacity = self._worker_reason(db)
-        if request["action"] == "admit_api_key":
-            reason = self._local_capacity_reason(db, member, worker_reason=capacity)
+        if binding_issue:
+            # The connection check is an observation, never part of the request
+            # fingerprint. A later positive check cannot revive this original ID.
+            reason = binding_issue
+        elif request["action"] == "admit_api_key":
+            reason = self._local_capacity_reason(db, member, worker_reason=self._worker_reason(db))
         else:
             reason = self._admission_reason(db, member, request["account_ref"], request["route_id"],
-                                            worker_reason=capacity)
+                                            worker_reason=self._worker_reason(db))
         if reason is None:
             return None
         # An unsuccessful reacquisition must not replace the original ID
@@ -403,7 +407,7 @@ class CoreResources:
                 return refused
             return self._record(db, operation_id, request, self._save_supply(db, supply, operation_id))
 
-    def observe(self, account_ref, observation, operation_id, *, route_id=None):
+    def observe(self, account_ref, observation, operation_id, *, route_id=None, codex=None):
         """Ingest trusted route evidence; ordinary clients cannot certify eligibility."""
         _account(account_ref)
         _identifier(operation_id)
@@ -433,6 +437,8 @@ class CoreResources:
                     or not math.isfinite(value) or not 0 <= value <= 1):
                 raise ValueError("Invalid experiment fraction")
         request = {"action": "observe", "account_ref": account_ref, "route_id": route_id, "observation": observation}
+        if codex is not None:
+            request["codex"] = codex
         with self._database(write=True) as db:
             prior = self._prior(db, operation_id, request)
             if prior is not None:
@@ -449,11 +455,15 @@ class CoreResources:
                 revision = self._event(db, "provider_observation_changed", account_ref=account_ref,
                                        operation_id=operation_id, route_id=route_id)
                 saved = dict(observation, revision=revision)
+                if codex is not None:
+                    saved["codex"] = codex
                 if (previous and previous["observed_at_ns"] == saved["observed_at_ns"]
                         and previous["availability"] in {"limited", "restricted"}):
                     saved["availability"] = previous["availability"]
                 db.execute("INSERT OR REPLACE INTO observations VALUES (?,?,?)",
                            (account_ref, route_id or "", canonical(saved)))
+                # Keep the current model catalog once, outside the recurring receipt history.
+                saved.pop("codex", None)
                 response = _reply("known", {"account_ref": account_ref, "route_id": route_id, "observation": saved})
             return self._record(db, operation_id, request, response)
 
@@ -475,18 +485,22 @@ class CoreResources:
                 or (experiment["configured_fraction"] is not None and experiment["measured_fraction"] is not None
                     and experiment["measured_fraction"] >= experiment["configured_fraction"]))
 
-    def _dated(self, value):
+    def _dated(self, value, *, include_catalog=False):
         expiry = self._expires(value)
         notice = min(300_000_000_000, (expiry - value["observed_at_ns"]) // 10)
-        return dict(value, expires_at_ns=expiry, renewal_due=self._clock() >= expiry - notice)
+        dated = dict(value, expires_at_ns=expiry, renewal_due=self._clock() >= expiry - notice)
+        if not include_catalog:
+            dated.pop("codex", None)
+        return dated
 
-    def observation(self, account_ref, route_id):
+    def observation(self, account_ref, route_id, *, include_catalog=False):
         with self._database() as db:
             row = db.execute("SELECT data FROM observations WHERE account_ref=? AND route_id=?",
                              (account_ref, route_id)).fetchone()
             if row is None:
                 return None
-            return self._dated(dict(json.loads(row[0]), account_ref=account_ref, route_id=route_id))
+            value = dict(json.loads(row[0]), account_ref=account_ref, route_id=route_id)
+            return self._dated(value, include_catalog=include_catalog)
 
     def _provider_reason(self, db, account_ref, route_id=None, *, for_tool=False):
         row = db.execute("SELECT data FROM observations WHERE account_ref=? AND route_id=?",
@@ -555,11 +569,12 @@ class CoreResources:
         return self._provider_reason(db, account_ref, route_id) or worker_reason
 
     def _admit(self, db, member_id, account_ref, operation_id, binding_version, request_kind,
-               demand_hash=None, route_id=None, *, continuing=False):
+               demand_hash=None, route_id=None, *, continuing=False, binding_issue=None):
         request = {"action": "admit", "member_id": member_id, "account_ref": account_ref,
                    "binding_version": binding_version, "request_kind": request_kind, "demand_hash": demand_hash,
                    "route_id": route_id}
-        response = self._check_grant_request(db, operation_id, request, continuing=continuing)
+        response = self._check_grant_request(db, operation_id, request, continuing=continuing,
+                                             binding_issue=binding_issue)
         if response is not None:
             return response
         now = self._clock()
@@ -929,7 +944,7 @@ class CoreResources:
             return _reply("known", {"account_ref": account_ref, "route_id": route_id, "observation": value})
 
     def admit(self, member_id, account_ref, operation_id, *, binding_version, request_kind="human",
-              demand_hash=None, route_id=None, recovering_turn=False):
+              demand_hash=None, route_id=None, recovering_turn=False, binding_issue=None):
         """Atomically reserve one worker and account for an original member turn."""
         _identifier(member_id)
         _identifier(operation_id)
@@ -941,8 +956,8 @@ class CoreResources:
             raise ValueError("Invalid activity admission")
         with self._admission_gate.hold(), self._database(write=True) as db:
             return self._admit(db, member_id, account_ref, operation_id, binding_version, request_kind,
-                demand_hash, route_id, continuing=(recovering_turn is True and request_kind == "human"
-                                                  and demand_hash is None))
+                demand_hash, route_id, binding_issue=binding_issue,
+                continuing=(recovering_turn is True and request_kind == "human" and demand_hash is None))
 
     def _admit_api_key(self, db, member_id, operation_id, demand_hash, connection_id, request_kind,
                        *, continuing=False):
@@ -1165,6 +1180,41 @@ class CoreResources:
             return [dict(row) for row in db.execute(
                 "SELECT kind,state,COUNT(*) AS total FROM dispatches WHERE operation_id=? "
                 "GROUP BY kind,state ORDER BY kind,state", (operation_id,))]
+
+    @staticmethod
+    def _uncertain_inference(db, original):
+        # An unknown inference can be isolated only after every other effect settled.
+        rows = db.execute("SELECT dispatch_id,kind,state FROM dispatches "
+                          "WHERE operation_id=? AND state!='settled' LIMIT 2", (original,)).fetchall()
+        if len(rows) != 1 or rows[0]["state"] != "unknown" or rows[0]["kind"] not in {"model", "compaction"}:
+            return None
+        return dict(rows[0])
+
+    def uncertain_inference(self, original):
+        with self._database() as db:
+            return self._uncertain_inference(db, original)
+
+    def close_fenced_inference(self, review, fence_id):
+        """Release a local API worker after verified generation rotation. Keep remote uncertainty."""
+        original = review["target_operation_id"]
+        with self._admission_gate.hold(), self._database(write=True) as db:
+            grant = self._grant(db, original)
+            if (not grant or grant.get("admission") != "api_key" or grant["account_ref"] or grant["worker"]
+                    or grant["member_id"] != review["member_id"] or grant["turn_id"] != original
+                    or grant.get("connection_id") != review["connection_id"]):
+                return False
+            if grant["state"] == "ended":
+                return grant.get("fenced_by") == fence_id
+            if (grant["state"] != "unknown" or self._uncertain_inference(db, original) != {
+                    "dispatch_id": review["dispatch_id"], "kind": review["kind"], "state": "unknown"}):
+                return False
+            # The dispatch and brain still report unknown. They cannot be compacted or replayed.
+            grant.update(state="ended", fenced_by=fence_id, updated_at_ns=self._clock())
+            if grant["stop_state"] != "none":
+                grant["stop_state"] = "ended"
+            self._save_grant(db, grant)
+            self._event(db, "model_isolated", member_id=grant["member_id"], operation_id=original)
+            return True
 
     def stop(self, operation_id, target_operation_id, member_id):
         _identifier(operation_id)

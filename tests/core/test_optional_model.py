@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from reef.brains import ModelStepError
 from reef.core import Core, CoreService, RecoveryView
-from reef.core._impl.model_access import CoreModelAccess
+from tests.core._subscription_access import SyntheticSubscriptionAccess
 from reef.core._impl.runtime import ModelNotConfigured
 from reef.habitats import QemuManager
 from tests.habitats._image import raw_image
@@ -29,7 +29,7 @@ def refuse_model(*args, **kwargs):
 
 
 def guarded_access(path, **config):
-    return CoreModelAccess(path, **config, oauth_factory=refuse_oauth, model_factory=refuse_model)
+    return SyntheticSubscriptionAccess(path, **config, oauth_factory=refuse_oauth, model_factory=refuse_model)
 
 
 class OptionalModelTests(unittest.TestCase):
@@ -147,7 +147,7 @@ class OptionalModelTests(unittest.TestCase):
         self.assertEqual(turned["status"], "rejected")
         self.assertEqual(turned["reason"], "model_not_configured")
         self.assertNotIn("model", self.profile("quiet"))
-        access = CoreModelAccess(self.root("quiet") / "oauth", members=core.members, context=core.context,
+        access = SyntheticSubscriptionAccess(self.root("quiet") / "oauth", members=core.members, context=core.context,
                                   models=(), oauth_factory=refuse_oauth, model_factory=refuse_model)
         with self.assertRaises(ModelStepError) as missing:
             access.catalog()
@@ -280,9 +280,9 @@ class OptionalModelCommandTests(unittest.TestCase):
         self.assertEqual(models, {"status": "rejected", "reason": "model_not_configured"})
         compaction = self.invoke(bare, "configure-compaction", code=2)
         self.assertEqual(compaction, {"status": "rejected", "reason": "model_not_configured"})
-        status = self.invoke(bare, "status", code=2)
+        status = self.invoke(bare, "status")
         self.assertEqual(status["status"], "known", status)
-        self.assertEqual(status["result"]["state"], "auth_required")
+        self.assertEqual(status["result"], {"accounts": [], "bindings": []})
         self.assertNotIn("model", json.loads((bare / "core.json").read_text(encoding="ascii")))
         self.assertEqual(self.invoke(bare, "register-deepseek")["result"]["model"], "deepseek-flash")
         self.assertIsNone(self.invoke(bare, "connections")["result"]["default_connection"])

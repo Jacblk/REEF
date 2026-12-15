@@ -68,6 +68,35 @@ def public_receipt(core, value):
     return {**value, "result": result}
 
 
+def _activity_states(service, human, messages):
+    """Join the sender's bounded history page to the exact original service receipts."""
+    requested = {}
+    for message in messages:
+        if message.get("author_id") != human:
+            continue
+        for wake in message.get("wakes", [message.get("wake")]):
+            if wake and wake.get("operation_id") and wake["state"] != "refused":
+                requested[wake["operation_id"]] = wake
+    if not requested:
+        return
+    for original, receipt in service._activity_receipts(requested).items():
+        wake = requested[original]
+        if receipt["member_id"] != wake["member_id"]:
+            continue
+        result = receipt["outcome"]
+        phase = receipt["state"]
+        if phase == "settled":
+            phase = result.get("operation_state") or (
+                "failed" if result.get("status") == "rejected" else "ended")
+        if wake["state"] == "ended" and phase not in {"completed", "failed", "cancelled"}:
+            phase = "ended"
+        wake["activity_state"] = "isolated" if result.get("fenced_by") else phase
+        if phase in {"accepted", "running", "completed"}:
+            wake["reason"] = None
+        elif phase != "ended":
+            wake["reason"] = result.get("reason") or wake.get("reason")
+
+
 def handle(service, action, arguments):
     """Called under the service lock, which orders send with activity admission."""
     core = service.core
@@ -109,6 +138,7 @@ def handle(service, action, arguments):
         value = conversations.history(human, arguments["conversation_id"],
             before=arguments.get("before") or None, limit=arguments.get("limit", 32))
         if value.get("result"):
+            _activity_states(service, human, value["result"]["messages"])
             value["result"]["human_id"] = human
             value["result"]["next_cursor"] = value["result"].get("next_before") or 0
             value["result"]["usage"] = (conversations.snapshot_usage(human).get("result") or {})
@@ -116,7 +146,10 @@ def handle(service, action, arguments):
     if action == "conversation_lookup":
         return public_receipt(core, conversations.lookup(human, **arguments))
     if action == "conversation_part":
-        return conversations.read_part(human, **arguments)
+        value = conversations.read_part(human, **arguments)
+        if value.get("result"):
+            _activity_states(service, human, [value["result"]])
+        return value
     if action == "conversation_stage":
         return conversations.stage(human, **arguments)
     if action == "conversation_publish":

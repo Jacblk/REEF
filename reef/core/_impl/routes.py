@@ -1,13 +1,33 @@
 """Canonical route-authentication predicates for Core connections.
 
-Separates supported OAuth subscription routes from API-key routes
+Separates supported subscription routes from API-key routes
 (including OpenAI API-key connections) and loopback unauthenticated local
 routes. Call sites use these predicates instead of duplicating comparisons.
 """
 
+from typing import NamedTuple
+
+
+class CodingProvider(NamedTuple):
+    slug: str
+    command: str
+    label: str
+    suggested_model: str
+
+    @property
+    def protocol(self):
+        return self.slug + "-cli"
+
 
 COPILOT = "GitHub-Copilot"
-SUBSCRIPTION_PROVIDERS = {"OpenAI": "openai", COPILOT: "github-copilot"}
+GROK = "Grok"
+KIMI_CODE = "Kimi-Code"
+CODING_PROVIDERS = {
+    GROK: CodingProvider("grok", "grok", "Grok Build", "grok-4.7"),
+    KIMI_CODE: CodingProvider("kimi-code", "kimi", "Kimi Code", "kimi-for-coding"),
+}
+SUBSCRIPTION_PROVIDERS = {"OpenAI": "codex", COPILOT: "github-copilot",
+                          **{name: row.slug for name, row in CODING_PROVIDERS.items()}}
 
 
 def matches_subscription(connection, binding):
@@ -34,8 +54,8 @@ def subscription_route(connection):
 def api_key_route(connection):
     """True when this connection authenticates with a provider API key.
 
-    OpenAI OAuth is not an API-key route. Callers still check that a key is
-    installed; this predicate does not read credentials.
+    Callers check key availability separately. This predicate reads only the
+    connection descriptor.
     """
     provider, auth_method = _provider_and_auth(connection)
     return auth_method == "api_credentials" and type(provider) is str and bool(provider)

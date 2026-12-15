@@ -11,10 +11,6 @@ class PayloadGuardTests(unittest.TestCase):
     def setUp(self):
         self.broker = CredentialBroker()
         self.broker.register_api("key", lambda: "synthetic-key")
-        record = {"access_token": "synthetic-oauth", "refresh_token": "synthetic-refresh", "subject": "account",
-                  "expires_ns": time.time_ns() + 3_600_000_000_000}
-        self.broker.register_oauth("oauth", load=lambda: record, save=lambda value: None,
-                                  refresh=lambda value: self.fail("No refresh"), expected_subject="account")
         self.sent, self.bound = [], []
         self.inputs = [{"role": "user", "content": "A bounded synthetic judgment."}]
         self.tools = [{"type": "function", "name": "read", "description": "Read evidence",
@@ -52,7 +48,7 @@ class PayloadGuardTests(unittest.TestCase):
     def test_openai_guard_observes_namespace_wrapper_and_exact_serialized_input(self):
         model = OpenAIResponsesModel(self.broker, transport=self.transport)
         model.step(model="fixture-model", input_items=self.inputs, tools=self.tools,
-                   credential_ref="oauth", guard=self.guard(lambda payload: True))
+                   credential_ref="key", guard=self.guard(lambda payload: True))
         self.assertEqual(self.bound[0]["input_items"], self.sent[0]["input"])
         self.assertEqual(self.bound[0]["tools"], self.sent[0]["tools"])
         self.assertEqual(self.bound[0]["endpoint"], "https://api.openai.com/v1/responses")
@@ -70,7 +66,7 @@ class PayloadGuardTests(unittest.TestCase):
                 guard.for_payload = bind
                 with self.assertRaisesRegex(ModelStepError, "model_permission_revoked") as caught:
                     model.step(model="fixture-model", input_items=self.inputs, tools=self.tools,
-                               credential_ref="oauth", guard=guard)
+                               credential_ref="key", guard=guard)
                 self.assertFalse(caught.exception.uncertain)
         self.assertEqual(self.sent, [])
 
@@ -88,23 +84,14 @@ class PayloadGuardTests(unittest.TestCase):
                 guard.for_request = for_request
                 if provider == "openai":
                     model = OpenAIResponsesModel(self.broker, transport=self.transport)
-                    arguments = {"model": "fixture-model", "credential_ref": "oauth"}
+                    arguments = {"model": "fixture-model", "credential_ref": "key"}
                 else:
                     model = DeepSeekResponsesModel(self.broker, credential_ref="key", transport=self.transport)
                     arguments = {"model": "deepseek-flash"}
-                if provider == "openai":
-                    with self.assertRaisesRegex(ModelStepError, "subscription_output_limit_unsupported"):
-                        model.step(**arguments, input_items=self.inputs, tools=self.tools, guard=guard,
-                                   max_output_tokens=128)
-                    self.assertEqual(self.sent, [])
-                    model.step(**arguments, input_items=self.inputs, tools=self.tools, guard=guard)
-                    self.assertNotIn("max_output_tokens", self.sent[0])
-                    self.assertIsNone(self.bound[0]["max_output_tokens"])
-                else:
-                    model.step(**arguments, input_items=self.inputs, tools=self.tools, guard=guard,
-                               max_output_tokens=128)
-                    self.assertEqual(self.sent[0]["max_output_tokens"], 128)
-                    self.assertEqual(self.bound[0]["max_output_tokens"], 128)
+                model.step(**arguments, input_items=self.inputs, tools=self.tools, guard=guard,
+                           max_output_tokens=128)
+                self.assertEqual(self.sent[0]["max_output_tokens"], 128)
+                self.assertEqual(self.bound[0]["max_output_tokens"], 128)
                 self.assertEqual(len(self.bound), 1)
                 self.assertEqual(self.bound[0]["request_bytes"], len(json.dumps(self.sent[0],
                     ensure_ascii=False, separators=(",", ":")).encode("utf-8")))

@@ -35,7 +35,7 @@ class AccountTests(unittest.TestCase):
     def account(self, alias, identity="a" * 64):
         result = self.core.register_account(alias, uuid4().hex)
         account = result["result"]["account"]
-        self.identities[account["account_id"]] = {"provider": "openai", "account_identity": identity}
+        self.identities[account["account_id"]] = {"provider": "codex", "account_identity": identity}
         verified = self.core.verify_account(account["account_id"])
         from tests.core._resource_fixture import observe
         observe(self.core, account["account_id"])
@@ -45,7 +45,7 @@ class AccountTests(unittest.TestCase):
         member = self.member()
         registered = self.core.register_account("Separate issued client", uuid4().hex)["result"]["account"]
         account_id = registered["account_id"]
-        self.identities[account_id] = {"provider": "openai", "account_identity": "a" * 64}
+        self.identities[account_id] = {"provider": "codex", "account_identity": "a" * 64}
         verified = self.core.verify_account(account_id)
         self.assertEqual(verified["account_ref"], self.core.member_account(member)["account_ref"])
         bound = self.core.bind_account(
