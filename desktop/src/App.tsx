@@ -9,6 +9,7 @@ import { Button, EmptyState } from "./components/ui/Primitives";
 import { ChatView } from "./features/chat/ChatView";
 import { MembersView } from "./features/members/MembersView";
 import { OnboardingView } from "./features/onboarding/OnboardingView";
+import { DesktopSetup } from "./features/settings/DesktopSetup";
 import { SettingsView } from "./features/settings/SettingsView";
 
 const MainContent: React.FC = () => {
@@ -116,6 +117,7 @@ export const App: React.FC<{ clientOverride?: ReefDesktopAPI }> = ({ clientOverr
   <AppProvider clientOverride={clientOverride}>
     <AppShell>
       <MainContent />
+      <DesktopSetup firstRun />
     </AppShell>
   </AppProvider>
 );

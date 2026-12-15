@@ -382,7 +382,7 @@ export const MESSAGES = {
     reasons: {
       python_required: "Reef needs Python 3.11 or later. The Debian package installs the required dependencies.",
       unsupported_host: "Use a regular user account on 64-bit x86 Linux to create a local Reef.",
-      unsafe_location: "Reef needs a writable private data folder. Check the folder permissions and try again.",
+      unsafe_location: "Check the owner and permissions of the data folder and its parents. Avoid symbolic links and folders writable by other users or groups.",
       missing_profile: "This Reef’s data folder is missing. Restore its original location to reopen it.",
       profile_unavailable: "Reef could not safely open the existing data. Check your account and data folder. Your data was preserved.",
       setup_busy: "Another window is setting up this Reef. Wait for it to finish, then try again.",
@@ -825,7 +825,7 @@ export const MESSAGES = {
     reasons: {
       python_required: "Reef 需要 Python 3.11 或更高版本。Debian 安装包会自动安装所需依赖。",
       unsupported_host: "请在 x86-64 Linux 上使用普通用户账户创建本地 Reef。",
-      unsafe_location: "Reef 需要可写入的私有数据目录。请检查目录权限后重试。",
+      unsafe_location: "请检查数据目录和上级目录的所有者及权限。请避开符号链接，以及同组用户或其他用户可写的目录。",
       missing_profile: "找不到这个 Reef 的数据目录。请恢复原来的数据位置后重新打开。",
       profile_unavailable: "无法安全打开已有数据。原数据已保留，请检查当前账户和数据目录。",
       setup_busy: "另一个窗口正在准备这个 Reef，完成后请重试。",

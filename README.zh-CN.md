@@ -4,7 +4,7 @@
 
 **REEF** 是一个开源、本地优先（local-first）的自主 AI **成员（Member）** 运行时与桌面端应用。它为长期存在的 AI Agent 提供清晰的身份、记忆、凭据与执行隔离边界。
 
-> **当前状态：** 早期研究原型（`v0.2.0`）。核心服务与虚拟机托管面向 **Linux x64**；Electron 桌面端支持 Linux、macOS 和 Windows（可通过 SSH 连接远程 Linux 核心主机，或直接打开离线交互预览体验界面）。
+> **当前状态：** 早期研究原型（`v0.2.1`）。核心服务与虚拟机托管面向 **Linux x64**；Electron 桌面端支持 Linux、macOS 和 Windows（可通过 SSH 连接远程 Linux 核心主机，或直接打开离线交互预览体验界面）。
 
 ## REEF 能做什么
 

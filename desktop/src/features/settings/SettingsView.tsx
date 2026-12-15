@@ -19,6 +19,7 @@ import { translateReason, translateState } from "../../i18n/translations";
 import { formatBytes, formatTimestamp } from "../../types/reef";
 import { Button, Card, Modal, StatusPill, TechnicalDetails } from "../../components/ui/Primitives";
 import { AuthorizationPanel } from "./AuthorizationPanel";
+import { DesktopSetup } from "./DesktopSetup";
 import { MailboxPanel } from "./MailboxPanel";
 import { ProvidersPanel } from "./ProvidersPanel";
 
@@ -437,6 +438,7 @@ export const SettingsView: React.FC = () => {
                 <h2 className="text-lg font-semibold">{t.settings.prefsTitle}</h2>
                 <p className="text-xs text-[var(--text-muted)] mt-0.5">{t.settings.prefsSubtitle}</p>
               </div>
+              <DesktopSetup />
               <Card className="p-5 space-y-5">
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-[var(--text-secondary)]">

@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **REEF** is an open-source, local-first runtime and desktop app for running long-lived autonomous AI **members** (agents) with clear boundaries around identity, memory, credentials, and execution.
 
-> **Status:** Early research prototype (`v0.2.0`). The core runtime and VM hosting target **Linux x64**; the Electron desktop client runs on Linux, macOS, and Windows (connecting to a Linux Core host over SSH, or running an offline interactive preview).
+> **Status:** Early research prototype (`v0.2.1`). The core runtime and VM hosting target **Linux x64**; the Electron desktop client runs on Linux, macOS, and Windows (connecting to a Linux Core host over SSH, or running an offline interactive preview).
 
 ## What REEF does
 
@@ -33,6 +33,8 @@ You can open the desktop app right away and click **Open Interactive Preview** t
 #### Option A: Linux x64 prebuilt package
 
 The [release page](https://github.com/Jacblk/REEF/releases) includes the Debian installer, a portable AppImage and checksums. The installer resolves Python, QEMU and BIOS dependencies. The AppImage uses system Python 3.11+ for local setup. Running a member VM requires QEMU and KVM access. You can register members without a running VM or a provider account.
+
+First launch offers an optional desktop shortcut and Chinese font and input checks. Skip them or revisit [Settings → Appearance & Language](docs/desktop-release.md#optional-desktop-settings) later.
 
 > These early builds are unsigned. See the [Linux desktop release guide](docs/desktop-release.md) for AppImage FUSE fallback options, uninstall instructions, and local packaging steps.
 

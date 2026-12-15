@@ -55,8 +55,10 @@ deb:
     - libatspi2.0-0
     - libuuid1
     - libsecret-1-0
+    - fontconfig
     - python3 (>= 3.11)
     - qemu-system-x86
     - seabios
   recommends:
     - openssh-client
+    - pkexec

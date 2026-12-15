@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "reef"
 # Keep the installable version in sync with the desktop package and lockfile.
-version = "0.2.0"
+version = "0.2.1"
 description = "Bounded prototype of autonomous members, controlled execution habitats, capability access, resource limits, and recovery."
 readme = "README.md"
 license = { file = "LICENSE" }

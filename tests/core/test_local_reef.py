@@ -91,6 +91,75 @@ class LocalReefTests(unittest.TestCase):
         self.assertEqual(saved.read_text(), "keep")
         self.assertFalse(reef.root.exists())
 
+    def test_first_use_with_group_writable_xdg_parents_keeps_private_state_on_reopen(self):
+        self.track_children()
+        for outer, inner in ((0o755, 0o755), (0o775, 0o755), (0o755, 0o775), (0o775, 0o775)):
+            home = self.parent / f"home-{outer:o}-{inner:o}"
+            home.mkdir(mode=0o700)
+            with self.subTest(home=home.name), patch.dict(os.environ, {"HOME": str(home)}):
+                local_dir = home / ".local"
+                share = local_dir / "share"
+                share.mkdir(parents=True)
+                local_dir.chmod(outer)
+                share.chmod(inner)
+                private = home / ".reef-desktop"
+                standard = share / "reef"
+                target = standard if outer == inner == 0o755 else private
+                previous = os.umask(0o002)
+                try:
+                    reef = LocalReef()
+                    self.assertEqual(reef.root, target / "local/core")
+                    self.assertFalse(target.exists())
+                    first = reef.connect(create=True)["result"]["service"]
+                finally:
+                    os.umask(previous)
+                self.assertEqual(first["state"], "ready")
+                self.assertFalse((standard if target == private else private).exists())
+                for directory, expected in ((local_dir, outer), (share, inner)):
+                    self.assertEqual(stat.S_IMODE(directory.stat().st_mode), expected)
+                    directory.chmod(0o755)
+                for directory in (target, target / "local", reef.root):
+                    self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+                again = LocalReef().connect()["result"]["service"]
+                self.assertEqual(again["instance_id"], first["instance_id"])
+
+    def test_private_home_never_replaces_existing_data_or_bypasses_unsafe_paths(self):
+        share = self.parent / ".local/share"
+        share.mkdir(parents=True)
+        share.chmod(0o775)
+        private = self.parent / ".reef-desktop"
+        with patch("subprocess.Popen") as launch:
+            saved = share / "reef/local"
+            saved.mkdir(parents=True)
+            (saved / "preserve").write_text("keep")
+            with self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            self.assertEqual((saved / "preserve").read_text(), "keep")
+            (share / "reef").rename(self.parent / "backup")
+            with self.assertRaisesRegex(LocalReefError, "missing_profile"):
+                LocalReef(location="default").connect()
+            custom = self.parent / "custom"
+            custom.mkdir()
+            custom.chmod(0o775)
+            with patch.dict(os.environ, {"XDG_DATA_HOME": str(custom)}), \
+                    self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            self.assertFalse(private.exists())
+            private.symlink_to(self.bundle, target_is_directory=True)
+            with self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            self.assertFalse((self.bundle / "local").exists())
+            private.unlink()
+            share.chmod(0o777)
+            with self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            share.rmdir()
+            share.symlink_to(custom, target_is_directory=True)
+            with self.assertRaisesRegex(LocalReefError, "unsafe_location"):
+                LocalReef().connect(create=True)
+            self.assertFalse(private.exists())
+            launch.assert_not_called()
+
     def test_damaged_incomplete_or_redirected_bundle_never_becomes_a_profile(self):
         reef = LocalReef()
         with patch("subprocess.Popen") as launch:

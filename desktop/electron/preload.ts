@@ -3,6 +3,7 @@ import type {
   BridgeStateEvent,
   ConnectionProfile,
   DesktopPreferences,
+  LinuxDesktopAPI,
   OAuthOpenResult,
   ProfileStoreData,
   RequestLane,
@@ -11,6 +12,7 @@ import type {
 
 export interface ReefDesktopAPI {
   platform: string;
+  linuxDesktop?: LinuxDesktopAPI;
   createLocalReef?: () => Promise<BridgeStateEvent>;
   getProfiles: () => Promise<ProfileStoreData>;
   saveProfiles: (data: ProfileStoreData) => Promise<ProfileStoreData>;
@@ -32,6 +34,14 @@ export interface ReefDesktopAPI {
 
 const api: ReefDesktopAPI = {
   platform: process.platform,
+  ...(process.platform === "linux" && process.argv.includes("--reef-linux-desktop") && {
+    linuxDesktop: {
+      check: first => ipcRenderer.invoke("reef:desktop:check", first),
+      shown: () => ipcRenderer.invoke("reef:desktop:shown"),
+      createShortcut: () => ipcRenderer.invoke("reef:desktop:shortcut"),
+      install: choice => ipcRenderer.invoke("reef:desktop:install", choice),
+    } satisfies LinuxDesktopAPI,
+  }),
   ...(process.platform === "linux" && process.arch === "x64" && {
     createLocalReef: () => ipcRenderer.invoke("reef:local:create"),
   }),

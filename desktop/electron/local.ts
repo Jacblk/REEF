@@ -12,10 +12,19 @@ const failures = new Set([
 
 type Progress = (stage: LocalStage) => void;
 
-export function runSetup(repo: string, create: boolean, report: Progress): Promise<string> {
+type SetupCommand = "--create" | "--open" | "--open-default" | "--open-home";
+
+function isReady(result: string) {
+  return result === "ready" || isLocalWarning(result);
+}
+
+export function runSetup(repo: string, command: SetupCommand, report: Progress):
+  Promise<{ result: string; privateHome: boolean }> {
   return new Promise((resolve) => {
+    let privateHome = false;
+    const finish = (result: string) => resolve({ result, privateHome });
     const child = spawn("/usr/bin/python3", [
-      "-I", "-B", path.join(repo, "tools", "reef_local_setup.py"), create ? "--create" : "--open",
+      "-I", "-B", path.join(repo, "tools", "reef_local_setup.py"), command,
     ], {
       env: { HOME: os.homedir(), XDG_DATA_HOME: process.env.XDG_DATA_HOME,
         LANG: "C.UTF-8", PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
@@ -25,28 +34,29 @@ export function runSetup(repo: string, create: boolean, report: Progress): Promi
     let buffer = "";
     let last = "";
     child.on("error", (error: NodeJS.ErrnoException) =>
-      resolve(error.code === "ENOENT" ? "python_required" : "preparation_failed")
+      finish(error.code === "ENOENT" ? "python_required" : "preparation_failed")
     );
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       buffer += chunk;
       if (buffer.length > 1024) {
         child.kill();
-        resolve("preparation_failed");
+        finish("preparation_failed");
         return;
       }
       const lines = buffer.split("\n");
       buffer = lines.pop()!;
       for (const line of lines) {
         last = line;
+        if (line === "private_home") privateHome = true;
         const stage = LOCAL_STAGES.find((name) => name === line);
         if (stage) report(stage);
       }
     });
     child.on("close", (code) => {
-      if (code === 0 && (last === "ready" || isLocalWarning(last))) resolve(last);
-      else if (code !== 0 && failures.has(last)) resolve(last);
-      else resolve("preparation_failed");
+      if (code === 0 && isReady(last)) finish(last);
+      else if (code !== 0 && failures.has(last)) finish(last);
+      else finish("preparation_failed");
     });
   });
 }
@@ -55,10 +65,13 @@ export function runSetup(repo: string, create: boolean, report: Progress): Promi
 export function localSetup(store: ProfileStore, repo: string, create: boolean, run = runSetup) {
   const data = process.env.XDG_DATA_HOME;
   const base = data && path.isAbsolute(data) ? data : path.join(os.homedir(), ".local", "share");
-  const profile: ConnectionProfile = {
-    id: LOCAL_REEF_ID, name: "Local Reef", mode: "local", coreRoot: path.join(base, "reef/local/core"),
-  };
+  const standard = path.join(base, "reef/local/core");
+  const privateRoot = path.join(os.homedir(), ".reef-desktop/local/core");
   const existing = store.load().profiles.find((p) => p.id === LOCAL_REEF_ID);
+  const pinnedHome = existing?.coreRoot === privateRoot;
+  const profile: ConnectionProfile = {
+    id: LOCAL_REEF_ID, name: "Local Reef", mode: "local", coreRoot: pinnedHome ? privateRoot : standard,
+  };
   return {
     profile,
     async prepare(report: Progress) {
@@ -67,7 +80,14 @@ export function localSetup(store: ProfileStore, repo: string, create: boolean, r
           existing.repoPath !== undefined || existing.pythonExecutable !== undefined)) {
         return "profile_unavailable";
       }
-      return run(repo, create && !existing, report);
+      const command = existing ? (pinnedHome ? "--open-home" : "--open-default") : (create ? "--create" : "--open");
+      const { result, privateHome } = await run(repo, command, report);
+      if (isReady(result)) {
+        const root = privateHome ? privateRoot : standard;
+        if (existing && existing.coreRoot !== root) return "profile_unavailable";
+        profile.coreRoot = root;
+      }
+      return result;
     },
     save() {
       const current = store.load();
