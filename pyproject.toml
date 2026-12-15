@@ -4,9 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reef"
-# First declared package version. The tree had no version field before this
-# file. The number labels the installable package; it is not a behavior release.
-version = "0.1.0"
+# Keep the installable version in sync with the desktop package and lockfile.
+version = "0.2.0"
 description = "Bounded prototype of autonomous members, controlled execution habitats, capability access, resource limits, and recovery."
 readme = "README.md"
 license = { file = "LICENSE" }

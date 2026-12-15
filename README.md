@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **REEF** is an open-source, local-first runtime and desktop app for running long-lived autonomous AI **members** (agents) with clear boundaries around identity, memory, credentials, and execution.
 
-> **Status:** Early research prototype (`v0.1.0`). The core runtime and VM hosting target **Linux x64**; the Electron desktop client runs on Linux, macOS, and Windows (connecting to a Linux Core host over SSH, or running an offline interactive preview).
+> **Status:** Early research prototype (`v0.2.0`). The core runtime and VM hosting target **Linux x64**; the Electron desktop client runs on Linux, macOS, and Windows (connecting to a Linux Core host over SSH, or running an offline interactive preview).
 
 ## What REEF does
 
