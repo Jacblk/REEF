@@ -82,6 +82,8 @@ class DiskCopyTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "posix_fadvise"), "Linux page cache hints")
     def test_offline_disk_work_releases_clean_pages_before_authorization(self):
+        # The offline pin checks private permissions regardless of the runner's umask.
+        self.template.chmod(0o600)
         released = set()
         synced = set()
         sync = os.fsync
