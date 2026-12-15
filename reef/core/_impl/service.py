@@ -19,21 +19,23 @@ import sys
 import threading
 import time
 import unicodedata
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, unix_socket_address
-from reef.brains import AuthRequired
+from reef.brains import AuthRequired, RefreshUnknown
 from reef.habitats import HabitatsAdapter
 from .habitat_console import defaults as hardware_defaults
 from .activity import api_key_ready
 from .api_providers import ApiKeyRegistrationError
 from .conversations import ConversationStoreMalformed
 from .host_pressure import HostPressure
+from .mailbox_settings import MailboxSettings
 from .subscription_evidence import SubscriptionEvidence
 from .control_storage import headroom, receipt_outcome
 from . import collaboration, status_pages
 from .page_cursor import parse_cursor
-from .routes import api_key_route, direct_route, subscription_route
+from .routes import COPILOT, SUBSCRIPTION_PROVIDERS, api_key_route, direct_route, subscription_route
 from .runtime import ModelNotConfigured
 
 
@@ -55,8 +57,9 @@ _HABITAT_ACTIONS = {"allocate": "allocate", "start": "start", "stop": "stop",
                     "habitat_snapshot": "snapshot", "habitat_restore": "restore"}
 _MUTATIONS = {"run", "resume", "interrupt", "activity_stop", "habitat_apply_suggestion", *_HABITAT_ACTIONS}
 _CONTROLS = {"interrupt", "activity_stop"}
-_ACCOUNT_MUTATIONS = {"account_register", "account_bind", "account_verify", "account_refresh",
-                      "login_start", "login_cancel"}
+_LOCAL_ACCOUNT_ACTIONS = {"account_register": "register_account", "account_bind": "bind_account",
+                          "connection_assign": "assign_connection"}
+_ACCOUNT_MUTATIONS = {*_LOCAL_ACCOUNT_ACTIONS, "account_verify", "account_refresh", "login_start", "login_cancel"}
 _CONVERSATIONS = {"conversation_open", "conversations", "conversation_history",
                   "conversation_send", "conversation_lookup", "group_create", "group_read",
                   "conversation_stage", "conversation_publish", "conversation_part",
@@ -159,6 +162,7 @@ class CoreService:
         self._autonomy_worker = None
         self._autonomy_status = {"state": "not_checked", "reason": None}
         self._reminder_gate = threading.Lock()
+        self._mailbox_settings = None
         self._reminder_status = {"state": "not_checked", "reason": None}
         self._next_reminder_at = 0.0
         self._reminder_stop = threading.Event()
@@ -217,12 +221,15 @@ class CoreService:
                 for row in db.execute("SELECT * FROM receipts WHERE state IN ('accepted','running')").fetchall():
                     prior = json.loads(row["outcome"])
                     outcome = {"status": "unknown", "reason": "service_execution_interrupted"}
+                    if row["action"] == "connection_assign" and "pending_assignment" in prior:
+                        outcome["pending_assignment"] = prior["pending_assignment"]
                     if isinstance(prior.get("account_binding"), dict):
                         outcome["account_binding"] = prior["account_binding"]
                     if isinstance(prior.get("target_operation_id"), str):
                         outcome["target_operation_id"] = prior["target_operation_id"]
                     self._update(db, row["operation_id"], row["member_id"], "unknown",
                                  outcome, now)
+                self._reconcile_assignments(db)
                 if not headroom(self._path)["admission_closed"]:
                     db.execute("CREATE INDEX IF NOT EXISTS detailed_receipts ON receipts(updated_ns) WHERE " + _DETAILED)
                     db.execute("CREATE INDEX IF NOT EXISTS open_receipts ON receipts(member_id) "
@@ -254,6 +261,10 @@ class CoreService:
             self.core._startup_wakes = self._startup_invitations()
             self._opened = True
             self.core._chat_service = self
+            if self.core._decisions.reminder_sender is None and self._reminder_reply_poller is None:
+                self._mailbox_settings = MailboxSettings(self.root)
+                self._mailbox_settings.load()
+                self._apply_mailbox(self._mailbox_settings.mailbox)
             self._subscriptions.start()
             self._reminder_stop.clear()
             self._reminder_worker = threading.Thread(target=self._reminder_loop,
@@ -292,6 +303,7 @@ class CoreService:
                 if sign_in is not None:
                     sign_in.close()
             finally:
+                self._detach_mailbox()
                 self._owner.__exit__(*failure)
             raise
 
@@ -322,6 +334,7 @@ class CoreService:
         self._opened = False
         self.core._startup_wakes = {}
         self.core._chat_service = None
+        self._detach_mailbox()
         return self._owner.__exit__(*error)
 
     @contextmanager
@@ -417,11 +430,18 @@ class CoreService:
             "account_refresh": {"account_id", "operation_id"},
             "subscription_check": {"account_id"},
             "account_logout": set(),
+            "account_status": {"account_id"},
+            "mailbox_status": set(),
+            "mailbox_configure": {"expected_revision", "configuration"},
+            "mailbox_disable": {"expected_revision"},
             "connections": set(),
+            "connection_set_default": {"expected_default"},
             "connection_register": {"connection_id", "provider"},
+            "connection_origin": {"connection_id"},
             "connection_set_key": {"connection_id", "api_key"},
             "connection_remove_key": {"connection_id"},
             "connection_bind_member": {"member_id", "connection_id"},
+            "connection_assign": {"member_id", "connection_id", "expected_generation", "expected_version", "operation_id"},
             "login_start": {"account_id", "operation_id"}, "login_status": {"operation_id"},
             "login_cancel": {"operation_id", "target_operation_id"},
             "birth_precheck": {"request_id", "operation_id"},
@@ -453,8 +473,13 @@ class CoreService:
             "conversation_lookup": {"cursor"}, "group_read": {"cursor"},
             "conversation_stage": {"mentions", "membership_id", "previous_id"},
             "habitat_capacity": {"member_id"},
-            "account_logout": {"account_id"},
-            "connection_register": {"model", "reasoning_effort", "endpoint", "protocol", "auth_method", "allow_env"},
+            "account_logout": {"account_id", "operation_id"},
+            "account_register": {"provider"},
+            "login_start": {"allow_plaintext"},
+            "connection_set_default": {"connection_id", "clear"},
+            "connection_assign": {"account_id"},
+            "connection_register": {"model", "reasoning_effort", "endpoint", "protocol", "auth_method", "allow_env", "create_only"},
+            "connection_set_key": {"create_only"},
             "birth_approve": {"intent"},
             "birth_reject": {"reason"},
             "birth_reorder": {"request_id"},
@@ -507,6 +532,30 @@ class CoreService:
         if "connection_id" in arguments and (type(arguments["connection_id"]) is not str
                 or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", arguments["connection_id"])):
             raise ValueError("Invalid connection identifier")
+        if action == "connection_assign" and (type(arguments["expected_generation"]) is not int
+                or not 0 <= arguments["expected_generation"] < 2**63 - 1):
+            raise ValueError("Invalid model generation")
+        if action == "account_register" and arguments.get("provider", "OpenAI") not in SUBSCRIPTION_PROVIDERS:
+            raise ValueError("Unsupported subscription provider")
+        if "allow_plaintext" in arguments and arguments["allow_plaintext"] is not True:
+            raise ValueError("Explicit consent required")
+        if action == "account_logout" and "operation_id" in arguments and "account_id" not in arguments:
+            raise ValueError("An explicit account is required for an asynchronous logout")
+        if action == "connection_set_default":
+            expected = arguments["expected_default"]
+            if (("connection_id" in arguments) == ("clear" in arguments)
+                    or ("clear" in arguments and arguments["clear"] is not True)
+                    or (expected is not None and (type(expected) is not str
+                        or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", expected)))):
+                raise ValueError("Choose a connection or explicitly clear the default")
+        if action in {"mailbox_configure", "mailbox_disable"}:
+            revision = arguments["expected_revision"]
+            if revision is not None and (type(revision) is not str or not _ID.fullmatch(revision)):
+                raise ValueError("Invalid mailbox revision")
+            if action == "mailbox_configure" and type(arguments["configuration"]) is not dict:
+                raise ValueError("Mailbox settings required")
+        if "create_only" in arguments and arguments["create_only"] is not True:
+            raise ValueError("Invalid create-only flag")
         if "api_key" in arguments and (type(arguments["api_key"]) is not str
                 or re.fullmatch(r"[\x21-\x7e]{1,16384}", arguments["api_key"]) is None):
             raise ValueError("Invalid API key")
@@ -606,6 +655,40 @@ class CoreService:
                 return self._submit(action, arguments)
             if action in _LIFECYCLE_ACTIONS:
                 return self._lifecycle_request(action, arguments)
+            if action in {"mailbox_status", "mailbox_configure", "mailbox_disable"}:
+                with self._track_lifecycle(mutating=action != "mailbox_status") as active:
+                    if not active:
+                        return _reply("rejected", reason="service_stopping")
+                    return self._mailbox_request(action, arguments)
+            if action == "account_logout" and "operation_id" not in arguments:
+                # Older OpenAI clients expect a synchronous result. Keep slow
+                # provider calls outside the service lock and discard diagnostics.
+                with self._track_lifecycle(mutating=True) as active:
+                    if not active:
+                        return _reply("rejected", reason="service_stopping")
+                    account_id = arguments.get("account_id")
+                    if account_id and self.core._accounts.account(
+                            self.core._accounts.read(), account_id).get("provider") == COPILOT:
+                        return _reply("rejected", reason="invalid_operation_id")
+                    try:
+                        result = self.core.logout_oauth(account_id)
+                    except (AuthRequired, RefreshUnknown):
+                        result = None
+                    if type(result) is not dict or result.get("state") != "auth_required":
+                        return _reply("unknown", reason="account_maintenance_unconfirmed")
+                    return _reply("known", {"state": "auth_required", "revoked": result.get("revoked") is True})
+            if action == "account_status":
+                # Only this explicit check opens the credential store. Never project
+                # a provider's raw status (which may include email and client ID).
+                with self._track_lifecycle(mutating=False):
+                    account_id = arguments["account_id"]
+                    try:
+                        result = self.core.account_access(account_id).status()
+                        state = result.get("state") if type(result) is dict else "unknown"
+                    except (AuthRequired, RefreshUnknown):
+                        state = "unknown"
+                    return _reply("known", {"account_id": account_id,
+                        "state": state if state in ("ready", "auth_required") else "unknown"})
             if action == "subscription_check":
                 with self._track_lifecycle(mutating=True) as active:
                     return (self._subscriptions.check(arguments["account_id"]) if active else
@@ -651,15 +734,35 @@ class CoreService:
                 if action in _CONVERSATIONS:
                     from .chat import handle
                     return handle(self, action, arguments)
-                if action in _ACCOUNT_MUTATIONS:
+                if action in _ACCOUNT_MUTATIONS or (action == "account_logout" and "operation_id" in arguments):
                     return self._account_command(action, arguments)
-                if action == "account_logout":
-                    return _reply("known", self.core.logout_oauth(arguments.get("account_id")))
                 if action == "connections":
                     return _reply("known", self.core.connections_snapshot())
+                if action == "connection_set_default":
+                    if self.core.default_connection() != arguments["expected_default"]:
+                        return _reply("rejected", reason="stale_default_connection")
+                    return _reply("known", self.core.set_default_connection(
+                        arguments.get("connection_id"), clear=arguments.get("clear", False)))
+                if action == "connection_origin":
+                    route = self.core.connection(arguments["connection_id"])
+                    if route["provider"] != "Custom":
+                        return _reply("rejected", reason="invalid_service_request")
+                    endpoint = urlsplit(route["endpoint"])
+                    return _reply("known", {"connection_id": route["connection_id"],
+                                            "origin": endpoint.scheme + "://" + endpoint.netloc})
                 if action == "connection_register":
+                    if (arguments.pop("create_only", False)
+                            and arguments["connection_id"] in self.core.registered_connection_ids()):
+                        return _reply("rejected", reason="connection_already_registered")
                     try:
-                        if arguments["provider"] == "OpenAI" and arguments.get("auth_method") == "oauth":
+                        if arguments["provider"] == COPILOT:
+                            if (arguments.get("auth_method") != "oauth"
+                                    or set(arguments) != {"provider", "auth_method", "connection_id", "model"}):
+                                raise ValueError("Invalid Copilot route")
+                            if not self.core._copilot_python:
+                                return _reply("rejected", reason="copilot_adapter_unavailable")
+                            registered = self.core.register_copilot(arguments["connection_id"], model=arguments["model"])
+                        elif arguments["provider"] == "OpenAI" and arguments.get("auth_method") == "oauth":
                             registered = self.core.register_openai(
                                 arguments["connection_id"],
                                 model=arguments.get("model"),
@@ -678,10 +781,16 @@ class CoreService:
                             )
                     except ApiKeyRegistrationError as error:
                         return _reply("rejected", reason=error.reason)
-                    return _reply("known", registered)
+                    return _reply("known", {key: registered[key] for key in (
+                        "connection_id", "provider", "model", "protocol", "auth_method",
+                        "reasoning_effort", "allow_env") if key in registered})
                 if action == "connection_set_key":
                     # Never persist or echo the raw key in receipts, events, or replies.
-                    outcome = self.core.set_api_key(arguments["connection_id"], arguments["api_key"])
+                    try:
+                        outcome = self.core.set_api_key(arguments["connection_id"], arguments["api_key"],
+                                                        create_only=arguments.get("create_only", False))
+                    except FileExistsError:
+                        return _reply("rejected", reason="connection_key_changed")
                     return _reply("known", {
                         "connection_id": outcome["connection_id"],
                         "provider": outcome["provider"],
@@ -704,6 +813,7 @@ class CoreService:
                     return self._sign_in.lookup(arguments["operation_id"], include_url=True)
                 if action == "lookup":
                     with self._database() as db:
+                        self._reconcile_assignments(db, arguments["operation_id"])
                         row = db.execute("SELECT * FROM receipts WHERE operation_id=?",
                                          (arguments["operation_id"],)).fetchone()
                     return (_reply("known", self._view(row)) if row else
@@ -909,28 +1019,66 @@ class CoreService:
                 if row["state"] != state or json.loads(row["outcome"]) != outcome:
                     self._update(db, row["operation_id"], "", state, outcome)
 
+    def _recorded_account(self, action, arguments):
+        request = {"action": _LOCAL_ACCOUNT_ACTIONS[action],
+                   **{key: value for key, value in arguments.items() if key != "operation_id"}}
+        accounts = self.core._accounts
+        return accounts.receipt(accounts.read(), arguments["operation_id"], request)
+
+    def _reconcile_assignments(self, db, op=None):
+        """Repair service receipts from the authoritative registry without dispatching a bind."""
+        suffix, args = (" AND operation_id=?", (op,)) if op else ("", ())
+        rows = db.execute("SELECT * FROM receipts WHERE action='connection_assign' "
+                          "AND state IN ('accepted','unknown')" + suffix, args).fetchall()
+        for row in rows:
+            member = row["member_id"]
+            try:
+                arguments = json.loads(row["outcome"]).get("pending_assignment")
+                if type(arguments) is not dict:
+                    continue
+                self._validate("connection_assign", arguments)
+                if (arguments["operation_id"] != row["operation_id"] or arguments["member_id"] != member
+                        or digest(["connection_assign", arguments]) != row["request_hash"]):
+                    continue
+                outcome = self._recorded_account("connection_assign", arguments)
+                if outcome is None:
+                    # The registry must durably record intent before the brain
+                    # journal can change. Confirm both original counters as well.
+                    binding = self.core.member_account(member)
+                    if binding["state"] == "pending" or binding["version"] != arguments["expected_version"]:
+                        continue
+                    observed = self.core._read_brain(member)
+                    if (observed["status"] != "known" or
+                            observed["result"]["brain"]["generation"] != arguments["expected_generation"]):
+                        continue
+                    outcome = _reply("rejected", reason="assignment_not_applied")
+                if outcome["status"] == "unknown" or outcome.get("reason") == "operation_conflict":
+                    continue
+            except (KeyError, ValueError, OSError, sqlite3.Error, TypeError, RecursionError):
+                continue
+            self._update(db, row["operation_id"], member, "settled", outcome)
+
     def _local_account(self, action, arguments, *, recovering=False):
         """Only a confirmed local binding intent permits continuation after an interruption."""
         op = arguments["operation_id"]
         uncertain = _reply("unknown", {"operation_id": op}, "account_action_unconfirmed")
 
         def recorded():
-            request = {"action": "register_account" if action == "account_register" else "bind_account",
-                       **{key: value for key, value in arguments.items() if key != "operation_id"}}
-            accounts = self.core._accounts
-            return accounts.receipt(accounts.read(), op, request) or _reply("unknown", reason="operation_not_found")
+            return self._recorded_account(action, arguments) or _reply("unknown", reason="operation_not_found")
 
         try:
             if recovering:
                 original = recorded()
                 if original["status"] != "unknown":
                     return original
-                if action != "account_bind" or original["reason"] != "account_binding_unresolved":
+                if action not in {"account_bind", "connection_assign"} or original["reason"] != "account_binding_unresolved":
                     return uncertain
             if action == "account_register":
-                return self.core.register_account(arguments["alias"], op)
-            outcome = self.core.bind_account(arguments["member_id"], arguments["account_id"],
-                                             arguments["expected_version"], op)
+                return self.core.register_account(**arguments)
+            if action == "connection_assign":
+                outcome = self.core.assign_connection(**arguments)
+            else:
+                outcome = self.core.bind_account(**arguments)
             if recovering and outcome["status"] == "rejected":
                 # A transient refusal before the binding transaction cannot
                 # resolve an earlier durable intent. Only the registry can.
@@ -953,17 +1101,24 @@ class CoreService:
         """Reserve a global operation identity before local account effects."""
         op, member = arguments["operation_id"], arguments.get("member_id", "")
         fingerprint = digest([action, arguments])
+        # Only the strict, non-secret connection_assign schema may be retained.
+        pending = {"pending_assignment": arguments} if action == "connection_assign" else {}
         with self._database() as db:
+            if pending:
+                self._reconcile_assignments(db, op)
             row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
             if row:
                 if row["request_hash"] != fingerprint:
                     return _reply("rejected", reason="operation_conflict")
                 prior = json.loads(row["outcome"])
-                if action in {"account_bind", "account_register"} and (
-                        row["state"] == "unknown" or prior.get("reason") == "account_action_unavailable"
+                if action in _LOCAL_ACCOUNT_ACTIONS and (
+                        row["state"] in {"unknown", "accepted"} or prior.get("reason") == "account_action_unavailable"
                         and self.core.account_lookup(op)["reason"] == "account_binding_unresolved"):
                     outcome = self._local_account(action, arguments, recovering=True)
-                    self._update(db, op, member, "unknown" if outcome["status"] == "unknown" else "settled", outcome)
+                    if outcome["status"] == "unknown":
+                        self._update(db, op, member, "unknown", {**outcome, **pending})
+                    else:
+                        self._update(db, op, member, "settled", outcome)
                     return outcome
                 if prior.get("details_expired"):
                     return _reply(prior["status"], {"operation_id": op, "details_expired": True},
@@ -977,7 +1132,7 @@ class CoreService:
                 return _reply("unknown", {"operation_id": op}, "original_operation_unresolved")
             if self._closing:
                 return _reply("rejected", reason="service_stopping")
-            if action == "account_bind":
+            if action in {"account_bind", "connection_assign"}:
                 if member in self._active or member in self._controls:
                     return _reply("rejected", reason="member_busy")
                 if db.execute("SELECT 1 FROM receipts WHERE member_id=? AND state IN ('unknown','accepted','running') LIMIT 1",
@@ -988,8 +1143,8 @@ class CoreService:
             now = time.time_ns()
             db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
                        (op, fingerprint, action, member, "accepted", now, now, canonical({})))
-            self._update(db, op, member, "accepted", {}, now)
-        if action in {"account_refresh", "account_verify"}:
+            self._update(db, op, member, "accepted", pending, now)
+        if action in {"account_refresh", "account_verify", "account_logout"}:
             worker = threading.Thread(target=self._maintain_account, args=(action, op, arguments["account_id"]),
                                       name="reef-account-maintenance-" + op, daemon=False)
             self._workers[op] = worker
@@ -1003,10 +1158,19 @@ class CoreService:
                 return _reply("known", self._view(db.execute(
                     "SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()))
         try:
-            if action in {"account_register", "account_bind"}:
+            if action in _LOCAL_ACCOUNT_ACTIONS:
                 outcome = self._local_account(action, arguments)
             elif action == "login_start":
-                outcome = self._sign_in.begin(op, arguments["account_id"])
+                store = self.core._accounts
+                account = store.account(store.read(), arguments["account_id"])
+                if account.get("provider") == COPILOT and not arguments.get("allow_plaintext"):
+                    outcome = _reply("rejected", reason="copilot_storage_consent_required")
+                elif account.get("provider") == COPILOT:
+                    outcome = self._sign_in.begin(op, arguments["account_id"], allow_plaintext=True)
+                elif "allow_plaintext" in arguments:
+                    outcome = _reply("rejected", reason="invalid_service_request")
+                else:
+                    outcome = self._sign_in.begin(op, arguments["account_id"])
             else:
                 outcome = self._sign_in.cancel(op, arguments["target_operation_id"])
         except (ValueError, PermissionError):
@@ -1015,8 +1179,11 @@ class CoreService:
             outcome = _reply("unknown", {"operation_id": op}, "account_action_unconfirmed")
         safe = json.loads(canonical(outcome))
         if isinstance(safe.get("result"), dict):
-            safe["result"].pop("public_url", None)
+            for field in ("public_url", "device_code", "verification_uri"):
+                safe["result"].pop(field, None)
         state = "unknown" if outcome["status"] == "unknown" else "settled"
+        if state == "unknown":
+            safe.update(pending)
         if action == "login_start" and (safe.get("result") or {}).get("state") in {"starting", "waiting"}:
             state = "running"
         with self._database() as db:
@@ -1029,6 +1196,11 @@ class CoreService:
                 self._update(db, operation_id, "", "running", {})
             if action == "account_verify":
                 outcome = _reply("known", {"account": self.core.verify_account(account_id)})
+            elif action == "account_logout":
+                result = self.core.logout_oauth(account_id)
+                if type(result) is not dict or result.get("state") != "auth_required":
+                    raise RefreshUnknown("logout_unconfirmed")
+                outcome = _reply("known", {"account_id": account_id, "revoked": result.get("revoked") is True})
             else:
                 result = self.core.account_access(account_id).refresh()
                 state = result.get("state")
@@ -1100,6 +1272,7 @@ class CoreService:
             brain = _summary(observed)
             row["brain_state"] = brain["brain_state"] or brain["reason"] or "unavailable"
             if observed["status"] == "known":
+                row["brain_generation"] = brain["generation"]
                 route = self.core._route(member, (observed.get("result") or {}).get("brain") or {})
                 if isinstance(route, dict):
                     row["connection"] = {key: route[key] for key in
@@ -1841,6 +2014,43 @@ class CoreService:
                                              "reason": "autonomy_observation_unavailable"}
             self.poll_startup_wakes()
 
+    def _apply_mailbox(self, mailbox):
+        self.core._decisions.configure_reminders(mailbox)
+        self._reminder_reply_poller = mailbox
+        self._reminder_status = {"state": "not_checked", "reason": None}
+        self._next_reminder_at = 0.0
+
+    def _detach_mailbox(self):
+        if self._mailbox_settings is not None:
+            self._apply_mailbox(None)
+            self._mailbox_settings = None
+
+    def _mailbox_request(self, action, arguments):
+        settings = self._mailbox_settings
+        if settings is None:
+            if action != "mailbox_status":
+                return _reply("rejected", reason="mailbox_managed_externally")
+            poller = self._reminder_reply_poller
+            return _reply("known", {"source": "external", "revision": None,
+                "configured": self.core._decisions.reminder_sender is not None,
+                "imap": bool(poller and getattr(poller, "has_imap", True)), "cleanup_pending": False})
+        if settings.unavailable:
+            return _reply("rejected", reason="mailbox_storage_unavailable")
+        if action == "mailbox_status":
+            with self._lock:
+                return _reply("known", settings.status())
+        if not self._reminder_gate.acquire(blocking=False):
+            return _reply("rejected", reason="mailbox_busy")
+        try:
+            with self._lock:
+                reason = settings.replace(**arguments)
+                if reason:
+                    return _reply("rejected", reason=reason)
+                self._apply_mailbox(settings.mailbox)
+                return _reply("known", settings.status())
+        finally:
+            self._reminder_gate.release()
+
     def _reminder_loop(self):
         while not self._reminder_stop.wait(1.0):
             if time.monotonic() < self._next_reminder_at:
@@ -2259,7 +2469,8 @@ class CoreService:
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         identity = None
         review_pools = {"termination_stage_b": [], "habitat_suggest": [], "snapshot": [],
-                        "snapshot_page": [], "resources": [], "accounts": []}
+                        "snapshot_page": [], "resources": [], "accounts": [], "account_status": [],
+                        "account_logout": [], "subscription_check": []}
         try:
             with unix_socket_address(path) as address:
                 listener.bind(address)

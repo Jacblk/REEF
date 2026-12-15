@@ -123,6 +123,15 @@ class DecisionExecutor:
             birth_admission=birth_admission,
         )
 
+    @property
+    def reminder_sender(self):
+        return self._reminder_sender
+
+    def configure_reminders(self, sender):
+        """Keep both delivery paths on the same sender under the service reminder gate."""
+        self._reminder_sender = sender
+        self.births._reminder_sender = sender
+
     def change_governance(self, action, operation_id, *, actor, value):
         """Keep first-version public governance with the named human only."""
         normalized = self._actor(actor)

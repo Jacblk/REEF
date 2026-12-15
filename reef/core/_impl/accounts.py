@@ -17,6 +17,7 @@ import time
 import zlib
 from uuid import uuid4
 
+from .routes import SUBSCRIPTION_PROVIDERS
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 from .control_storage import RESERVE, headroom
 
@@ -175,24 +176,27 @@ class AccountStore:
             if (type(account) is not dict or account.get("account_id") != account_id
                     or type(account.get("alias")) is not str or not 1 <= len(account["alias"]) <= 80
                     or not account["alias"].isprintable() or account["alias"] != account["alias"].strip()
+                    or type(account.get("provider", "OpenAI")) is not str
+                    or account.get("provider", "OpenAI") not in SUBSCRIPTION_PROVIDERS
                     or account.get("state") not in {"unverified", "verified"}
                     or account.get("canonical_account_id") not in value["accounts"]):
                 raise ValueError("Invalid account registration")
             reference = account.get("account_ref")
             if (account["state"] == "unverified" and reference is not None
                     or account["state"] == "verified" and (type(reference) is not str
-                    or re.fullmatch(r"openai:[0-9a-f]{64}", reference) is None)):
+                    or re.fullmatch(SUBSCRIPTION_PROVIDERS[account.get("provider", "OpenAI")]
+                                    + r":[0-9a-f]{64}", reference) is None)):
                 raise ValueError("Invalid verified account identity")
         for member_id, binding in value["bindings"].items():
             identifier(member_id)
             state = binding.get("state") if type(binding) is dict else None
             account_id = binding.get("account_id") if type(binding) is dict else None
-            valid_target = (account_id in value["accounts"]
-                            or (state == "pending" and account_id is None))
+            valid_target = ((state in {"bound", "pending"} and account_id in value["accounts"])
+                            or (state in {"pending", "unbound"} and account_id is None))
             if (type(binding) is not dict or binding.get("member_id") != member_id
                     or not valid_target
                     or type(binding.get("version")) is not int or binding["version"] < 0
-                    or state not in {"bound", "pending"}):
+                    or state not in {"bound", "pending", "unbound"}):
                 raise ValueError("Invalid member account binding")
             if state == "pending":
                 identifier(binding.get("pending_operation_id"))

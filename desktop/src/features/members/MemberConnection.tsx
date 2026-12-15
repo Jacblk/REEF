@@ -1,0 +1,162 @@
+import { useState } from "react";
+import { Button, Modal } from "../../components/ui/Primitives";
+import { translateReason } from "../../i18n/translations";
+import { useApp } from "../../state/AppContext";
+import { generateOperationId, type MemberSummary, type ConnectionAssignment, type AccountBinding, type AccountRegistration } from "../../types/reef";
+
+interface AssignmentResult {
+  binding: AccountBinding;
+  generation: number;
+}
+
+export function MemberConnection({ member }: { member: MemberSummary }) {
+  const { t, lang, snapshot, request, connection, refreshSnapshot, pushToast, setSettingsSection,
+    setRoute, uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
+  const zh = lang === "zh";
+  const [form, setForm] = useState<ConnectionAssignment | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!snapshot) return null;
+
+  const { member_id, brain_generation } = member;
+  const binding = snapshot.account_bindings.find((b) => b.member_id === member_id);
+  const bound = snapshot.accounts.find((a) => a.account_id === binding?.account_id);
+  const pending = uncertainOps.find((op) => op.profileId === connection.profileId && op.kind === "assignment"
+    && op.targetId === member_id);
+  const operation = pending?.operationId ?? binding?.pending_operation_id;
+  const original = pending ? pending.assignment : binding?.pending_assignment;
+  const routes = snapshot.connections;
+  const route = routes.find((c) => c.connection_id === form?.connection_id);
+  const oauth = route?.auth_method === "oauth";
+  const accounts = snapshot.accounts.filter((a) => a.state === "verified" && a.provider === route?.provider);
+  const label = (account: AccountRegistration) => snapshot.accounts.some((other) =>
+    other.account_id !== account.account_id && other.alias === account.alias)
+    ? account.alias + " · #" + account.account_id.slice(-8) : account.alias;
+  const title = zh ? "切换模型" : "Change model";
+  const active = member.active_operation_id || !["idle", "unbound", "bound", "ready", "completed", "failed", "cancelled"]
+    .includes(member.brain_state);
+  const unavailable = !binding || brain_generation === null || !connection.connected ||
+    member.identity_state !== "registered" || member.lifecycle.admissions_closed || binding.state === "pending";
+  const stale = form && (form.expected_version !== binding?.version || form.expected_generation !== brain_generation);
+  const unchanged = brain_generation !== 0 && route?.connection_id === member.connection_id &&
+    (form?.account_id || null) === binding?.account_id;
+  const adapterMissing = route?.credential_state === "adapter_unavailable";
+  const missing = adapterMissing || (oauth ? !accounts.some((a) => a.account_id === form?.account_id) : !route?.ready);
+  const canApply = form && route && !missing && !stale && !unchanged && !active && !unavailable && !operation;
+  const open = () => {
+    if (unavailable || active) return;
+    setError("");
+    setForm({ connection_id: member.connection_id || "", account_id: binding.account_id ?? undefined,
+      expected_generation: brain_generation, expected_version: binding.version });
+  };
+
+  const submit = async (selection: ConnectionAssignment, operationId: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    const unresolved = () => {
+      recordUncertainOp({ kind: "assignment", operationId, profileId: connection.profileId,
+        targetId: member_id, assignment: selection });
+      setForm(null);
+      pushToast("warning", translateReason("service_reply_unknown", lang));
+    };
+    try {
+      const reply = await request<AssignmentResult>("connection_assign", { member_id, ...selection, operation_id: operationId });
+      const applied = reply.result?.binding;
+      if (reply.status === "rejected") {
+        const message = translateReason(reply.reason, lang);
+        if (operation) pushToast("warning", message);
+        else setError(message);
+        clearUncertainOp(operationId);
+      } else if (reply.status !== "known" || applied?.member_id !== member_id ||
+          applied.version !== selection.expected_version + 1 ||
+          applied.account_id !== (selection.account_id ?? null) ||
+          applied.state !== (selection.account_id ? "bound" : "unbound") ||
+          reply.result?.generation !== selection.expected_generation + 1) {
+        unresolved();
+      } else {
+        clearUncertainOp(operationId);
+        setForm(null);
+        pushToast("success", zh ? "已更新成员的模型连接。" : "Member connection updated.");
+      }
+    } catch {
+      unresolved();
+    } finally {
+      setBusy(false);
+      void refreshSnapshot();
+    }
+  };
+
+  const manage = (page: "providers" | "accounts") => {
+    setSettingsSection(page);
+    setRoute("settings");
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="break-all text-xs text-[var(--text-muted)]">{member.connection_id}</div>
+      {bound && <div className="text-xs break-words">{label(bound)}</div>}
+      {operation ? (
+        <>
+          <p className="text-xs break-all text-amber-700 dark:text-amber-300">
+            {zh ? "正在核实原操作 " : "Unconfirmed operation "}{operation}
+          </p>
+          {original && <Button size="sm" loading={busy} onClick={() => void submit(original, operation)}>
+            {zh ? "核实原操作" : "Check original change"}
+          </Button>}
+        </>
+      ) : (
+        <>
+          <Button size="sm" onClick={open} disabled={Boolean(active || unavailable)}>{title}</Button>
+          {(active || unavailable) && <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+            {active ? (zh ? "当前活动结束并确认后可切换。" : "Available after the current activity settles.")
+              : (zh ? "请确认 Core 版本和成员状态。" : "Check the Core version and member status.")}
+          </p>}
+        </>
+      )}
+      <Modal open={!!form} title={title + " · " + member.name} onClose={() => { if (!busy) setForm(null); }}>
+        {form && <div className="space-y-4">
+          <label className="reef-label">{t.members.modelConnection}
+            <select className="reef-field" value={form.connection_id} disabled={busy} onChange={(e) =>
+              setForm({ ...form, connection_id: e.target.value, account_id: undefined })}>
+              <option value="">{zh ? "选择模型连接" : "Select a connection"}</option>
+              {routes.map((c) => <option key={c.connection_id} value={c.connection_id}>{c.connection_id} · {c.model}</option>)}
+            </select>
+          </label>
+          {oauth && <label className="reef-label">{zh ? "已验证的账号" : "Verified account"}
+            <select className="reef-field" value={form.account_id ?? ""} disabled={busy}
+              onChange={(e) => setForm({ ...form, account_id: e.target.value })}>
+              <option value="">{zh ? "选择订阅账号" : "Select an account"}</option>
+              {accounts.map((a) => <option key={a.account_id} value={a.account_id}>{label(a)}</option>)}
+            </select>
+          </label>}
+          {route && <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+            {oauth ? (zh ? "后续活动将使用所选账号的订阅额度。" : "Future activities will use the selected account’s subscription.")
+              : route.auth_method === "api_credentials"
+                ? (zh ? "后续活动将使用此连接的 API 密钥，可能产生费用。" : "Future activities use this connection’s API key and may incur charges.")
+                : (zh ? "后续活动将通过 Core 主机访问这个本地服务。" : "Future activities use this local service on the Core host.")}
+            {!oauth && bound && " " + (zh ? "将解除此成员与原订阅账号的绑定。" : "This member will be unlinked from its subscription account.")}
+          </p>}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={busy} onClick={() => manage("providers")}>{t.settings.navProviders}</Button>
+            {route && route.auth_method !== "none" && <Button size="sm" disabled={busy} onClick={() => manage("accounts")}>
+              {t.settings.navAccounts}
+            </Button>}
+          </div>
+          {adapterMissing && <p className="reef-error">{translateReason("copilot_adapter_unavailable", lang)}</p>}
+          {route && !oauth && !route.ready && <p className="reef-error">{zh ? "请先在授权中心添加密钥。" : "Add a key in Authorization center first."}</p>}
+          {(stale || error) && <p role="alert" className="reef-error">{stale
+            ? (zh ? "成员配置已变化，请关闭后重新选择。" : "Member settings changed. Close and reopen to choose again.") : error}</p>}
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => setForm(null)} disabled={busy}>{t.app.cancel}</Button>
+            <Button variant="primary" disabled={!canApply} loading={busy} onClick={() => {
+              if (!canApply) return;
+              const { account_id, ...base } = form;
+              void submit(oauth ? { ...base, account_id } : base, generateOperationId());
+            }}>{zh ? "应用到成员" : "Apply to member"}</Button>
+          </div>
+        </div>}
+      </Modal>
+    </div>
+  );
+}

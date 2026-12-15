@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { OAuthTunnelManager } from "./oauthTunnel";
 import { BridgeManager, buildSpawnSpec } from "./bridge";
 import { posixShellQuote, validatePublicLoginUrl } from "./shared";
 
@@ -194,4 +195,18 @@ describe("Electron bridge & security validation", () => {
     expect(reply.result).toEqual({ operation_id: opId });
     expect(sentLines.filter((l) => l.includes("conversation_send"))).toHaveLength(1);
   });
+});
+
+it("opens only the official GitHub device page without SSH forwarding or URL parameters", async () => {
+  const tunnel = new OAuthTunnelManager();
+  const profile = { id: "x", name: "Core", mode: "ssh" as const, coreRoot: "/core", sshHost: "reef" };
+  const opened: string[] = [];
+  const open = async (url: string) => { opened.push(url); };
+  const github = "https://github.com/login/device";
+  expect(await tunnel.openLoginUrl(github, profile, open)).toEqual({ opened: true, tunneled: false });
+  for (const url of [github + "?code=private", github + "#extra", "https://github.com.example.invalid/login/device"]) {
+    await expect(tunnel.openLoginUrl(url, profile, open)).rejects.toThrow();
+  }
+  expect((await tunnel.openLoginUrl(github, { ...profile, mode: "demo" }, open)).opened).toBe(false);
+  expect(opened).toEqual([github]);
 });

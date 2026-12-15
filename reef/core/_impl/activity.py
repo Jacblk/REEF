@@ -6,7 +6,7 @@ from reef.brains import BrainsAdapter, ModelRequestPolicy, ModelStepError, Refre
 
 from .accounts import identifier, reply
 from .model_access import _MemberModel
-from .routes import api_key_route, direct_route, local_no_auth_route, subscription_route
+from .routes import api_key_route, direct_route, local_no_auth_route, matches_subscription, subscription_route
 
 
 def api_key_ready(core, connection):
@@ -216,13 +216,15 @@ def reserve(core, member_id, operation_id, objective, *, recovering_turn=False, 
         prior_grant = prior.get("result") or {}
         demand_hash = digest(objective) if objective is not None else None
         request_kind = prior_grant.get("request_kind", request_kind)
+        binding = core.member_account(member_id)
+        if binding["state"] == "pending":
+            return reply("rejected", reason="account_binding_unresolved"), binding
         if direct_route(connection):
             result = core._resources.admit_api_key(member_id, operation_id,
                 connection_id=connection["connection_id"], demand_hash=demand_hash,
                 request_kind=request_kind)
             return result, None
-        binding = core.member_account(member_id)
-        if binding["state"] != "bound":
+        if binding["state"] != "bound" or not matches_subscription(connection, binding):
             return reply("rejected", reason="account_binding_unresolved"), binding
         result = core._resources.admit(member_id, binding.get("account_ref"), operation_id,
             binding_version=binding["version"], demand_hash=demand_hash,

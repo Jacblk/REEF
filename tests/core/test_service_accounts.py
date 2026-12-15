@@ -50,6 +50,180 @@ class ServiceAccountTests(unittest.TestCase):
             time.sleep(.01)
         self.fail("Operation did not reach " + state + ": " + str(result))
 
+    def test_member_selects_a_connection_and_its_verified_account_in_one_versioned_operation(self):
+        member = self.member(start=False, bind_account=False)
+        account = self.core.accounts_snapshot()["accounts"][0]["account_id"]
+        self.core.register_local("local", model="llama3.2")
+        self.core.set_default_connection(clear=True)
+        with CoreService(self.core) as service:
+            def select(connection, generation, version, **extra):
+                return service.request("connection_assign", member_id=member, connection_id=connection,
+                                       expected_generation=generation, expected_version=version,
+                                       operation_id=uuid4().hex, **extra)
+
+            initial = service.request("snapshot")["result"]["members"][0]
+            self.assertEqual(initial.get("brain_generation"), 0)
+            self.assertNotIn("connection", initial)
+            first = select("local", 0, 0)
+            self.assertEqual(first["status"], "known", first)
+            self.assertEqual(select("reef-core", 1, 1)["reason"], "account_not_verified")
+            self.assertEqual(select("local", 1, 1, account_id=account)["reason"], "account_requires_oauth_model")
+            op = uuid4().hex
+            args = dict(member_id=member, connection_id="reef-core", account_id=account,
+                        expected_generation=1, expected_version=1, operation_id=op)
+            oauth = service.request("connection_assign", **args)
+            self.assertEqual(oauth["status"], "known", oauth)
+            self.assertEqual(oauth["result"]["binding"]["account_id"], account)
+            self.assertEqual(service.request("connection_assign", **args), oauth)
+            self.assertEqual(service.request("connection_assign", **dict(args, connection_id="local"))["reason"],
+                             "operation_conflict")
+            self.assertEqual(select("local", 1, 2)["reason"], "stale_generation")
+            self.assertEqual(select("local", 2, 1)["reason"], "stale_account_binding")
+            direct = select("local", 2, 2)
+            self.assertEqual(direct["status"], "known", direct)
+            self.assertEqual(direct["result"]["binding"]["state"], "unbound")
+            self.assertEqual(service.request("lookup", operation_id=op)["result"]["state"], "settled")
+        with CoreService(self.reopen()) as service:
+            snapshot = service.request("snapshot")["result"]
+            self.assertEqual(snapshot["members"][0]["connection"]["connection_id"], "local")
+            self.assertEqual(snapshot["members"][0]["brain_generation"], 3)
+            self.assertEqual(snapshot["account_bindings"][0]["version"], 3)
+            self.assertIsNone(snapshot["account_bindings"][0]["account_id"])
+            self.assertEqual(self.model_requests, [])
+            self.assertEqual(self.credential_binds, [])
+
+    def test_assignment_recovers_a_missing_service_receipt_without_repeating_the_model_change(self):
+        member = self.member(start=False)
+        self.core.register_local("local", model="llama3.2")
+        original = uuid4().hex
+        args = dict(member_id=member, connection_id="local", expected_version=1,
+                    expected_generation=0, operation_id=original)
+        update = CoreService._update
+
+        def fail_settlement(db, op, member_id, state, outcome, now=None):
+            if op == original and state == "settled":
+                raise sqlite3.OperationalError("Lost final acknowledgement")
+            update(db, op, member_id, state, outcome, now)
+
+        with CoreService(self.core) as service, patch.object(service, "_update", side_effect=fail_settlement):
+            self.assertEqual(service.request("connection_assign", **args)["status"], "unknown")
+            self.assertEqual(self.core.account_lookup(original)["status"], "known")
+        core = self.reopen()
+        with patch.object(core, "assign_connection", side_effect=AssertionError("Do not repeat")), \
+                CoreService(core) as service:
+            receipt = service.request("lookup", operation_id=original)["result"]
+            self.assertEqual(receipt["state"], "settled")
+            self.assertEqual(receipt["outcome"]["result"]["generation"], 1)
+            self.assertEqual(service.request("connection_assign", **args)["status"], "known")
+            self.assertEqual(service.request("connection_assign", **dict(args, expected_version=2))["reason"],
+                             "operation_conflict")
+            self.assertEqual(service.request("snapshot")["result"]["members"][0]["brain_generation"], 1)
+            self.assertEqual(self.model_requests, [])
+
+    def test_before_intent_loss_is_settled_without_creating_a_new_binding(self):
+        member = self.member(start=False)
+        self.core.register_local("local", model="llama3.2")
+        args = dict(member_id=member, connection_id="local", expected_version=1,
+                    expected_generation=0, operation_id=uuid4().hex)
+        with CoreService(self.core) as service, patch.object(self.core._accounts, "write", side_effect=OSError()):
+            self.assertEqual(service.request("connection_assign", **args)["status"], "unknown")
+        with CoreService(self.reopen()) as service:
+            checked = service.request("lookup", operation_id=args["operation_id"])["result"]
+            self.assertEqual(checked["state"], "settled")
+            self.assertEqual(checked["outcome"]["reason"], "assignment_not_applied")
+            self.assertEqual(service.request("connection_assign", **args)["status"], "rejected")
+            self.assertEqual(service.request("snapshot")["result"]["members"][0]["brain_generation"], 0)
+            changed = service.request("connection_assign", **dict(args, operation_id=uuid4().hex))
+            self.assertEqual(changed["status"], "known", changed)
+            self.assertEqual(changed["result"]["generation"], 1)
+
+    def test_interrupted_assignment_exposes_only_the_original_selection_and_blocks_replacement(self):
+        member = self.member(start=False)
+        self.core.register_local("local", model="llama3.2")
+        original = os.replace
+        args = dict(member_id=member, connection_id="local", expected_version=1,
+                    expected_generation=0, operation_id=uuid4().hex)
+
+        def no_space(source, target):
+            if (target == self.core._accounts.path and
+                    json.loads(source.read_text(encoding="ascii"))["bindings"][member]["state"] == "unbound"):
+                raise OSError("Storage interrupted")
+            return original(source, target)
+
+        with CoreService(self.core) as service, patch("os.replace", side_effect=no_space):
+            first = service.request("connection_assign", **args)
+            self.assertEqual(first["status"], "unknown", first)
+        with CoreService(self.reopen()) as service:
+            pending = service.request("snapshot")["result"]["account_bindings"][0]
+            self.assertEqual(pending["state"], "pending")
+            self.assertEqual(pending.get("pending_assignment"),
+                             {"connection_id": "local", "expected_version": 1, "expected_generation": 0})
+            self.assertEqual(service.request("connection_assign", **dict(args, operation_id=uuid4().hex))["reason"],
+                             "original_operation_unresolved")
+            recovered = service.request("connection_assign", member_id=member,
+                                        operation_id=pending["pending_operation_id"], **pending["pending_assignment"])
+            self.assertEqual(recovered["status"], "known", recovered)
+            self.assertEqual(recovered["result"]["generation"], 1)
+            self.assertEqual(recovered["result"]["binding"]["version"], 2)
+            self.assertNotIn("pending_assignment", recovered["result"]["binding"])
+            self.assertEqual(self.model_requests, [])
+            self.assertEqual(self.credential_binds, [])
+
+    def test_legacy_sign_out_and_malformed_status_fail_closed_without_diagnostics(self):
+        from reef.brains import RefreshUnknown
+        access = self.login_fixture()
+        account_id = self.core.accounts_snapshot()["accounts"][0]["account_id"]
+        access.status = lambda: None
+        with CoreService(self.core) as service:
+            with patch.object(self.core, "logout_oauth", side_effect=RefreshUnknown("private diagnostic")):
+                reply = service.request("account_logout", account_id=account_id)
+            self.assertEqual(reply["status"], "unknown")
+            self.assertNotIn("private diagnostic", json.dumps(reply))
+            self.assertEqual(service.request("account_status", account_id=account_id)["result"]["state"], "unknown")
+
+    def test_account_status_and_sign_out_do_not_expose_identity_or_lose_the_binding(self):
+        access = self.login_fixture()
+        secret = "real-name@example.invalid"
+        sessions = ["ready"]
+        access.status = lambda: {"state": sessions[-1], "account": secret, "client_id": "private-client"}
+
+        def sign_out():
+            sessions.append("auth_required")
+            return {"state": "auth_required", "revoked": False, "account": secret}
+
+        access.logout = sign_out
+        member = self.member(start=False)
+        original = self.core.member_account(member)
+        account_id = original["account_id"]
+        with CoreService(self.core) as service:
+            checked = service.request("account_status", account_id=account_id)
+            self.assertEqual(checked["result"], {"account_id": account_id, "state": "ready"})
+            op = uuid4().hex
+            self.assertEqual(service.request("account_logout", operation_id=op)["status"], "rejected")
+            self.assertEqual(service.request("account_logout", operation_id=op, account_id=account_id)["status"],
+                             "known")
+            receipt = self.wait(service, "lookup", op, "settled")
+            self.assertEqual(receipt["outcome"]["result"]["revoked"], False)
+            service.request("account_logout", operation_id=op, account_id=account_id)
+            self.assertEqual(sessions, ["ready", "auth_required"])
+            status = service.request("account_status", account_id=account_id)
+            self.assertEqual(status["result"]["state"], "auth_required")
+            self.assertNotIn(secret, json.dumps([receipt, checked, status, service.request("snapshot")]))
+            self.assertEqual(self.core.member_account(member), original)
+            self.assertFalse(self.model_requests)
+
+    def test_resource_observation_exposes_the_same_expiry_as_admission_on_both_read_paths(self):
+        with CoreService(self.core) as service:
+            current = service.request("resources")["result"]["observations"][0]
+            self.assertIsNone(current["admission_reason"])
+            with patch.object(self.core._resources, "_clock", return_value=current["expires_at_ns"]):
+                for action, params in [("resources", {}), ("snapshot_page", {"section": "observations"})]:
+                    result = service.request(action, **params)
+                    self.assertEqual(result["status"], "known", result)
+                    evidence = result["result"]["observations" if action == "resources" else "items"][0]
+                    self.assertEqual(evidence["availability"], "available")
+                    self.assertEqual(evidence["admission_reason"], "provider_observation_expired")
+
     def test_only_authorized_registration_matched_sources_renew_evidence_while_owned(self):
         proof = self.core.resource_snapshot()["observations"][0]
         directory = self.folder / "subscription"
@@ -122,6 +296,8 @@ class ServiceAccountTests(unittest.TestCase):
             self.assertEqual(service.request("login_start", account_id=account_id,
                                              operation_id=operation)["status"], "known")
             attempt = self.wait(service, "login_status", operation, "waiting")
+            self.assertEqual(attempt["account_id"], account_id)
+            self.assertEqual(attempt["operation_id"], operation)
             self.assertIn("public_url", attempt)
             self.assertNotIn("public_url", str(service.request("snapshot")))
             self.assertNotIn("public_url", str(service.request("lookup", operation_id=operation)))

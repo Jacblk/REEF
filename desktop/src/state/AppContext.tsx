@@ -11,10 +11,10 @@ import type {
 import { LOCAL_REEF_ID } from "../../electron/shared";
 import { getDemoBackend, getReefClient } from "../api/client";
 import { MESSAGES, resolveLanguage, ResolvedLang, translateReason } from "../i18n/translations";
-import { normalizeSnapshot, SnapshotData } from "../types/reef";
+import { normalizeSnapshot, SnapshotData, type ConnectionAssignment } from "../types/reef";
 
 export type MainRoute = "chat" | "members" | "onboarding" | "settings";
-export type SettingsSection = "profiles" | "accounts" | "resources" | "health" | "preferences";
+export type SettingsSection = "profiles" | "providers" | "accounts" | "mailbox" | "resources" | "health" | "preferences";
 
 export interface ToastItem {
   id: string;
@@ -25,7 +25,9 @@ export interface ToastItem {
 export interface PendingOperation {
   operationId: string;
   profileId: string | null;
-  kind: "message" | "hardware" | "stop";
+  kind: "message" | "hardware" | "stop" | "assignment" | "account" | "login" | "registration";
+  maintenance?: "account_refresh" | "account_verify" | "account_logout";
+  assignment?: ConnectionAssignment;
   targetId: string;
 }
 

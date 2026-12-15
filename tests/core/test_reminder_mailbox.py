@@ -350,7 +350,7 @@ class ReminderMailboxReplyTests(unittest.TestCase):
         _IMAP.uidvalidity = 7
         _IMAP.failure = None
 
-    def mailbox(self, *, security="ssl", require_auth=False):
+    def mailbox(self, *, security="ssl", require_auth=False, imap_host="imap.example.invalid"):
         config = self.folder / "mailbox.json"
         config.write_text(json.dumps({
             "version": 1,
@@ -361,7 +361,7 @@ class ReminderMailboxReplyTests(unittest.TestCase):
                 "username": "fixture-user", "password_file": str(self.smtp_password),
             },
             "imap": {
-                "host": "imap.example.invalid", "port": 993, "security": security,
+                "host": imap_host, "port": 993, "security": security,
                 "username": "fixture-user", "password_file": str(self.imap_password),
                 "require_auth_pass": require_auth,
             },
@@ -485,6 +485,22 @@ class ReminderMailboxReplyTests(unittest.TestCase):
         self.assertEqual(core.calls, [])
         self.assertTrue(core.clock_active)
 
+    def test_switching_imap_host_resets_the_cursor_even_with_the_same_uidvalidity(self):
+        mailbox = self.mailbox()
+        outbound = self.send_birth(mailbox)
+        core = _ClockCore("birth", "b" * 32)
+        _IMAP.messages = {99: b"From: stranger@example.invalid\r\n\r\n"}
+        self.assertEqual(mailbox.poll_replies(core)["candidate_count"], 1)
+        self.assertEqual(self.mailbox().poll_replies(core)["candidate_count"], 0)
+        _IMAP.messages = {2: b"From: named-human@example.invalid\r\nIn-Reply-To: " +
+                          outbound["Message-ID"].encode("ascii") + b"\r\n\r\n"}
+        updated = self.mailbox(imap_host="another.example.invalid")
+        self.assertEqual(updated.poll_replies(core)["birth_clock_stopped_count"], 1)
+        self.assertEqual(len(core.calls), 1)
+        state = (self.root / "decisions" / "reminder_mailbox_state.json").read_text(encoding="ascii")
+        self.assertNotIn("another.example.invalid", state)
+        self.assertNotIn("fixture-user", state)
+
     def test_stale_cycle_is_ignored_and_uidvalidity_reset_is_safe(self):
         mailbox = self.mailbox()
         target = "2" * 32
@@ -584,6 +600,144 @@ class ReminderMailboxCoreServiceTests(unittest.TestCase):
             model_access_factory=lambda *args, **kwargs: object(),
             decision_clock=lambda: self.now, birth_reminder_sender=mailbox,
         )
+
+    @staticmethod
+    def managed_config():
+        return {
+            "sender_address": "reef-sender@example.invalid",
+            "recipient_address": "named-human@example.invalid",
+            "smtp": {"host": "smtp.example.invalid", "port": 587, "security": "starttls",
+                     "username": "fixture-user", "password": "offline-smtp-secret"},
+            "imap": {"host": "imap.example.invalid", "port": 993, "security": "ssl",
+                     "username": "fixture-user", "password": "offline-imap-secret"},
+        }
+
+    def test_owner_configures_reopens_and_disables_a_private_mailbox_without_sending_a_test_message(self):
+        core = self.core()
+        config = self.managed_config()
+        with patch.object(CoreService, "_reminder_loop", lambda self: None), \
+                patch("smtplib.SMTP", _SMTP), patch("imaplib.IMAP4_SSL", _IMAP), \
+                patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
+            with CoreService(core) as service:
+                initial = service.request("mailbox_status")
+                self.assertEqual(initial["status"], "known", initial)
+                self.assertEqual(initial["result"]["source"], "none")
+                self.assertFalse(initial["result"]["configured"])
+                saved = service.request("mailbox_configure", expected_revision=initial["result"]["revision"],
+                                        configuration=config)
+                self.assertEqual(saved["status"], "known", saved)
+                self.assertTrue(saved["result"]["configured"])
+                self.assertTrue(saved["result"]["imap"])
+                self.assertEqual(saved["result"]["source"], "desktop")
+                revision = saved["result"]["revision"]
+                self.assertRegex(revision, "^[0-9a-f]{32}$")
+                self.assertEqual(_SMTP.instances + _IMAP.instances, [])
+                snapshot = service.request("snapshot")["result"]
+                self.assertTrue(snapshot["births"]["mailbox_configured"])
+                self.assertEqual(service.request("mailbox_disable", expected_revision=None)["reason"],
+                                 "stale_mailbox_configuration")
+            folder = self.root / "reminder-mailbox"
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+            for entry in folder.iterdir():
+                self.assertEqual(entry.stat().st_mode & 0o777, 0o600)
+            private = (folder / "active.json").read_text(encoding="ascii")
+            self.assertNotIn("offline-smtp-secret", private)
+            self.assertNotIn("offline-imap-secret", private)
+            for value in ("example.invalid", "offline-smtp-secret", "offline-imap-secret", "fixture-user"):
+                self.assertNotIn(value, json.dumps([saved, snapshot]))
+                for path in (self.root / "core.json", self.root / "service" / "receipts.sqlite3"):
+                    self.assertNotIn(value.encode(), path.read_bytes())
+            reopened = self.core()
+            with CoreService(reopened) as service:
+                self.assertEqual(service.request("mailbox_status"), saved)
+                request_id = "9" * 32
+                reopened.submit_birth_request({"request_id": request_id, "intent": "create_member"},
+                                               actor={"kind": "human"})
+                self.now += BIRTH_REMINDER_WAIT_NS
+                self.assertEqual(service.poll_reminders()["result"]["birth"]["sent_request_ids"], [request_id])
+                self.assertEqual(_SMTP.instances[0].logins, [("fixture-user", "offline-smtp-secret")])
+                self.assertTrue(_SMTP.instances[0].started_tls)
+                self.assertEqual(_SMTP.instances[0].messages[0]["To"], config["recipient_address"])
+                self.assertEqual(_IMAP.instances, [])
+                self.assertEqual(service.poll_reminders()["result"]["status"]["reply_poll_state"], "polled")
+                self.assertEqual(_IMAP.instances[0].logins, [("fixture-user", "offline-imap-secret")])
+                self.assertTrue(_IMAP.instances[0].readonly)
+                disabled = service.request("mailbox_disable", expected_revision=revision)
+                self.assertFalse(disabled["result"]["configured"])
+                self.assertNotEqual(disabled["result"]["revision"], revision)
+                self.assertTrue(reopened.birth_request_status(request_id)["result"]["request"]["reminder"]["clock_active"])
+                self.assertFalse(service.request("snapshot")["result"]["births"]["mailbox_configured"])
+            with CoreService(self.core()) as service:
+                self.assertEqual(service.request("mailbox_status"), disabled)
+            self.assertEqual([path.name for path in folder.iterdir()], ["active.json"])
+            self.assertNotIn("example.invalid", (folder / "active.json").read_text(encoding="ascii"))
+
+    def test_managed_configuration_rejects_unsafe_inputs_and_leaves_the_previous_sender_on_write_failure(self):
+        config = self.managed_config()
+        config.pop("imap")
+        with patch.object(CoreService, "_reminder_loop", lambda self: None), CoreService(self.core()) as service:
+            for invalid in (
+                dict(config, recipient_address="private@example.invalid\nBcc: guest@example.invalid"),
+                dict(config, imap=None), dict(config, login="extra"),
+                *(dict(config, smtp=dict(config["smtp"], **change)) for change in (
+                    {"password_file": str(self.smtp_password)}, {"password": ""}, {"password": "multi\nline"},
+                    {"password": "a" * 4097}, {"host": "http://smtp.example.invalid"}, {"host": "a@server"},
+                    {"security": "plain"}, {"port": True}, {"port": 0}, {"port": 65536})),
+            ):
+                rejected = service.request("mailbox_configure", expected_revision=None, configuration=invalid)
+                self.assertEqual(rejected["reason"], "invalid_mailbox_configuration")
+            self.assertFalse((self.root / "reminder-mailbox").exists())
+            with service._reminder_gate:
+                self.assertEqual(service.request("mailbox_configure", expected_revision=None,
+                                                 configuration=config)["reason"], "mailbox_busy")
+            saved = service.request("mailbox_configure", expected_revision=None, configuration=config)
+            self.assertEqual(saved["status"], "known", saved)
+            self.assertFalse(saved["result"]["imap"])
+            directory = self.root / "reminder-mailbox"
+            before = {p.name: p.read_bytes() for p in directory.iterdir()}
+            revision = saved["result"]["revision"]
+            replacement = self.managed_config()
+            replacement["smtp"]["password"] = "new-secret"
+            with patch("os.replace", side_effect=OSError("offline-failure")):
+                failed = service.request("mailbox_configure", expected_revision=revision, configuration=replacement)
+            self.assertEqual(failed["reason"], "mailbox_storage_unavailable")
+            self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, before)
+            self.assertEqual(service.request("mailbox_status"), saved)
+            with patch("os.fsync", side_effect=OSError("offline-disk-full")):
+                failed = service.request("mailbox_configure", expected_revision=revision, configuration=replacement)
+            self.assertEqual(failed["reason"], "mailbox_storage_unavailable")
+            self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, before)
+            rotated = service.request("mailbox_configure", expected_revision=revision, configuration=replacement)
+            self.assertTrue(rotated["result"]["imap"])
+            self.assertNotIn(b"offline-smtp-secret", b"".join(p.read_bytes() for p in directory.iterdir()))
+            self.assertFalse(_SMTP.instances or _IMAP.instances)
+
+    def test_external_mailbox_takes_precedence_and_cannot_be_overwritten_or_disabled(self):
+        external = self.mailbox()
+        core = self.core(external)
+        with CoreService(core, reminder_reply_poller=external) as service:
+            current = service.request("mailbox_status")
+            self.assertEqual(current["result"]["source"], "external")
+            self.assertTrue(current["result"]["imap"])
+            self.assertEqual(service.request("mailbox_configure", expected_revision=None,
+                                             configuration=self.managed_config())["reason"], "mailbox_managed_externally")
+            self.assertEqual(service.request("mailbox_disable", expected_revision=None)["reason"],
+                             "mailbox_managed_externally")
+            self.assertEqual(service.request("mailbox_status"), current)
+        self.assertIs(core._decisions.reminder_sender, external)
+        self.assertFalse((self.root / "reminder-mailbox").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX storage checks")
+    def test_redirected_private_directory_does_not_disable_other_controls_or_accept_writes(self):
+        target = self.folder / "other"
+        target.mkdir(mode=0o700)
+        (self.root / "reminder-mailbox").symlink_to(target, target_is_directory=True)
+        with CoreService(self.core()) as service:
+            self.assertEqual(service.request("mailbox_status")["reason"], "mailbox_storage_unavailable")
+            self.assertEqual(service.request("mailbox_configure", expected_revision=None,
+                                             configuration=self.managed_config())["reason"], "mailbox_storage_unavailable")
+            self.assertFalse(service.request("snapshot")["result"]["births"]["mailbox_configured"])
+        self.assertEqual(list(target.iterdir()), [])
 
     def test_termination_reply_after_restart_stops_the_original_stage_a_clock(self):
         mailbox = self.mailbox()

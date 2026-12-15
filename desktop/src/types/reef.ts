@@ -23,6 +23,7 @@ export interface MemberSummary {
   name: string;
   identity_state: string;
   brain_state: string;
+  brain_generation: number | null;
   habitat_state: string;
   autonomy_state: string;
   autonomy_reason: string | null;
@@ -78,11 +79,28 @@ export interface BirthRequestSummary {
 }
 
 export interface AccountRegistration {
+  provider: string;
   account_id: string;
   alias: string;
   state: string;
   account_ref: string | null;
   canonical_account_id: string | null;
+}
+
+export interface ConnectionAssignment {
+  connection_id: string;
+  account_id?: string;
+  expected_generation: number;
+  expected_version: number;
+}
+
+function pendingAssignment(raw: unknown): ConnectionAssignment | undefined {
+  const a = record(raw);
+  if (typeof a.connection_id !== "string" || typeof a.expected_generation !== "number" ||
+      typeof a.expected_version !== "number" || !Number.isSafeInteger(a.expected_generation) ||
+      !Number.isSafeInteger(a.expected_version) || (a.account_id !== undefined && typeof a.account_id !== "string")) return;
+  return { connection_id: a.connection_id, expected_generation: a.expected_generation, expected_version: a.expected_version,
+    ...(a.account_id ? { account_id: a.account_id } : {}) };
 }
 
 export interface AccountBinding {
@@ -92,6 +110,7 @@ export interface AccountBinding {
   state: string;
   version: number;
   pending_operation_id: string | null;
+  pending_assignment?: ConnectionAssignment;
 }
 
 export interface ConnectionEntry {
@@ -100,7 +119,24 @@ export interface ConnectionEntry {
   model: string | null;
   auth_method: string;
   endpoint: string | null;
+  credential_state: string;
   ready: boolean;
+  protocol: string;
+  saved: boolean;
+  source: string;
+  allow_env: boolean;
+  variable: string;
+}
+
+export interface ProviderPreset {
+  service_id: string;
+  provider: string;
+  label: string;
+  protocol: string;
+  auth_method: "oauth" | "none" | "api_credentials";
+  suggested_model: string | null;
+  api_key_env: string;
+  reasoning_efforts?: string[];
 }
 
 export interface RetainedStorageInfo {
@@ -159,6 +195,7 @@ export interface SnapshotData {
   births: BirthRequestSummary[];
   active_controls: ActiveControlItem[];
   accounts: AccountRegistration[];
+  pending_logins: Array<{ account_id: string; operation_id: string }>;
   account_bindings: AccountBinding[];
   connections: ConnectionEntry[];
   retained_storage: RetainedStorageInfo;
@@ -176,6 +213,7 @@ export interface SnapshotData {
       status: string;
       reason: string | null;
       observed_at_ns: number | null;
+      expires_at_ns: number | null;
     }>;
   } | null;
   state_loss_affected_count: number;
@@ -342,6 +380,24 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function subscriptionObservation(o: Record<string, unknown>) {
+  // Only Core can decide whether evidence is fresh for the selected account.
+  const raw = String(o.availability ?? o.status ?? "unknown");
+  const reason = typeof o.admission_reason === "string" ? o.admission_reason
+    : o.account_ref && raw === "available" && o.admission_reason !== null ? "provider_availability_unknown"
+    : typeof o.reason === "string" ? o.reason : null;
+  const status = reason === "provider_observation_expired" ? "expired"
+    : reason === "auth_required" ? "auth_required"
+    : reason && raw === "available" ? "unknown" : raw;
+  return {
+    route_id: String(o.route_id ?? ""),
+    account_ref: typeof o.account_ref === "string" ? o.account_ref : null,
+    status, reason,
+    observed_at_ns: numberOrNull(o.observed_at_ns),
+    expires_at_ns: numberOrNull(o.expires_at_ns),
+  };
+}
+
 /** Normalize raw CoreService `snapshot_bundle` JSON into clean strongly-typed UI data. */
 export function normalizeSnapshot(raw: Record<string, unknown> | null): SnapshotData | null {
   if (!raw || typeof raw !== "object") return null;
@@ -378,6 +434,8 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
         name: String(m.name || m.display_name || m.member_id || "Member"),
         identity_state: String(m.identity_state || "registered"),
         brain_state: String(m.brain_state || "idle"),
+        brain_generation: typeof m.brain_generation === "number" && Number.isSafeInteger(m.brain_generation)
+          && m.brain_generation >= 0 ? m.brain_generation : null,
         habitat_state: String(m.habitat_state || "unavailable"),
         autonomy_state: String(autonomy.state || m.autonomy_state || "unavailable"),
         autonomy_reason: typeof autonomy.reason === "string" ? autonomy.reason : null,
@@ -509,6 +567,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
     .map((a) => ({
       account_id: String(a.account_id ?? ""),
       alias: String(a.alias ?? a.account_id ?? "Account"),
+      provider: String(a.provider ?? "OpenAI"),
       state: String(a.state ?? "unverified"),
       account_ref: typeof a.account_ref === "string" ? a.account_ref : null,
       canonical_account_id: typeof a.canonical_account_id === "string" ? a.canonical_account_id : null,
@@ -523,6 +582,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       account_ref: typeof b.account_ref === "string" ? b.account_ref : null,
       state: String(b.state ?? "unbound"),
       version: Number(b.version ?? 0),
+      pending_assignment: b.state === "pending" ? pendingAssignment(b.pending_assignment) : undefined,
       pending_operation_id: typeof b.pending_operation_id === "string" ? b.pending_operation_id : null,
     }));
 
@@ -532,9 +592,15 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       connection_id: String(c.connection_id ?? ""),
       provider: String(c.provider ?? "custom"),
       model: typeof c.model === "string" ? c.model : null,
-      auth_method: String(c.auth_method ?? "api_key"),
+      auth_method: c.auth_method === "api_key" ? "api_credentials" : String(c.auth_method ?? ""),
       endpoint: typeof c.endpoint === "string" ? c.endpoint : null,
+      credential_state: String(record(c.credential).state ?? ""),
       ready: record(c.credential).ready === true,
+      protocol: String(c.protocol ?? ""),
+      saved: record(c.credential).saved === true,
+      source: String(record(c.credential).source ?? ""),
+      variable: String(record(c.credential).variable ?? ""),
+      allow_env: c.allow_env === true,
     }));
 
   const counts = record(termBlock.counts);
@@ -561,7 +627,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
     host_pressure_state: String(pressure.state || "unknown"),
     host_pressure_reason: typeof pressure.reason === "string" ? pressure.reason : null,
     decision_model_configured: Boolean(raw.decision_model_configured),
-    mailbox_configured: Boolean(birthsBlock.mailbox_configured || remindersBlock.configured),
+    mailbox_configured: Boolean(birthsBlock.mailbox_configured || remindersBlock.mailbox_configured || remindersBlock.configured),
     members,
     member_page: {
       supported: raw.status_pages === 1,
@@ -576,6 +642,10 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
     births,
     active_controls,
     accounts,
+    pending_logins: (Array.isArray(raw.login_attempts) ? raw.login_attempts : []).map(record).flatMap((attempt) =>
+      typeof attempt.account_id === "string" && typeof attempt.operation_id === "string" &&
+      (attempt.state === "waiting" || attempt.state === "starting")
+        ? [{ account_id: attempt.account_id, operation_id: attempt.operation_id }] : []),
     account_bindings,
     connections,
     retained_storage: {
@@ -621,13 +691,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
             typeof pressure.storage_available_bytes === "number" ? pressure.storage_available_bytes / 1048576 : null,
           observations: rawObs
             .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
-            .map((o) => ({
-              route_id: String(o.route_id ?? ""),
-              account_ref: typeof o.account_ref === "string" ? o.account_ref : null,
-              status: String(o.availability ?? o.status ?? "unknown"),
-              reason: typeof o.reason === "string" ? o.reason : null,
-              observed_at_ns: typeof o.observed_at_ns === "number" ? o.observed_at_ns : null,
-            })),
+            .map(subscriptionObservation),
         }
       : null,
     state_loss_affected_count: Number(slBlock.affected_member_count ?? 0),

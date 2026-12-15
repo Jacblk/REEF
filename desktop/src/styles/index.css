@@ -130,3 +130,23 @@ input::selection {
   border-left: 3px solid var(--border-strong);
   color: var(--text-secondary);
 }
+
+@layer components {
+  .reef-field {
+    @apply block w-full min-w-0 rounded-xl border px-3 py-2 text-sm font-normal outline-none transition-colors disabled:opacity-60;
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+    background-color: var(--bg-surface);
+  }
+  .reef-field:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .reef-label {
+    @apply grid min-w-0 gap-1.5 text-xs font-medium;
+    color: var(--text-secondary);
+  }
+  .reef-error {
+    @apply rounded-lg bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800 dark:bg-rose-500/10 dark:text-rose-300;
+  }
+}

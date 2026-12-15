@@ -110,6 +110,9 @@ const SLOW_ACTIONS = new Set([
   "conversation_send",
   "conversation_history",
   "group_read",
+  "account_status",
+  "account_logout",
+  "subscription_check",
   "account_verify",
   "account_refresh",
 ]);

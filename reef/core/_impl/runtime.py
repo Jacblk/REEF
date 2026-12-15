@@ -38,7 +38,9 @@ from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
 from .ownership import ExecutionOwnership, OwnedSession, owned_command, owned_mutation
 from .accounts import AccountStore, account_directory, identifier, reply as account_reply
-from .routes import api_key_route, direct_route, subscription_route
+from .copilot import CopilotAccess, configured_python
+from .routes import (COPILOT, SUBSCRIPTION_PROVIDERS, api_key_route, direct_route,
+                     matches_subscription, subscription_route)
 
 
 _HABITAT_OFFLINE = {"configure", "snapshot", "restore", "migrate_ports", "migrate_deployment", "rollback_deployment"}
@@ -197,6 +199,7 @@ class Core:
             principal = principal or actual_principal
             host_boot = host_boot or actual_boot
         self.root = safe_directory(root)
+        self._copilot_python = configured_python(self.root)
         self._execution = ExecutionOwnership(self.root)
         self._brain_sessions = {}
         self._activity_instance = uuid4().hex
@@ -797,7 +800,7 @@ class Core:
                     "demand_hash": digest(request["objective"])})
             elif subscription_route(connection):
                 account = self.member_account(member)
-                if account["state"] != "bound" or not account["account_ref"]:
+                if account["state"] != "bound" or not matches_subscription(connection, account):
                     return account_reply("rejected", reason="account_identity_unverified"), None
                 candidates.append({"member_id": member, "operation_id": original,
                     "account_ref": account["account_ref"], "binding_version": account["version"],
@@ -1043,7 +1046,7 @@ class Core:
             request.update(connection_id=connection["connection_id"], admission="api_key")
         elif subscription_route(connection):
             account = self.member_account(member)
-            if account["state"] != "bound" or not account["account_ref"]:
+            if account["state"] != "bound" or not matches_subscription(connection, account):
                 return "account_identity_unverified"
             request.update(account_ref=account["account_ref"], binding_version=account["version"],
                            route_id=account["account_id"])
@@ -2257,12 +2260,15 @@ class Core:
             and custom_endpoint_valid(configured.get("endpoint"), configured.get("auth_method"))
             and valid_model_name(configured.get("model"), allow_slash=True)
             and configured.get("reasoning_effort") in _VALID_EFFORTS)
-        openai = (subscription_route(configured)
+        openai = (configured.get("provider") == "OpenAI" and subscription_route(configured)
             and configured.get("endpoint") == "" and type(configured.get("model")) is str
             and valid_model_name(configured["model"])
             and configured.get("reasoning_effort") in _VALID_EFFORTS
             and not allow_env)
-        if not (preset_ok or custom_ok or openai):
+        copilot = (configured.get("provider") == COPILOT and subscription_route(configured)
+            and configured.get("endpoint") == "" and valid_model_name(configured.get("model"))
+            and not allow_env and not {"reasoning_effort", "protocol"}.intersection(configured))
+        if not (preset_ok or custom_ok or openai or copilot):
             raise PermissionError("Registered model connection unavailable")
         return {"connection_id": connection_id, **configured}
 
@@ -2272,7 +2278,8 @@ class Core:
         default_id = self._default_connection_id()
         # Connection readiness does not depend on listing every member binding.
         oauth_accounts = self._accounts.read()["accounts"].values()
-        oauth_verified = any(item.get("state") == "verified" for item in oauth_accounts)
+        verified_providers = {item.get("provider", "OpenAI") for item in oauth_accounts
+                              if item.get("state") == "verified"}
         items = []
         for connection_id in self._connection_ids():
             try:
@@ -2283,10 +2290,15 @@ class Core:
             proto = "openai-responses" if auth_method == "oauth" else (
                 protocol_for(configured, self._api_key_providers) or "")
             if auth_method == "oauth":
+                oauth_verified = configured["provider"] in verified_providers
+                available = configured["provider"] != COPILOT or bool(self._copilot_python)
+                if configured["provider"] == COPILOT:
+                    proto = "copilot-sdk"
                 credential = {
-                    "state": "ready" if oauth_verified else "auth_required",
+                    "state": ("adapter_unavailable" if not available else
+                              "ready" if oauth_verified else "auth_required"),
                     "source": "oauth" if oauth_verified else "",
-                    "ready": oauth_verified,
+                    "ready": available and oauth_verified,
                     "saved": oauth_verified,
                     "variable": "",
                 }
@@ -2319,16 +2331,16 @@ class Core:
         return {
             "connections": items,
             "default_connection": default_id,
-            "presets": preset_catalog(self._api_key_providers),
+            "presets": preset_catalog(self._api_key_providers, copilot=bool(self._copilot_python)),
         }
 
-    def set_api_key(self, connection_id, value):
+    def set_api_key(self, connection_id, value, *, create_only=False):
         """Install an operator-supplied API key for a registered API-key connection."""
         configured = self.connection(connection_id)
         if configured["auth_method"] != "api_credentials":
             raise ValueError("An API-key connection is required")
         access = self.model_access(connection_id)
-        status = access.set_key(value)
+        status = access.set_key(value, create_only=True) if create_only else access.set_key(value)
         return {**configured, **status}
 
     def remove_api_key(self, connection_id):
@@ -2356,8 +2368,21 @@ class Core:
                 or type(reasoning_effort) is not str
                 or reasoning_effort not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}):
             raise ValueError("Invalid OAuth model configuration")
-        configured = {"provider": "OpenAI", "auth_method": "oauth", "model": model,
-            "endpoint": "", "reasoning_effort": reasoning_effort}
+        return self._save_subscription(connection_id, {"provider": "OpenAI", "auth_method": "oauth",
+            "model": model, "endpoint": "", "reasoning_effort": reasoning_effort})
+
+    @owned_mutation
+    def register_copilot(self, connection_id, *, model):
+        """Register a model served only by the optional host-side Copilot adapter."""
+        if not self._copilot_python:
+            raise PermissionError("Copilot adapter unavailable")
+        if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
+                or not valid_model_name(model)):
+            raise ValueError("Invalid Copilot model configuration")
+        return self._save_subscription(connection_id, {"provider": COPILOT, "auth_method": "oauth",
+                                                       "model": model, "endpoint": ""})
+
+    def _save_subscription(self, connection_id, configured):
         with _configuration_lock(self.root):
             self._current()
             connections = dict(self.profile.get("connections", {}))
@@ -2368,13 +2393,17 @@ class Core:
         return {"connection_id": connection_id, **configured}
 
     @owned_mutation
-    def register_account(self, alias, operation_id):
+    def register_account(self, alias, operation_id, *, provider=None):
         """Create a credential-free registration; signing in is a separate action."""
         identifier(operation_id)
         if (type(alias) is not str or not 1 <= len(alias.strip()) <= 80
                 or alias != alias.strip() or not all(char.isprintable() for char in alias)):
             raise ValueError("An account alias must contain 1 to 80 printable characters")
         arguments = {"action": "register_account", "alias": alias}
+        if provider is not None:
+            if type(provider) is not str or provider not in SUBSCRIPTION_PROVIDERS:
+                raise ValueError("Unsupported subscription provider")
+            arguments["provider"] = provider
         with _configuration_lock(self.root):
             self._current()
             value = self._accounts.read()
@@ -2383,9 +2412,13 @@ class Core:
                 return prior
             if not self._accounts.can_admit(value):
                 return account_reply("rejected", reason="account_storage_headroom")
+            if provider == COPILOT and not self._copilot_python:
+                return account_reply("rejected", reason="copilot_adapter_unavailable")
             account_id = uuid4().hex
             account = {"account_id": account_id, "alias": alias, "state": "unverified",
                        "account_ref": None, "canonical_account_id": account_id}
+            if provider is not None:
+                account["provider"] = provider
             value["accounts"][account_id] = account
             response = account_reply("known", {"account": account})
             self._accounts.record(value, operation_id, arguments, response)
@@ -2395,7 +2428,12 @@ class Core:
     def account_access(self, account_id):
         """Trusted operator access to this registration's original OAuth profile."""
         self._current()
-        self._accounts.account(self._accounts.read(), account_id)
+        account = self._accounts.account(self._accounts.read(), account_id)
+        if account.get("provider") == COPILOT:
+            if not self._copilot_python:
+                raise PermissionError("Copilot adapter unavailable")
+            return CopilotAccess(account_directory(self.root, account_id), python=self._copilot_python,
+                expected_ref=account["account_ref"], members=self.members, context=self.context, models=())
         return self._model_access_factory(account_directory(self.root, account_id),
             members=self.members, context=self.context, models=(),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"],
@@ -2405,7 +2443,7 @@ class Core:
     def verify_account(self, account_id):
         """Associate a verified provider identity without copying any credentials."""
         identity = self.account_access(account_id).identity()
-        if (type(identity) is not dict or identity.get("provider") != "openai"
+        if (type(identity) is not dict or identity.get("provider") not in SUBSCRIPTION_PROVIDERS.values()
                 or type(identity.get("account_identity")) is not str
                 or re.fullmatch(r"[0-9a-f]{64}", identity["account_identity"]) is None):
             raise PermissionError("Verified account identity unavailable")
@@ -2413,7 +2451,9 @@ class Core:
             self._current()
             value = self._accounts.read()
             account = self._accounts.account(value, account_id)
-            reference = "openai:" + identity["account_identity"]
+            if identity["provider"] != SUBSCRIPTION_PROVIDERS[account.get("provider", "OpenAI")]:
+                raise PermissionError("Verified account provider differs")
+            reference = identity["provider"] + ":" + identity["account_identity"]
             if account["account_ref"] not in (None, reference):
                 raise PermissionError("Verified account identity changed")
             canonical_id = next((entry["canonical_account_id"] for entry in value["accounts"].values()
@@ -2471,6 +2511,28 @@ class Core:
             raise ValueError("A nonnegative binding version is required")
         arguments = {"action": "bind_account", "member_id": member_id,
                      "account_id": identifier(account_id), "expected_version": expected_version}
+        return self._apply_assignment(arguments, operation_id)
+
+    @owned_mutation
+    def assign_connection(self, member_id, connection_id, expected_generation, expected_version, operation_id,
+                          *, account_id=None):
+        """Select a settled member's route and credential together, without starting a turn."""
+        identifier(operation_id)
+        if type(expected_version) is not int or expected_version < 0:
+            raise ValueError("A nonnegative binding version is required")
+        BrainsAdapter.commands["bind"].validate({"member_id": member_id, "connection_id": connection_id,
+            "revision": 1, "expected_generation": expected_generation})
+        arguments = {"action": "assign_connection", "member_id": member_id, "connection_id": connection_id,
+                     "expected_generation": expected_generation, "expected_version": expected_version}
+        if account_id is not None:
+            arguments["account_id"] = identifier(account_id)
+        return self._apply_assignment(arguments, operation_id)
+
+    def _apply_assignment(self, arguments, operation_id):
+        member_id = arguments["member_id"]
+        account_id = arguments.get("account_id")
+        expected_version = arguments["expected_version"]
+        selecting = arguments["action"] == "assign_connection"
         if not self._member_available(member_id):
             raise PermissionError("Registered member unavailable")
         with self._brain_sessions_lock:
@@ -2483,8 +2545,7 @@ class Core:
                 prior = self._accounts.receipt(value, operation_id, arguments)
                 if prior is not None and prior["status"] != "unknown":
                     return prior
-                account = self._accounts.account(value, account_id)
-                if account["state"] != "verified":
+                if account_id is not None and self._accounts.account(value, account_id)["state"] != "verified":
                     return account_reply("rejected", reason="account_not_verified")
                 binding = self._accounts.binding(value, member_id)
                 observed = self._read_brain(member_id)
@@ -2500,15 +2561,29 @@ class Core:
                         return account_reply("rejected", reason="stale_account_binding")
                     if brain["state"] not in {"unbound", "bound", "ready", "completed", "failed", "cancelled"}:
                         return account_reply("rejected", reason="active_brain_unresolved")
-                    connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
-                                     else self._member_connection(member_id))
+                    if selecting:
+                        if self._decisions.blocks_admission(member_id):
+                            return account_reply("rejected", reason="member_execution_held")
+                        if arguments["expected_generation"] != brain["generation"]:
+                            return account_reply("rejected", reason="stale_generation")
+                        connection_id = arguments["connection_id"]
+                    else:
+                        connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
+                                         else self._member_connection(member_id))
                     if connection_id is None:
                         return account_reply("rejected", reason="model_not_configured")
                     try:
                         configured = self.connection(connection_id)
                     except ModelNotConfigured:
                         return account_reply("rejected", reason="model_not_configured")
-                    if configured["auth_method"] != "oauth":
+                    if subscription_route(configured) and account_id is None:
+                        return account_reply("rejected", reason="account_not_verified")
+                    if configured["provider"] == COPILOT and not self._copilot_python:
+                        return account_reply("rejected", reason="copilot_adapter_unavailable")
+                    if subscription_route(configured) and not matches_subscription(
+                            configured, self._accounts.account(value, account_id)):
+                        return account_reply("rejected", reason="account_provider_mismatch")
+                    if not subscription_route(configured) and account_id is not None:
                         return account_reply("rejected", reason="account_requires_oauth_model")
                     if not self._accounts.can_admit(value):
                         return account_reply("rejected", reason="account_storage_headroom")
@@ -2519,6 +2594,11 @@ class Core:
                         "version": binding["version"], "state": "pending",
                         "pending_operation_id": operation_id,
                     }
+                    if selecting:
+                        # Preserve only the public selection needed to retry the original request.
+                        value["bindings"][member_id]["pending_assignment"] = {
+                            key: arguments[key] for key in ("connection_id", "account_id",
+                                "expected_generation", "expected_version") if key in arguments}
                     self._accounts.record(value, operation_id, arguments,
                         account_reply("unknown", {"intent": intent}, "account_binding_unresolved"))
                     self._accounts.write(value)
@@ -2527,8 +2607,11 @@ class Core:
                     if binding.get("pending_operation_id") != operation_id:
                         return account_reply("unknown", reason="account_binding_unresolved")
             outcome = None
-            if intent["generation"]:
-                manager, session, _ = self._make_brain_session(member_id, observed)
+            if selecting or intent["generation"]:
+                # The old route can be absent or missing its account. A bind only
+                # needs a registered profile and must never acquire a credential.
+                manager, session, _ = self._make_brain_session(
+                    member_id, observed, bind_only=intent["connection_id"] if selecting else None)
                 try:
                     with self._memory_binding_admission(member_id):
                         outcome = session.execute("brains", {"version": 1, "action": "bind",
@@ -2542,7 +2625,7 @@ class Core:
             with _configuration_lock(self.root):
                 value = self._accounts.read()
                 if outcome is not None and outcome["status"] == "rejected":
-                    if intent["previous"]["state"] == "unbound":
+                    if intent["previous"]["state"] == "unbound" and not intent["previous"]["version"]:
                         value["bindings"].pop(member_id, None)
                     else:
                         value["bindings"][member_id] = {
@@ -2552,7 +2635,7 @@ class Core:
                     response = account_reply("rejected", reason=outcome.get("reason"))
                 else:
                     binding = {"member_id": member_id, "account_id": account_id,
-                               "version": expected_version + 1, "state": "bound"}
+                               "version": expected_version + 1, "state": "bound" if account_id else "unbound"}
                     value["bindings"][member_id] = binding
                     response = account_reply("known", {"binding": self._accounts.binding(value, member_id),
                         "previous_binding": intent["previous"], "previous_generation": intent["generation"],
@@ -2567,8 +2650,13 @@ class Core:
             return self.model_access(connection_id), None
         binding = self.member_account(member_id)
         account_id = binding["account_id"]
-        if not account_id:
+        if not account_id or not matches_subscription(configured, binding):
             raise PermissionError("Member OAuth account binding required")
+        if configured["provider"] == COPILOT:
+            access = CopilotAccess(account_directory(self.root, account_id), python=self._copilot_python,
+                members=self.members, context=self.context, models=(configured["model"],),
+                expected_ref=binding["account_ref"], **self._request_limits(connection_id))
+            return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
         options = {"reasoning_effort": configured["reasoning_effort"]} if "reasoning_effort" in configured else {}
         access = self._model_access_factory(account_directory(self.root, account_id),
             members=self.members, context=self.context, models=(configured["model"],),
@@ -2577,6 +2665,10 @@ class Core:
 
     def model_access(self, connection_id):
         configured = self.connection(connection_id)
+        if configured["provider"] == COPILOT:
+            # A connection profile grants no authority to use an account.
+            return CopilotAccess(None, python=None, expected_ref=None, members=self.members,
+                context=self.context, models=(configured["model"],), **self._request_limits(connection_id))
         if configured["auth_method"] == "oauth":
             return self._model_access_factory(self.profile.get("oauth_profile", self.root / "oauth"),
                 members=self.members, context=self.context, models=(configured["model"],),
@@ -3040,17 +3132,22 @@ class Core:
                 outcome.clear()
                 outcome.update(latest)
 
-    def _make_brain_session(self, member_id, observed):
+    def _make_brain_session(self, member_id, observed, *, bind_only=None):
         authority = self._brain_authority(member_id)
         brain = observed["result"]["brain"]
-        connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
-                         else self._member_connection(member_id))
-        if connection_id is None:
-            raise ModelNotConfigured()
-
-        access, account_binding = self._member_model_access(member_id, connection_id)
+        if bind_only is not None:
+            connection_id = bind_only
+            access, account_binding = self.model_access(connection_id), None
+        else:
+            connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
+                             else self._member_connection(member_id))
+            if connection_id is None:
+                raise ModelNotConfigured()
+            access, account_binding = self._member_model_access(member_id, connection_id)
 
         def model_authority(ctx, capability, action, arguments, op):
+            if bind_only is not None:
+                return False
             if account_binding is not None:
                 current = self.member_account(member_id)
                 if (current["state"] != "bound"
@@ -3144,7 +3241,8 @@ class Core:
         with _configuration_lock(self.root):
             target = self.connection(connection_id)
             binding = self.member_account(member_id)
-            if binding["state"] == "pending" or (subscription_route(target) and binding["state"] != "bound"):
+            if binding["state"] == "pending" or (subscription_route(target) and (
+                    binding["state"] != "bound" or not matches_subscription(target, binding))):
                 return account_reply("rejected", reason="account_binding_unresolved")
             observed = self._read_brain(member_id)
             if observed["status"] != "known":
@@ -3244,7 +3342,7 @@ class Core:
             binding = self.member_account(member_id)
             route = self._route(member_id, observed["result"]["brain"])
             if binding["state"] == "pending" or (route is not None and subscription_route(route)
-                                                and binding["state"] != "bound"):
+                                                and (binding["state"] != "bound" or not matches_subscription(route, binding))):
                 return account_reply("rejected", reason="account_binding_unresolved")
             self._ensure_private_state_for_continuation(member_id)
         if action in {"lookup", "events"}:

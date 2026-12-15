@@ -24,7 +24,8 @@ from reef.brains import AuthRequired, RefreshUnknown
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _PENDING = {"starting", "waiting"}
 _FAILURES = {"oauth_access_denied", "oauth_callback_error", "oauth_client_rejected",
-             "credential_subject_mismatch", "id_token_rejected", "chatgpt_plan_permission_missing"}
+             "credential_subject_mismatch", "id_token_rejected", "chatgpt_plan_permission_missing",
+             "copilot_storage_consent_required", "copilot_adapter_unavailable", "copilot_login_required"}
 
 
 def _reply(status, result=None, reason=None):
@@ -139,7 +140,10 @@ class CoreSignIn:
         result = dict(row)
         live = self._live.get(row["operation_id"])
         if include_url and row["state"] == "waiting" and live is not None:
-            result["public_url"] = live.public_url
+            if getattr(live, "device_code", None):
+                result.update(device_code=live.device_code, verification_uri=live.verification_uri)
+            else:
+                result["public_url"] = live.public_url
         return result
 
     def lookup(self, operation_id, *, include_url=False):
@@ -169,7 +173,7 @@ class CoreSignIn:
     def snapshot(self):
         return self.status_window()[0]
 
-    def begin(self, operation_id, account_id):
+    def begin(self, operation_id, account_id, *, allow_plaintext=False):
         if not _identifier(operation_id) or not _identifier(account_id):
             return _reply("rejected", reason="invalid_identifier")
         with self._lock:
@@ -193,7 +197,7 @@ class CoreSignIn:
                 db.execute("UPDATE status_revision SET revision=revision+1")
                 db.execute("INSERT INTO attempts VALUES (?,?,'starting',NULL,?,?,?)",
                            (operation_id, account_id, now, now, now + int(self._timeout * 1_000_000_000)))
-            worker = threading.Thread(target=self._run, args=(operation_id, account_id),
+            worker = threading.Thread(target=self._run, args=(operation_id, account_id, allow_plaintext),
                                       name="reef-sign-in", daemon=True)
             self._workers[operation_id] = {"thread": worker, "account_id": account_id}
             try:
@@ -260,12 +264,14 @@ class CoreSignIn:
                 db.execute("INSERT INTO login_receipts SELECT * FROM attempts WHERE operation_id=?", (operation_id,))
                 db.execute("DELETE FROM attempts WHERE operation_id=?", (operation_id,))
 
-    def _run(self, operation_id, account_id):
+    def _run(self, operation_id, account_id, allow_plaintext):
         attempt = None
         committed = False
         state, reason = "unknown", "login_unconfirmed"
         try:
-            attempt = self._access(account_id).begin_login()
+            access = self._access(account_id)
+            attempt = (access.begin_login(allow_plaintext=True) if allow_plaintext is True
+                       else access.begin_login())
             with self._lock:
                 current = self.lookup(operation_id)["result"]
                 if self._closed or current["state"] == "cancelled":

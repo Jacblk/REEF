@@ -1,10 +1,10 @@
 # Optional Core reminder mailbox
 
-The reminder mailbox is **off by default** under `B54`. With no mailbox option,
-`Core` has no reminder sender and `CoreService` has no reply poller. Snapshots
+The reminder mailbox is **off by default** under `B54`. With neither a saved mailbox
+nor an operator-supplied sender, Core has no sender or reply poller. Snapshots
 report `mailbox_configured: false` and `paused_unconfigured`. Core sends no
 email, starts no seven-day timeout clock, and leaves pending birth requests and
-Stage-A terminations waiting rather than silently withdrawing them.
+Stage-A terminations waiting.
 
 For each ready birth request or Stage A episode, the first delivery failure
 leaves a formal event. Subsequent failures update one durable summary with
@@ -17,23 +17,64 @@ protective controls remain effective.
 
 The adapter is a restricted Core operator integration. It does not give members
 an email tool, an address book, or any outbound email capability. Enabling it
-and performing a live SMTP/IMAP test are separate operator actions; offline
-tests do not perform either one.
+and performing a live SMTP/IMAP test are separate operator actions. The offline
+suite only exercises synthetic accounts and transports.
 
-## Owner-private configuration
+## Set up email in the desktop
+
+Connect to the intended Linux Core profile. **Interactive Preview** simulates
+these steps in memory. Use example values there.
+
+1. Open **Settings & System → Email & notifications → Set up email**.
+2. Enter a dedicated sender address and the named human's recipient address.
+   Use the provider's SMTP host, port, TLS mode and app password. A blank
+   username defaults to the sender address.
+3. Optionally configure read-only IMAP over TLS for the same inbox. A matched
+   reply can stop a countdown. Decisions still require the named human in Reef.
+4. Confirm and choose **Enable reminders**. Core applies the settings immediately
+   and reloads them on service restart. Saving checks the configuration locally.
+   It sends no test email and makes no claim about delivery. Eligible reminders
+   can be sent on the next background evaluation.
+
+**Replace settings** requires all fields again. **Disable reminders** stops
+sending and reply polling and removes managed credentials. Already started
+clocks remain active. Use the controls in Reef to stop them. If cleanup is
+pending, check disk capacity and permissions on the Core host. Core retries
+cleanup on the next managed load or change.
+
+The private service actions are `mailbox_status`, `mailbox_configure` and
+`mailbox_disable`. Changes require the last observed `expected_revision`
+(including `null` for a new profile) and refuse a stale revision or an in-flight
+reminder evaluation. The `configuration` object for the desktop contains exactly
+`sender_address`, `recipient_address`, `smtp` and optionally `imap`. Each
+server contains `host`, `port`, `security`, `username` and `password`.
+The startup file's version, password paths, timeout and optional polling
+settings are excluded from this request. The bridge carries the values in the request only. Responses
+expose flags, source and revision without addresses, hostnames or credentials.
+
+Core maintains `reminder-mailbox/` under the selected private profile (0700).
+A replacement stages 0600 password files and atomically publishes
+`active.json` with the corresponding file names. A disabled configuration
+retains its revision to reject stale writes. Keep these files out of backups
+that lack equivalent protection. Damaged storage blocks changes and leaves
+managed sending paused.
+
+## Owner-private startup configuration
 
 Keep the JSON configuration and each password file outside the repository and
-outside recovery staging. Supply the configuration only at Core startup:
+outside recovery staging. To manage the mailbox outside the desktop, supply
+an explicit file when starting Core.
 
 ```sh
 python -B -m reef.core --root "$REEF_CORE_ROOT" serve \
   --reminder-mailbox-config "$REEF_MAILBOX_CONFIG"
 ```
 
-`REEF_REMINDER_MAILBOX_CONFIG` is the equivalent environment setting. An empty
-or omitted setting leaves the mailbox paused. An explicitly named missing,
-insecure, or malformed file is a startup error; Core does not silently
-downgrade to the paused state. The example system unit contains a commented
+`REEF_REMINDER_MAILBOX_CONFIG` is the equivalent environment setting. An
+explicit configuration takes precedence and is read-only in the desktop.
+Removing it on restart restores any previously saved desktop settings. Disable
+the managed mailbox first if it should remain off. An explicitly named missing,
+insecure, or malformed file is a startup error. The example system unit contains a commented
 `Environment=` line that remains disabled by default.
 
 A version-1 configuration has this shape:
@@ -135,7 +176,11 @@ is insufficient. Successful matches call only `stop_birth_clock` or
 `stop_termination_clock` with `channel="email_reply"`; subject words such as
 "approve", "commit", or "stage_b" have no effect.
 
-UIDVALIDITY, the last seen UID, and consumption state are stored durably.
+Core stores UIDVALIDITY, the last seen UID, and consumption state durably.
+The cursor also carries a digest of the IMAP host, port, username, and
+folder. A change to any of them or a legacy cursor without this digest
+forces a new scan, even when the new folder reports the same UIDVALIDITY.
+Consumed correlations stay consumed across this change.
 Repeated polls, UIDVALIDITY changes, and Core restarts therefore cannot replay
 a clock stop or let an old reply stop a later cycle. Words in an email can never
 invoke birth approval, Stage B, deletion, or another commit path.

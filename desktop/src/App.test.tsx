@@ -275,18 +275,20 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     const client = createBrowserClient(new DemoCoreBackend());
     const request = client.request;
     const url = "http://127.0.0.1:4444/auth/start?state=" + "x".repeat(40);
+    let accountId: unknown;
     const open = vi.spyOn(client, "openLoginUrl");
     const copy = vi.spyOn(client, "copyToClipboard").mockResolvedValue(undefined);
     vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
       if (action !== "login_status" && action !== "login_start") return request(action, args, lane);
+      if (action === "login_start") accountId = args?.account_id;
       const state = action === "login_start" ? "starting" : "waiting";
       return { status: "known", reason: null, result: {
-        state, operation_id: args?.operation_id, public_url: state === "waiting" ? url : undefined,
+        state, operation_id: args?.operation_id, account_id: accountId, public_url: state === "waiting" ? url : undefined,
       } };
     });
     render(<App clientOverride={client} />);
     await user.click(await screen.findByRole("button", { name: "Settings" }));
-    await user.click(screen.getByRole("button", { name: "Models & Accounts" }));
+    await user.click(screen.getByRole("button", { name: "Authorization center" }));
     await user.click(await screen.findByRole("button", { name: "Sign in via browser" }));
     await user.click(await screen.findByRole("button", { name: "Copy sign-in link" }));
     expect(copy).toHaveBeenCalledWith(url);
