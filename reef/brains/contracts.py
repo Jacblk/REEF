@@ -64,6 +64,13 @@ class ModelStepError(Exception):
         self.reason, self.uncertain = reason, uncertain
 
 
+class ModelRequestBlocked(ModelStepError):
+    """A trusted adapter stopped before sending. Hold the turn without charging a step."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+
+
 @dataclass(frozen=True)
 class InputBudgetPolicy:
     """Trusted request admission, separate from the compaction trigger.

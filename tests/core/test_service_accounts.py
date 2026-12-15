@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from reef.core import CoreService, CoreModelAccess
+from reef.core import CoreService
+from tests.core._subscription_access import SyntheticSubscriptionAccess
 from tests.core import test_runtime as fixtures
 from tests.core.test_sign_in import _Access
 
@@ -34,9 +35,9 @@ class ServiceAccountTests(unittest.TestCase):
         access = _Access()
         begin = access.begin_login
         access.begin_login = lambda **options: begin()
-        access.identity = lambda: {"provider": "openai", "account_identity": "a" * 64}
+        access.identity = lambda: {"provider": "codex", "account_identity": "a" * 64}
         access.host_identity = lambda: "urn:uuid:00000000-0000-4000-8000-000000000001"
-        self.factories["model_access_factory"] = lambda root, **options: CoreModelAccess(
+        self.factories["model_access_factory"] = lambda root, **options: SyntheticSubscriptionAccess(
             root, **options, oauth_factory=lambda _, **__: access)
         self.core = self.reopen()
         return access
@@ -170,14 +171,12 @@ class ServiceAccountTests(unittest.TestCase):
             self.assertEqual(self.credential_binds, [])
 
     def test_legacy_sign_out_and_malformed_status_fail_closed_without_diagnostics(self):
-        from reef.brains import RefreshUnknown
         access = self.login_fixture()
         account_id = self.core.accounts_snapshot()["accounts"][0]["account_id"]
         access.status = lambda: None
         with CoreService(self.core) as service:
-            with patch.object(self.core, "logout_oauth", side_effect=RefreshUnknown("private diagnostic")):
-                reply = service.request("account_logout", account_id=account_id)
-            self.assertEqual(reply["status"], "unknown")
+            reply = service.request("account_logout", account_id=account_id)
+            self.assertEqual(reply["status"], "rejected")
             self.assertNotIn("private diagnostic", json.dumps(reply))
             self.assertEqual(service.request("account_status", account_id=account_id)["result"]["state"], "unknown")
 
@@ -286,25 +285,33 @@ class ServiceAccountTests(unittest.TestCase):
             self.assertTrue(service.request("subscription_check", account_id=route)["result"]["eligible"])
         self.assertFalse(self.model_requests)
 
-    def test_login_reconnect_and_events_keep_public_url_out_of_receipts(self):
-        from tests.core._resource_fixture import default_account_id
+    def device_account(self):
         access = self.login_fixture()
-        account_id = default_account_id(self.core)
+        self.core._copilot_python = "test-only"
+        account = self.core.register_account("Device", uuid4().hex, provider="GitHub-Copilot")
+        route = account["result"]["account"]["account_id"]
+        original = self.core.account_access
+        access.identity = lambda: {"provider": "github-copilot", "account_identity": "d" * 64}
+        self.core.account_access = lambda account: access if account == route else original(account)
+        return access, route
+
+    def test_login_reconnect_and_events_keep_device_codes_out_of_receipts(self):
+        access, account_id = self.device_account()
         operation = uuid4().hex
         with CoreService(self.core) as service:
             cursor = service.request("snapshot")["result"]["cursor"]
-            self.assertEqual(service.request("login_start", account_id=account_id,
+            self.assertEqual(service.request("login_start", account_id=account_id, allow_plaintext=True,
                                              operation_id=operation)["status"], "known")
             attempt = self.wait(service, "login_status", operation, "waiting")
             self.assertEqual(attempt["account_id"], account_id)
             self.assertEqual(attempt["operation_id"], operation)
-            self.assertIn("public_url", attempt)
-            self.assertNotIn("public_url", str(service.request("snapshot")))
-            self.assertNotIn("public_url", str(service.request("lookup", operation_id=operation)))
+            self.assertIn("device_code", attempt)
+            self.assertNotIn("device_code", str(service.request("snapshot")))
+            self.assertNotIn("device_code", str(service.request("lookup", operation_id=operation)))
             conflict_id = uuid4().hex
-            refused = service.request("login_start", account_id=account_id, operation_id=conflict_id)
+            refused = service.request("login_start", account_id=account_id, allow_plaintext=True, operation_id=conflict_id)
             self.assertEqual(refused["reason"], "login_already_pending")
-            self.assertEqual(service.request("login_start", account_id=account_id,
+            self.assertEqual(service.request("login_start", account_id=account_id, allow_plaintext=True,
                                              operation_id=conflict_id), refused)
             access.attempts[0].ready.set()
             self.wait(service, "login_status", operation, "succeeded")
@@ -312,15 +319,14 @@ class ServiceAccountTests(unittest.TestCase):
             self.assertEqual(receipt["state"], "settled")
             events = service.request("events", cursor=cursor)["result"]["events"]
             self.assertTrue(any(event["operation_id"] == operation and event["state"] == "settled" for event in events))
-            self.assertNotIn("public_url", str(events))
+            self.assertNotIn("device_code", str(events))
             self.assertEqual(service.request("accounts")["result"]["accounts"][0]["state"], "verified")
 
     def test_cancel_reconciles_the_original_after_service_receipt_loss(self):
-        from tests.core._resource_fixture import default_account_id
-        access = self.login_fixture()
+        access, account_id = self.device_account()
         target, op = uuid4().hex, uuid4().hex
         with CoreService(self.core) as service:
-            login = service.request("login_start", account_id=default_account_id(self.core), operation_id=target)
+            login = service.request("login_start", account_id=account_id, allow_plaintext=True, operation_id=target)
             self.assertEqual(login["status"], "known")
             self.wait(service, "login_status", target, "waiting")
             with service._database() as db:
@@ -339,7 +345,7 @@ class ServiceAccountTests(unittest.TestCase):
             self.assertEqual(result["result"]["state"], "cancelled")
             self.assertEqual(result["result"]["operation_id"], target)
             self.assertEqual(result["result"]["cancel_operation_id"], op)
-            self.assertNotIn("public_url", str(receipt))
+            self.assertNotIn("device_code", str(receipt))
             self.assertEqual(len(access.attempts), 1)
 
     def test_saved_account_check_and_refresh_are_detached_original_operations(self):
@@ -458,7 +464,7 @@ class ServiceAccountTests(unittest.TestCase):
             self.assertEqual(receipt["outcome"], first)
             events = service.request("events", cursor=before)["result"]["events"]
             self.assertTrue(any(event["operation_id"] == operation for event in events))
-            self.assertNotIn("public_url", str(events))
+            self.assertNotIn("device_code", str(events))
             snapshot = service.request("snapshot")["result"]
             self.assertIn(account["account_id"], [item["account_id"] for item in snapshot["accounts"]])
             self.assertEqual(self.model_requests, [])

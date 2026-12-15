@@ -22,7 +22,7 @@ When submitting a report, please include:
 - Clear reproduction steps or a minimal proof of concept.
 - Potential impact and any suggested mitigation.
 
-**Do not include real API keys, OAuth tokens, private keys, or copied local OAuth sign-in URLs in any report.**
+**Do not include real API keys, OAuth tokens, private keys, device codes or private sign-in links in any report.**
 
 We aim to acknowledge new reports within 7 days and coordinate a fix and disclosure timeline with the reporter.
 
@@ -32,7 +32,7 @@ Because REEF manages model credentials, autonomous AI members, and local QEMU vi
 
 ### In scope (protected boundaries)
 
-- **Host credential isolation:** Provider API keys and optional OpenAI OAuth tokens live strictly on the Core host (`0o700` directories / `0o600` files, DPAPI-encrypted on Windows where applicable) and must never leak into guest images, guest disks, service snapshots, events, receipts, or guest tool channels.
+- **Host credential isolation:** Provider API keys and subscription credentials stay on the Core host. The official Codex CLI controls its own login. Reef-managed secrets use private storage (`0o700` directories and `0o600` files). Credentials must never leak into guest images, guest disks, service snapshots, events, receipts, or guest tool channels.
 - **Per-member QEMU VM isolation:** Each member runs as root inside its own independent Debian guest VM. Guest root must not grant host filesystem access, host credential access, or authority over other members.
 - **Local control interface:** `CoreService` listens only on an owner-private Unix domain socket (`control.sock`) authenticated via Linux `SO_PEERCRED` and accepts only allowlisted, bounded JSON commands.
 - **Capability authorization & operation safety:** Mutating capability calls require current authorization and a 32-character lowercase hex `operation_id`, preventing silent replay or unauthorized substitution on uncertain outcomes.

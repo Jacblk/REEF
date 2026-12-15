@@ -21,7 +21,9 @@ const examples: Array<[string, string, string, string, ProviderPreset["auth_meth
   ["mistral", "Mistral", "Mistral", "openai-chat", "api_credentials", "MISTRAL_API_KEY", "mistral-large-4"],
   ["ollama", "Ollama", "Ollama (local)", "openai-chat", "none", "", null],
   ["lmstudio", "LMStudio", "LM Studio (local)", "openai-chat", "none", "", null],
-  ["openai-oauth", "OpenAI", "OpenAI OAuth (optional)", "openai-responses", "oauth", "", null],
+  ["codex", "OpenAI", "OpenAI · Codex CLI", "codex-cli", "oauth", "", null],
+  ["grok", "Grok", "Grok Build", "grok-cli", "oauth", "", "grok-4.7"],
+  ["kimi-code", "Kimi-Code", "Kimi Code", "kimi-code-cli", "oauth", "", "kimi-for-coding"],
   ["github-copilot", "GitHub-Copilot", "GitHub Copilot", "copilot-sdk", "oauth", "", "auto"],
   ["custom", "Custom", "Custom compatible endpoint", "openai-chat", "api_credentials", "", null],
 ];
@@ -29,7 +31,7 @@ const examples: Array<[string, string, string, string, ProviderPreset["auth_meth
 export const demoPresets: ProviderPreset[] = examples.map(
   ([service_id, provider, label, protocol, auth_method, api_key_env, suggested_model]) => ({
     service_id, provider, label, protocol, auth_method, api_key_env, suggested_model,
-    reasoning_efforts: provider === "GitHub-Copilot" ? [] : ["OpenAI", "Custom"].includes(provider)
+    reasoning_efforts: auth_method === "oauth" && provider !== "OpenAI" ? [] : ["OpenAI", "Custom"].includes(provider)
       ? ["none", "minimal", "low", "medium", "high", "xhigh", "max"] : ["none", "low", "high", "max"],
   }),
 );

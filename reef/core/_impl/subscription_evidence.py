@@ -1,8 +1,7 @@
-"""An operator-selected, read-only feed of dated subscription evidence.
+"""Refresh linked Codex accounts via the CLI and other providers via a private feed.
 
-A trusted verifier publishes one private JSON file per OAuth registration.
-Only the service owner chooses the directory. A client may request a check
-but cannot supply a path, identity, observation, or extended deadline.
+Only the service owner chooses the evidence directory. A client may request
+a check but cannot supply a path, identity, observation or extended deadline.
 """
 
 import json
@@ -58,10 +57,25 @@ class SubscriptionEvidence:
         self._stop = threading.Event()
         self._worker = None
         self._samples = {}
-        self.status = {"state": "not_configured" if self.directory is None else "not_checked"}
+        self._external = {"state": "not_configured" if self.directory is None else "not_checked"}
+
+    def status(self, subscriptions):
+        # A manual link or disconnect can occur between worker scans. Project
+        # the same local evidence the operator sees in this snapshot.
+        external = self._external
+        linked = [sample for sample in subscriptions if sample.get("linked")]
+        if not linked or external["state"] == "unavailable":
+            return dict(external)
+        return self._counts(external.get("checked", 0) + len(linked),
+                            external.get("unavailable", 0) + sum(not sample["eligible"] for sample in linked))
+
+    @staticmethod
+    def _counts(checked, unavailable):
+        return {"state": "partial" if unavailable else "checked",
+                "checked": checked, "unavailable": unavailable}
 
     def start(self):
-        if self.directory is not None:
+        if self.directory is not None or self.core._codex.enabled:
             self._stop.clear()
             self._worker = threading.Thread(target=self._run, name="reef-subscriptions", daemon=False)
             self._worker.start()
@@ -72,11 +86,13 @@ class SubscriptionEvidence:
             self._worker.join()
 
     def check(self, route, registration=None):
-        if self.directory is None:
-            return {"status": "rejected", "result": None, "reason": "subscription_source_not_configured"}
         try:
             store = self.core._accounts
             account = registration or store.account(store.read(), route)
+            if self.core._codex.applies(account):
+                return self.core._codex.check(route, interrupted=self._stop.is_set)
+            if self.directory is None:
+                return {"status": "rejected", "result": None, "reason": "subscription_source_not_configured"}
             reference = account["account_ref"]
             sample = _read(self.directory, route, reference)
             ledger = self.core._resources
@@ -108,12 +124,16 @@ class SubscriptionEvidence:
                 for route, account in accounts.items():
                     if self._stop.is_set():
                         return
-                    if account["state"] == "verified":
+                    if self.core._codex.applies(account):
+                        if account.get("codex_linked") and self.core._codex.available:
+                            if self.core._codex.summary(account).get("renewal_due", True):
+                                self.check(route, account)
+                        continue
+                    if self.directory is not None and account["state"] == "verified":
                         result = self.check(route, account)
                         checked += 1
                         unavailable += result["status"] != "known"
-                self.status = {"state": "partial" if unavailable else "checked",
-                               "checked": checked, "unavailable": unavailable}
+                self._external = self._counts(checked, unavailable) if self.directory else {"state": "not_configured"}
             except (OSError, ValueError, sqlite3.Error):
-                self.status = {"state": "unavailable"}
+                self._external = {"state": "unavailable"}
             self._stop.wait(5)

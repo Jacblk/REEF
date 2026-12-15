@@ -70,51 +70,42 @@ export interface BridgeStateEvent {
   localWarning?: LocalWarning;
 }
 
-export interface OAuthOpenResult {
-  opened: boolean;
-  tunneled: boolean;
-  error?: string;
-}
-
 export const GITHUB_DEVICE_URL = "https://github.com/login/device";
 
-/**
- * Validate the Core listener's non-credential public login entry URL.
- * Mirrors `public_login_url` in `tools/reef_desktop.py`.
- */
-export function validatePublicLoginUrl(value: unknown): { url: string; port: number } {
-  if (typeof value !== "string" || value.length === 0 || value.length > 512 || /\s/.test(value)) {
-    throw new Error("Invalid public login URL");
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error("Invalid public login URL");
-  }
-  const portNum = Number(parsed.port);
-  const stateValues = parsed.searchParams.getAll("state");
-  const keys = Array.from(new Set(parsed.searchParams.keys()));
-  if (
-    parsed.protocol !== "http:" ||
-    parsed.hostname !== "127.0.0.1" ||
-    parsed.username !== "" ||
-    parsed.password !== "" ||
-    !Number.isInteger(portNum) ||
-    portNum < 1 ||
-    portNum > 65535 ||
-    parsed.host !== `127.0.0.1:${portNum}` ||
-    parsed.pathname !== "/auth/start" ||
-    parsed.hash !== "" ||
-    keys.length !== 1 ||
-    keys[0] !== "state" ||
-    stateValues.length !== 1 ||
-    value !== `http://127.0.0.1:${portNum}/auth/start?state=${stateValues[0]}` ||
-    !/^[A-Za-z0-9_-]{32,128}$/.test(stateValues[0])
-  ) {
-    throw new Error("Invalid public login URL");
-  }
-  return { url: value, port: portNum };
+// The operator enters the displayed code manually. No query string, fragment,
+// credentials or arbitrary destination can pass from Core to the browser.
+const devicePages = new Map<string, readonly string[]>([
+  ["GitHub-Copilot", [GITHUB_DEVICE_URL]],
+  ["Grok", ["https://accounts.x.ai/oauth2/device", "https://accounts.x.ai/device",
+    "https://auth.x.ai/device", "https://auth.x.ai/oauth2/device"]],
+  ["Kimi-Code", ["https://www.kimi.com/code/authorize_device", "https://www.kimi.ai/code/authorize_device",
+    "https://www.kimi.com/code/authorize", "https://www.kimi.ai/code/authorize"]],
+]);
+
+export function deviceLoginPages(provider: string) {
+  return devicePages.get(provider);
+}
+
+export function isDeviceLoginPage(url: string) {
+  return [...devicePages.values()].some((pages) => pages.includes(url));
+}
+
+export function acceptsCodingModel(provider: string, model: string) {
+  if (provider === "Grok") return model.length <= 100 && /^grok-(?:[0-9]+|build|code)(?:[.-][a-z0-9]+)*$/.test(model);
+  if (provider === "Kimi-Code") return model.length <= 100 && (
+    ["kimi-for-coding", "kimi-for-coding-highspeed"].includes(model) ||
+    /^(?:kimi-)?k2(?:\.\d+)?(?:-code|-thinking|-highspeed)?$/.test(model)
+  );
+  return true;
+}
+
+/** Device pages are fixed destinations. The user enters the code manually. */
+export async function openDevicePage(url: string, profile: ConnectionProfile | null,
+  openExternal: (url: string) => Promise<void>): Promise<boolean> {
+  if (!profile || profile.mode === "demo") return false;
+  if (!isDeviceLoginPage(url)) throw new Error("Invalid device sign-in page");
+  await openExternal(url);
+  return true;
 }
 
 /** Shell-safe POSIX single-quote escaping for remote SSH command arguments. */

@@ -90,13 +90,9 @@ class ProviderCompactionTests(unittest.TestCase):
             return 200, completed([message("Continued with the verified result 42.")], index)
 
         if provider == "openai":
-            record = {"access_token": token, "refresh_token": "fixture-refresh", "subject": "fixture-account",
-                      "expires_ns": time.time_ns() + 3_600_000_000_000}
-            broker.register_oauth("fixture-oauth", load=lambda: record, save=lambda value: None,
-                                  refresh=lambda value: self.fail("Compaction must not refresh credentials"),
-                                  expected_subject="fixture-account")
+            broker.register_api("fixture-key", lambda: token)
             model = OpenAIResponsesModel(broker, reasoning_effort="xhigh", transport=transport)
-            slug, effort, auth, reference = "gpt-6-astra", "xhigh", "oauth", "fixture-oauth"
+            slug, effort, auth, reference = "gpt-6-astra", "xhigh", "api_credentials", "fixture-key"
         else:
             broker.register_api("reef-core-deepseek-api-key", lambda: token)
             model = DeepSeekResponsesModel(broker, reasoning_effort="max", transport=transport)

@@ -9,7 +9,7 @@
 ## REEF 能做什么
 
 - **为每个 AI 成员分配独立 Linux 虚拟机（Habitat）：** 每个成员可以拥有独立的 Debian QEMU/KVM 虚拟机，并在客机内拥有 root 权限——可以装软件、写代码、跑长期服务，同时与你的宿主机和其他成员保持隔离。
-- **API 密钥与账号凭据严格留在宿主机：** 模型凭据（API Key 及可选的 OpenAI OAuth 令牌）仅保存在宿主机 Core 的私有目录中，永远不会进入虚拟机镜像、磁盘、工具通道或共享目录。
+- **API 密钥与账号凭据严格留在宿主机：** 模型凭据（API Key 和订阅登录信息）仅保存在 Core 宿主机的私有存储中，永远不会进入虚拟机镜像、磁盘、工具通道或共享目录。
 - **自带模型，不强行绑定默认供应商：** 支持 OpenAI、Anthropic、DeepSeek、Gemini、OpenRouter、Kimi、通义千问（Qwen）、智谱 GLM、MiniMax、xAI、Groq、Mistral、自定义 HTTPS 网关，以及 **Ollama**、**LM Studio** 等本地回环服务（无需 API Key）。每个成员可单独绑定自己的模型连接。
 - **持续私聊、混合群聊与自主唤醒：** 支持与成员进行持续的一对一私聊、人与多个 AI 成员共同参与的群聊（支持 `@` 提及唤醒）、长期记忆管理，以及由成员自主配置的唤醒与休息规则——即使关闭桌面窗口，后台服务仍会按规则运行。
 - **零第三方依赖的 Python 核心：** `reef` Python 核心包仅使用 Python 3.11+ 标准库，无任何外部运行时依赖。
@@ -102,7 +102,7 @@ python3 -B -m reef.core --root "$REEF_CORE_ROOT" set-api-key --connection my-gat
 python3 -B -m reef.core --root "$REEF_CORE_ROOT" connections
 ```
 
-也支持通过桌面端 **账号（Accounts）** 页面或命令行使用可选的 OpenAI OAuth 浏览器登录，详见 [模型连接与认证](docs/model-authentication.md) 和 [浏览器账号登录](docs/browser-signin.md)。
+在桌面端 **设置与系统 → 授权中心** 可以关联 Linux Core 主机上的 Codex CLI 登录，或通过设备码登录 GitHub Copilot、Grok Build 和 Kimi Code。Codex、Grok 和 Kimi Code 需在 Core 主机安装官方客户端。详见 [模型连接与认证](docs/model-authentication.md) 和 [订阅账号](docs/browser-signin.md)。
 
 #### 第 4 步：启动 Core 后台服务
 
@@ -184,7 +184,7 @@ python3 -B -m reef.members --root .reef-members-local/registry read \
 
 ### 模型、账号与资源管理
 - [模型连接与认证](docs/model-authentication.md) — 各家服务商预设、本地回环服务、自定义端点、超时与重试策略
-- [系统浏览器账号登录（可选 OpenAI OAuth）](docs/browser-signin.md) — 浏览器 OAuth 登录与成员绑定
+- [订阅账号](docs/browser-signin.md) — Codex CLI 迁移、设备码登录与成员绑定
 - [整轮账号归属与活动准入](docs/activity-admission.md) — 资源限制、消费凭证与活动中止
 - [本地决策适配器与 CPU 推理](docs/local-decisions.md) — 可选的本地 Laya 决策模型部署
 

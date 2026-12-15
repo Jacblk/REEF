@@ -7,8 +7,7 @@ Copyright (c) Microsoft Corporation. See THIRD_PARTY_NOTICES.md.
 Registration stores a preset row's official HTTPS endpoint (or an explicitly
 permitted loopback endpoint for ``auth_method="none"``) and an accepted model
 id. ``default_model`` is optional; presets without one require an explicit model
-id at registration time. OpenAI OAuth is a separate optional authentication
-method and is not an API-key row in this table.
+id at registration time. Codex subscriptions use a separate CLI preset.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from reef.brains import (
     OpenAIResponsesModel,
 )
 from reef.brains.contracts import valid_model_name
+from .routes import CODING_PROVIDERS
 
 
 _PROVIDER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
@@ -293,7 +293,7 @@ def validate_catalog(providers):
     return providers
 
 
-def preset_catalog(providers=None, *, copilot=False):
+def preset_catalog(providers=None, *, copilot=False, coding_clients=(), codex=False):
     """Non-secret preset summary for CLI and desktop service responses."""
     table = API_KEY_PROVIDERS if providers is None else providers
     items = [
@@ -311,15 +311,23 @@ def preset_catalog(providers=None, *, copilot=False):
         if type(row) is ApiKeyProvider
     ]
     items.append({
-        "service_id": "openai-oauth",
+        "service_id": "codex",
         "provider": "OpenAI",
-        "label": "OpenAI OAuth (optional)",
-        "protocol": "openai-responses",
+        "label": "OpenAI · Codex CLI",
+        "protocol": "codex-cli",
+        "available": codex,
         "auth_method": "oauth",
         "api_key_env": "",
         "suggested_model": None,
         "reasoning_efforts": list(_OPENAI_EFFORTS),
     })
+    for provider, row in CODING_PROVIDERS.items():
+        items.append({
+            "service_id": row.slug, "provider": provider, "label": row.label,
+            "protocol": row.protocol, "auth_method": "oauth", "api_key_env": "",
+            "available": provider in coding_clients,
+            "suggested_model": row.suggested_model, "reasoning_efforts": [],
+        })
     if copilot:
         items.append({
             "service_id": "github-copilot", "provider": "GitHub-Copilot", "label": "GitHub Copilot",

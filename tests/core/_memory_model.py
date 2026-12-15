@@ -9,10 +9,10 @@ import json
 from urllib.parse import urlsplit
 
 from reef.brains import ModelStepError
-from reef.core import CoreModelAccess
+from tests.core._subscription_access import SyntheticSubscriptionAccess
 
 
-class SyntheticMemoryAccess(CoreModelAccess):
+class SyntheticMemoryAccess(SyntheticSubscriptionAccess):
     endpoint = "https://memory-fixture.invalid/responses"
 
 

@@ -2,9 +2,8 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { OAuthTunnelManager } from "./oauthTunnel";
 import { BridgeManager, buildSpawnSpec } from "./bridge";
-import { posixShellQuote, validatePublicLoginUrl } from "./shared";
+import { posixShellQuote, openDevicePage } from "./shared";
 
 function makeFakeChild() {
   const stdin = new PassThrough();
@@ -31,17 +30,10 @@ function makeFakeChild() {
 }
 
 describe("Electron bridge & security validation", () => {
-  it("validates only Core's loopback /auth/start OAuth entry URL", () => {
-    const valid = "http://127.0.0.1:43210/auth/start?state=" + "A".repeat(40);
-    expect(validatePublicLoginUrl(valid)).toEqual({ url: valid, port: 43210 });
-
-    expect(() => validatePublicLoginUrl(valid.replace("127.0.0.1", "127.1"))).toThrow();
-    expect(() => validatePublicLoginUrl("https://evil.example/auth/start?state=" + "A".repeat(40))).toThrow();
-    expect(() => validatePublicLoginUrl("http://127.0.0.1:43210/other?state=" + "A".repeat(40))).toThrow();
-    expect(() => validatePublicLoginUrl("http://127.0.0.1:43210/auth/start?state=short")).toThrow();
-    expect(() =>
-      validatePublicLoginUrl("http://127.0.0.1:43210/auth/start?state=" + "A".repeat(40) + "&extra=1")
-    ).toThrow();
+  it("blocks the retired loopback callback even when the renderer asks to open it", async () => {
+    const url = "http://127.0.0.1:43210/auth/start?state=" + "A".repeat(40);
+    const profile = { id: "x", name: "Core", mode: "local" as const, coreRoot: "/core" };
+    await expect(openDevicePage(url, profile, async () => {})).rejects.toThrow();
   });
 
   it("escapes remote paths safely for SSH without shell injection", () => {
@@ -198,15 +190,31 @@ describe("Electron bridge & security validation", () => {
 });
 
 it("opens only the official GitHub device page without SSH forwarding or URL parameters", async () => {
-  const tunnel = new OAuthTunnelManager();
   const profile = { id: "x", name: "Core", mode: "ssh" as const, coreRoot: "/core", sshHost: "reef" };
   const opened: string[] = [];
   const open = async (url: string) => { opened.push(url); };
   const github = "https://github.com/login/device";
-  expect(await tunnel.openLoginUrl(github, profile, open)).toEqual({ opened: true, tunneled: false });
+  expect(await openDevicePage(github, profile, open)).toEqual(true);
   for (const url of [github + "?code=private", github + "#extra", "https://github.com.example.invalid/login/device"]) {
-    await expect(tunnel.openLoginUrl(url, profile, open)).rejects.toThrow();
+    await expect(openDevicePage(url, profile, open)).rejects.toThrow();
   }
-  expect((await tunnel.openLoginUrl(github, { ...profile, mode: "demo" }, open)).opened).toBe(false);
+  expect(await openDevicePage(github, { ...profile, mode: "demo" }, open)).toBe(false);
   expect(opened).toEqual([github]);
+});
+
+it("opens only fixed Grok and Kimi Code device pages with no credentials or forwarding", async () => {
+  const profile = { id: "x", name: "Core", mode: "ssh" as const, coreRoot: "/core", sshHost: "reef" };
+  const opened: string[] = [];
+  const open = async (url: string) => { opened.push(url); };
+  const sites = ["https://accounts.x.ai/oauth2/device", "https://auth.x.ai/device",
+    "https://www.kimi.com/code/authorize_device", "https://www.kimi.ai/code/authorize_device"];
+  for (const url of sites) {
+    expect(await openDevicePage(url, profile, open)).toEqual(true);
+    for (const unsafe of [url + "?user_code=PRIV-1234", url + "#code", url + "/../other",
+      url.replace("https://", "http://"), url.replace("https://", "https://user@"),
+      url.replace(new URL(url).hostname, "untrusted.invalid")]) {
+      await expect(openDevicePage(unsafe, profile, open)).rejects.toThrow();
+    }
+  }
+  expect(opened).toEqual(sites);
 });

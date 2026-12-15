@@ -15,12 +15,12 @@ from ._impl.auth import AuthRequired, CredentialBroker, CredentialLease, Refresh
 from ._impl.calltrace import trace_dir
 from ._impl.capability import BrainsAdapter
 from ._impl.chat_tools_model import ChatToolsModel
-from ._impl.copilot_model import CopilotModel
+from ._impl.client_model import CodingCliModel, CopilotModel
 from ._impl.deepseek_responses import DeepSeekResponsesModel
 from ._impl.manager import BrainManager
 from ._impl.model import ChatCompletionsBackend
 from ._impl.harness import ReefAgentBackend
-from ._impl.openai_oauth import OpenAIPlanOAuth
+from ._impl.codex_cli import CodexCLI
 from ._impl.responses_model import OpenAIResponsesModel
 
 _MEMBER_ID = re.compile(r"[0-9a-f]{32}")
@@ -45,8 +45,8 @@ def opt_in_member_stores(profile_root, member_id):
 
 __all__ = [
     "ACPBackend", "AnthropicMessagesModel", "AuthRequired", "BackendCall", "BackendResult", "BrainConnection",
-    "BrainManager", "BrainsAdapter", "ChatCompletionsBackend", "ChatToolsModel", "CopilotModel", "CredentialBroker",
+    "BrainManager", "BrainsAdapter", "ChatCompletionsBackend", "ChatToolsModel", "CodingCliModel", "CopilotModel", "CredentialBroker",
     "CredentialLease", "ContextCompactionPolicy", "InputBudgetPolicy", "ProtocolRegistry", "RefreshUnknown",
-    "DeepSeekResponsesModel", "ModelRequestPolicy", "ModelStepError", "OpenAIPlanOAuth", "OpenAIResponsesModel", "ReefAgentBackend",
+    "DeepSeekResponsesModel", "ModelRequestPolicy", "ModelStepError", "CodexCLI", "OpenAIResponsesModel", "ReefAgentBackend",
     "opt_in_member_stores",
 ]

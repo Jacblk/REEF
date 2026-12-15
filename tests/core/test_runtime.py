@@ -13,7 +13,8 @@ from uuid import uuid4
 
 from reef.brains import ModelStepError, RefreshUnknown
 from reef.capabilities import Context
-from reef.core import Core, CoreModelAccess
+from reef.core import Core
+from tests.core._subscription_access import SyntheticSubscriptionAccess
 from reef.core._impl.guest_runtime import GuestService
 from reef.habitats import QemuManager
 from tests.habitats._image import raw_image
@@ -101,8 +102,8 @@ class CoreRuntimeTests(unittest.TestCase):
                 return result
 
         def models(root, **configuration):
-            result = CoreModelAccess(root, **configuration, oauth_factory=OAuthIO, model_factory=ModelIO)
-            result.identity = lambda: {"provider": "openai", "account_identity": "a" * 64}
+            result = SyntheticSubscriptionAccess(root, **configuration, oauth_factory=OAuthIO, model_factory=ModelIO)
+            result.identity = lambda: {"provider": "codex", "account_identity": "a" * 64}
             result.host_identity = lambda: "urn:uuid:00000000-0000-4000-8000-000000000001"
             return result
 
@@ -315,31 +316,12 @@ class CoreRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(RefreshUnknown, "oauth_profile_busy"):
             self.core.models.status()
 
-    def test_private_oauth_profile_reuse_stays_in_core_factory(self):
-        oauth_root = self.folder / "existing-core-oauth"
-        oauth_root.mkdir(mode=0o700)
-        (oauth_root / "private-fixture").write_text("credential-fixture", encoding="ascii")
-        self.root = self.folder / "reused-core"
-        Core.provision(self.root, image=self.folder / "trixie.raw", disk_mb=32,
-                       max_members=2, principal=self.principal, oauth_profile=oauth_root)
-        factory, received = self.factories["model_access_factory"], []
-
-        def record_profile(root, **configuration):
-            received.append(Path(root))
-            return factory(root, **configuration)
-
-        self.factories["model_access_factory"] = record_profile
-        self.core = self.reopen()
-        self.assertEqual(received[0], oauth_root)
+    def test_new_profiles_cannot_select_an_external_oauth_store(self):
+        self.assertNotIn("oauth_profile", self.core.profile)
         self.assertFalse((self.root / "oauth").exists())
-        member_id = self.member()
-        self.discover(self.core.workspace(member_id))
-        self.assertEqual(self.oauth_constructions, [])
-        self.assertEqual(self.credential_binds, [])
-        self.assertEqual(json.loads(self.images[-1]["path"].read_text(encoding="ascii")),
-                         {"principal": member_id, "scope": self.core.context.scope})
-        self.assertNotIn(str(oauth_root), json.dumps(self.channels, default=str))
-        self.assertEqual((oauth_root / "private-fixture").read_text(encoding="ascii"), "credential-fixture")
+        with self.assertRaises(TypeError):
+            Core.provision(self.folder / "new", image=self.folder / "trixie.raw", disk_mb=32,
+                           principal=self.principal, oauth_profile=self.folder / "old")
 
     def test_model_discovers_connects_creates_and_runs_script_through_real_harness(self):
         member_id = self.member()

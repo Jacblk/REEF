@@ -12,14 +12,12 @@ import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qs
 from uuid import uuid4
 
 from reef.brains import (
     AuthRequired,
     ChatToolsModel,
     CredentialBroker,
-    OpenAIPlanOAuth,
     OpenAIResponsesModel,
 )
 from reef.core import Core, CoreService
@@ -144,54 +142,6 @@ class TestChatToolsLoopbackNoAuth(unittest.TestCase):
                 endpoint="https://api.example.com/v1/chat/completions",
                 auth_method="none",
             )
-
-
-class TestOpenAIOAuthLogout(unittest.TestCase):
-    def test_logout_revokes_refresh_token_and_preserves_registration(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="reef-oauth-logout-") as tmp:
-            root = Path(tmp) / "oauth"
-            calls: list[tuple[str, str, dict]] = []
-
-            def fake_request(method, url, body=None, headers=None):
-                parsed_body = parse_qs(body.decode("ascii")) if body else {}
-                calls.append((method, url, parsed_body))
-                if url.endswith("/.well-known/openid-configuration"):
-                    return {"revocation_endpoint": "https://auth.openai.com/oauth/revoke"}
-                if url == "https://auth.openai.com/oauth/revoke":
-                    return {}
-                raise AssertionError(f"Unexpected OAuth call: {method} {url}")
-
-            oauth = OpenAIPlanOAuth(root, request=fake_request)
-            host_id = oauth.host_identity()
-            oauth._write({
-                "schema": 1,
-                "issuer": "https://auth.openai.com",
-                "subject": "user-123",
-                "email": "user@example.test",
-                "client_id": "client-abc",
-                "ext_agent_host_id": host_id,
-                "id_token": "id-tok",
-                "access_token": "access-tok",
-                "refresh_token": "refresh-tok",
-                "token_type": "Bearer",
-                "scopes": ["openid", "offline_access"],
-                "expires_ns": 9_999_999_999_999_999_999,
-            })
-
-            result = oauth.logout()
-            self.assertEqual(result, {"state": "auth_required", "revoked": True})
-            self.assertEqual(len(calls), 2)
-            self.assertEqual(calls[1][0], "POST")
-            self.assertEqual(calls[1][1], "https://auth.openai.com/oauth/revoke")
-            self.assertEqual(calls[1][2]["token"], ["refresh-tok"])
-            self.assertEqual(calls[1][2]["client_id"], ["client-abc"])
-
-            saved = oauth._read()
-            self.assertEqual(saved["client_id"], "client-abc")
-            self.assertEqual(saved["ext_agent_host_id"], host_id)
-            for secret_key in ("access_token", "refresh_token", "id_token", "expires_ns"):
-                self.assertNotIn(secret_key, saved)
-            self.assertEqual(oauth.status()["state"], "auth_required")
 
 
 class TestCoreMultiProviderAndService(unittest.TestCase):

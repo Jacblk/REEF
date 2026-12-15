@@ -4,7 +4,6 @@ import type {
   ConnectionProfile,
   DesktopPreferences,
   LinuxDesktopAPI,
-  OAuthOpenResult,
   ProfileStoreData,
   RequestLane,
   ServiceReply,
@@ -26,8 +25,7 @@ export interface ReefDesktopAPI {
     args?: Record<string, unknown>,
     lane?: RequestLane
   ) => Promise<ServiceReply<T>>;
-  openLoginUrl: (url: string, options?: { useSshTunnel?: boolean }) => Promise<OAuthOpenResult>;
-  closeLoginTunnel: () => Promise<void>;
+  openDevicePage: (url: string) => Promise<boolean>;
   copyToClipboard: (text: string) => Promise<void>;
   onConnectionState: (listener: (event: BridgeStateEvent) => void) => () => void;
 }
@@ -54,8 +52,7 @@ const api: ReefDesktopAPI = {
   getConnectionState: () => ipcRenderer.invoke("reef:bridge:state"),
   request: (action, args = {}, lane = "normal") =>
     ipcRenderer.invoke("reef:bridge:request", { action, args, lane }),
-  openLoginUrl: (url, options = {}) => ipcRenderer.invoke("reef:oauth:open", { url, options }),
-  closeLoginTunnel: () => ipcRenderer.invoke("reef:oauth:close-tunnel"),
+  openDevicePage: (url) => ipcRenderer.invoke("reef:device:open", url),
   copyToClipboard: (text) => ipcRenderer.invoke("reef:clipboard:write", text),
   onConnectionState: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: BridgeStateEvent) => listener(payload);

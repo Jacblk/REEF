@@ -17,7 +17,7 @@ Neither does an idle Laya benchmark, a Tk smoke test, or a report whose
 `checklist` values are still `not_assessed`.
 
 The behavior under test is the current
-[desktop service](desktop-service.md), [system-browser sign-in](browser-signin.md),
+[desktop service](desktop-service.md), [subscription sign-in](browser-signin.md),
 [private chat](private-chat.md), [groups](group-chat.md),
 [activity admission](activity-admission.md), [local decisions](local-decisions.md),
 [restricted recovery](restricted-recovery.md), the
@@ -82,8 +82,8 @@ host-loss recovery. The collector reports `external_backup_required: false`.
 | Windows Remote Desktop Connection into Xfce, GNOME and LXQt | Not run |
 | Window close and reopen leave Core running | Not run |
 | Graphical logout leaves Core running | Not run |
-| System browser can take focus | Not run |
-| Missing browser stays local and names the recovery actions | Not run |
+| Codex CLI login and model eligibility | Not run |
+| Missing or incompatible Codex CLI prevents use | Not run |
 | Chinese IME commits into the draft without sending | Not run |
 | Private chat keeps one conversation | Not run |
 | Group chat and structured @ selection | Not run |
@@ -132,7 +132,7 @@ Evidence directory:
   user. Do not copy credentials to make the paths match.
 - Set `DEBIAN_IMAGE` to the [bootable Debian 13 amd64 disk](debian-guest.md).
   Initialize a new root without any preset model, then register explicit
-  provider connections (API key, local loopback, or optional OpenAI OAuth). See
+  provider connections (API key, local loopback, or a client-managed subscription). See
   [Operator workflow](core-habitats.md#operator-workflow) and
   [Model authentication](model-authentication.md).
 
@@ -280,57 +280,40 @@ Window close and reopen: Not run
 
 Graphical logout: Not run
 
-## System-browser focus and a missing browser
+## Codex login and model eligibility
 
 ### Preconditions
 
-A normal graphical browser and HTTP URL handler are installed for the focus
-half. The missing-browser half uses `BROWSER=/bin/false` and does not uninstall
-that browser. Either half that calls **Sign in with OpenAI OAuth** needs separate
-authorization for one local login attempt. Do not complete the provider page
-unless a further authorization says so. Core startup itself does not launch a
-browser. See [local use](browser-signin.md#local-use).
+Use an authorized test profile on the target Linux host. An account check
+can contact OpenAI. Keep live sign-in, provider checks and billable inference
+separately authorized. See [local use](browser-signin.md#local-use).
 
 ### Steps
 
-1. Focus, when authorized. In the local graphical session, open Accounts and
-   choose **Sign in with OpenAI OAuth**. The system browser opens in that same X
-   session. Switch focus to the browser and back to Reef with the window
-   manager. Leave the attempt in `waiting`. Browser launch is not a saved
-   account and is not permission to call a model.
-2. If the provider page must not be completed, use the desktop's cancel
-   control. Cancellation names the original attempt. Closing the window does
-   not cancel it. Then `service lookup` that original id.
-3. Missing browser, when authorized. With the console session closed, from a
-   local X display that is not SSH, start
-   `BROWSER=/bin/false python3 -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"`.
-   Start one login and use **Open browser**.
-4. Cancel that original attempt and look it up. Do not copy the public link
-   into the evidence directory.
-
-### Expected result
-
-Focus: the browser window is visible beside Reef, Reef remains usable, and the
-attempt stays `waiting` until Core reports a later state. The account notice
-after a successful launch says the browser was opened and Core is waiting to
-verify sign-in.
-
-Missing browser: the account notice is exactly `The browser could not be
-opened. Install a system browser if needed, then use Open browser or Copy
-sign-in link.` Core's system-unit PID is unchanged. No provider exchange is
-completed by the failed launch. If the rehearsal cannot be done without
-removing the system browser, leave this result Not run.
+1. With an unavailable executable in the test service configuration, verify
+   that the authorization center explains how to install the CLI and blocks
+   access. Confirm the retired browser login is absent locally and over SSH.
+2. With the official client installed, use ChatGPT sign-in under the Core
+   user. Link a new registration. Verify the plan and usage details only
+   when supplied. Check the model and reasoning effort in the member picker.
+3. Confirm unsupported models, expired evidence, uncertain spending limits,
+   and an incompatible CLI fail closed. Disconnect the registration and
+   check that the official CLI retains its session. Verify reconnecting the
+   desktop never starts inference.
+4. With separate authorization for a bounded live member request, verify the
+   effective provider, response and tool receipts. Leave this part unrun
+   without approval.
 
 ### Evidence
 
-Photographs of the focused browser and of the missing-browser notice. Lookup
-ids with the links removed. A collector report showing one Core process.
+Record the CLI version, the decision and reason codes, display language,
+and whether live inference was authorized. Omit account identifiers, prompts,
+sign-in data and raw provider replies.
 
 ### Result
 
-Browser focus: Not run
-
-Missing browser: Not run
+Codex login and model eligibility remain untested on the target VM.
+The missing or incompatible client check also remains untested there.
 
 ## Chinese IME input
 
@@ -1125,7 +1108,7 @@ not perform them:
 
 - Boot before login, manual host and SSH launches, remote desktop reconnect,
   window close, reopen and graphical logout.
-- Real Xorg focus, a system browser, a missing-browser notice, and a Chinese IME.
+- Real Xorg focus, CLI account checks in the service environment and a Chinese IME.
 - Private-chat identity, group membership, and structured mention selection.
 - Service restart, duplicate-owner refusal, and reboot, checked with lookup of
   existing original operation ids.

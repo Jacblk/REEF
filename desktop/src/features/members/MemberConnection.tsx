@@ -2,7 +2,9 @@ import { useState } from "react";
 import { Button, Modal } from "../../components/ui/Primitives";
 import { translateReason } from "../../i18n/translations";
 import { useApp } from "../../state/AppContext";
-import { generateOperationId, type MemberSummary, type ConnectionAssignment, type AccountBinding, type AccountRegistration } from "../../types/reef";
+import { CodexStatus, codexProblem } from "../settings/CodexStatus";
+import { cliSetup } from "../settings/useProviderCatalog";
+import { codexCheck, generateOperationId, type MemberSummary, type ConnectionAssignment, type AccountBinding, type AccountRegistration } from "../../types/reef";
 
 interface AssignmentResult {
   binding: AccountBinding;
@@ -15,6 +17,8 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
   const zh = lang === "zh";
   const [form, setForm] = useState<ConnectionAssignment | null>(null);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checkFailure, setCheckFailure] = useState<{ id: string; reason: string } | null>(null);
   const [error, setError] = useState("");
   if (!snapshot) return null;
 
@@ -29,6 +33,10 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
   const route = routes.find((c) => c.connection_id === form?.connection_id);
   const oauth = route?.auth_method === "oauth";
   const accounts = snapshot.accounts.filter((a) => a.state === "verified" && a.provider === route?.provider);
+  const selected = accounts.find((a) => a.account_id === form?.account_id);
+  const codex = oauth && route.provider === "OpenAI";
+  const problem = codex && selected ? (checkFailure?.id === selected.account_id
+    ? checkFailure.reason : codexProblem(selected, route)) : null;
   const label = (account: AccountRegistration) => snapshot.accounts.some((other) =>
     other.account_id !== account.account_id && other.alias === account.alias)
     ? account.alias + " · #" + account.account_id.slice(-8) : account.alias;
@@ -41,13 +49,31 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
   const unchanged = brain_generation !== 0 && route?.connection_id === member.connection_id &&
     (form?.account_id || null) === binding?.account_id;
   const adapterMissing = route?.credential_state === "adapter_unavailable";
-  const missing = adapterMissing || (oauth ? !accounts.some((a) => a.account_id === form?.account_id) : !route?.ready);
+  const missing = adapterMissing || checking || !!problem || (oauth ? !selected : !route?.ready);
   const canApply = form && route && !missing && !stale && !unchanged && !active && !unavailable && !operation;
   const open = () => {
     if (unavailable || active) return;
     setError("");
     setForm({ connection_id: member.connection_id || "", account_id: binding.account_id ?? undefined,
       expected_generation: brain_generation, expected_version: binding.version });
+  };
+
+  const recheck = async () => {
+    if (!selected || checking) return;
+    setChecking(true);
+    setError("");
+    try {
+      const id = selected.account_id;
+      const reply = await request("subscription_check", { account_id: id });
+      const check = reply.status === "known" ? codexCheck(reply.result, id) : undefined;
+      // A lost or negative recheck outweighs a previous positive snapshot.
+      setCheckFailure(check?.eligible ? null : { id, reason: check?.reason || reply.reason || "codex_cli_check_failed" });
+      await refreshSnapshot();
+    } catch {
+      setCheckFailure({ id: selected.account_id, reason: "codex_cli_check_failed" });
+    } finally {
+      setChecking(false);
+    }
   };
 
   const submit = async (selection: ConnectionAssignment, operationId: string) => {
@@ -96,6 +122,8 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
     <div className="space-y-2">
       <div className="break-all text-xs text-[var(--text-muted)]">{member.connection_id}</div>
       {bound && <div className="text-xs break-words">{label(bound)}</div>}
+      {bound?.provider === "OpenAI" && bound.account_ref?.startsWith("openai:") &&
+        <p className="reef-error">{translateReason("codex_relink_required", lang)}</p>}
       {operation ? (
         <>
           <p className="text-xs break-all text-amber-700 dark:text-amber-300">
@@ -117,20 +145,33 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
       <Modal open={!!form} title={title + " · " + member.name} onClose={() => { if (!busy) setForm(null); }}>
         {form && <div className="space-y-4">
           <label className="reef-label">{t.members.modelConnection}
-            <select className="reef-field" value={form.connection_id} disabled={busy} onChange={(e) =>
-              setForm({ ...form, connection_id: e.target.value, account_id: undefined })}>
+            <select className="reef-field" value={form.connection_id} disabled={busy || checking} onChange={(e) => {
+              setError("");
+              setForm({ ...form, connection_id: e.target.value, account_id: undefined });
+            }}>
               <option value="">{zh ? "选择模型连接" : "Select a connection"}</option>
               {routes.map((c) => <option key={c.connection_id} value={c.connection_id}>{c.connection_id} · {c.model}</option>)}
             </select>
           </label>
           {oauth && <label className="reef-label">{zh ? "已验证的账号" : "Verified account"}
-            <select className="reef-field" value={form.account_id ?? ""} disabled={busy}
-              onChange={(e) => setForm({ ...form, account_id: e.target.value })}>
+            <select className="reef-field" value={form.account_id ?? ""} disabled={busy || checking}
+              onChange={(e) => { setError(""); setForm({ ...form, account_id: e.target.value }); }}>
               <option value="">{zh ? "选择订阅账号" : "Select an account"}</option>
               {accounts.map((a) => <option key={a.account_id} value={a.account_id}>{label(a)}</option>)}
             </select>
           </label>}
-          {route && <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+          {codex && !adapterMissing && (selected ? <>
+            <CodexStatus account={selected} route={route} issue={problem} />
+            {problem !== "codex_relink_required" && problem !== "codex_cli_login_required" &&
+              problem !== "codex_core_update_required" &&
+              <Button size="sm" disabled={busy} loading={checking} onClick={() => void recheck()}>
+                {zh ? "检查订阅" : "Check subscription"}
+              </Button>}
+          </> : <p className="text-xs text-[var(--text-secondary)]">
+            {accounts.length ? (zh ? "请选择账号以检查此模型能否调用。" : "Select an account to check this model.") :
+              (zh ? "请先在授权中心关联 Core 主机的 Codex CLI。" : "Link Codex CLI on the Core host in Authorization center first.")}
+          </p>)}
+          {route && !codex && <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
             {oauth ? (zh ? "后续活动将使用所选账号的订阅额度。" : "Future activities will use the selected account’s subscription.")
               : route.auth_method === "api_credentials"
                 ? (zh ? "后续活动将使用此连接的 API 密钥，可能产生费用。" : "Future activities use this connection’s API key and may incur charges.")
@@ -143,7 +184,8 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
               {t.settings.navAccounts}
             </Button>}
           </div>
-          {adapterMissing && <p className="reef-error">{translateReason("copilot_adapter_unavailable", lang)}</p>}
+          {adapterMissing && <p className="reef-error">{route.provider === "GitHub-Copilot"
+            ? translateReason("copilot_adapter_unavailable", lang) : cliSetup(route.provider, zh)}</p>}
           {route && !oauth && !route.ready && <p className="reef-error">{zh ? "请先在授权中心添加密钥。" : "Add a key in Authorization center first."}</p>}
           {(stale || error) && <p role="alert" className="reef-error">{stale
             ? (zh ? "成员配置已变化，请关闭后重新选择。" : "Member settings changed. Close and reopen to choose again.") : error}</p>}

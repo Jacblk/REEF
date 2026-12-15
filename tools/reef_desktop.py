@@ -18,7 +18,6 @@ import socket
 import sys
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 
@@ -48,43 +47,11 @@ def core_client(root):
     return CoreServiceClient(root, timeout_seconds=REQUEST_TIMEOUT_SECONDS)
 
 
-def public_login_url(value):
-    """Accept only the Core listener's non-credential public entry URL."""
-    if type(value) is not str or len(value) > 512 or any(char.isspace() for char in value):
-        raise ValueError("Invalid public login URL")
-    parsed = urlsplit(value)
-    query = parse_qs(parsed.query, strict_parsing=True, keep_blank_values=True)
-    if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
-            or parsed.username is not None or parsed.password is not None
-            or parsed.port is None or not 1 <= parsed.port <= 65535
-            or parsed.netloc != "127.0.0.1:" + str(parsed.port)
-            or parsed.path != "/auth/start" or parsed.fragment
-            or set(query) != {"state"} or len(query["state"]) != 1
-            or re.fullmatch(r"[A-Za-z0-9_-]{32,128}", query["state"][0]) is None):
-        raise ValueError("Invalid public login URL")
-    return value
-
-
-def open_login_browser(url, *, opener=None):
-    """A launch result is not an OAuth result; keep the normal browser profile."""
-    try:
-        url = public_login_url(url)
-        if local_display(os.environ) is None:
-            return False
-        if opener is None:
-            import webbrowser
-            opener = webbrowser.open
-        return opener(url) is True
-    except Exception:
-        return False
-
-
 class AccountActions:
     """One bounded background action at a time, without implicit mutation retry."""
 
-    def __init__(self, root, *, client_factory=core_client, browser_opener=open_login_browser):
+    def __init__(self, root, *, client_factory=core_client):
         self.root, self.client_factory = root, client_factory
-        self.browser_opener = browser_opener
         self.results = queue.Queue(maxsize=1)
         self._lock = threading.Lock()
         self._busy = self._closed = False
@@ -100,14 +67,10 @@ class AccountActions:
 
     def _run(self, action, arguments):
         try:
-            if action == "open_browser":
-                url = public_login_url(arguments["url"])
-                reply = {"status": "known", "result": {"opened": self.browser_opener(url) is True}}
-            else:
-                reply = self.client_factory(self.root).request(action, **arguments)
+            reply = self.client_factory(self.root).request(action, **arguments)
         except Exception:
             reply = {"status": "unknown", "reason": "service_reply_unknown", "result": None}
-        # The worker consumes private notes, bodies, and browser URLs; receipts need identifiers only.
+        # The worker consumes private notes and bodies. Only identifiers enter receipts.
         result_arguments = {
             key: value for key, value in arguments.items()
             if key not in {"url", "body", "initial_note", "reviewer_note"}
@@ -806,8 +769,7 @@ def autonomy_view(value):
     return view
 
 
-OAUTH_SIGN_IN_BUTTON = "Sign in with OpenAI OAuth"
-ACCOUNT_SECTION_NOTICE = "Manage model connections and optional OpenAI OAuth accounts."
+ACCOUNT_SECTION_NOTICE = "Manage model connections and subscription accounts."
 _AUTH_METHODS = {"oauth", "api_credentials", "none"}
 
 
@@ -884,7 +846,7 @@ def account_connection_copy(snapshot):
         lines.append("API-key connections use core-saved keys via " + command + " or `reef.core login <service>`.")
     has_oauth = any(item.get("auth_method") == "oauth" for item in connections)
     if has_oauth or not connections:
-        lines.append("Browser sign-in below applies only to optional OpenAI OAuth connections.")
+        lines.append("OpenAI subscriptions use the Codex CLI login on the Core host.")
     return "\n".join(lines)
 
 
@@ -1279,7 +1241,11 @@ def snapshot_view(response):
     for item in result.get("accounts", []):
         if type(item) is not dict or re.fullmatch(r"[0-9a-f]{32}", item.get("account_id", "")) is None:
             raise ValueError("snapshot_invalid")
+        sample = item.get("subscription")
+        check = ({"eligible": sample.get("eligible") is True, "reason": label(sample.get("reason"), fallback="")}
+                 if isinstance(sample, dict) else {})
         accounts.append({"account_id": item["account_id"], "alias": label(item.get("alias")),
+                         "provider": label(item.get("provider", "OpenAI")), "subscription": check,
                          "state": label(item.get("state")), "account_ref": label(item.get("account_ref"))})
     for item in result.get("account_bindings", []):
         if (type(item) is not dict or type(item.get("member_id")) is not str
@@ -1392,7 +1358,7 @@ def recovery_view(value):
                       "A verified repository copy alone cannot establish restore readiness."))))}
 
 
-def login_view(item, *, include_url=False):
+def login_view(item):
     if (type(item) is not dict or re.fullmatch(r"[0-9a-f]{32}", item.get("operation_id", "")) is None
             or re.fullmatch(r"[0-9a-f]{32}", item.get("account_id", "")) is None
             or item.get("state") not in LOGIN_STATES):
@@ -1400,8 +1366,6 @@ def login_view(item, *, include_url=False):
     result = {key: item[key] for key in ("operation_id", "account_id", "state")}
     result["reason"] = label(item.get("reason"), fallback="")
     result["updated_at_ns"] = item.get("updated_at_ns") if type(item.get("updated_at_ns")) is int else 0
-    if include_url and item["state"] == "waiting" and item.get("public_url"):
-        result["public_url"] = public_login_url(item["public_url"])
     return result
 
 
@@ -2730,7 +2694,7 @@ def desktop_display(environment, *, allow_ssh=True):
 
 
 def local_display(environment):
-    """Only local sessions may start a window manager or open the host browser."""
+    """Only local sessions may start a window manager."""
     return desktop_display(environment, allow_ssh=False)
 
 
@@ -2905,7 +2869,7 @@ def _bind_mousewheel(canvas, widget):
 
 
 class ReefDesktop:
-    """Widgets stay on the Tk thread; reads, commands and browser launch do not."""
+    """Widgets stay on the Tk thread; reads, commands and account operations do not."""
 
     def __init__(self, window, poller, *, fullscreen=False, maximized=False, forwarded=False,
                  actions=None, chat_actions=None, lifecycle_actions=None):
@@ -2930,8 +2894,7 @@ class ReefDesktop:
         self.birth_items_by_id = {}
         self.hardware_consoles = {}
         self.connected = False
-        self.attempts = {}
-        self.login_operation = self.auto_open_operation = self.pending_lookup = None
+        self.pending_lookup = None
         self.next_login_poll = 0.0
         self.member_choices = {}
         self.activity_target = self.pending_stop = None
@@ -3302,7 +3265,7 @@ class ReefDesktop:
         _bind_wraplength(account_notice_lbl, pad=20, minimum=260)
 
         # Section 01: Registered accounts
-        tk.Label(account_page, text="01 / OPTIONAL OPENAI OAUTH ACCOUNTS", foreground=t["violet"],
+        tk.Label(account_page, text="01 / SUBSCRIPTION ACCOUNTS", foreground=t["violet"],
                  background=t["canvas_bg"], font=(self._mono, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
         registration = tk.Frame(account_page, background=t["canvas_bg"])
         registration.pack(fill="x", pady=(0, 8))
@@ -3328,10 +3291,10 @@ class ReefDesktop:
 
         maintenance = tk.Frame(account_page, background=t["canvas_bg"])
         maintenance.pack(fill="x", pady=(8, 12))
-        self.verify_account_button = ttk.Button(maintenance, text="Check saved account", style="Reef.TButton",
+        self.verify_account_button = ttk.Button(maintenance, text="Link Codex CLI", style="Reef.TButton",
                                                 command=lambda: self.maintain_account("account_verify"))
         self.verify_account_button.pack(side="left", padx=(0, 8))
-        self.refresh_account_button = ttk.Button(maintenance, text="Refresh session", style="Reef.TButton",
+        self.refresh_account_button = ttk.Button(maintenance, text="Check subscription", style="Reef.TButton",
                                                  command=lambda: self.maintain_account("account_refresh"))
         self.refresh_account_button.pack(side="left")
         allowance_lbl = tk.Label(maintenance,
@@ -3343,7 +3306,7 @@ class ReefDesktop:
 
         tk.Frame(account_page, background=t["ink"], height=2).pack(fill="x", pady=(0, 10))
 
-        # Section 02: Connections, browser sign-in, and member binding
+        # Section 02: Connections, Codex CLI and member binding
         tk.Label(account_page, text="02 / CONNECTIONS, SIGN-IN & MEMBER BINDING", foreground=t["cobalt"],
                  background=t["canvas_bg"], font=(self._mono, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
         signin_sheet = tk.Frame(account_page, background=t["surface"],
@@ -3355,22 +3318,7 @@ class ReefDesktop:
         conn_lbl.pack(fill="x", pady=(0, 10))
         _bind_wraplength(conn_lbl, pad=12, minimum=260)
 
-        login_actions = tk.Frame(signin_sheet, background=t["surface"])
-        login_actions.pack(fill="x", pady=(0, 10))
-        self.sign_in_button = ttk.Button(login_actions, text=OAUTH_SIGN_IN_BUTTON,
-                                         style="Primary.TButton", command=self.start_login)
-        self.sign_in_button.pack(side="left", padx=(0, 8))
-        self.browser_button = ttk.Button(login_actions, text="Open browser",
-                                         style="Reef.TButton", command=self.open_browser)
-        self.browser_button.pack(side="left", padx=(0, 8))
-        self.copy_button = ttk.Button(login_actions, text="Copy sign-in link",
-                                      style="Reef.TButton", command=self.copy_login_link)
-        self.copy_button.pack(side="left", padx=(0, 8))
-        self.cancel_login_button = ttk.Button(login_actions, text="Cancel sign-in",
-                                              style="Ghost.TButton", command=self.cancel_login)
-        self.cancel_login_button.pack(side="left")
-
-        self.login_message = tk.StringVar(value="Select an account to sign in or inspect its login attempt.")
+        self.login_message = tk.StringVar(value="Select a subscription account.")
         login_box = tk.Frame(signin_sheet, background=t["sand_bg"],
                              highlightbackground=t["border"], highlightthickness=1, padx=12, pady=7)
         login_box.pack(fill="x", pady=(0, 12))
@@ -4645,7 +4593,6 @@ class ReefDesktop:
             self.show_resources()
             self.render_system_alerts()
             self.render_birth_queue()
-            self.auto_open_operation = None
             self.update_account_controls()
             self.stop_button.configure(state="disabled")
             for button in self.member_nav.values():
@@ -4755,7 +4702,7 @@ class ReefDesktop:
             f"  Reminder mailbox (B54): {rem['state']} (timeout clock started: {rem['timeout_clock_started']})\n\n"
             f"Recovery: {snapshot['recovery']['state']}\n{snapshot['recovery']['summary']}\n\n"
             f"{connections_summary_label(snapshot)}\n\n"
-            "Connection management and optional OpenAI OAuth sign-in are available under Accounts.\n"
+            "Manage model connections and link the Codex CLI under Accounts.\n"
             "No model request or member activity is started by viewing this desktop.")
         selected = self.selected_account()
         for row in self.account_table.get_children():
@@ -4777,11 +4724,6 @@ class ReefDesktop:
             self.chat_member.set(next(iter(self.member_choices), ""))
         self.render_chat()
         self.show_binding()
-        for attempt in snapshot["login_attempts"]:
-            previous = self.attempts.get(attempt["operation_id"], {})
-            if attempt["state"] == "waiting" and previous.get("public_url"):
-                attempt = {**attempt, "public_url": previous["public_url"]}
-            self.attempts[attempt["operation_id"]] = attempt
         self.select_account()
 
     def selected_account(self):
@@ -5665,41 +5607,33 @@ class ReefDesktop:
 
     def select_account(self):
         account = self.selected_account()
-        attempt = self.attempts.get(self.login_operation)
-        if attempt is None or attempt["account_id"] != account:
-            candidates = [item for item in self.attempts.values() if item["account_id"] == account]
-            attempt = max(candidates, key=lambda item: item["updated_at_ns"], default=None)
-            self.login_operation = attempt["operation_id"] if attempt else None
-        if attempt:
-            states = {"starting": "Preparing sign-in...", "waiting": "Waiting for browser sign-in.",
-                      "succeeded": "Sign-in verified by Core.", "cancelled": "Sign-in cancelled.",
-                      "timed_out": "Sign-in timed out.", "failed": "Sign-in failed.",
-                      "unknown": "Sign-in result is unknown. Inspect the original attempt before retrying."}
-            text = states[attempt["state"]]
-            if attempt["reason"]:
-                text += "\nReason: " + attempt["reason"]
-            self.login_message.set(text + "\nAttempt: " + attempt["operation_id"])
-        elif self.forwarded:
-            self.login_message.set("For SSH sign-in, open the link in a browser running on the Reef host.")
+        current = next((item for item in (self.last_snapshot or {}).get("accounts", [])
+                        if item["account_id"] == account), {})
+        check = current.get("subscription", {})
+        if current.get("provider", "OpenAI") != "OpenAI":
+            message = "Use Authorization Center to manage this provider's CLI login."
+        elif check.get("eligible"):
+            message = "Codex CLI verified. Core checks the member's model and reasoning effort at binding."
+        elif check.get("reason") == "codex_relink_required":
+            message = "This sign-in is retired. Register a Codex account and rebind the member."
         else:
-            self.login_message.set("Select " + OAUTH_SIGN_IN_BUTTON + " to open your system browser.")
+            message = "Run codex login on the Core host as the Core user, then choose Link Codex CLI."
+            if check.get("reason"):
+                message += "  " + check["reason"]
+        self.login_message.set(message)
         self.update_account_controls()
 
     def update_account_controls(self):
-        available = self.connected and self.actions is not None
-        can_mutate = available and self.pending_lookup is None
+        can_mutate = self.connected and self.actions is not None and self.pending_lookup is None
         selected = self.selected_account()
-        attempt = self.attempts.get(self.login_operation, {})
-        active = attempt.get("state") in {"starting", "waiting"}
-        has_url = active and bool(attempt.get("public_url"))
+        current = next((item for item in (self.last_snapshot or {}).get("accounts", [])
+                        if item["account_id"] == selected), {})
+        check = current.get("subscription", {})
+        active = can_mutate and selected and check.get("reason") != "codex_relink_required"
         for button, enabled in ((self.register_button, can_mutate),
-                                (self.sign_in_button, can_mutate and selected and not active),
-                                (self.browser_button, available and has_url and not self.forwarded),
-                                (self.copy_button, available and has_url),
-                                (self.cancel_login_button, available and active),
-                                (self.verify_account_button, can_mutate and selected and not active),
-                                (self.refresh_account_button, can_mutate and selected and not active),
-                                (self.bind_button, can_mutate and selected and bool(self.member_choices))):
+                                (self.verify_account_button, active and current.get("provider", "OpenAI") == "OpenAI"),
+                                (self.refresh_account_button, active),
+                                (self.bind_button, active and bool(self.member_choices) and check.get("eligible", True))):
             button.configure(state="normal" if enabled else "disabled")
 
     def submit_account(self, action, **arguments):
@@ -5721,26 +5655,6 @@ class ReefDesktop:
         if self.submit_account("account_register", alias=alias, operation_id=uuid4().hex):
             self.account_notice.set("Registering account...")
 
-    def start_login(self):
-        account = self.selected_account()
-        if not account:
-            self.account_notice.set("Select or register an account first.")
-            return
-        if self.attempts.get(self.login_operation, {}).get("state") in {"starting", "waiting"}:
-            self.account_notice.set("This sign-in is already active. Open its browser link or cancel it.")
-            return
-        operation = uuid4().hex
-        if self.submit_account("login_start", account_id=account, operation_id=operation):
-            self.login_operation = operation
-            self.auto_open_operation = None if self.forwarded else operation
-            self.attempts[operation] = {"operation_id": operation, "account_id": account,
-                                        "state": "starting", "reason": "", "updated_at_ns": time.time_ns()}
-            if self.forwarded:
-                self.account_notice.set("Use Copy sign-in link when ready. Open it in a browser on the Reef host.")
-            else:
-                self.account_notice.set("Preparing sign-in. Your system browser will open when Core is ready.")
-            self.select_account()
-
     def maintain_account(self, action):
         account = self.selected_account()
         if not account or self.pending_lookup:
@@ -5748,28 +5662,6 @@ class ReefDesktop:
         if self.submit_account(action, account_id=account, operation_id=uuid4().hex):
             self.account_notice.set("Checking the saved account..." if action == "account_verify"
                                     else "Requesting session refresh...")
-
-    def cancel_login(self):
-        if self.login_operation and self.submit_account("login_cancel", operation_id=uuid4().hex,
-                                                       target_operation_id=self.login_operation):
-            self.auto_open_operation = None
-            self.account_notice.set("Requesting sign-in cancellation...")
-
-    def open_browser(self):
-        attempt = self.attempts.get(self.login_operation, {})
-        if attempt.get("state") != "waiting" or not attempt.get("public_url"):
-            self.account_notice.set("The sign-in link is not currently available.")
-            return
-        if self.submit_account("open_browser", url=attempt["public_url"]):
-            self.account_notice.set("Opening the system browser. Complete sign-in there, then return to Reef.")
-
-    def copy_login_link(self):
-        attempt = self.attempts.get(self.login_operation, {})
-        if not self.connected or attempt.get("state") != "waiting" or not attempt.get("public_url"):
-            return
-        self.window.clipboard_clear()
-        self.window.clipboard_append(public_login_url(attempt["public_url"]))
-        self.account_notice.set("Sign-in link copied. Open it in a browser running on the Reef host.")
 
     def bind_account(self):
         if self.pending_lookup:
@@ -5798,7 +5690,7 @@ class ReefDesktop:
             self.binding_summary.set(f"Current account: {alias}\nBinding state: {binding['state']} "
                                      f"(version {binding['version']})")
         else:
-            self.binding_summary.set("No OAuth account binding for this member.")
+            self.binding_summary.set("No subscription account binding for this member.")
 
     def apply_account_result(self, event):
         action, arguments, reply = event["action"], event["arguments"], event["reply"]
@@ -5808,36 +5700,7 @@ class ReefDesktop:
         if action == "activity_stop" or action == "lookup" and self.pending_stop:
             self.apply_stop_result(action, arguments, reply)
             return
-        if action == "open_browser":
-            opened = reply["status"] == "known" and type(result) is dict and result.get("opened") is True
-            self.account_notice.set("Browser opened; waiting for Core to verify sign-in." if opened else
-                "The browser could not be opened. Install a system browser if needed, then use Open browser "
-                "or Copy sign-in link.")
-            return
-        if action in {"login_start", "login_status", "login_cancel"}:
-            try:
-                if reply["status"] != "known":
-                    raise ValueError("Login observation unavailable")
-                attempt = login_view(result, include_url=True)
-                self.attempts[attempt["operation_id"]] = attempt
-                if self.auto_open_operation == attempt["operation_id"]:
-                    if attempt.get("public_url") and attempt["state"] == "waiting":
-                        self.auto_open_operation = None
-                        self.login_operation = attempt["operation_id"]
-                        self.open_browser()
-                    elif attempt["state"] not in {"starting", "waiting"}:
-                        self.auto_open_operation = None
-            except (ValueError, TypeError):
-                self.auto_open_operation = None
-                operation = arguments.get("target_operation_id") or arguments.get("operation_id")
-                previous = self.attempts.get(operation)
-                if previous:
-                    previous.pop("public_url", None)
-                    previous["state"] = "unknown" if reply["status"] == "unknown" else "failed"
-                    previous["reason"] = label(reply.get("reason"), fallback="observation_unavailable")
-                self.account_notice.set("Sign-in observation unavailable. Reef will inspect the original attempt.")
-            self.select_account()
-        elif action == "lookup":
+        if action == "lookup":
             if reply["status"] == "known" and type(result) is dict and result.get("state") == "settled":
                 self.pending_lookup = None
                 outcome = result.get("outcome", {})
@@ -5852,7 +5715,7 @@ class ReefDesktop:
                     self.account_notice.set("Original account action confirmed." if outcome.get("status") == "known"
                                             else "Original account action rejected. Refresh the account state before retrying.")
         elif reply["status"] == "known":
-            messages = {"account_register": "Account registered. Select it and sign in.",
+            messages = {"account_register": "Account registered. Select it and link Codex CLI.",
                         "account_bind": "Account binding updated.",
                         "account_verify": "Saved account check accepted. Waiting for the original result.",
                         "account_refresh": "Session refresh accepted. Waiting for the original result."}
@@ -5883,8 +5746,6 @@ class ReefDesktop:
                 self.next_login_poll = time.monotonic() + POLL_SECONDS
                 if self.pending_lookup:
                     self.actions.submit("lookup", operation_id=self.pending_lookup)
-                elif self.attempts.get(self.login_operation, {}).get("state") in {"starting", "waiting", "unknown"}:
-                    self.actions.submit("login_status", operation_id=self.login_operation)
         self.chat.tick()
         self.render_chat()
         if self.lifecycle.tick() or self.lifecycle.dirty:
@@ -5910,7 +5771,6 @@ class ReefDesktop:
         self.lifecycle.close()
         if self.actions is not None:
             self.actions.close()
-        self.attempts.clear()
         if self.after_id is not None:
             self.window.after_cancel(self.after_id)
         self.window.destroy()

@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
+import { acceptsCodingModel } from "../../../electron/shared";
 import { ArrowLeft, Boxes, Check, ChevronRight, KeyRound, Monitor, Plus, Search, UserRound } from "lucide-react";
 import { Button, Card, ConfirmDialog, Modal, StatusPill } from "../../components/ui/Primitives";
 import { translateReason } from "../../i18n/translations";
 import { useApp } from "../../state/AppContext";
 import type { ConnectionEntry, ProviderPreset } from "../../types/reef";
-import { subscriptionName, useProviderCatalog } from "./useProviderCatalog";
+import { cliSetup, subscriptionName, useProviderCatalog } from "./useProviderCatalog";
 import { KeyField, ProviderKey } from "./ProviderKey";
 
 const categories = ["all", "api_credentials", "oauth", "none", "custom"] as const;
@@ -70,7 +71,9 @@ function ProviderPicker({ presets, choose }: { presets: ProviderPreset[]; choose
               <span className={"shrink-0 rounded-xl p-2 " + iconStyles[category(p)]}><Icon className="size-4" /></span>
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium break-words">{presetName(p, zh)}</div>
-                <div className="mt-0.5 text-xs text-[var(--text-muted)]">{categoryNames[lang][category(p)]}</div>
+                <div className="mt-0.5 text-xs text-[var(--text-muted)]">{categoryNames[lang][category(p)]}
+                  {p.available === false && (zh ? " · 需配置 CLI" : " · CLI required")}
+                </div>
               </div>
               <ChevronRight className="size-4 text-[var(--text-muted)]" />
             </button>
@@ -115,11 +118,12 @@ function ConnectionForm({ preset, back, close }: { preset: ProviderPreset; back:
   const custom = category(preset) === "custom";
   const noKey = method === "none";
   const invalidEndpoint = custom && !validEndpoint(endpoint, noKey);
+  const invalidModel = method === "oauth" && !acceptsCodingModel(preset.provider, model.trim());
   const efforts = preset.reasoning_efforts ?? [];
   const [effort, setEffort] = useState(efforts.includes("max") ? "max" : efforts[0]);
   const taken = snapshot?.connections.some((item) => item.connection_id === id);
   const save = async () => {
-    if (busy || taken || invalidEndpoint || !model.trim()) return;
+    if (busy || taken || invalidEndpoint || invalidModel || preset.available === false || !model.trim()) return;
     setBusy(true);
     setError("");
     let created = false;
@@ -177,6 +181,13 @@ function ConnectionForm({ preset, back, close }: { preset: ProviderPreset; back:
         <label className="reef-label">{zh ? "模型 ID" : "Model ID"}
           <input className="reef-field" value={model} onChange={(e) => setModel(e.target.value)} required />
         </label>
+        {method === "oauth" && preset.provider === "Kimi-Code" && <p className={invalidModel ? "reef-error" : "text-xs text-[var(--text-muted)]"}>
+          {zh ? "在授权中心选择「刷新会话」，查看可用的 K2 模型 ID。暂不支持 K3 或无法确认所属系列的别名。" :
+            "Select Refresh session in Authorization center to see available K2 model IDs. K3 and unverified aliases are unsupported."}
+        </p>}
+        {preset.provider === "Grok" && invalidModel && <p className="reef-error">
+          {zh ? "请输入具体的 Grok 模型 ID，例如 grok-4.7。" : "Enter a specific Grok model ID such as grok-4.7."}
+        </p>}
         {efforts.length > 1 && (
           <label className="reef-label">{zh ? "推理强度" : "Reasoning effort"}
             <select className="reef-field" value={effort} onChange={(e) => setEffort(e.target.value)}>
@@ -213,7 +224,10 @@ function ConnectionForm({ preset, back, close }: { preset: ProviderPreset; back:
             </p>
           </>
         )}
-        {method === "oauth" && <p className="text-sm text-[var(--text-secondary)]">
+        {preset.available === false && <p className="text-sm text-[var(--text-secondary)]">
+          {cliSetup(preset.provider, zh)}
+        </p>}
+        {method === "oauth" && preset.available !== false && <p className="text-sm text-[var(--text-secondary)]">
           {zh ? "保存后，在授权中心登录对应账号，再为成员选择连接和账号。" :
             "After saving, sign in under Authorization center and select this connection and account for a member."}
         </p>}
@@ -228,7 +242,7 @@ function ConnectionForm({ preset, back, close }: { preset: ProviderPreset; back:
         )}
         {error && <p role="alert" className="reef-error">{error}</p>}
         <div className="flex justify-end">
-          <Button type="submit" variant="primary" loading={busy} disabled={taken || invalidEndpoint || !model.trim()}>
+          <Button type="submit" variant="primary" loading={busy} disabled={taken || invalidEndpoint || invalidModel || preset.available === false || !model.trim()}>
             {zh ? "保存连接" : "Save connection"}
           </Button>
         </div>
@@ -284,6 +298,7 @@ export function ProvidersPanel({ manage }: { manage: (provider: string) => void 
       <div className="space-y-3">
         {snapshot.connections.map((entry) => {
           const isDefault = entry.connection_id === snapshot.default_connection;
+          const codex = entry.protocol === "codex-cli";
           const type = entry.provider === "Custom" ? "custom" : entry.auth_method as ProviderPreset["auth_method"];
           const Icon = icons[type] ?? Boxes;
           return (
@@ -296,15 +311,21 @@ export function ProvidersPanel({ manage }: { manage: (provider: string) => void 
                       <h3 className="text-sm font-semibold break-all">{entry.connection_id}</h3>
                       {isDefault && <StatusPill tone="info">{zh ? "默认" : "Default"}</StatusPill>}
                     </div>
-                    <p className="mt-1 text-xs text-[var(--text-secondary)] break-all">{entry.auth_method === "oauth" ? subscriptionName(entry.provider) : entry.provider} · <span>{entry.model}</span></p>
+                    <p className="mt-1 text-xs text-[var(--text-secondary)] break-all">{entry.auth_method === "oauth" ? subscriptionName(entry.provider) : entry.provider} · <span>{entry.model}</span>
+                      {codex && entry.reasoning_effort && <> · {entry.reasoning_effort}</>}</p>
                   </div>
                   <StatusPill tone={entry.ready ? "success" : "warning"} dot>
                     {entry.credential_state === "adapter_unavailable" ? (zh ? "缺少适配器" : "Adapter unavailable")
+                      : codex ? (entry.ready ? (zh ? "有可用账号" : "Account ready") : (zh ? "暂不可用" : "Unavailable"))
                       : !entry.ready ? (zh ? "未授权" : "Needs access") : entry.auth_method === "oauth"
                         ? (zh ? "有已验证账号" : "Verified account available")
                         : (zh ? "已配置" : "Configured")}
                   </StatusPill>
                 </div>
+                {codex && !entry.ready && <p className="text-xs text-amber-700 dark:text-amber-300">
+                  {translateReason(entry.credential_state === "adapter_unavailable" ? "codex_cli_unavailable"
+                    : entry.credential_state || "provider_availability_unknown", lang)}
+                </p>}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
                   <span className="text-xs text-[var(--text-muted)]">
                     {categoryNames[lang][entry.auth_method as ProviderPreset["auth_method"]]} · {entry.protocol}

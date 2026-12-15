@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from reef.brains import BrainConnection, BrainManager, BrainsAdapter, ProtocolRegistry
 from reef.capabilities import Session
-from reef.core import Core, CoreModelAccess
+from reef.core import Core
+from tests.core._subscription_access import SyntheticSubscriptionAccess
 from tests.core import test_memory_versions as versions
 from tests.core import test_runtime as fixtures
 
@@ -24,7 +25,7 @@ def exit_worker(configuration):
         raise AssertionError("No guest, model or credential work belongs to this process")
 
     def models(root, **options):
-        return CoreModelAccess(root, **options, oauth_factory=forbid_external_io,
+        return SyntheticSubscriptionAccess(root, **options, oauth_factory=forbid_external_io,
                                model_factory=forbid_external_io)
 
     core = Core(configuration["root"], principal=configuration["principal"],

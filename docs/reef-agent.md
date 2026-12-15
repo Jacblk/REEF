@@ -15,9 +15,9 @@ into the loop.
 | `ChatCompletionsBackend` | `chat_completions/1/reef_loop` | One bounded text exchange; it remains a text adapter, not a complete harness |
 | `ACPBackend` | Explicit ACP connection | An operator-configured external runtime owns its internal execution |
 
-The legacy Codex app-server adapter has been retired. For core-managed
+For core-managed
 multi-provider API-key presets, local loopback (`auth_method="none"`) servers,
-and optional OpenAI OAuth connections, see
+and client-managed subscription connections, see
 [model connections and authentication](model-authentication.md) and
 [core-managed QEMU mode](core-habitats.md). Core owns credentials, the agent
 loop and model requests; each member's tools execute in its independently
@@ -27,62 +27,23 @@ filesystem-only profile.
 ## Authentication and model access
 
 `ReefAgentBackend` works with any injected one-step adapter (`OpenAIResponsesModel`
-with API key or optional OpenAI OAuth, `AnthropicMessagesModel`,
+with an API key, `CodexCLI` with a linked ChatGPT login, `AnthropicMessagesModel`,
 `DeepSeekResponsesModel`, or `ChatToolsModel` for OpenAI-compatible remote HTTPS
 or local loopback endpoints).
 
-When using the optional OpenAI OAuth flow, `OpenAIPlanOAuth` implements the
-documented direct OpenAI OAuth registration for the application **Reef**. First
-registration uses the dynamic client entrypoint, a stable host identifier, PKCE,
-random state and OIDC nonce. It starts the loopback listener before presenting
-the login link. A browser preconnection cannot block another callback connection.
-Returning sign-in reuses the issued client and validates the original account
-identity.
+On Linux, `CodexCLI` uses the host's [official client](browser-signin.md#local-use)
+for a single model step. Each short-lived process must confirm an ephemeral
+thread with no environments, isolated dynamic tools and an empty tool list.
+Reef supplies a constrained JSON request. A returned tool proposal still
+requires ordinary Reef authorization and dispatch. The client cannot select
+a different provider or account. An incomplete exchange stays uncertain.
 
-The ID token's RS256 signature, issuer, audience, expiry and nonce are verified
-against OpenAI's published signing keys. Unsupported algorithms fail closed.
-Credentials are written atomically, encrypted with user-bound DPAPI on Windows
-and protected by owner-only permissions on POSIX. No tokens are emitted in
-status, exceptions or logs. The displayed local login link contains no ID-token
-hint.
-
-Use a separate OAuth profile for each account/workspace registration. A runtime
-profile can explicitly reference an existing Reef OAuth profile with
-`--oauth-profile`; this shares a registration without copying credentials.
-The selected profile's status identifies the active account. There is no implicit
-account switching.
-
-The standalone agent uses explicit refresh and sign-out. Core also supports
-[renewal at dispatch](model-authentication.md#model-access-interruptions).
-Reading credential status never triggers renewal. A cross-process lock covers the pending
-marker, rotating exchange and atomic replacement. A failed exchange with an
-uncertain outcome stays pending; do not retry it blindly. A confirmed invalid
-grant requires sign-in again. Running `logout` attempts OAuth refresh-token
-revocation via OpenAI's discovery document and clears locally stored tokens
-while preserving `client_id` and `ext_agent_host_id`.
-
-`OpenAIResponsesModel` supports both `auth_method="oauth"` and
-`auth_method="api_credentials"` against the public Responses API.
-It sends `store: false`, `stream: true`, the current input context and function tools
-inside the `reef` namespace. It preserves reasoning items, including encrypted
-continuation content. It releases output only after a valid terminal completion
-event; it does not execute partial streamed tool arguments. A completed stream
-does not need to wait for the server to close the connection.
-
-The implementation deliberately omits unsupported fields such as server token
-and tool-call limits, previous-response references and sampling parameters. It
-does not use hosted MCP, Responses tool search, Code Interpreter or undocumented
-ChatGPT backend endpoints. There is no fallback to API-key billing or app-server.
-Model catalog access is separate from an actual inference probe.
-
-Official route references:
-
-- [Overview and application identity](https://developers.openai.com/siwc/token-sharing-open-source)
-- [Registration and sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
-- [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
-- [Accounts, sessions and refresh](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
-- [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
-- [Errors and recovery](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
+The standalone operator links the current Codex user and workspace with
+`login` and retains a private identity digest. `status` shows the local link.
+`models` rechecks identity and usage. `logout` removes only this profile's
+link, leaving the CLI signed in and the identity pinned. No member receives
+the CLI login or its configuration. Keep the delegated workspace separate
+from the agent root and the CLI home.
 
 ## Local operator
 
@@ -92,18 +53,19 @@ locations; the runtime directory must not exist before `init`.
 
 ```sh
 python -B -m reef.brains.agent --root .reef-brains-local/my-agent init --workspace .reef-members-local/my-workspace --model gpt-6.1-sol --model-timeout-seconds 90 --max-elapsed-seconds 360
-python -B -m reef.brains.agent --root .reef-brains-local/my-agent login --open-browser
+codex login
+python -B -m reef.brains.agent --root .reef-brains-local/my-agent login
 python -B -m reef.brains.agent --root .reef-brains-local/my-agent status
 python -B -m reef.brains.agent --root .reef-brains-local/my-agent models
 python -B -m reef.brains.agent --root .reef-brains-local/my-agent probe
 python -B -m reef.brains.agent --root .reef-brains-local/my-agent run --operation-id <32-lowercase-hex-id> --objective "Inspect the input data and write a checked summary." --wait-seconds 360
 python -B -m reef.brains.agent --root .reef-brains-local/my-agent read
 python -B -m reef.brains.agent --root .reef-brains-local/my-agent events --cursor 0
-python -B -m reef.brains.agent --root .reef-brains-local/my-agent refresh
 python -B -m reef.brains.agent --root .reef-brains-local/my-agent resume --operation-id <new-control-operation-id>
 ```
 
-Choose a model actually present in the selected account's catalog. The sample
+The `probe`, `run` and `resume` commands may use real allowance. Only run them
+with explicit authorization. Choose a model actually present in the selected account's catalog. The sample
 slug is not a promise of entitlement. Configuration is pinned when a brain is
 bound; changing an active profile must not silently change a running task.
 Initialization creates a normal `MemberRegistry` identity, not a second identity
@@ -278,7 +240,7 @@ When the threshold is reached, Reef asks the same configured provider and model
 for a concise task handoff through the existing one-step model interface. The
 summary request uses the member's existing reasoning effort, credential binding,
 authorization guard and timeout, with `tools=[]`. GPT-6-Astra therefore uses its
-OpenAI OAuth route and DeepSeek Flash its core-owned API-key route. Reef does not
+Codex CLI route and DeepSeek Flash its core-owned API-key route. Reef does not
 start another runtime, switch models, request native server-side compaction or
 pass one provider's opaque checkpoint to another. DeepSeek's
 [Responses compatibility table](https://api-docs.deepseek.com/guides/responses_api/#top-level-request-parameters)
@@ -346,14 +308,14 @@ offline suite. Focused behavior tests live in
 [compaction process recovery](../tests/brains/test_compaction_recovery.py),
 [manager integration](../tests/brains/test_manager.py),
 [operator integration](../tests/brains/test_agent_cli.py),
-[OAuth tests](../tests/brains/test_openai_oauth.py),
+[Codex CLI tests](../tests/core/test_codex_cli.py),
 [Responses tests](../tests/brains/test_responses_model.py),
 [dynamic discovery tests](../tests/capabilities/test_dynamic_tools.py), and
 [workspace tests](../tests/capabilities/test_workspace.py).
 
 Fixtures cover model-selected recovery, revocation, newly connected tools,
 script creation and actual execution through a delegated test runner, interruption,
-pending completion evidence, budgets, OAuth rotation, incomplete SSE and process
+pending completion evidence, budgets, login identity changes, incomplete SSE and process
 death at durable checkpoints. These do not establish production sandbox security.
 
 The design draws on the [Agents SDK run loop](https://openai.github.io/openai-agents-python/running_agents/),
@@ -364,9 +326,12 @@ The implementation adds no framework dependency.
 Keep live-run inputs, transcripts, protected profiles and raw evidence in ignored
 local directories. A successful live verification must independently inspect the
 produced artifact and record selected model calls, Reef operation results and
-the absence of an app-server launch. Do not equate an account catalog, successful
+the absence of unauthorized tool execution or provider changes. Do not equate an account catalog, successful
 login or deterministic fixture with that evidence.
 
+### Historical verification of the removed route
+
+The following evidence predates the Codex CLI integration and cannot verify it.
 The implementation-session live check established direct OAuth inference with a
 completed bounded `REEF_OK` probe. A separate member then received only an order
 summarization objective and a delegated directory. It selected seven model steps

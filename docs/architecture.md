@@ -14,12 +14,12 @@ full design history maintained on `design`.
 | Memories | `MemoryStore`, `MemoriesAdapter`, `SyntheticMemoryProfile` | Retain immutable synthetic revisions and original receipts; order adoption, withdrawal, trusted source observations and disclosure admission |
 | Brains | `BrainManager`, `BrainsAdapter`, connection and backend contracts; explicit protocol/authentication adapters | Bind a connection generation, coordinate durable turns and reconcile only supported original operations |
 | Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Manage a member's QEMU, fixed NAT port block, working disk and single saved disk |
-| Core | Core orchestration, `CoreModelAccess`, `DecisionModel`, `LocalDecisionAdapter` | Own OAuth profiles, authorize member model access, allocate habitats, connect the harness to guest tools, and execute in-scope decision-model approvals |
+| Core | Core orchestration, `CoreModelAccess`, `DecisionModel`, `LocalDecisionAdapter` | Manage host account links, authorize member model access, allocate habitats, connect the harness to guest tools, and execute in-scope decision-model approvals |
 
-The brains module exposes reusable `ReefAgentBackend`, `OpenAIPlanOAuth` and
-`OpenAIResponsesModel` implementations. In the core-managed mode, core owns their
-instances and the OAuth credential profile. The harness and model transport run
-in Core. Workspace tools execute as root inside the member's Debian guest.
+The brains module exposes reusable `ReefAgentBackend`, `CodexCLI` and
+`OpenAIResponsesModel` implementations. Core owns the harness and member
+authorization. The official Codex CLI owns its ChatGPT session and serves
+isolated model steps. The API-key adapter uses the public Responses API. Workspace tools execute as root inside the member's Debian guest.
 Core handles member requests to save, restore or start the VM independently of
 the guest dispatcher. Credentials never
 enter the guest image, disk or tool channel. This ownership does not require

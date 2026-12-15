@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Copy, ExternalLink, LogOut } from "lucide-react";
-import { GITHUB_DEVICE_URL, validatePublicLoginUrl, type ServiceReply } from "../../../electron/shared";
+import { acceptsCodingModel, deviceLoginPages, type ServiceReply } from "../../../electron/shared";
 import { Button, ConfirmDialog } from "../../components/ui/Primitives";
 import { translateReason, translateState } from "../../i18n/translations";
 import { useApp } from "../../state/AppContext";
+import { subscriptionName } from "./useProviderCatalog";
 import { generateOperationId, type AccountRegistration } from "../../types/reef";
 
 type Maintenance = "account_refresh" | "account_verify" | "account_logout";
@@ -16,9 +17,14 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
     uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
   const zh = lang === "zh";
   const id = account.account_id;
-  const device = account.provider === "GitHub-Copilot";
+  const pages = deviceLoginPages(account.provider);
+  const device = !!pages;
+  const codex = account.provider === "OpenAI";
+  const copilot = account.provider === "GitHub-Copilot";
+  const name = copilot ? "GitHub" : subscriptionName(account.provider);
   const [consent, setConsent] = useState(false);
   const [attempt, setAttempt] = useState<Attempt | null>(() => {
+    if (!device) return null;
     const original = uncertainOps.find((op) => op.kind === "login" && op.profileId === connection.profileId && op.targetId === id);
     const pending = snapshot?.pending_logins.find((row) => row.account_id === id);
     const operation = original?.operationId ?? pending?.operation_id;
@@ -33,7 +39,7 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
   const attemptId = pending ? attempt.id : null;
   const disabled = busy || !!job || pending || attempt?.state === "unknown";
   const unknown = translateReason("service_reply_unknown", lang);
-  const signOut = zh ? "退出登录" : "Sign out";
+  const signOut = codex ? (zh ? "解除关联" : "Disconnect") : zh ? "退出登录" : "Sign out";
 
   // Only look up the original attempt. URLs are ephemeral and absent from snapshots.
   useEffect(() => {
@@ -56,15 +62,14 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
         }
         const next: Attempt = { id: attemptId, state };
         if (state === "waiting" && device) {
-          if (result.verification_uri !== GITHUB_DEVICE_URL || typeof result.device_code !== "string" ||
-              !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(result.device_code)) {
+          const validCode = copilot ? /^[A-Z0-9]{4}-[A-Z0-9]{4}$/ : /^[A-Z0-9]{3,8}-?[A-Z0-9]{3,8}$/;
+          if (typeof result.verification_uri !== "string" || !pages.includes(result.verification_uri) ||
+              typeof result.device_code !== "string" || !validCode.test(result.device_code)) {
             setAttempt({ id: attemptId, state: "unknown" });
             return;
           }
-          next.url = GITHUB_DEVICE_URL;
+          next.url = result.verification_uri;
           next.deviceCode = result.device_code;
-        } else if (state === "waiting") {
-          next.url = validatePublicLoginUrl(result.public_url).url;
         }
         setAttempt(next);
         if (state === "starting" || state === "waiting") timer = setTimeout(poll, 1500);
@@ -81,9 +86,8 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
     return () => {
       active = false;
       clearTimeout(timer);
-      void client.closeLoginTunnel();
     };
-  }, [id, device, attemptId, client, request, refreshSnapshot, clearUncertainOp, lang]);
+  }, [id, device, pages, copilot, attemptId, request, refreshSnapshot, clearUncertainOp, lang]);
 
   useEffect(() => {
     if (!job || !checking) return;
@@ -115,15 +119,26 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
         if (job.maintenance === "account_verify") {
           const verified = result?.account as AccountRegistration | undefined;
           if (verified?.account_id !== id || verified.state !== "verified") return pause();
+          if (codex) return finish(zh ? "已关联 Codex CLI" : "Codex CLI linked");
           return finish(zh ? "身份已核验" : "Identity verified");
         }
         if (result?.account_id !== id) return pause();
         if (job.maintenance === "account_logout") {
           if (typeof result.revoked !== "boolean") return pause();
+          if (codex) return finish(zh ? "已解除与 Reef 的关联" : "Disconnected from Reef");
           return finish(result.revoked ? (zh ? "已退出登录" : "Signed out")
             : (zh ? "本机登录已清除，远端撤销未确认。" : "Signed out locally. Remote revocation was not confirmed."));
         }
-        const auth = result.authorization as { state?: string } | undefined;
+        const auth = result.authorization as { state?: string; eligible_models?: unknown; reason?: string } | undefined;
+        if (codex) return finish(auth?.state === "ready" ? (zh ? "订阅检查通过" : "Subscription check passed")
+          : translateReason(auth?.reason, lang) || unknown);
+        if (auth?.state === "ready" && account.provider === "Kimi-Code" && Array.isArray(auth.eligible_models)) {
+          const available = auth.eligible_models.filter((model) =>
+            typeof model === "string" && acceptsCodingModel(account.provider, model));
+          return finish(available.length > 0
+            ? (zh ? "可用的 K2 模型有 " : "Available K2 models include ") + available.join(", ")
+            : zh ? "已登录。当前没有可确认的 K2 模型，暂不支持 K3。" : "Signed in. No verified K2 model is available. K3 is unsupported.");
+        }
         finish(auth?.state === "ready" ? (zh ? "会话可用" : "Session ready") :
           auth?.state === "auth_required" ? (zh ? "需要重新登录" : "Sign in again") : unknown);
       } catch {
@@ -132,7 +147,7 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
     };
     void lookup();
     return () => { active = false; clearTimeout(timer); };
-  }, [job, checking, id, lang, zh, request, refreshSnapshot, clearUncertainOp, unknown]);
+  }, [job, checking, id, account.provider, codex, lang, zh, request, refreshSnapshot, clearUncertainOp, unknown]);
 
   const perform = async (action: Check | Maintenance | "login_start" | "login_cancel" | "preview_login_approve") => {
     if (busy) return;
@@ -144,8 +159,9 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
     const account_id = id;
     try {
       if (action === "login_start") {
+        if (!device) return;
         recordUncertainOp({ kind: "login", operationId: operation_id, profileId: connection.profileId, targetId: id });
-        const start = await request(action, { account_id, operation_id, ...(device ? { allow_plaintext: true } : {}) });
+        const start = await request(action, { account_id, operation_id, allow_plaintext: true });
         if (start.status === "rejected") {
           clearUncertainOp(operation_id);
           setMessage(translateReason(start.reason, lang));
@@ -169,7 +185,10 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
         if (reply.status !== "known" || reply.reason) setMessage(translateReason(reply.reason, lang) || unknown);
         else if (action === "account_status") {
           const state = reply.result?.account_id === account_id ? reply.result.state : "unknown";
-          setMessage(state === "ready" ? (zh ? "会话可用" : "Session ready") :
+          if (state === "ready" && device && !copilot) {
+            setMessage(zh ? "本机已保存登录信息。请刷新会话以核验当前访问权限。" :
+              "Saved locally. Refresh the session to check current access.");
+          } else setMessage(state === "ready" ? (zh ? "会话可用" : "Session ready") :
             state === "auth_required" ? (zh ? "需要重新登录" : "Sign in again") : unknown);
         } else {
           setMessage(reply.result?.eligible === true ? (zh ? "订阅检查通过" : "Subscription eligible") :
@@ -199,28 +218,35 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
 
   const open = async (url: string) => {
     try {
-      const result = await client.openLoginUrl(url, { useSshTunnel: !device && connection.mode === "ssh" });
-      if (result.opened) return;
-    } catch { /* An SSH tunnel or the system browser may be unavailable. */ }
+      if (await client.openDevicePage(url)) return;
+    } catch { /* The system browser may be unavailable. */ }
     pushToast("warning", zh ? "无法打开浏览器。可在 Core 主机使用登录链接。" : "Could not open browser. Use the link on the Core host.");
   };
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="sm" disabled={disabled} onClick={() => device ? setConsent(true) : void perform("login_start")}>
-          <ExternalLink className="size-3.5" />{device ? (zh ? "设备码登录" : "Sign in with device code") : t.settings.signInBrowser}
-        </Button>
-        <Button size="sm" disabled={busy || checking || pending} onClick={() => void perform("account_status")}>
-          {zh ? "检查会话" : "Check session"}
-        </Button>
-        <Button size="sm" disabled={disabled} onClick={() => void perform("account_verify")}>{t.settings.checkSaved}</Button>
-        {!device && <Button size="sm" disabled={disabled} onClick={() => void perform("account_refresh")}>{t.settings.refreshSession}</Button>}
-        {account.state === "verified" && (
+        {device ? <>
+          <Button variant="primary" size="sm" disabled={disabled} onClick={() => setConsent(true)}>
+            <ExternalLink className="size-3.5" />{zh ? "设备码登录" : "Sign in with device code"}
+          </Button>
+          <Button size="sm" disabled={busy || checking || pending} onClick={() => void perform("account_status")}>
+            {zh ? "检查会话" : "Check session"}
+          </Button>
+          <Button size="sm" disabled={disabled} onClick={() => void perform("account_verify")}>{t.settings.checkSaved}</Button>
+          {!copilot && <Button size="sm" disabled={disabled} onClick={() => void perform("account_refresh")}>{t.settings.refreshSession}</Button>}
+        </> : codex && <>
+          <Button variant="primary" size="sm" disabled={disabled}
+            onClick={() => void perform(account.subscription?.linked ? "account_refresh" : "account_verify")}>
+            {account.subscription?.linked ? (zh ? "重新检查 Codex CLI" : "Recheck Codex CLI") :
+              (zh ? "关联 Codex CLI" : "Link Codex CLI")}
+          </Button>
+        </>}
+        {account.state === "verified" && (device || account.subscription?.linked) && (
           <>
-            <Button size="sm" disabled={disabled} onClick={() => void perform("subscription_check")}>
+            {device && <Button size="sm" disabled={disabled} onClick={() => void perform("subscription_check")}>
               {zh ? "检查订阅" : "Check subscription"}
-            </Button>
+            </Button>}
             <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setExit(true)}>
               <LogOut className="size-3.5" />{signOut}
             </Button>
@@ -233,17 +259,17 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
             <strong role="status">{attempt.state === "succeeded" ? (zh ? "已完成登录" : "Sign-in complete") : translateState(attempt.state, lang)}</strong>
             {pending && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform("login_cancel")}>{t.settings.cancelSignIn}</Button>}
           </div>
-          {pending && !device && connection.mode === "ssh" && <p>{t.settings.sshOAuthHint}</p>}
           {attempt.deviceCode && <div className="space-y-1">
             <p>{connection.mode === "demo" ? (zh ? "预览示例码" : "Preview code") :
-              (zh ? "仅在 github.com/login/device 输入此码，请勿转发。" : "Enter this code only on github.com/login/device. Keep it private.")}</p>
+              (zh ? `仅在 ${attempt.url?.slice(8)} 输入或核对此码，请勿转发。` :
+                `Enter or confirm this code only on ${attempt.url?.slice(8)}. Keep it private.`)}</p>
             <code className="block text-lg font-semibold tracking-widest">{attempt.deviceCode}</code>
           </div>}
           {attempt.url && <div className="flex gap-2 flex-wrap">
             {connection.mode === "demo"
               ? <Button size="sm" disabled={busy} onClick={() => void perform("preview_login_approve")}>{zh ? "模拟授权成功" : "Simulate approval"}</Button>
               : <Button size="sm" onClick={() => void open(attempt.url!)}>
-                <ExternalLink className="size-3.5" />{device ? (zh ? "打开 GitHub" : "Open GitHub") : connection.mode === "ssh" ? t.settings.openViaSshTunnel : t.settings.openLocalBrowser}
+                <ExternalLink className="size-3.5" />{zh ? `打开 ${name}` : `Open ${name}`}
               </Button>}
             <Button size="sm" onClick={() => void copyText(attempt.url!)}><Copy className="size-3.5" />{t.settings.copySignInLink}</Button>
           </div>}
@@ -262,19 +288,19 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
       {(checking || message) && <p role="status" className="break-words text-xs text-[var(--text-secondary)]">
         {checking ? (zh ? "等待 Core 确认…" : "Waiting for Core…") : message}
       </p>}
-      <ConfirmDialog open={consent} title={zh ? "允许保存 GitHub 登录信息" : "Allow GitHub sign-in storage"}
+      <ConfirmDialog open={consent} title={zh ? `允许保存 ${name} 登录信息` : `Allow ${name} sign-in storage`}
         body={connection.mode === "demo"
-          ? (zh ? "这是模拟授权。真实连接会在 Core 主机的账号私有目录中以未加密文件保存 SDK 登录信息。"
-            : "This is a simulation. A live connection stores the SDK sign-in in an unencrypted file in the account’s private directory on Core.")
-          : (zh ? "隔离运行的 GitHub 官方 SDK 将在 Core 主机的账号私有目录中以未加密文件保存登录信息。仅在你信任该主机时继续。"
-            : "The isolated official SDK saves sign-in details in an unencrypted file in the account’s private directory on Core. Continue only if you trust this host.")}
+          ? (zh ? "这是模拟授权。真实连接会在 Core 主机的账号私有目录中以未加密文件保存登录信息。"
+            : "This is a simulation. A live connection stores sign-in details in an unencrypted file in the account’s private directory on Core.")
+          : (zh ? `${name} 官方客户端将在 Core 主机的账号私有目录中以未加密文件保存登录信息。仅在你信任该主机时继续。`
+            : `The official ${name} client stores sign-in details in an unencrypted file in the account’s private directory on Core. Continue only if you trust this host.`)}
         confirmLabel={zh ? "允许并继续" : "Allow and continue"} cancelLabel={t.app.cancel}
         onConfirm={() => void perform("login_start")} onClose={() => setConsent(false)} />
       <ConfirmDialog open={exit} title={signOut + " · " + account.alias}
-        body={device ? (zh ? "这会移除 Core 主机上的 SDK 登录信息。成员绑定保留，GitHub 上的授权需在 GitHub 设置中单独撤销。"
-          : "This clears the SDK sign-in on Core and preserves member links. Use GitHub settings to revoke the grant.") :
-          zh ? "这会清除 Core 上的登录会话并尝试撤销授权。成员绑定和历史记录保留，依赖此账号的成员将需要你重新登录。" :
-          "This clears the session on Core and requests revocation. Member bindings and history remain. Members using it will need you to sign in again."}
+        body={device ? (zh ? `这会移除 Core 主机上的登录信息并保留成员绑定。请在 ${name} 设置中撤销远端授权。`
+          : `This clears the sign-in on Core and preserves member links. Use ${name} settings to revoke the grant.`) :
+          zh ? "Reef 将停止通过此登记使用订阅。Codex CLI 保持登录，成员绑定和历史记录保留。" :
+          "Reef stops using this registration. Codex CLI stays signed in. Member assignments and history stay in place."}
         confirmLabel={signOut} cancelLabel={t.app.cancel} danger onConfirm={() => void perform("account_logout")} onClose={() => setExit(false)} />
     </div>
   );

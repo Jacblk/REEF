@@ -20,7 +20,8 @@ A new subscription turn must have a registered member, a resolved account
 binding, a verified canonical account reference, eligible provider evidence and
 available local execution capacity. Core commits the member, account, binding
 version and original operation ID together. Account aliases for the same verified
-identity share one ownership domain; their credentials remain separate.
+identity share one ownership domain. Device logins have separate private
+directories. Codex labels share the same CLI session on the host.
 Provider eligibility evidence is keyed by both that identity and the specific
 account registration (`route_id`). An assurance imported for one issued-client
 session does not authorize another registration with the same subscriber.
@@ -64,8 +65,7 @@ effects already sent.
 
 ## Provider evidence and the selected experiment
 
-OAuth establishes identity and granted permission; it does not establish a current
-balance or a spending boundary. Resource observations separately record source,
+Verifying a login alone cannot establish a current balance or a spending boundary. Resource observations separately record source,
 observation time, validity window, authorization, availability, included-only
 verification, and optional experiment measurement/enforcement. Local token counts
 are not converted into subscription percentages or money.
@@ -76,13 +76,16 @@ configuration with no inferred account assignment. Configuring a fraction does
 not prove measurement or enforcement. When an account-specific experiment is
 configured, its enforcement must be verified independently before admission.
 
-The direct ChatGPT route can permit an app to use credits after its plan limit,
-depending on the user's provider-side settings. The official
-[account guidance](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
-directs users to [ChatGPT usage settings](https://chatgpt.com/settings/usage) to
-manage plan access and credit use. It does not document a policy-reading endpoint
-that this implementation can use to verify those settings. A successful OAuth
-exchange or earlier model response therefore cannot certify included-only use.
+For [Codex CLI](browser-signin.md#local-use), Core uses `account/read`,
+`model/list`, an isolated `thread/start` and `account/rateLimits/read` on
+the official client. This check never starts a turn. The identity must
+match the linked user and workspace. Ordinary usage must be expressly
+allowed for the same account. In the Codex bucket, `spendControlReached`,
+`credits.hasCredits` and `credits.unlimited` must each be explicitly false.
+Missing or ambiguous values block use. Plan labels, usage percentages, reset times, a previous
+successful response and an application usage cap cannot certify current
+access. A positive check is time-limited and cannot reserve future quota or
+guarantee the provider's billing decisions. Recheck before each model send.
 
 Without current trusted evidence, Core refuses affected dispatches with factual
 reasons such as `provider_availability_unknown`, `included_only_unverified`,
@@ -93,8 +96,9 @@ these fields, and resource reads do not probe a model or refresh credentials.
 
 | Observed response | Resource meaning |
 | --- | --- |
-| `subscription_sharing_usage_limit_exceeded` | Stop affected new requests; the restriction may be app-specific rather than exhaustion of the entire plan |
-| `subscription_sharing_usage_unavailable` | Availability is unknown; do not report an empty balance |
+| `no_allowance` | Ordinary usage denied or spend control reached |
+| `provider_availability_unknown` | No usable current evidence |
+| `included_only_unverified` | Cannot exclude additional credits |
 | Invalid subscriber/authorization context | Authorization must be resolved separately from allowance |
 | Unsupported capability or ineligible user/workspace | Preserve the restriction; do not switch accounts or billing paths |
 | Generic HTTP 429 | Rate limiting, without an inferred weekly balance or reset time |
@@ -103,18 +107,9 @@ these fields, and resource reads do not probe a model or refresh credentials.
 Both HTTP admission failures and SSE terminal failures preserve allowlisted codes
 and bounded request identifiers. Diagnostic text, raw provider bodies and secrets
 are excluded from resource projections. Restriction feedback cannot manufacture
-or extend included-only or experiment assurance. See the provider's
-[errors and recovery](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
-and [stream completion requirements](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
-
-The current direct route does not support `max_output_tokens`, according to its
-[preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
-`OpenAIResponsesModel` therefore refuses a caller-required output cap locally as
-`subscription_output_limit_unsupported`, before credentials or network use. It
-does not silently discard that safeguard. Ordinary requests without the field
-remain supported. Synthetic input-budget profiles that require a transmitted
-output cap are consequently incompatible with this route; a passing fixture for
-another provider does not establish ChatGPT compatibility or a 15% hard cap.
+or extend included-only or experiment assurance. Client-managed routes that
+cannot enforce a requested `max_output_tokens` limit refuse the request before
+sending. A passing fixture cannot establish a 15% provider cap.
 
 ## Local capacity and Laya
 
@@ -228,7 +223,16 @@ or exhausted allowance requires newer evidence before access resumes.
 
 ### Subscription evidence during service
 
-An operator can authorize a trusted verifier to refresh observations while
+For a linked Codex account the service reads the CLI's own evidence.
+A positive observation lasts at most ten minutes. A failed check records
+its reason for up to one minute. The service rechecks near expiry and the
+operator can use `subscription_check` immediately. No external JSON file
+or manual observation can grant access to this route. A provider refusal
+can override a recent positive observation. Unlinking disables renewal.
+Snapshots read saved observations without invoking the CLI.
+
+For the other subscription clients an operator can authorize a trusted
+verifier to refresh observations while
 Core runs. Supply `serve --subscription-evidence-dir "$EVIDENCE_DIR"` at
 startup. Use a canonical, private directory owned by the service user
 (mode 0700 on Linux). The verifier should atomically replace a regular

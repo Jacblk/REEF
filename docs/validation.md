@@ -22,17 +22,46 @@ The [pinned decision register](https://github.com/Jacblk/REEF/blob/3f675ba3b66ee
 is the historical evidence index, including connector-loss and coordinator-handoff
 scope. A report's PASS never silently broadens its original fault model.
 
-The earlier Codex app-server adapter and its operator guide have been retired in
-favor of the Reef-owned multi-provider harness (`ReefAgentBackend`) and
-`ACPBackend`; see [model connections and authentication](model-authentication.md).
+The current Codex CLI supplies isolated steps to the Reef-owned multi-provider
+harness (`ReefAgentBackend`). External agent connections use `ACPBackend`. See [model connections and authentication](model-authentication.md).
 
 The [Reef-owned harness record](reef-agent.md#verification) separately covers
-direct Reef OAuth inference, dynamic capability discovery and a completed
+historical inference through the removed OAuth route, dynamic capability discovery and a completed
 multi-step member task whose file output was independently calculated. A prior
 unconfirmed model response remains unknown. Deterministic tests cover script
 creation/use, revocation, interruption and process-loss recovery; production
 isolation, live script/network/installation autonomy and host-loss recovery are
 not established by that run.
+
+## Subscription and interrupted chat checks
+
+The [Codex CLI checks](../tests/core/test_codex_cli.py) use an executable
+protocol fixture to validate identity pinning, allowance, model choice,
+credential changes and original-operation recovery. The [Grok and Kimi
+Code checks](../tests/core/test_coding_subscriptions.py) exercise device
+login, cancellation, renewal, session isolation and member tool proposals.
+The [client research notes](subscription-provider-research.md#evidence-and-limits)
+distinguish these fixtures from checks using vendor binaries and local
+simulated upstream services.
+
+A disposable upgrade rehearsal created a profile using the pre-change
+source at `a34725a`. It simulated a DeepSeek stream loss on request 17,
+after 16 settled tool exchanges, and saved three more messages whose wakes
+were refused. A separate OpenAI member had a verified registration and a
+refused wake due to unknown subscription availability. Opening that profile
+with the new service preserved the four DeepSeek messages and the original
+unknown result. The service isolated the interrupted session only after
+confirmation. The retired OpenAI registration remained inert until an
+operator linked a new Codex account and explicitly reassigned the member.
+A second restart preserved the results without replay. In a separate case
+an unresolved OpenAI request prevented reassignment.
+
+[Recovery tests](../tests/core/test_model_recovery.py) cover stale
+confirmation, startup and resumed work, unresolved tool effects and
+interruptions on either side of the local generation change. The [desktop
+tests](../desktop/src/App.test.tsx) check saved receipts, failed history
+reads and lost acknowledgements. These checks establish local behavior
+only. They cannot determine whether a provider billed a lost request.
 
 ## Optional off-host backup
 

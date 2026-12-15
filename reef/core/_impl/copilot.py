@@ -18,7 +18,7 @@ import time
 from reef._foundation import canonical, digest, safe_directory, trusted_ancestors
 from reef.brains import AuthRequired, CopilotModel, ModelStepError, RefreshUnknown
 
-from .copilot_profiles import CopilotProfile
+from .client_profiles import ClientProfile
 from .model_access import _MemberModelPolicy
 
 
@@ -71,7 +71,7 @@ class _Bridge:
     def __init__(self, python, folder, *, login=False):
         if not python or not folder:
             raise AuthRequired(_UNAVAILABLE)
-        self.profile = CopilotProfile(folder, login=login)
+        self.profile = ClientProfile(folder, login=login, storage="copilot-sdk")
         folder = self.profile.home
         self.buffer = bytearray()
         self.process = None

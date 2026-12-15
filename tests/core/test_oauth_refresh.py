@@ -1,66 +1,44 @@
-"""Scheduled OAuth maintenance uses the explicit operator command and exit status."""
+"""Old browser and scheduled OpenAI refresh commands are no longer available."""
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import runpy
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from reef.brains import RefreshUnknown
 
-
-class OAuthRefreshCommandTests(unittest.TestCase):
-    def invoke(self, *options, result=None, failure=None):
-        calls = []
-
-        def refresh(**arguments):
-            calls.append(arguments)
-            if failure is not None:
-                raise failure
-            return result or {"state": "ready", "auth_method": "oauth"}
-
+class SubscriptionCommandTests(unittest.TestCase):
+    def invoke(self, *options):
         output, errors = io.StringIO(), io.StringIO()
-        with (patch("reef.core._impl.runtime.Core", return_value=SimpleNamespace(
-                  models=SimpleNamespace(refresh=refresh))) as core,
-              patch("sys.argv", ["reef.core", "--root", "unused-profile", "refresh", *options]),
+        with (patch("reef.core._impl.runtime.Core") as core,
+              patch("sys.argv", ["reef.core", "--root", "unused-profile", *options]),
               redirect_stdout(output), redirect_stderr(errors)):
+            core.return_value.check_codex.return_value = {"status": "known", "result": {"eligible": True}}
             with self.assertRaises(SystemExit) as stopped:
                 runpy.run_module("reef.core", run_name="__main__")
         rendered = output.getvalue()
-        return stopped.exception.code, json.loads(rendered) if rendered else None, calls, core
+        return stopped.exception.code, json.loads(rendered) if rendered else None, core
 
-    def test_scheduled_refresh_accepts_a_five_minute_window(self):
-        code, result, calls, _ = self.invoke("--refresh-window-seconds", "300")
-        self.assertEqual(code, 0)
-        self.assertEqual(result["result"]["state"], "ready")
-        self.assertEqual(calls, [{"refresh_window_seconds": 300}])
-
-    def test_default_keeps_thirty_seconds_and_invalid_windows_do_not_open_core(self):
-        code, _, calls, _ = self.invoke()
-        self.assertEqual(code, 0)
-        self.assertEqual(calls, [{"refresh_window_seconds": 30}])
-        for value in ("-1", "301", "1.5"):
-            with self.subTest(value=value):
-                code, _, calls, core = self.invoke("--refresh-window-seconds", value)
+    def test_retired_browser_and_refresh_commands_have_no_side_effects(self):
+        for options in (("login",), ("login", "openai-oauth", "--port", "9000"),
+                        ("refresh", "--refresh-window-seconds", "300"), ("refresh",)):
+            with self.subTest(options=options):
+                code, _, core = self.invoke(*options)
                 self.assertEqual(code, 2)
-                self.assertEqual(calls, [])
                 core.assert_not_called()
-
-    def test_attention_states_and_profile_contention_are_visible_to_scheduler(self):
-        for state, reason in (("auth_required", "oauth_invalid_grant"),
-                              ("unknown", "credential_exchange_unconfirmed")):
-            with self.subTest(state=state):
-                code, result, calls, _ = self.invoke(result={"state": state, "reason": reason})
-                self.assertEqual(code, 2)
-                self.assertEqual(result["result"], {"state": state, "reason": reason})
-                self.assertEqual(len(calls), 1)
-        code, result, calls, _ = self.invoke(failure=RefreshUnknown("oauth_profile_busy"))
+        code, result, core = self.invoke("login", "openai-oauth")
         self.assertEqual(code, 2)
-        self.assertEqual(result, {"status": "unknown", "reason": "oauth_profile_busy"})
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["reason"], "unknown_api_provider")
+        self.assertEqual(core.return_value.mock_calls, [])
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_login_links_only_the_requested_registered_account(self):
+        account = "a" * 32
+        code, result, core = self.invoke("login", "codex", "--account", account)
+        self.assertEqual(code, 0)
+        self.assertTrue(result["result"]["eligible"])
+        core.return_value.check_codex.assert_called_once_with(account, link=True)
+        for options in ((), ("--account", account, "--stdin"), ("--account", account, "--endpoint", "https://invalid")):
+            code, _, core = self.invoke("login", "codex", *options)
+            self.assertEqual(code, 2)
+            core.return_value.check_codex.assert_not_called()

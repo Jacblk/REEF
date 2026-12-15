@@ -543,6 +543,25 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(json.loads(outputs[0]["output"])["result"], {"total": 11})
         self.assertNotIn("Text-only fallback", json.dumps(context))
 
+    def test_oversized_serialized_client_request_holds_without_charging_a_model_step(self):
+        from reef.brains import CodingCliModel, ModelRequestPolicy
+        measured, sent = [], []
+
+        def serialize(data):
+            body = json.dumps({"content": data.decode("utf8")}).encode()
+            measured.append(len(body))
+            return body, len(body)
+
+        model = CodingCliModel(lambda *args: sent.append(True), endpoint="fixture-cli", serialize=serialize)
+        backend = self.backend(model, request_policy=ModelRequestPolicy(max_request_bytes=1024))
+        result = backend.submit(self.call, "Offline " + "x" * 500, self.events.append, self.guard)
+        self.assertGreater(measured[0], 1024)
+        self.assertEqual(sent, [])
+        self.assertEqual((result.state, result.reason), ("held", "context_budget_exceeded"))
+        journal = backend.inspect(self.call)
+        self.assertEqual(journal["model_steps"], 0)
+        self.assertEqual(journal["steps"][0]["phase"], "not_sent")
+
     def test_oversized_initial_context_fails_without_model_dispatch(self):
         model = ScriptedModel()
         call = replace(self.call, connection=replace(self.connection, options={"max_context_bytes": 20}))

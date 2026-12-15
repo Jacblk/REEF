@@ -4,7 +4,7 @@ import remarkGfm from "remark-gfm";
 import {
   AlertCircle,
   ArrowDown,
-  CheckCheck,
+  Check,
   Clock,
   Info,
   Mail,
@@ -32,7 +32,16 @@ import {
   StatusPill,
   TechnicalDetails,
 } from "../../components/ui/Primitives";
+import { WakeStatus } from "./WakeStatus";
 import { LOCAL_REEF_ID } from "../../../electron/shared";
+
+interface SendReceipt extends Pick<ChatMessage, "wake" | "wakes"> {
+  operation_id: string;
+  conversation_id: string;
+  saved: boolean;
+}
+
+const lostReply = () => ({ status: "unknown" as const, result: null, reason: "service_reply_unknown" });
 
 interface MentionTag {
   memberId: string;
@@ -65,6 +74,8 @@ export const ChatView: React.FC = () => {
   const [history, setMessages] = useState<ChatMessage[]>([]);
   const [olderCursor, setOlderCursor] = useState(0);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyIssue, setHistoryIssue] = useState<string | null>(null);
+  const [savedReceipt, setSavedReceipt] = useState<SendReceipt | null>(null);
 
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [group, setGroupDetail] = useState<GroupDetail | null>(null);
@@ -129,7 +140,7 @@ export const ChatView: React.FC = () => {
       const revision = ++listRevision.current;
       const reply = await request<{
         conversations: ConversationItem[]; human_id: string; next_cursor: string | null;
-      }>("conversations", { cursor });
+      }>("conversations", { cursor }).catch(lostReply);
       if (revision !== listRevision.current || reply.status !== "known" || !reply.result) return;
       const page = reply.result;
       const incoming = page.conversations.filter((c) => c.kind === "group" || c.kind === "private");
@@ -165,15 +176,18 @@ export const ChatView: React.FC = () => {
       try {
         const reply = await request<{
           conversation_id: string; human_id: string; messages: ChatMessage[]; next_cursor: number;
-        }>("conversation_history", { conversation_id: convId, before, limit: 32 });
+        }>("conversation_history", { conversation_id: convId, before, limit: 32 }).catch(lostReply);
         if (revision !== historyRevision.current || activeId.current !== convId) return;
         if (reply.status !== "known" || reply.result?.conversation_id !== convId) {
+          setHistoryIssue(reply.reason ?? "service_reply_unknown");
           setMessages([]);
           setOlderCursor(0);
           setGroupDetail(null);
           return;
         }
         const page = reply.result;
+        setHistoryIssue(null);
+        if (!before) setSavedReceipt(null);
         setHumanId(page.human_id);
         const list = page.messages.filter((msg) => msg.expires_ns > Date.now() * 1e6);
         setMessages((prev) => before ? [...list, ...prev] : list);
@@ -207,6 +221,8 @@ export const ChatView: React.FC = () => {
 
   useEffect(() => {
     activeId.current = selectedConversationId;
+    setHistoryIssue(null);
+    setSavedReceipt(null);
     setMessages([]);
     setOlderCursor(0);
     setGroupDetail(null);
@@ -273,6 +289,19 @@ export const ChatView: React.FC = () => {
     composerRef.current?.focus();
   };
 
+  const showReceipt = async (receipt: SendReceipt) => {
+    if (!receipt.saved) {
+      pushToast("warning", lang === "zh" ? "消息未保存。" : "Message was not saved.");
+      return;
+    }
+    if (activeId.current !== receipt.conversation_id) return;
+    setDraft("");
+    setMentions([]);
+    setSavedReceipt(receipt);
+    await loadHistory(receipt.conversation_id);
+    await loadConversations();
+  };
+
   const handleSend = async () => {
     if (!activeConversation || !canSend || sending || uncertainSendOp) return;
     const trimmed = draft.trim();
@@ -287,19 +316,17 @@ export const ChatView: React.FC = () => {
       args.membership_id = groupDetail.membership_id;
     }
     setSending(true);
+    setSavedReceipt(null);
     try {
-      const reply = await request("conversation_send", args, "normal");
-      if (reply.status === "unknown") {
-        recordUncertainOp({ operationId, kind: "message", targetId: conversationId, profileId: connection.profileId });
-      } else if (reply.status === "rejected") {
+      const reply = await request<SendReceipt>("conversation_send", args, "normal").catch(lostReply);
+      const receipt = reply.result;
+      if (reply.status === "rejected") {
         pushToast("warning", translateReason(reply.reason, lang));
-      } else if (reply.result?.saved !== true) {
-        pushToast("warning", lang === "zh" ? "消息未保存。" : "Message was not saved.");
-      } else if (activeId.current === conversationId) {
-        setDraft("");
-        setMentions([]);
-        await loadHistory(conversationId);
-        await loadConversations();
+      } else if (reply.status !== "known" || receipt?.operation_id !== operationId ||
+          receipt.conversation_id !== conversationId || typeof receipt.saved !== "boolean") {
+        recordUncertainOp({ operationId, kind: "message", targetId: conversationId, profileId: connection.profileId });
+      } else {
+        await showReceipt(receipt);
       }
     } finally {
       setSending(false);
@@ -309,7 +336,8 @@ export const ChatView: React.FC = () => {
   const handleCheckUncertainReceipt = async () => {
     if (!uncertainSendOp || !activeConversation) return;
     const conversationId = activeConversation.conversation_id;
-    const reply = await request("conversation_lookup", { operation_id: uncertainSendOp }, "priority");
+    const reply = await request<SendReceipt>("conversation_lookup", { operation_id: uncertainSendOp }, "priority")
+      .catch(lostReply);
     const receipt = reply.result;
     if (reply.status !== "known" || receipt?.operation_id !== uncertainSendOp ||
         receipt.conversation_id !== conversationId || typeof receipt.saved !== "boolean") {
@@ -317,17 +345,7 @@ export const ChatView: React.FC = () => {
       return;
     }
     clearUncertainOp(uncertainSendOp);
-    if (!receipt.saved) {
-      pushToast("warning", lang === "zh" ? "消息未保存。" : "Message was not saved.");
-      return;
-    }
-    pushToast("success", t.chat.savedTooltip);
-    if (activeId.current === conversationId) {
-      setDraft("");
-      setMentions([]);
-      await loadHistory(conversationId);
-      await loadConversations();
-    }
+    await showReceipt(receipt);
   };
 
   const handleOpenPrivate = async () => {
@@ -657,7 +675,17 @@ export const ChatView: React.FC = () => {
                 </div>
               )}
 
-              {messages.length === 0 ? (
+              {historyIssue ? (
+                <div role="status" className="space-y-2 rounded-xl border border-[var(--border-subtle)] p-4 text-sm">
+                  <p>{t.chat.historyUnavailable} {translateReason(historyIssue, lang)}</p>
+                  {savedReceipt?.conversation_id === activeConversation.conversation_id && (
+                    <div className="text-right">
+                      {t.chat.latestSaved}
+                      <WakeStatus message={savedReceipt} displayName={displayName} />
+                    </div>
+                  )}
+                </div>
+              ) : messages.length === 0 ? (
                 <div className="py-12 text-center text-xs text-[var(--text-muted)]">
                   {t.chat.emptyMessages}
                 </div>
@@ -674,16 +702,13 @@ export const ChatView: React.FC = () => {
                           {msg.is_human ? t.chat.you : msg.author_name}
                         </span>
                         <span>{formatTimestamp(msg.accepted_ns, lang)}</span>
-                        <span
-                          title={msg.retention_saved ? t.chat.savedTooltip : t.chat.unsavedTooltip}
-                          className="inline-flex items-center"
-                        >
-                          {msg.retention_saved ? (
-                            <CheckCheck className="h-3 w-3 text-emerald-500" />
-                          ) : (
-                            <Clock className="h-3 w-3 text-amber-500" />
-                          )}
-                        </span>
+                        {msg.is_human && (
+                          <span title={msg.retention_saved ? t.chat.savedTooltip : t.chat.unsavedTooltip}
+                            className="inline-flex items-center gap-1">
+                            {msg.retention_saved ? <Check className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
+                            {msg.retention_saved ? t.chat.saved : t.chat.pending}
+                          </span>
+                        )}
                       </div>
                       <div
                         className={`rounded-2xl px-4 py-2.5 shadow-2xs ${
@@ -696,6 +721,7 @@ export const ChatView: React.FC = () => {
                           <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.body}</ReactMarkdown>
                         </div>
                       </div>
+                      {msg.is_human && <WakeStatus message={msg} displayName={displayName} />}
                     </div>
                   </div>
                 ))

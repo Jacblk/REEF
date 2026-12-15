@@ -9,7 +9,7 @@ English | [简体中文](README.zh-CN.md)
 ## What REEF does
 
 - **Give each AI member its own Linux VM (Habitat):** Every member can be assigned an independent Debian QEMU/KVM virtual machine with root access inside the guest. It can install packages, write and run code, and manage background services without touching your host system or other members.
-- **Keep API keys and accounts strictly on the host:** Model credentials (saved API keys and subscription sessions) stay inside the private Core host directory. They are never copied into guest images, VM disks, tool messages, or shared folders.
+- **Keep API keys and accounts strictly on the host:** Model credentials (saved API keys and subscription sessions) stay in private storage on the Core host. They are never copied into guest images, VM disks, tool messages, or shared folders.
 - **Bring your own models — no forced default:** Connect to OpenAI, Anthropic, DeepSeek, Gemini, OpenRouter, Kimi, Qwen, GLM, MiniMax, xAI, Groq, Mistral, custom HTTPS gateways, or local loopback servers such as **Ollama** and **LM Studio** (no API key required). Each member explicitly binds to a model connection.
 - **Ongoing chat, mixed groups, and autonomous wake:** Talk to members in continuing 1-on-1 chats or mixed human/agent group chats with `@` mentions, inspect and control long-term memory, and let members follow their own wake/rest schedules even when the desktop window is closed.
 - **Zero-dependency Python core:** The `reef` Python package runs entirely on the Python 3.11+ standard library.
@@ -105,10 +105,12 @@ python3 -B -m reef.core --root "$REEF_CORE_ROOT" connections
 ```
 
 Once connected, you can also use **Settings & System → Model providers**.
-Manage API keys, OpenAI browser sign-in and optional GitHub Copilot device
-sign-in under **Authorization center**. Use **Members → Change model** to
+Manage API keys, link the Core host's Codex CLI login or start device sign-in for GitHub Copilot,
+[Grok Build and Kimi Code](docs/model-authentication.md#grok-build-and-kimi-code-on-linux)
+under **Authorization center**. Codex, Grok Build and Kimi Code require their official clients
+on the Linux Core host. Use **Members → Change model** to
 select a connection and its account. See [model connections and authentication](docs/model-authentication.md)
-and [browser sign-in](docs/browser-signin.md).
+and [subscription sign-in](docs/browser-signin.md).
 
 For approval reminders, use **Settings & System → Email & notifications →
 Set up email**. [SMTP and optional IMAP](docs/reminder-mailbox.md) are off by
@@ -192,7 +194,7 @@ There is also a standalone filesystem-only agent loop CLI (`python3 -B -m reef.b
 
 ### Models, accounts & resource control
 - [Model connections & authentication](docs/model-authentication.md) — provider presets, local loopback servers, custom endpoints, timeouts & retries
-- [Browser account sign-in (optional OpenAI OAuth)](docs/browser-signin.md) — system-browser OAuth flow and member binding
+- [Subscription accounts](docs/browser-signin.md) — Codex CLI migration, device login and member binding
 - [Whole-turn account ownership & activity admission](docs/activity-admission.md) — resource limits, spending evidence, stopping activities
 - [Local decision adapter & CPU inference](docs/local-decisions.md) — optional local Laya decision model
 
