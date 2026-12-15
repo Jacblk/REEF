@@ -174,6 +174,24 @@ class LocalReefTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(control.read_text(), "keep")
 
+    def test_unavailable_system_catalog_blocks_guest_ports_but_not_local_creation(self):
+        system = self.parent / "system-ports"
+        system.mkdir()
+        system.chmod(0o755)
+        self.track_children()
+        reef = LocalReef()
+        first = reef.connect(create=True)["result"]
+        self.assertEqual(first["service"]["state"], "ready")
+        self.assertFalse(reef.catalog_available)
+        self.assertEqual(Core(reef.root).habitat_capacity()["ports"]["reason"], "habitat_port_catalog_unavailable")
+        self.assertFalse(self.ports.exists())
+        self.assertEqual(list(system.iterdir()), [])
+        self.assertEqual(stat.S_IMODE(system.stat().st_mode), 0o755)
+        system.chmod(0o700)
+        again = reef.connect()["result"]
+        self.assertTrue(reef.catalog_available)
+        self.assertEqual(first["service"]["pid"], again["service"]["pid"])
+
     def test_uses_the_existing_system_catalog_and_rejects_a_changed_runtime(self):
         system = self.parent / "system-ports"
         system.mkdir(mode=0o700)
@@ -197,6 +215,7 @@ class LocalReefTests(unittest.TestCase):
         progress = []
         first = reef.connect(create=True, progress=progress.append)["result"]
         self.assertIn("preparing", progress)
+        self.assertTrue(reef.catalog_available)
         self.assertEqual(first["service"]["state"], "ready")
         self.assertEqual(stat.S_IMODE(self.ports.stat().st_mode), 0o700)
         self.assertEqual(first["service"]["pid"], self.children[0].pid)

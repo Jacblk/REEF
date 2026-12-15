@@ -50,11 +50,21 @@ SOFTWARE.
 
 ## Debian guest in the Linux desktop packages
 
-The packaged guest contains Debian 13 (trixie) amd64 software, including the
-Linux kernel and GNU GRUB. Each component retains its own license. See
-`/usr/share/doc/*/copyright` and `/usr/share/common-licenses/` inside the
-guest. The corresponding Debian source packages and version list accompany
-the installers in `Reef-Debian-sources.tar` on the same release page.
+The packaged guest contains Debian 13 (trixie) amd64 software. Each
+component retains its own license. The main upstream notices include
+
+- Linux kernel, Copyright 1991–2012 Linus Torvalds and many others,
+  GNU General Public License version 2.
+- GNU GRUB, Copyright 1999–2009 Free Software Foundation, Inc.,
+  GNU General Public License version 3 or later.
+
+The Linux build appends the per-package notices, exceptions and shared
+license texts from `/usr/share/doc/*/copyright` and `/usr/share/common-licenses/`
+in the guest to the installed `resources/THIRD_PARTY_NOTICES.md`. The build
+checks that each installed Debian package provides a copyright file.
+
+The corresponding Debian source packages and version list accompany the
+installers in `Reef-Debian-sources.tar` on the same release page.
 REEF's guest overlay and disk assembly instructions are in
 `tools/build_debian_guest.py`, `tools/package_desktop_guest.py` and
 `desktop/scripts/` in the linked REEF source revision.

@@ -37,12 +37,15 @@ def main():
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft != resource.RLIM_INFINITY and soft < 4096:
         resource.setrlimit(resource.RLIMIT_NOFILE, (4096 if hard == resource.RLIM_INFINITY else min(4096, hard), hard))
+    reef = LocalReef()
     try:
-        LocalReef().connect(create=sys.argv[1] == "--create", progress=report)
+        reef.connect(create=sys.argv[1] == "--create", progress=report)
     except LocalReefError as error:
         report(error.reason)
         return 1
-    if not shutil.which("qemu-system-x86_64"):
+    if not reef.catalog_available:
+        report("ready_without_ports")
+    elif not shutil.which("qemu-system-x86_64"):
         report("ready_without_qemu")
     elif not os.access("/dev/kvm", os.R_OK | os.W_OK):
         report("ready_without_kvm")

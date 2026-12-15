@@ -7,6 +7,8 @@ import re
 import stat
 import tarfile
 
+from reef._foundation import release_file_cache
+
 
 def _bundled_file(path, limit):
     info = path.lstat()
@@ -59,6 +61,7 @@ def install_image(bundle, target, disk_mb):
                 _write_disk(source, target, member.size)
             if archive.next() is not None:
                 raise ValueError("Unexpected guest archive entry")
+        release_file_cache(stream.fileno())
     with target.open("rb") as disk:
         disk.seek(510)
         if disk.read(2) != b"\x55\xaa":

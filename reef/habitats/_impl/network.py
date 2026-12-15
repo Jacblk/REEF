@@ -150,16 +150,20 @@ def _desktop_directory():
     return home / ".reef-qemu-ports"
 
 
-def prepare_desktop_catalog():
-    """Only an explicit desktop install may initialize the account-wide root."""
-    if not os.path.lexists(_SYSTEM_PORTS):
-        path = _desktop_directory()
-        home = safe_directory(path.parent)
-        trusted_ancestors(home)
-        if home.stat().st_uid != os.geteuid():
-            raise ValueError("habitat_port_catalog_unavailable")
-        path.mkdir(mode=0o700, exist_ok=True)
-    host_directory()
+def desktop_catalog_available(*, initialize=False):
+    """Only a new desktop install may create the account-wide catalog root."""
+    try:
+        if initialize and not os.path.lexists(_SYSTEM_PORTS):
+            path = _desktop_directory()
+            home = safe_directory(path.parent)
+            trusted_ancestors(home)
+            if home.stat().st_uid != os.geteuid():
+                return False
+            path.mkdir(mode=0o700, exist_ok=True)
+        host_directory()
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def host_directory():

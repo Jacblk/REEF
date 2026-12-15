@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import type { ProfileStore } from "./profiles";
-import { LOCAL_REEF_ID, LOCAL_STAGES, type LocalStage, type ConnectionProfile } from "./shared";
+import { isLocalWarning, LOCAL_REEF_ID, LOCAL_STAGES, type LocalStage, type ConnectionProfile } from "./shared";
 
 const failures = new Set([
   "python_required", "unsupported_host", "unsafe_location", "missing_profile", "profile_unavailable",
@@ -44,7 +44,7 @@ export function runSetup(repo: string, create: boolean, report: Progress): Promi
       }
     });
     child.on("close", (code) => {
-      if (code === 0 && ["ready", "ready_without_qemu", "ready_without_kvm"].includes(last)) resolve(last);
+      if (code === 0 && (last === "ready" || isLocalWarning(last))) resolve(last);
       else if (code !== 0 && failures.has(last)) resolve(last);
       else resolve("preparation_failed");
     });

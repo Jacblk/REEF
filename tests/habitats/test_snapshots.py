@@ -80,6 +80,35 @@ class DiskCopyTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             copy_disk(self.template, self.target, self.size)
 
+    @unittest.skipUnless(hasattr(os, "posix_fadvise"), "Linux page cache hints")
+    def test_offline_disk_work_releases_clean_pages_before_authorization(self):
+        released = set()
+        synced = set()
+        sync = os.fsync
+
+        def flush(fd):
+            sync(fd)
+            synced.add(os.fstat(fd).st_ino)
+
+        def release(fd, offset, length, advice):
+            self.assertEqual((offset, length, advice), (0, 0, os.POSIX_FADV_DONTNEED))
+            released.add(os.fstat(fd).st_ino)
+
+        source = self.template.stat().st_ino
+        with patch("os.posix_fadvise", side_effect=release), patch("os.fsync", side_effect=flush):
+            _, pin = pin_content(self.template, self.size)
+            self.assertIn(source, released)
+            released.clear()
+
+            def authorize():
+                # Both the source and the synchronized private copy can be reclaimed.
+                return source in released and bool((released - {source}) & synced)
+
+            copy_disk(self.template, self.target, self.size, authorize=authorize, source_pin=pin)
+        self.assertIn(self.target.stat().st_ino, released)
+        with patch("os.posix_fadvise", side_effect=OSError(errno.EOPNOTSUPP, "No cache hints")):
+            copy_disk(self.target, self.root / "snapshot.raw", self.size)
+
     def test_late_revocation_cannot_replace_an_existing_slot(self):
         copy_disk(self.template, self.target, self.size)
         saved = self.root / "snapshot.raw"

@@ -21,6 +21,16 @@ def digest(value):
     return hashlib.sha256(canonical(value).encode("ascii")).hexdigest()
 
 
+def release_file_cache(descriptor):
+    """Let Linux reclaim clean pages after one-off image reads and writes."""
+    try:
+        os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError):
+        # Filesystems may decline this hint. Integrity and admission checks
+        # always run independently of whether the kernel reclaimed any pages.
+        pass
+
+
 def safe_directory(path):
     path = Path(path).absolute()
     if path.resolve() != path or not path.is_dir():

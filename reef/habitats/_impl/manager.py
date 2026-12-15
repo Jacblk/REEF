@@ -31,7 +31,7 @@ def _private(path):
 
 class QemuManager:
     _private_directory = staticmethod(_private)
-    prepare_desktop_catalog = staticmethod(network.prepare_desktop_catalog)
+    desktop_catalog_available = staticmethod(network.desktop_catalog_available)
 
     def recovery_snapshot(self, context, *, emit=None, defer=False):
         """Hold a journal barrier and export metadata without observing a guest.

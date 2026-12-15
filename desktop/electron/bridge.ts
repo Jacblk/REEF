@@ -5,6 +5,7 @@ import type { LocalSetup } from "./local";
 import {
   BridgeStateEvent,
   ConnectionProfile,
+  isLocalWarning,
   LOCAL_REEF_ID,
   LocalWarning,
   posixShellQuote,
@@ -167,7 +168,7 @@ export class BridgeManager {
         if (generation === this.generation) this.changeState(profile, false, null, { localStage });
       }).catch(() => "preparation_failed");
       if (generation !== this.generation) return this.state;
-      if (outcome === "ready_without_qemu" || outcome === "ready_without_kvm") localWarning = outcome;
+      if (isLocalWarning(outcome)) localWarning = outcome;
       else if (outcome !== "ready") return this.changeState(profile, false, outcome);
     }
     if (profile.mode === "demo") {

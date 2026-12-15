@@ -20,6 +20,15 @@ RUN --mount=type=secret,id=tls,mode=0444 set -eu; \
     xargs -a /versions apt-get -o Acquire::https::CaInfo=/run/secrets/tls --only-source --download-only source; \
     cp /versions /sources/packages.txt; tar --sort=name --owner=0 --group=0 -cf /debian-sources.tar .
 
+FROM system AS notices
+RUN --network=none chroot /system sh -ec ' \
+    for package in $(dpkg-query -W -f="\${Package}\\n"); do \
+        test -s "/usr/share/doc/$package/copyright" || { echo "Missing notice for $package" >&2; exit 1; }; \
+    done; \
+    for file in /usr/share/doc/*/copyright /usr/share/common-licenses/*; do \
+        printf "\\n### %s\\n\\n" "$file"; sed "s/^/    /" "$file"; \
+    done' > /debian-notices.md
+
 FROM system AS disk
 COPY reef.tar assemble_guest.py /
 RUN --network=none python3 -IB /assemble_guest.py
@@ -27,3 +36,4 @@ RUN --network=none python3 -IB /assemble_guest.py
 FROM scratch
 COPY --from=disk /output/ /guest/
 COPY --from=sources /debian-sources.tar /Reef-Debian-sources.tar
+COPY --from=notices /debian-notices.md /debian-notices.md

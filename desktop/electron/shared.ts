@@ -6,7 +6,12 @@
 export const LOCAL_REEF_ID = "reef-local";
 export const LOCAL_STAGES = ["checking", "preparing", "verifying", "configuring", "starting", "connecting"] as const;
 export type LocalStage = (typeof LOCAL_STAGES)[number];
-export type LocalWarning = "ready_without_qemu" | "ready_without_kvm";
+const LOCAL_WARNINGS = ["ready_without_qemu", "ready_without_kvm", "ready_without_ports"] as const;
+export type LocalWarning = (typeof LOCAL_WARNINGS)[number];
+
+export function isLocalWarning(value: string): value is LocalWarning {
+  return LOCAL_WARNINGS.some((warning) => warning === value);
+}
 
 export type ConnectionMode = "local" | "ssh" | "demo";
 

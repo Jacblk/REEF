@@ -53,8 +53,12 @@ to `~/.local/share/reef/local/`. Keep the whole private directory together,
 including the template, Core stores, revision keys and versioned Python
 runtime. The runtime survives AppImage unmounts. The [account-wide port
 catalog](habitat-operations.md#prepare-the-host-and-upgrade-existing-profiles)
-is shared with other Core profiles. UI preferences and connection paths
-live in the user's Electron data directory.
+is shared with other Core profiles. Run member VMs under one Linux account
+per host network. Separate accounts cannot see each other's reservations
+for stopped VMs. If the catalog is unavailable, you can
+still create a Reef and add members. Allocating and starting VMs require
+access to the original catalog under its owning account. UI preferences
+and connection paths live in the user's Electron data directory.
 
 If setup fails, follow the displayed advice and retry. Incomplete setup
 is staged separately. A missing or unrecognized saved profile is never

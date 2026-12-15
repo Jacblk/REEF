@@ -47,6 +47,16 @@ describe("Desktop local setup", () => {
     expect(run).toHaveBeenCalledTimes(2);
   });
 
+  it("uses the same private profile for relative XDG paths and preserves Unicode in absolute paths", () => {
+    const home = path.join(temporaryHome(), "用户, Reef");
+    const store = new ProfileStore(home);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_DATA_HOME", "relative/path");
+    expect(localSetup(store, "/packaged", true).profile.coreRoot).toBe(path.join(home, ".local/share/reef/local/core"));
+    vi.stubEnv("XDG_DATA_HOME", home);
+    expect(localSetup(store, "/packaged", true).profile.coreRoot).toBe(path.join(home, "reef/local/core"));
+  });
+
   it("reads only allowlisted events and ignores diagnostics and inherited Python overrides", async () => {
     if (process.platform !== "linux") return;
     const root = temporaryHome();
@@ -64,6 +74,8 @@ describe("Desktop local setup", () => {
     const progress = vi.fn();
     expect(await runSetup(root, true, progress)).toBe("ready_without_kvm");
     expect(progress.mock.calls).toEqual([["preparing"]]);
+    fs.writeFileSync(script, "print('ready_without_ports')\n");
+    expect(await runSetup(root, true, progress)).toBe("ready_without_ports");
     fs.writeFileSync(script, "print('/private-path')\n");
     expect(await runSetup(root, true, progress)).toBe("preparation_failed");
     fs.writeFileSync(script, "print('image_invalid')\nraise SystemExit(1)");

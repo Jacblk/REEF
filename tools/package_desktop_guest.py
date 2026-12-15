@@ -24,6 +24,13 @@ def main():
             "--build-arg", "PACKAGES=" + ",".join(PACKAGES),
             "--output", "type=local,dest=" + str(desktop / "build"), ".",
         ], cwd=context, check=True)
+    build = desktop / "build"
+    # Make every guest license readable on the host before any VM is run.
+    notices = (TOOLS.parent / "THIRD_PARTY_NOTICES.md").read_bytes()
+    guest = (build / "debian-notices.md").read_bytes()
+    if not guest:
+        raise ValueError("Missing Debian copyright notices")
+    (build / "THIRD_PARTY_NOTICES.md").write_bytes(notices + guest)
 
 
 if __name__ == "__main__":

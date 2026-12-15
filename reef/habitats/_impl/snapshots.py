@@ -9,7 +9,7 @@ import re
 import stat
 import tempfile
 
-from reef._foundation import safe_directory
+from reef._foundation import release_file_cache, safe_directory
 from . import copy_space
 
 
@@ -116,6 +116,7 @@ def pin_content(source, size, *, template=False):
         for _, chunk in _disk_chunks(stream, size, include_holes=True):
             hasher.update(chunk)
         content = hasher.hexdigest()
+        release_file_cache(stream.fileno())
     if not _unchanged(before, checked_file(source, size, private=not template)):
         raise ValueError("Disk changed while hashing")
     return content, before
@@ -150,6 +151,8 @@ def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, aut
                     writer.truncate(birth_bytes)
                 writer.flush()
                 os.fsync(fd)
+                release_file_cache(fd)
+                release_file_cache(reader.fileno())
                 staged = os.fstat(fd)
             if authorize is not None and authorize() is not True:
                 raise PermissionError("Current disk operation authority unavailable")

@@ -1961,6 +1961,17 @@ class Core:
         current = self._current(exact=True)
         self.profile = self._profiles.save(current, updated, self._validate_connections, migrate=migrate)
 
+    def _stage_desktop_paths(self, destination):
+        """Bind a freshly provisioned desktop profile to its final location."""
+        with self.execution_owner(), _configuration_lock(self.root):
+            image = self.root.parent / "debian.raw"
+            if (self.profile["image"] != str(image) or self.profile["oauth_profile"] != str(self.root / "oauth")
+                    or "local_desktop" in self.profile or os.path.lexists(destination.parent)):
+                raise ValueError("Unexpected desktop installation state")
+            self._save_profile({**self.profile, "local_desktop": 1,
+                                "image": str(destination.parent / image.name),
+                                "oauth_profile": str(destination / "oauth")})
+
     def migrate_connections(self):
         """Verify and import legacy connection state with exclusive offline ownership."""
         with self.execution_owner(), _configuration_lock(self.root):

@@ -88,10 +88,13 @@ and erasure each require separate authority.
 **Create local Reef** handles this for a fresh desktop installation. It
 uses the existing system catalog when present. Otherwise it prepares
 `.reef-qemu-ports` in the Core account's registered home, with mode 0700.
+Use one Core account per host network, including desktop installations.
 Every profile of that account uses the same catalog even if its environment
 or data location differs. Preserve this directory with the host. Never
 introduce a second catalog or move an existing one while reservations exist.
-A mismatched catalog binding blocks new claims and launches.
+A mismatched catalog binding blocks new claims and launches. Reef Desktop
+can still create the local profile and register members. Reopening a
+profile never initializes a replacement catalog for missing reservations.
 
 For a separately managed host without a desktop catalog, follow these steps.
 

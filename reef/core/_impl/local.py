@@ -20,7 +20,7 @@ from reef.habitats import QemuManager
 from .local_image import install_image
 from .ownership import ExecutionOwnership
 from .profile_store import ProfileStore
-from .runtime import Core, _configuration_lock
+from .runtime import Core
 from .service import CoreServiceClient
 
 
@@ -131,6 +131,7 @@ class LocalReef:
             base = Path.home() / ".local" / "share"
         self.root = base / "reef" / "local" / "core"
         self._child = None
+        self.catalog_available = False
 
     def connect(self, *, create=False, progress=None):
         """Return a verified ready snapshot. Opening a missing Reef never creates one."""
@@ -145,7 +146,8 @@ class LocalReef:
         failure = "unsafe_location"
         try:
             with _setup_lock(workspace.parent):
-                if not os.path.lexists(workspace):
+                first_use = not os.path.lexists(workspace)
+                if first_use:
                     if not create:
                         raise LocalReefError("missing_profile")
                     failure = "preparation_failed"
@@ -156,6 +158,9 @@ class LocalReef:
                 if (profile.get("principal") != "uid:" + str(os.getuid())
                         or profile.get("enabled") is not True or profile.get("local_desktop") != 1):
                     raise LocalReefError(failure)
+                # Missing host ports prevent VM operations only. Never replace
+                # an existing profile's missing reservation directory on reopen.
+                self.catalog_available = QemuManager.desktop_catalog_available(initialize=first_use)
                 report("connecting")
                 return self._connect(report)
         except OSError as error:
@@ -192,10 +197,7 @@ class LocalReef:
             report("configuring")
             if core.measure_resources(uuid4().hex)["status"] != "known":
                 raise LocalReefError("capacity_unavailable")
-            with core.execution_owner(), _configuration_lock(core.root):
-                core._save_profile({**core.profile, "local_desktop": 1,
-                                    "image": str(workspace / image.name), "oauth_profile": str(self.root / "oauth")})
-            QemuManager.prepare_desktop_catalog()
+            core._stage_desktop_paths(self.root)
             _sync(staged)
             if os.path.lexists(workspace):
                 raise LocalReefError("profile_unavailable")
