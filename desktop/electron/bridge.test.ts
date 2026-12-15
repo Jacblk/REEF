@@ -83,6 +83,45 @@ describe("Electron bridge & security validation", () => {
     ).toThrow();
   });
 
+  it("publishes a desktop profile only after setup and authenticated readiness", async () => {
+    const proc = makeFakeChild();
+    const profile = { id: "reef-local", name: "Local Reef", mode: "local" as const, coreRoot: "/core" };
+    const saved: string[] = [];
+    const manager = new BridgeManager("/repo", (command, args) => {
+      expect(command).toBe("/usr/bin/python3");
+      expect(args.slice(0, 3)).toEqual(["-I", "-B", "/repo/tools/reef_desktop_bridge.py"]);
+      return proc;
+    });
+    proc.stdin.on("data", (chunk) => {
+      const { id, action } = JSON.parse(String(chunk));
+      expect(saved).toEqual([]);
+      const result = action === "bridge_ping" ? { bridge_version: 1 } : { service: { state: "ready" } };
+      proc.stdout.write(JSON.stringify({ id, reply: { status: "known", result } }) + "\n");
+    });
+    const setup = { profile, prepare: async () => "image_invalid", save: () => saved.push("ok") };
+    expect(await manager.connect(profile, setup)).toMatchObject({ connected: false, detail: "image_invalid" });
+    expect(saved).toEqual([]);
+    const state = await manager.connect(profile, { ...setup, prepare: async (progress) => {
+      progress("verifying");
+      expect(manager.getState().localStage).toBe("verifying");
+      return "ready_without_kvm";
+    } });
+    expect(state).toMatchObject({ connected: true, localWarning: "ready_without_kvm" });
+    expect(saved).toEqual(["ok"]);
+    manager.disconnect();
+  });
+
+  it("does not replace another profile when local preparation finishes late", async () => {
+    const profile = { id: "reef-local", name: "Local Reef", mode: "local" as const, coreRoot: "/core" };
+    const manager = new BridgeManager("/repo", () => { throw Error("Unexpected launch"); });
+    const first = manager.connect(profile, {
+      profile, prepare: async () => "ready", save: () => { throw Error("Unexpected save"); },
+    });
+    const second = await manager.connect({ id: "demo", name: "Preview", mode: "demo", coreRoot: "" });
+    await first;
+    expect(manager.getState()).toEqual(second);
+  });
+
   it("requires a responding Core, even when the Python bridge can answer ping", async () => {
     const proc = makeFakeChild();
     proc.stdin.on("data", (chunk) => {

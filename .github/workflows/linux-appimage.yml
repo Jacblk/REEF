@@ -1,4 +1,4 @@
-name: Stage Linux AppImage
+name: Stage Linux desktop packages
 
 # A dedicated staging branch selects an existing tag, e.g. release/appimage-v0.1.0.
 # PRs and ordinary pushes to main never receive release permissions.
@@ -17,7 +17,7 @@ jobs:
   build:
     if: "!github.event.deleted"
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       commit: ${{ steps.source.outputs.commit }}
@@ -46,7 +46,7 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
-      - name: Test and package the Linux x64 AppImage
+      - name: Test and package the Linux x64 desktop
         id: package
         working-directory: desktop
         shell: bash
@@ -60,16 +60,25 @@ jobs:
           npm ci
           npm run typecheck
           npm test
-          npm run package -- --linux AppImage --x64
-          image="release/Reef-${TAG#v}.AppImage"
+          npm run package:linux
+          cd release
+          cp ../build/Reef-Debian-sources.tar .
+          image="Reef-${TAG#v}.AppImage"
+          deb="reef-desktop_${TAG#v}_amd64.deb"
           test -x "$image"
-          digest=$(sha256sum "$image" | cut -d' ' -f1)
+          test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          sha256sum "$image" "$deb" Reef-Debian-sources.tar > SHA256SUMS
+          digest=$(sha256sum SHA256SUMS | cut -d' ' -f1)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-x64
-          path: desktop/release/Reef-*.AppImage
+          path: |
+            desktop/release/Reef-*.AppImage
+            desktop/release/reef-desktop_*_amd64.deb
+            desktop/release/Reef-Debian-sources.tar
+            desktop/release/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -77,7 +86,7 @@ jobs:
   stage:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -87,7 +96,7 @@ jobs:
           name: linux-x64
           path: assets
 
-      - name: Attach the verified image and checksum to the empty draft
+      - name: Attach verified Linux packages, sources and checksums to the empty draft
         working-directory: assets
         shell: bash
         env:
@@ -98,11 +107,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           image="Reef-${TAG#v}.AppImage"
-          test -f "$image"
-          test ! -L "$image"
-          sha256sum "$image" > SHA256SUMS
-          test "$(cut -d' ' -f1 SHA256SUMS)" = "$DIGEST"
-          cat SHA256SUMS
+          deb="reef-desktop_${TAG#v}_amd64.deb"
+          files=("$image" "$deb" Reef-Debian-sources.tar)
+          for file in "${files[@]}" SHA256SUMS; do
+            test -f "$file"
+            test ! -L "$file"
+          done
+          test "$(sha256sum SHA256SUMS | cut -d' ' -f1)" = "$DIGEST"
+          sha256sum "${files[@]}" | cmp - SHA256SUMS
 
           repo="repos/$GH_REPO"
           test "$(gh api "$repo/commits/refs/tags/$TAG" --jq .sha)" = "$COMMIT"
@@ -123,7 +135,7 @@ jobs:
                 (.assets | map({key: .name, value: .digest}) | from_entries) == $files'
           }
           check_draft
-          for file in "$image" SHA256SUMS; do
+          for file in "${files[@]}" SHA256SUMS; do
             digest=$(sha256sum "$file" | cut -d' ' -f1)
             curl --fail-with-body --silent --show-error --output /dev/null \
               --header "Authorization: Bearer $GH_TOKEN" \

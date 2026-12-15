@@ -2,12 +2,14 @@ import { app, BrowserWindow, clipboard, ipcMain, shell } from "electron";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BridgeManager } from "./bridge";
+import { localSetup } from "./local";
 import { OAuthTunnelManager } from "./oauthTunnel";
 import { ProfileStore } from "./profiles";
 import {
   BridgeStateEvent,
   ConnectionProfile,
   DesktopPreferences,
+  LOCAL_REEF_ID,
   ProfileStoreData,
   RequestLane,
 } from "./shared";
@@ -34,7 +36,7 @@ function ensureCliProfile(store: ProfileStoreData, cliRoot: string | null): Prof
   if (!cliRoot) {
     return store;
   }
-  const existing = store.profiles.find((p) => p.mode === "local" && p.coreRoot === cliRoot);
+  const existing = store.profiles.find((p) => p.id !== LOCAL_REEF_ID && p.mode === "local" && p.coreRoot === cliRoot);
   if (existing) {
     return { ...store, activeProfileId: existing.id };
   }
@@ -89,6 +91,12 @@ function createWindow(): void {
   });
 }
 
+function connectLocal(create: boolean) {
+  oauthTunnel.close();
+  const setup = localSetup(profileStore, localRepoRoot, create);
+  return bridge.connect(setup.profile, setup);
+}
+
 function registerIpc(): void {
   bridge.onStateChange((event: BridgeStateEvent) => {
     if (!event.connected) oauthTunnel.close();
@@ -96,6 +104,10 @@ function registerIpc(): void {
       mainWindow.webContents.send("reef:bridge:state-changed", event);
     }
   });
+
+  if (process.platform === "linux" && process.arch === "x64") {
+    ipcMain.handle("reef:local:create", () => connectLocal(true));
+  }
 
   ipcMain.handle("reef:profiles:get", () => profileStore.load());
 
@@ -128,6 +140,7 @@ function registerIpc(): void {
         detail: "profile_not_found",
       } satisfies BridgeStateEvent;
     }
+    if (target.id === LOCAL_REEF_ID) return connectLocal(false);
     profileStore.save({ ...current, activeProfileId: target.id });
     return bridge.connect(target);
   });
@@ -199,7 +212,8 @@ app.whenReady().then(async () => {
   createWindow();
 
   if (activeProfile && activeProfile.mode !== "demo") {
-    void bridge.connect(activeProfile);
+    if (activeProfile.id === LOCAL_REEF_ID) void connectLocal(false);
+    else void bridge.connect(activeProfile);
   }
 
   app.on("activate", () => {

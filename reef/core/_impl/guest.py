@@ -11,9 +11,10 @@ import threading
 import time
 from uuid import uuid4
 
-from reef._foundation import digest
+from reef._foundation import digest, unix_socket_address
 from reef.capabilities import Context, WorkspaceAdapter
 from reef.capabilities.contracts import CommandSpec, Field, Outcome, json_copy
+from .ownership import exclusive_file_lock
 
 
 MAX_FRAME = 32768
@@ -51,17 +52,8 @@ class GuestChannel:
 
     @contextmanager
     def _exclusive(self):
-        with self._thread_lock:
-            import fcntl
-            lock_path = self.path.with_name("guest-channel.lock")
-            if lock_path.is_symlink():
-                raise ValueError("Redirected guest transport lock")
-            descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                yield
-            finally:
-                os.close(descriptor)
+        with self._thread_lock, exclusive_file_lock(self.path.with_name("guest-channel.lock")):
+            yield
 
     def request(self, method, *, context=None, **arguments):
         identity = uuid4().hex
@@ -81,7 +73,8 @@ class GuestChannel:
             deadline = time.monotonic() + self.timeout_seconds
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                 connection.settimeout(self.timeout_seconds)
-                connection.connect(str(self.path))
+                with unix_socket_address(self.path) as address:
+                    connection.connect(address)
                 if not os.path.samestat(info, self.path.lstat()):
                     raise ValueError("Guest socket changed during connection")
                 if self.peer_pid is not None:

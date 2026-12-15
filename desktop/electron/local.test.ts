@@ -1,0 +1,73 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { localSetup, runSetup } from "./local";
+import { ProfileStore } from "./profiles";
+import { LOCAL_REEF_ID } from "./shared";
+
+const tmp: string[] = [];
+
+function temporaryHome() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "Reef user, "));
+  tmp.push(root);
+  vi.stubEnv("XDG_DATA_HOME", root);
+  return root;
+}
+
+afterEach(() => {
+  for (const root of tmp.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+});
+
+describe("Desktop local setup", () => {
+  it("uses only the installed helper, preserves unrelated profiles and never recreates a saved profile", async () => {
+    const root = temporaryHome();
+    const store = new ProfileStore(root);
+    const preview = { id: "demo", name: "Preview", mode: "demo" as const, coreRoot: "" };
+    store.save({ ...store.load(), profiles: [preview], activeProfileId: preview.id });
+    const run = vi.fn().mockResolvedValue("ready");
+    const first = localSetup(store, "/packaged", true, run);
+    const progress = vi.fn();
+    expect(await first.prepare(progress)).toBe("ready");
+    expect(run).toHaveBeenCalledWith("/packaged", true, progress);
+    expect(store.load().activeProfileId).toBe("demo");
+    first.save();
+    expect(store.load()).toMatchObject({
+      activeProfileId: LOCAL_REEF_ID,
+      profiles: [{ id: LOCAL_REEF_ID, mode: "local", coreRoot: path.join(root, "reef/local/core") }, preview],
+    });
+    const reopen = localSetup(store, "/latest", true, run);
+    await reopen.prepare(progress);
+    expect(run).toHaveBeenLastCalledWith("/latest", false, progress);
+    reopen.save();
+    expect(store.load().profiles).toHaveLength(2);
+    store.save({ ...store.load(), profiles: [{ ...first.profile, pythonExecutable: "/untrusted" }] });
+    expect(await localSetup(store, "/packaged", false, run).prepare(progress)).toBe("profile_unavailable");
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads only allowlisted events and ignores diagnostics and inherited Python overrides", async () => {
+    if (process.platform !== "linux") return;
+    const root = temporaryHome();
+    vi.stubEnv("PYTHONPATH", "/private-path");
+    fs.mkdirSync(path.join(root, "tools"));
+    const script = path.join(root, "tools/reef_local_setup.py");
+    fs.writeFileSync(script, [
+      "import sys, os",
+      "assert sys.flags.isolated and sys.argv[1:] == ['--create']",
+      "assert 'PYTHONPATH' not in os.environ",
+      "print('preparing')",
+      "print('/private-path', file=sys.stderr)",
+      "print('ready_without_kvm')",
+    ].join("\n"));
+    const progress = vi.fn();
+    expect(await runSetup(root, true, progress)).toBe("ready_without_kvm");
+    expect(progress.mock.calls).toEqual([["preparing"]]);
+    fs.writeFileSync(script, "print('/private-path')\n");
+    expect(await runSetup(root, true, progress)).toBe("preparation_failed");
+    fs.writeFileSync(script, "print('image_invalid')\nraise SystemExit(1)");
+    expect(await runSetup(root, true, progress)).toBe("image_invalid");
+    expect(progress.mock.calls).toEqual([["preparing"]]);
+  });
+});

@@ -57,28 +57,42 @@ def _copy_sparse(source, target, size):
         if exc.errno not in (errno.EXDEV, errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL, errno.ENOSYS):
             raise
     target.truncate(size)
-    pos = 0
+    for pos, chunk in _disk_chunks(source, size, include_holes=False):
+        target.seek(pos)
+        target.write(chunk)
+
+
+def _disk_chunks(source, size, *, include_holes):
+    """Read allocated extents without filling the page cache with sparse holes."""
     zeros = bytes(1048576)
+    pos = 0
     while pos < size:
-        try:
-            pos = source.seek(pos, os.SEEK_DATA)
-            end = source.seek(pos, os.SEEK_HOLE)
-        except OSError as exc:
-            if exc.errno == errno.ENXIO:
-                break
-            if exc.errno not in (errno.EINVAL, errno.EOPNOTSUPP):
-                raise
-            end = size
-        if not pos < end <= size:
-            raise ValueError("Disk extents changed during copy")
+        start, end = pos, size
+        if hasattr(os, "SEEK_DATA") and hasattr(os, "SEEK_HOLE"):
+            try:
+                start = source.seek(pos, os.SEEK_DATA)
+            except OSError as exc:
+                if exc.errno == errno.ENXIO:  # All remaining bytes are holes.
+                    start = size
+                elif exc.errno not in (errno.EINVAL, errno.EOPNOTSUPP):
+                    raise
+            else:
+                end = source.seek(start, os.SEEK_HOLE)
+        if not pos <= start <= end <= size or start == end < size:
+            raise ValueError("Disk extents changed during read")
+        if include_holes:
+            while pos < start:
+                chunk = zeros[:start - pos]
+                yield pos, chunk
+                pos += len(chunk)
+        pos = start
         source.seek(pos)
         while pos < end:
             chunk = source.read(min(len(zeros), end - pos))
             if not chunk:
-                raise ValueError("Disk was truncated during copy")
-            if chunk != zeros[:len(chunk)]:
-                target.seek(pos)
-                target.write(chunk)
+                raise ValueError("Disk was truncated during read")
+            if include_holes or chunk != zeros[:len(chunk)]:
+                yield pos, chunk
             pos += len(chunk)
 
 
@@ -89,7 +103,7 @@ def _unchanged(first, current):
 def pin_content(source, size, *, template=False):
     """Bind SHA-256 to the same source inode through publication."""
     before = checked_file(source, size, private=not template)
-    with source.open("rb") as stream:
+    with source.open("rb", buffering=0) as stream:
         if not _unchanged(before, os.fstat(stream.fileno())):
             raise ValueError("Changed disk source")
         if template:
@@ -98,8 +112,10 @@ def pin_content(source, size, *, template=False):
             stream.seek(510)
             if stream.read(2) != b"\x55\xaa":
                 raise ValueError("Debian template lacks an MBR signature")
-            stream.seek(0)
-        content = hashlib.file_digest(stream, "sha256").hexdigest()
+        hasher = hashlib.sha256()
+        for _, chunk in _disk_chunks(stream, size, include_holes=True):
+            hasher.update(chunk)
+        content = hasher.hexdigest()
     if not _unchanged(before, checked_file(source, size, private=not template)):
         raise ValueError("Disk changed while hashing")
     return content, before

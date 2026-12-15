@@ -15,6 +15,7 @@ import stat
 import time
 from uuid import uuid4
 
+from reef._foundation import trusted_ancestors
 from reef.brains import AuthRequired, CredentialBroker, DeepSeekResponsesModel
 from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
 from .model_access import _MemberModelPolicy
@@ -44,11 +45,7 @@ def _directory(path):
         info = path.stat()
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
             raise PermissionError("Credential directory must be private to the core account")
-        for parent in path.parents:
-            info = parent.stat()
-            root_sticky = info.st_uid == 0 and info.st_mode & stat.S_ISVTX
-            if info.st_uid not in {0, os.geteuid()} or info.st_mode & 0o022 and not root_sticky:
-                raise PermissionError("Credential ancestors must prevent replacement by other accounts")
+        trusted_ancestors(path.parent)
     elif os.name != "nt":
         raise PermissionError("Protected API credentials are unsupported on this platform")
 

@@ -16,6 +16,8 @@
 
 ## 快速开始
 
+**Linux x64** · [`.deb` 安装包](https://github.com/Jacblk/REEF/releases/latest) → **Reef** → **创建本地 Reef** → **申请新成员** · [安装指南](docs/desktop-release.md#first-launch)
+
 根据你的目的，选择最合适的一条上手路径：
 
 1. [只想先看看桌面端界面（最快，无需虚拟机和 API Key）](#1-体验桌面端界面最快无需虚拟机和-api-key)
@@ -30,19 +32,7 @@
 
 #### 方式 A：下载 Linux x64 预构建安装包
 
-从 [GitHub Releases](https://github.com/Jacblk/REEF/releases) 下载最新的 `.AppImage` 或 `.deb` 安装包以及 `SHA256SUMS`，先校验哈希再运行：
-
-```sh
-sha256sum --check --ignore-missing SHA256SUMS
-
-# 便携版 AppImage
-chmod +x Reef-0.1.0.AppImage
-./Reef-0.1.0.AppImage
-
-# 或在 Debian/Ubuntu 上安装 .deb
-sudo apt install ./reef-desktop_0.1.0_amd64.deb
-reef-desktop
-```
+[GitHub Releases](https://github.com/Jacblk/REEF/releases) · [`.deb` / AppImage / SHA256SUMS](docs/desktop-release.md#choose-a-package)
 
 > 当前早期版本尚未进行代码签名。关于无 FUSE 环境下的运行方式、卸载命令与本地打包流程，请查看 [Linux 桌面端发布指南](docs/desktop-release.md)。
 
@@ -60,7 +50,7 @@ npm run dev:electron
 
 ### 2. 在 Linux 上完整部署（Core 服务 + 桌面端）
 
-如果你想运行真实的 AI 成员、独立虚拟机和持久化聊天，请在非 root 的 Linux x64 账号下启动 **Core 后台服务**，再用桌面端连接（本机直连，或从 macOS/Windows/其他 Linux 通过 SSH 远程连接）。
+**创建本地 Reef** → [安装指南](docs/desktop-release.md#first-launch) · **自建 Core / SSH** ↓
 
 #### 环境准备
 

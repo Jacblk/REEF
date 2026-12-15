@@ -4,8 +4,70 @@ import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { createBrowserClient, DemoCoreBackend } from "./api/demoBackend";
 import { MESSAGES } from "./i18n/translations";
+import type { ReefDesktopAPI } from "../electron/preload";
+import { LOCAL_REEF_ID, type BridgeStateEvent } from "../electron/shared";
 
 describe("REEF Desktop human-centered UI & safety invariants", () => {
+  it("offers private local setup on supported desktops, shows progress, recovers and opens member approvals", async () => {
+    const user = userEvent.setup();
+    const backend = createBrowserClient();
+    await backend.disconnect();
+    const starting = { connected: false, profileId: LOCAL_REEF_ID, mode: "local" as const, detail: null };
+    let notify!: (event: BridgeStateEvent) => void;
+    let finish!: (event: BridgeStateEvent) => void;
+    const createLocalReef = vi.fn()
+      .mockImplementationOnce(() => new Promise<BridgeStateEvent>((done) => {
+        finish = done;
+        notify({ ...starting, localStage: "verifying" });
+      }))
+      .mockResolvedValueOnce({ ...starting, connected: true, localWarning: "ready_without_kvm" });
+    const client: ReefDesktopAPI = {
+      ...backend, platform: "linux", createLocalReef,
+      onConnectionState(listener) { notify = listener; return () => {}; },
+      request: vi.fn().mockResolvedValue({ status: "known", result: { members: [], births: { requests: [] }, conversations: [], invitations: [] }, reason: null }),
+    };
+    render(<App clientOverride={client} />);
+    expect(createLocalReef).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Create local Reef" }));
+    expect(await screen.findByText(MESSAGES.en.local.verifying)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create local Reef" })).toBeNull();
+    await act(async () => finish({ ...starting, detail: "image_invalid" }));
+    expect(await screen.findByText(MESSAGES.en.reasons.image_invalid)).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Toggle language"));
+    await user.click(await screen.findByRole("button", { name: "重试" }));
+    expect(await screen.findByText(MESSAGES.zh.local.ready_without_kvm)).toBeInTheDocument();
+    expect((await screen.findAllByText("申请新成员")).length).toBeGreaterThan(0);
+    expect(createLocalReef).toHaveBeenCalledTimes(2);
+  });
+
+  it("reopens the saved local Reef and points an empty workspace to new members", async () => {
+    const user = userEvent.setup();
+    const backend = createBrowserClient();
+    await backend.disconnect();
+    await backend.saveProfiles({
+      ...(await backend.getProfiles()), activeProfileId: LOCAL_REEF_ID,
+      profiles: [{ id: LOCAL_REEF_ID, mode: "local", coreRoot: "/private", name: "Local Reef" }],
+    });
+    const client: ReefDesktopAPI = {
+      ...backend, platform: "linux", createLocalReef: vi.fn(),
+      connectProfile: vi.fn().mockResolvedValue({ connected: true, profileId: LOCAL_REEF_ID, mode: "local", detail: null }),
+      request: vi.fn().mockResolvedValue({ status: "known", result: { members: [], births: { requests: [] }, conversations: [], invitations: [] }, reason: null }),
+    };
+    render(<App clientOverride={client} />);
+    await user.click(await screen.findByRole("button", { name: "Open local Reef" }));
+    expect(client.connectProfile).toHaveBeenCalledWith(LOCAL_REEF_ID);
+    expect(client.createLocalReef).not.toHaveBeenCalled();
+    expect(await screen.findByText(MESSAGES.en.local.next)).toBeInTheDocument();
+  });
+
+  it("keeps the browser preview separate from local setup", async () => {
+    const client = createBrowserClient();
+    await client.disconnect();
+    render(<App clientOverride={client} />);
+    expect(await screen.findByText(MESSAGES.en.app.launchPreview)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create local Reef" })).toBeNull();
+  });
+
   it("excludes internal spec codes and raw enum names from user-facing EN/ZH dictionaries", () => {
     const serialized = JSON.stringify(MESSAGES);
     for (const forbidden of ["B46", "B54", "B55", "B62", "B56", "emergency_stop", "sealed_member", "human_cancelled"]) {

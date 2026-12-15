@@ -14,7 +14,7 @@ import sys
 import time
 from uuid import UUID
 
-from reef._foundation import canonical
+from reef._foundation import canonical, unix_socket_address
 from reef.habitats.contracts import PORTS_PER_MEMBER
 from .deployments import binary_digest
 from .network import check_descriptors, check_ports_free, validate_ports
@@ -61,7 +61,8 @@ class Qmp:
         self.stream = None
         self.index = 0
         try:
-            self.socket.connect(str(path))
+            with unix_socket_address(path) as address:
+                self.socket.connect(address)
             pid, uid, _ = struct.unpack("3i", self.socket.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             if uid != os.geteuid():
                 raise ValueError("QMP peer does not belong to the core account")
@@ -127,20 +128,31 @@ class LinuxQemuDriver:
             raise ValueError("qemu_binary_unavailable")
         return path
 
+    def _relative_paths(self, allocation):
+        # Direct children can use their own private directory as cwd. The
+        # systemd manager has a separate working directory and needs full paths.
+        return not self.managed_guests and ("," in str(allocation.runtime_dir) or any(
+            path is not None and len(os.fsencode(path)) > self.socket_path_limit
+            for path in (allocation.qmp_path, allocation.control_path)))
+
     def command(self, allocation):
-        binding = allocation.runtime_dir / "member.json"
-        for path in (allocation.qmp_path, allocation.control_path, allocation.disk_path, binding):
-            if path is None or "," in str(path):
+        relative = self._relative_paths(allocation)
+
+        def option(path):
+            if path is None or path.parent != allocation.runtime_dir or "," in path.name:
                 raise ValueError("unsupported_qemu_path")
+            if not relative and "," in str(path):
+                raise ValueError("unsupported_qemu_path")
+            return path.name if relative else str(path)
+
+        binding = allocation.runtime_dir / "member.json"
         # One controller keeps the boot disk's bus and guest device unchanged
         # and avoids consuming a new PCI slot for each additional volume.
         volumes = []
         if allocation.data_disks:
             volumes.extend(["-boot", "strict=on", "-device", "virtio-scsi-pci,id=reefdata"])
         for index, (path, _) in enumerate(allocation.data_disks):
-            if path.parent != allocation.runtime_dir or "," in str(path):
-                raise ValueError("unsupported_qemu_path")
-            volumes.extend(["-drive", f"file={path},format=raw,if=none,id=data{index},cache=none,discard=unmap",
+            volumes.extend(["-drive", f"file={option(path)},format=raw,if=none,id=data{index},cache=none,discard=unmap",
                             "-device", f"scsi-hd,drive=data{index},bus=reefdata.0,scsi-id=0,lun={index},"
                             f"serial=reefdata{index}"])
         validate_ports(allocation.host_port_start)
@@ -148,6 +160,8 @@ class LinuxQemuDriver:
                  for port in range(allocation.host_port_start, allocation.host_port_end + 1)
                  for protocol in ("tcp", "udp"))
         binary = self._binary(allocation.qemu_binary or self.qemu_binary)
+        if relative:
+            binary = os.path.abspath(binary)
         if allocation.deployment_version is not None and allocation.qemu_sha256 is None:
             raise ValueError("qemu_binary_unverified")
         if allocation.qemu_sha256 is not None and binary_digest(binary) != allocation.qemu_sha256:
@@ -156,13 +170,13 @@ class LinuxQemuDriver:
                 "-machine", "q35,accel=kvm,dump-guest-core=off,mem-merge=off", "-cpu", "host",
                 "-m", str(allocation.memory_mb), "-smp", str(allocation.vcpus),
                 "-name", "reef-" + allocation.member_id, "-uuid", allocation.vm_uuid,
-                "-fw_cfg", "name=opt/reef/member,file=" + str(binding),
+                "-fw_cfg", "name=opt/reef/member,file=" + option(binding),
                 "-netdev", "user,id=reefnet," + ",".join(rules),
                 "-device", "virtio-net-pci,netdev=reefnet",
-                "-serial", "null", "-chardev", "socket,id=reefctl,path=" + str(allocation.control_path)
+                "-serial", "null", "-chardev", "socket,id=reefctl,path=" + option(allocation.control_path)
                     + ",server=on,wait=off", "-serial", "chardev:reefctl",
-                "-qmp", "unix:" + str(allocation.qmp_path) + ",server=on,wait=off",
-                "-drive", "file=" + str(allocation.disk_path) + ",format=raw,if=none,id=state,cache=none",
+                "-qmp", "unix:" + option(allocation.qmp_path) + ",server=on,wait=off",
+                "-drive", "file=" + option(allocation.disk_path) + ",format=raw,if=none,id=state,cache=none",
                 "-device", "virtio-blk-pci,drive=state,bootindex=1",
                 *volumes,
                 "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
@@ -179,7 +193,7 @@ class LinuxQemuDriver:
 
         command = self.command(allocation)
         for path in (allocation.qmp_path, allocation.control_path):
-            if len(os.fsencode(path)) > self.socket_path_limit:
+            if len(os.fsencode(path.name if self._relative_paths(allocation) else path)) > self.socket_path_limit:
                 raise ValueError("runtime_socket_path_too_long")
             if os.path.lexists(path):
                 raise ValueError("runtime_socket_in_use")
@@ -242,7 +256,8 @@ class LinuxQemuDriver:
         if self.managed_guests:
             pid = self._managed_launch(allocation.start_id, command)
         else:
-            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            child = subprocess.Popen(command, cwd=allocation.runtime_dir if self._relative_paths(allocation) else None,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
                                      env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, umask=0o077)
             _CHILDREN[allocation.start_id] = child

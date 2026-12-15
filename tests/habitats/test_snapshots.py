@@ -1,6 +1,7 @@
 """One durable disk snapshot per habitat. No native VM is launched."""
 
 import errno
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -8,12 +9,12 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from reef.capabilities import Context
 from reef.habitats import QemuManager
-from reef.habitats._impl.snapshots import copy_disk
+from reef.habitats._impl.snapshots import copy_disk, pin_content
 from tests.habitats.test_manager import HabitatFixture
 
 
@@ -30,6 +31,35 @@ class DiskCopyTests(unittest.TestCase):
             stream.write(b"boot")
             stream.seek(self.size - 4)
             stream.write(b"tail")
+
+    def test_image_pin_hashes_the_complete_logical_disk_without_reading_holes(self):
+        with self.template.open("r+b") as disk:
+            disk.seek(510)
+            disk.write(b"\x55\xaa")
+            disk.seek(7 * 1048576 + 77)
+            disk.write(b"inside")
+            disk.truncate(self.size + 173)
+        with self.template.open("rb") as disk:
+            expected = hashlib.file_digest(disk, "sha256").hexdigest()
+
+        for sparse in (True, False):
+            with self.subTest(sparse=sparse), self.template.open("rb", buffering=0) as disk:
+                wrapped = MagicMock(wraps=disk)
+                wrapped.__enter__.return_value = wrapped
+                positions = []
+
+                def seek(offset, origin=os.SEEK_SET):
+                    if origin in (os.SEEK_DATA, os.SEEK_HOLE):
+                        positions.append(offset)
+                        if not sparse:
+                            raise OSError(errno.EINVAL, "Filesystem has no extent support")
+                    return disk.seek(offset, origin)
+
+                wrapped.seek.side_effect = seek
+                with patch.object(Path, "open", return_value=wrapped):
+                    observed, _ = pin_content(self.template, self.size + 173, template=True)
+                self.assertEqual(observed, expected)
+                self.assertTrue(positions)
 
     def test_without_reflink_a_sparse_template_makes_an_independent_private_disk(self):
         with patch("fcntl.ioctl", side_effect=OSError(errno.EOPNOTSUPP, "No reflink")):

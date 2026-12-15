@@ -32,6 +32,7 @@ import {
   StatusPill,
   TechnicalDetails,
 } from "../../components/ui/Primitives";
+import { LOCAL_REEF_ID } from "../../../electron/shared";
 
 interface MentionTag {
   memberId: string;
@@ -43,6 +44,7 @@ export const ChatView: React.FC = () => {
     t,
     lang,
     connection,
+    setRoute,
     snapshot,
     store,
     request,
@@ -95,6 +97,7 @@ export const ChatView: React.FC = () => {
   const composerRef = useRef<HTMLTextAreaElement>(null);
 
   const members = snapshot?.members ?? [];
+  const firstMember = connection.profileId === LOCAL_REEF_ID && snapshot?.registered_members === 0;
   const memberById = useMemo(() => {
     const map = new Map(members.map((m) => [m.member_id, m]));
     return map;
@@ -552,9 +555,11 @@ export const ChatView: React.FC = () => {
           <div className="flex flex-1 items-center justify-center">
             <EmptyState
               icon={<MessageSquarePlus className="h-5 w-5" />}
-              title={t.chat.emptyTitle}
-              body={t.chat.emptyBody}
-              action={
+              title={firstMember ? t.local.next : t.chat.emptyTitle}
+              body={firstMember ? t.local.first : t.chat.emptyBody}
+              action={firstMember ? (
+                <Button variant="primary" onClick={() => setRoute("onboarding")}>{t.app.navOnboarding}</Button>
+              ) : (
                 <div className="flex gap-2">
                   <Button
                     variant="primary"
@@ -569,7 +574,7 @@ export const ChatView: React.FC = () => {
                     {t.chat.newGroup}
                   </Button>
                 </div>
-              }
+              )}
             />
           </div>
         ) : (

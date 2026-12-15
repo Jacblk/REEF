@@ -1,5 +1,9 @@
 # Build the Debian guest disk
 
+The [Linux desktop packages](desktop-release.md#first-launch) include a
+complete disk. The instructions here are for operators running their own
+Core service or building a custom template.
+
 Build once on a trusted **Debian 13 (trixie) amd64** builder. Give Core the
 resulting raw disk. Allocation works offline from that file. Each member gets
 a writable copy of the whole OS and can replace any guest file, including the

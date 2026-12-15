@@ -1,46 +1,76 @@
 # Reef Desktop 0.1.0 for Linux x64
 
-Reef Desktop connects to a separately managed [Core service](desktop-service.md).
-The Debian package and AppImage contain the Electron UI, Python bridge and
-matching `reef` modules. Installation does not create a Core profile, start
-a service, provision guests, register a model account or enable backup.
-This release candidate is unsigned. Verify its source before installing.
+Both Linux packages include the desktop, Core, the Python bridge and a
+compressed Debian 13 guest template. Setup runs only after you choose
+**Create local Reef**. No guest boots and no model or backup is connected
+during installation.
 
 ## Choose a package
 
-On a Linux x86-64 desktop, put the artifact and `SHA256SUMS` in the same
-directory. Check the downloaded files with `sha256sum --check --ignore-missing SHA256SUMS`.
-Compare the expected digest with a trusted record. A checksum alone cannot
-establish publisher identity.
+Download one installer from [GitHub Releases](https://github.com/Jacblk/REEF/releases).
+These builds are unsigned. Compare its SHA-256 with a trusted record or
+the matching entry in `SHA256SUMS`. A checksum alone cannot establish
+publisher identity. The separate Debian source archive is for redistribution
+and inspection.
 
-- On Debian, run `sudo apt install ./reef-desktop_0.1.0_amd64.deb`. Open
-  **Reef** from the applications menu or run `reef-desktop` as your normal user.
-  To uninstall the client, use `sudo apt remove reef-desktop`.
-- For the portable build, run `chmod +x Reef-0.1.0.AppImage` followed by
-  `./Reef-0.1.0.AppImage`. If FUSE mounting is unavailable, try
-  `./Reef-0.1.0.AppImage --appimage-extract-and-run`. Chromium still needs a
-  working process sandbox. Prefer the Debian package on restricted systems.
-
-Closing or removing the client leaves the Core profile and its work intact.
-UI preferences and connection paths live in the user's Electron data directory.
-The client does not need administrator access to run.
+- **Debian 12+ and Ubuntu 24.04+ on x86-64**. Open the `.deb` with your
+  graphical software installer. Let it resolve Python 3.11+, QEMU and
+  SeaBIOS, then launch **Reef** from the applications menu. The installer
+  may ask for administrator approval and a connection to your OS repositories.
+- **Portable AppImage**. In file properties, allow execution and open the
+  AppImage as your normal user. Local setup uses `/usr/bin/python3` 3.11+.
+  The host needs FUSE or the AppImage extraction fallback
+  `./Reef-0.1.0.AppImage --appimage-extract-and-run`. Chromium requires a
+  working process sandbox. Prefer the Debian installer on restricted systems.
 
 ## First launch
 
-1. Choose **Open Interactive Preview** to explore synthetic data with no
-   Core connection. Use **Settings → Connections** for a real profile.
-2. For a local connection, run as the Core owner. Install Python 3.11 or
-   later, select **Local Linux**, and enter the absolute private profile
-   root on the same machine. Leave the checkout path blank to use the
-   packaged bridge. You can also launch with `--root "$REEF_CORE_ROOT"` or
-   export `REEF_CORE_ROOT` before starting the application.
-3. For SSH, use a trusted OpenSSH host with non-interactive authentication.
-   Specify the remote profile root and the absolute path to a matching REEF
-   checkout on the Linux host. Python and Core run on that host. The local
-   desktop needs an SSH client. Verify the server identity independently.
-4. Test the connection and connect. A test succeeds only after Core answers
-   a read-only snapshot request. If the connection fails, check the service,
-   profile ownership, Python executable and host paths.
+1. Choose **Create local Reef** on the welcome screen or under
+   **Settings → Connections**. The app prepares and checks the disk, measures
+   local resources and starts a private Core. The first check can take a
+   minute. No network download, terminal or administrator access is needed
+   after installation.
+2. In **New Members**, choose **Propose new member**. Review and approve
+   the proposal before assigning a member environment. You can register
+   members without a provider. Model access is a separate choice.
+3. Open the app again to reconnect. Closing the window detaches the client.
+   The private service can continue while you are logged in. After a reboot
+   or service exit, reopening the profile starts Core again. It never
+   automatically restarts a member VM.
+
+The guest template is a sparse 20 GiB logical disk. Allow at least 1 GiB
+of free space for first use on a filesystem that supports sparse files.
+Each allocated member can grow to its full disk budget and has a separate
+snapshot slot. Check [capacity and network exposure](habitat-operations.md)
+before starting guests. Running a member VM requires access to KVM and
+`qemu-system-x86_64` on the host. An unavailable hypervisor leaves your
+local records accessible.
+
+### Local data and recovery
+
+Reef stores the managed profile under `$XDG_DATA_HOME/reef/local/`, defaulting
+to `~/.local/share/reef/local/`. Keep the whole private directory together,
+including the template, Core stores, revision keys and versioned Python
+runtime. The runtime survives AppImage unmounts. The [account-wide port
+catalog](habitat-operations.md#prepare-the-host-and-upgrade-existing-profiles)
+is shared with other Core profiles. UI preferences and connection paths
+live in the user's Electron data directory.
+
+If setup fails, follow the displayed advice and retry. Incomplete setup
+is staged separately. A missing or unrecognized saved profile is never
+silently replaced. Removing a connection or uninstalling Reef with your
+software manager leaves the data and running work intact.
+
+### Other connection options
+
+- **Open Interactive Preview** uses synthetic data without creating local state in Core.
+- For an independently managed local service, choose **Local Linux** and
+  enter its private profile root. Leave the checkout blank for the packaged
+  bridge. `--root` and `REEF_CORE_ROOT` also select existing services.
+- For SSH, use a trusted OpenSSH host with non-interactive authentication,
+  a private profile root and the remote checkout path. Verify the server
+  identity independently. Both Python and Core run on that host.
+- A connection test reads a snapshot. It never starts or provisions Core.
 
 **Off-host backup is optional.** No repository, keys, schedule or recovery
 drill is required for a local-only installation. **Settings → System Health**
@@ -56,9 +86,15 @@ restore readiness. Guest disks are outside this backup scope.
 
 ## Build from the repository root
 
-Use Node 22.12+ in the 22.x series, npm and a Linux x64 build host.
-The first build downloads Electron and packaging tools. The version is shared
-by `pyproject.toml`, `desktop/package.json` and the desktop lockfile.
+Use Node 22.12+ in the 22.x series, npm, Python 3.11+ and Docker with
+BuildKit on a Linux x64 build host. The first build downloads Electron,
+packaging tools and signed Debian packages. Docker is only used at build time.
+`tools/package_desktop_guest.py` sends the allowlisted guest overlay, the
+assembler and its Dockerfile to the builder. No checkout or home directory is
+mounted. The offline stage creates and checks ext4, embeds GRUB in the
+pre-partition gap and exports a sparse archive with compressed and raw
+SHA-256 digests. A separate stage resolves the matching Debian source versions.
+The version is shared by `pyproject.toml`, `desktop/package.json` and the desktop lockfile.
 
 ```sh
 python -I -B tools/verify_repository.py
@@ -70,14 +106,15 @@ npm test
 npm audit --omit=dev
 npm run package:linux
 cd release
-sha256sum reef-desktop_0.1.0_amd64.deb Reef-0.1.0.AppImage > SHA256SUMS
+cp ../build/Reef-Debian-sources.tar .
+sha256sum Reef-0.1.0.AppImage reef-desktop_0.1.0_amd64.deb Reef-Debian-sources.tar > SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
 
-The build writes to the ignored `desktop/release/` directory. It never
+The build writes to the ignored `desktop/release/` and `desktop/build/` directories. It never
 publishes artifacts. Do not distribute the unpacked staging directory.
 
-## Stage a Linux x64 AppImage on GitHub
+## Stage Linux x64 packages on GitHub
 
 Create the version tag on a reviewed commit reachable from `main`. Create an
 empty draft release for that tag with the full commit SHA as its target.
@@ -86,9 +123,9 @@ Pushing a dedicated branch named `release/appimage-vX.Y.Z` triggers the
 `release/appimage-v0.1.0` selects `refs/tags/v0.1.0`.
 
 The read-only build job checks all three package versions, installs locked
-dependencies, runs the desktop checks and packages only the x64 AppImage.
-A separate job verifies its digest, the tag, the commit and the empty draft
-before uploading the AppImage and its single-entry `SHA256SUMS`. It leaves
+dependencies, runs the desktop checks and builds both packages.
+A separate job verifies the checksums, tag, commit and empty draft
+before uploading both packages, `Reef-Debian-sources.tar` and `SHA256SUMS`. It leaves
 the release in draft. Download the attachments, check their hashes, test
 the resulting package and update any digest in the release notes before
 publishing. A repeat run stops if the draft already has attachments.
@@ -102,6 +139,10 @@ or clear only the confirmed incomplete upload before retrying.
   any skips. Inspect the Debian metadata with `dpkg-deb --info` and its
   files with `dpkg-deb --contents`. Check the launcher, icon, ordinary
   user access, bridge, package modules and notices in both artifacts.
+- From a fresh account outside the checkout, disconnect the network after
+  installation. Create the local Reef, approve a test member, verify the
+  installed disk and reconnect after closing the app and after stopping
+  the disposable Core. No provider or running VM is needed.
 - From a fresh user directory outside the checkout, verify preview,
   failed connections, local chat, language switching and a clean exit.
   With a disposable offline Core, send one group message and verify one

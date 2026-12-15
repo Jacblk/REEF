@@ -47,3 +47,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Debian guest in the Linux desktop packages
+
+The packaged guest contains Debian 13 (trixie) amd64 software, including the
+Linux kernel and GNU GRUB. Each component retains its own license. See
+`/usr/share/doc/*/copyright` and `/usr/share/common-licenses/` inside the
+guest. The corresponding Debian source packages and version list accompany
+the installers in `Reef-Debian-sources.tar` on the same release page.
+REEF's guest overlay and disk assembly instructions are in
+`tools/build_debian_guest.py`, `tools/package_desktop_guest.py` and
+`desktop/scripts/` in the linked REEF source revision.

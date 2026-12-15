@@ -31,6 +31,31 @@ def safe_directory(path):
     return path
 
 
+def trusted_ancestors(directory):
+    """Reject a storage location another account could redirect on Linux."""
+    for parent in (directory, *directory.parents):
+        info = parent.stat()
+        root_sticky = info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+        if info.st_uid not in {0, os.geteuid()} or info.st_mode & 0o022 and not root_sticky:
+            raise PermissionError("Storage ancestors must prevent replacement by other accounts")
+
+
+@contextmanager
+def unix_socket_address(path):
+    """Address the same private Linux socket even under a long home directory."""
+    if len(os.fsencode(path)) < 108:
+        yield str(path)
+        return
+    # Pin the canonical directory for the syscall without changing cwd or
+    # moving the socket outside its original private directory.
+    parent = safe_directory(path.parent)
+    descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield f"/proc/self/fd/{descriptor}/{path.name}"
+    finally:
+        os.close(descriptor)
+
+
 def check_sqlite_sidecars(database, *, exact_mode=None):
     """Check the files currently named by SQLite, including dangling links."""
     for suffix in ("-journal", "-wal", "-shm"):

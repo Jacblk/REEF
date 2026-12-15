@@ -21,7 +21,7 @@ import time
 import unicodedata
 from uuid import uuid4
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, unix_socket_address
 from reef.brains import AuthRequired
 from reef.habitats import HabitatsAdapter
 from .habitat_console import defaults as hardware_defaults
@@ -2251,8 +2251,6 @@ class CoreService:
             raise PermissionError("The service requires a non-root owner")
         stop_event = stop_event or threading.Event()
         path = self.root / "control.sock"
-        if len(os.fsencode(path)) >= 108:
-            raise ValueError("Core path is too long for the local socket")
         if path.exists() or path.is_symlink():
             info = path.lstat()
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
@@ -2263,7 +2261,8 @@ class CoreService:
         review_pools = {"termination_stage_b": [], "habitat_suggest": [], "snapshot": [],
                         "snapshot_page": [], "resources": [], "accounts": []}
         try:
-            listener.bind(str(path))
+            with unix_socket_address(path) as address:
+                listener.bind(address)
             path.chmod(0o600)
             identity = (path.stat().st_dev, path.stat().st_ino)
             listener.listen(16)
@@ -2393,7 +2392,8 @@ class CoreServiceClient:
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                 peer.settimeout(self.timeout_seconds)
-                peer.connect(str(path))
+                with unix_socket_address(path) as address:
+                    peer.connect(address)
                 _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                 if uid != os.geteuid():
                     raise PermissionError("Untrusted service owner")

@@ -13,7 +13,7 @@ import {
   Server,
   Trash2,
 } from "lucide-react";
-import { type ConnectionMode, type ConnectionProfile, validatePublicLoginUrl, validateSshHost, validateSshUser } from "../../../electron/shared";
+import { LOCAL_REEF_ID, type ConnectionMode, type ConnectionProfile, validatePublicLoginUrl, validateSshHost, validateSshUser } from "../../../electron/shared";
 import { SettingsSection, useApp } from "../../state/AppContext";
 import { translateReason, translateState } from "../../i18n/translations";
 import { formatBytes, formatTimestamp, generateOperationId } from "../../types/reef";
@@ -30,6 +30,7 @@ export const SettingsView: React.FC = () => {
     snapshot,
     client,
     connectProfile,
+    openLocalReef,
     disconnect,
     saveProfiles,
     updatePreferences,
@@ -294,6 +295,17 @@ export const SettingsView: React.FC = () => {
                 </Button>
               </div>
 
+              {client.createLocalReef && !store.profiles.some((p) => p.id === LOCAL_REEF_ID) && (
+                <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+                  <p className="max-w-md text-sm text-[var(--text-secondary)]">{t.local.intro}</p>
+                  <Button size="sm" variant="primary" onClick={() => void openLocalReef()}>
+                    <Plus className="h-3.5 w-3.5" />{t.local.create}
+                  </Button>
+                </Card>
+              )}
+              {connection.localWarning && (
+                <p role="status" className="text-sm text-[var(--text-secondary)]">{t.local[connection.localWarning]}</p>
+              )}
               <div className="space-y-3">
                 {store.profiles.map((p) => {
                   const isActive = connection.profileId === p.id && connection.connected;
