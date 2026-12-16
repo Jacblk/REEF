@@ -1,5 +1,6 @@
 """End-to-end tests for multi-human REEF core, service, chat, lifecycle, and departure deletion."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import partial
 from pathlib import Path
@@ -869,6 +870,25 @@ class MultiHumanServiceTests(unittest.TestCase):
             self.assertTrue(restarted_core._decisions.is_terminated_sealed(alice_bot))
             self.assertFalse((restarted_core.root / "humans" / alice_id).exists())
 
+    def _wait_for_service(self, *, root=None, socket_path=None):
+        # bind() creates the path before the service sets permissions and calls listen().
+        deadline = time.monotonic() + 5
+        last_error = None
+        # Use the remaining startup budget, down to the client's minimum timeout.
+        while (remaining := deadline - time.monotonic()) >= .1:
+            client = CoreServiceClient(root, socket_path=socket_path, timeout_seconds=remaining)
+            try:
+                reply = client.request("humans")
+            except (FileNotFoundError, PermissionError) as error:
+                last_error = error
+            else:
+                if reply["status"] == "known":
+                    return
+                self.assertEqual((reply["status"], reply["reason"]), ("rejected", "service_unavailable"), reply)
+                last_error = reply["reason"]
+            time.sleep(.01)
+        self.fail(f"Service did not become ready within five seconds: {last_error}")
+
     def test_blocked_peer_check_does_not_block_the_next_control_connection(self):
         core = self._new_core()
         stop, blocked, release = threading.Event(), threading.Event(), threading.Event()
@@ -881,24 +901,27 @@ class MultiHumanServiceTests(unittest.TestCase):
                     release.wait(5)
                 return resolve(uid)
 
-            with patch.object(service, "_resolve_peer_human", side_effect=stalled):
-                server = threading.Thread(target=service.serve_forever, kwargs={"stop_event": stop}, daemon=True)
-                server.start()
-                deadline = time.monotonic() + 5
-                while not (core.root / "control.sock").exists() and time.monotonic() < deadline:
-                    time.sleep(.01)
-                first = threading.Thread(target=CoreServiceClient(core.root).request, args=("snapshot",), daemon=True)
-                first.start()
-                try:
-                    self.assertTrue(blocked.wait(2))
-                    second = CoreServiceClient(core.root, timeout_seconds=1)
-                    result = second.request("lookup", operation_id=_op())
-                    self.assertEqual(result["reason"], "operation_not_found", result)
-                finally:
-                    release.set()
-                    stop.set()
-                    first.join(5)
-                    server.join(5)
+            server = threading.Thread(target=service.serve_forever, kwargs={"stop_event": stop}, daemon=True)
+            server.start()
+            try:
+                self._wait_for_service(root=core.root)
+                client = CoreServiceClient(core.root)
+                with (
+                    patch.object(service, "_resolve_peer_human", side_effect=stalled),
+                    ThreadPoolExecutor(max_workers=1) as pool,
+                ):
+                    first = pool.submit(client.request, "snapshot")
+                    try:
+                        self.assertTrue(blocked.wait(2))
+                        second = CoreServiceClient(core.root, timeout_seconds=1)
+                        result = second.request("lookup", operation_id=_op())
+                        self.assertEqual(result["reason"], "operation_not_found", result)
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result(timeout=5)["status"], "known")
+            finally:
+                stop.set()
+                server.join(5)
 
     def test_shared_socket_transport_and_bridge_socket_mode(self):
         core = self._new_core()
@@ -915,9 +938,7 @@ class MultiHumanServiceTests(unittest.TestCase):
             )
             server.start()
             try:
-                deadline = time.monotonic() + 5.0
-                while not sock_path.exists() and time.monotonic() < deadline:
-                    time.sleep(0.02)
+                self._wait_for_service(socket_path=sock_path)
                 self.assertTrue(sock_path.exists())
 
                 # The service owner's local operator tools still use the private socket.
