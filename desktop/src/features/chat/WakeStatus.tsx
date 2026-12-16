@@ -26,7 +26,8 @@ export function WakeStatus({ message, displayName }: {
         {warning ? <AlertCircle className="h-3.5 w-3.5" /> :
           ["running", "admitted"].includes(state) && <Clock className="h-3 w-3" />}
         {message.wakes && <span>{displayName(wake.member_id)}</span>}
-        <span className="font-medium">{labels[state] ?? t.chat.uncertain}</span>
+        <span className="font-medium">{state === "isolated" && wake.automatic === true
+          ? t.chat.autoIsolated : labels[state] ?? t.chat.uncertain}</span>
         {wake.reason && <span title={wake.reason}>{translateReason(wake.reason, lang)}</span>}
         {warning && wake.member_id && (
           <button type="button" className="underline underline-offset-2" onClick={() => openMemberWorkspace(wake.member_id)}>

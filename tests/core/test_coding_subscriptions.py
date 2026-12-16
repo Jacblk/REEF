@@ -324,6 +324,26 @@ class CodingSubscriptionTests(unittest.TestCase):
         self.assertFalse(self.model_requests)
         self.assertFalse(self.credential_binds)
 
+    @unittest.skipUnless(sys.platform == "linux", "Host CLI profiles use Linux locks")
+    def test_cli_exit_before_input_rechecks_access_and_completes_the_original(self):
+        from tests.core._resource_fixture import observe
+        service = self.clients()
+        for provider, slug, model in _ROUTES:
+            with self.subTest(provider=provider):
+                member = self.member(name=provider, bind_account=False)
+                account = self.assign(service, provider, slug, model, member)
+                self.assertEqual(observe(self.core, account)["status"], "known")
+                self.core.configure_request(slug, max_retries=1, backoff_seconds=.05)
+                control = self.root / "adapters" / slug / "bin"
+                (control / "mode").write_text("close-once")
+                op = uuid4().hex
+                service.request("run", member_id=member, operation_id=op, objective="Offline discovery")
+                receipt = self.wait(service, op, "settled", "lookup")
+                self.assertEqual(receipt["outcome"]["operation_state"], "completed", receipt)
+                self.assertFalse((control / "mode").exists())
+                self.assertEqual((control / "requests").read_text().splitlines(), ["call", "call"])
+                self.assertNotIn("fenced_by", receipt["outcome"])
+
     def assert_no_transcript(self, account_id, marker):
         for item in (self.root / "accounts" / account_id).rglob("*"):
             if item.is_file() and marker.encode("utf8") in item.read_bytes():
@@ -504,6 +524,35 @@ class CodingSubscriptionTests(unittest.TestCase):
                 bound, = payloads
                 self.assertEqual(bound["request_bytes"], int((folder / "bytes").read_text()))
                 self.assertEqual(bound["endpoint"], slug + "-cli")
+
+    @unittest.skipUnless(sys.platform == "linux", "Host CLI profiles use Linux locks")
+    def test_lost_cli_reply_allows_new_work_on_the_same_binding_without_repeating_a_prompt(self):
+        from tests.core._resource_fixture import observe
+        service = self.clients()
+        for provider, slug, model in _ROUTES:
+            with self.subTest(provider=provider):
+                member = self.member(name=provider, bind_account=False)
+                account = self.assign(service, provider, slug, model, member)
+                self.assertEqual(observe(self.core, account)["status"], "known")
+                folder = self.root / "adapters" / slug / "bin"
+                (folder / "mode").write_text("failed")
+                op = uuid4().hex
+                command = dict(member_id=member, operation_id=op, objective="Offline lost reply")
+                self.assertEqual(service.request("run", **command)["status"], "known")
+                first = self.wait(service, op, "settled", "lookup")
+                self.assertEqual(first["outcome"]["operation_state"], "unknown")
+                self.assertTrue(first["outcome"]["automatic"])
+                self.assertEqual(first["outcome"]["account_binding"], self.core.member_account(member))
+                self.assertEqual(service.request("run", **command)["result"], first)
+                self.assertEqual((folder / "requests").read_text().splitlines(), ["call"])
+                self.assert_no_transcript(account, command["objective"])
+                (folder / "mode").write_text("")
+                fresh = uuid4().hex
+                reply = service.request("run", member_id=member, operation_id=fresh, objective="Offline new work")
+                self.assertEqual(reply["status"], "known", reply)
+                final = self.wait(service, fresh, "settled", "lookup")
+                self.assertEqual(final["outcome"]["operation_state"], "completed", final)
+                self.assertEqual((folder / "requests").read_text().splitlines(), ["call"] * 3)
 
     @unittest.skipUnless(sys.platform == "linux", "Host CLI profiles use Linux locks")
     def test_unconfirmed_cli_reply_stays_uncertain_without_replay_or_prompt_retention(self):

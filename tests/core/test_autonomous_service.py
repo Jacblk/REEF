@@ -218,7 +218,33 @@ class AutonomousServiceTests(unittest.TestCase):
                 model_release.set()
                 selector.join(5)
 
-    def test_unknown_model_effect_blocks_new_opportunities_across_restart(self):
+    def test_isolation_spends_only_the_interrupted_timer_and_releases_the_account(self):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+
+        def uncertain(request):
+            raise ModelStepError("model_timeout", uncertain=True)
+
+        self.steps.extend((uncertain, self.final("A later scheduled activity")))
+        with CoreService(self.core) as service:
+            original = service.poll_autonomy()["result"]["operation_id"]
+            receipt = self.wait_for(lambda: service.request("lookup", operation_id=original),
+                lambda value: value["result"]["state"] == "settled")["result"]
+            self.assertTrue(receipt["outcome"]["automatic"])
+            self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+            service.poll_autonomy()
+            service.poll_startup_wakes()
+            self.assertEqual(len(self.model_requests), 1)
+            self.configure(member, wake_at_ns=time.time_ns(), version=1)
+            next_activity = service.poll_autonomy()["result"]["operation_id"]
+            self.assertNotEqual(next_activity, original)
+            self.wait_for(lambda: service.request("lookup", operation_id=next_activity),
+                          lambda value: value["result"]["state"] == "settled")
+            self.assertEqual(service.request("lookup", operation_id=original)["result"], receipt)
+        self.assertEqual(len(self.model_requests), 2)
+
+    def test_manual_mode_blocks_new_opportunities_across_restart(self):
         member = self.member()
         self.configure(member, wake_at_ns=time.time_ns())
 
@@ -226,14 +252,14 @@ class AutonomousServiceTests(unittest.TestCase):
             raise ModelStepError("model_timeout", uncertain=True)
 
         self.steps.append(uncertain)
-        with CoreService(self.core) as service:
+        with CoreService(self.core, auto_isolate_models=False) as service:
             original = service.poll_autonomy()["result"]["operation_id"]
             self.wait_for(lambda: service.request("lookup", operation_id=original),
                           lambda value: value["result"]["state"] == "unknown")
             self.configure(member, wake_at_ns=time.time_ns(), version=1)
             service.poll_autonomy()
             self.assertEqual(len(self.model_requests), 1)
-        with CoreService(self.reopen()) as service:
+        with CoreService(self.reopen(), auto_isolate_models=False) as service:
             service.poll_autonomy()
             snapshot = service.request("snapshot")
             state = snapshot["result"]["members"][0]["autonomy"]

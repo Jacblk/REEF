@@ -141,6 +141,49 @@ class CopilotConnectionTests(unittest.TestCase):
         self.assertEqual(self.credential_binds, [])
         self.assertEqual(self.model_requests, [])
 
+    def test_sdk_exit_before_input_rechecks_the_account_and_completes_the_original(self):
+        from tests.core._resource_fixture import observe
+        service, account_id = self.adapter()
+        member = self.member(start=False, bind_account=False)
+        self.login(service, account_id)
+        self.core.register_copilot("copilot", model="auto")
+        self.core.configure_request("copilot", max_retries=1, backoff_seconds=.05)
+        assigned = service.request("connection_assign", connection_id="copilot", member_id=member,
+                                   account_id=account_id, expected_generation=0, expected_version=0,
+                                   operation_id=uuid4().hex)
+        self.assertEqual(assigned["status"], "known", assigned)
+        self.assertEqual(observe(self.core, account_id)["status"], "known")
+        marker = self.root / "accounts" / account_id / "copilot" / "close-once"
+        marker.touch()
+        op = uuid4().hex
+        service.request("run", member_id=member, operation_id=op, objective="Offline")
+        receipt = self.wait(service, "lookup", op, "settled")
+        self.assertFalse(marker.exists())
+        self.assertEqual(receipt["outcome"]["operation_state"], "completed", receipt)
+        self.assertNotIn("fenced_by", receipt["outcome"])
+
+    def test_unconfirmed_sdk_response_frees_only_the_original_local_owner(self):
+        from tests.core._resource_fixture import observe
+        service, account_id = self.adapter()
+        member = self.member(start=False, bind_account=False)
+        self.login(service, account_id)
+        self.core.register_copilot("copilot", model="malformed")
+        assigned = service.request("connection_assign", connection_id="copilot", member_id=member,
+                                   account_id=account_id, expected_generation=0, expected_version=0,
+                                   operation_id=uuid4().hex)
+        self.assertEqual(assigned["status"], "known", assigned)
+        self.assertEqual(observe(self.core, account_id)["status"], "known")
+        op = uuid4().hex
+        command = dict(member_id=member, operation_id=op, objective="Offline")
+        self.assertEqual(service.request("run", **command)["status"], "known")
+        first = self.wait(service, "lookup", op, "settled")
+        self.assertEqual(first["outcome"]["operation_state"], "unknown", first)
+        self.assertTrue(first["outcome"]["automatic"])
+        self.assertNotIn("private diagnostic", json.dumps(first))
+        self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+        self.assertEqual(service.request("run", **command)["result"], first)
+        self.assertEqual(self.core.member_account(member), assigned["result"]["binding"])
+
     def test_one_turn_still_requires_subscription_evidence_and_the_same_sdk_identity(self):
         from tests.core._resource_fixture import observe
         from reef.brains import AuthRequired, ModelStepError

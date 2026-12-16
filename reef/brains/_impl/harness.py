@@ -14,6 +14,7 @@ import re
 import sqlite3
 import time
 
+from reef._client_process import group_exited, observe_client_groups
 from reef._foundation import canonical, digest, safe_directory
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.calltrace import Trace
@@ -109,6 +110,77 @@ class ReefAgentBackend:
         except (OSError, AttributeError, NotImplementedError, ValueError, sqlite3.Error):
             remaining = None
         return {"planning": "member", "available_bytes": remaining}
+
+    @classmethod
+    def interrupted_inference(cls, root, call, *, allow_active=False):
+        """Identify the one uncertain send without returning its prompt or opening a session."""
+        identity = cls._identity(call)
+        key = digest(identity)
+        with transcripts.database(root, "harness.sqlite") as db:
+            row = db.execute("SELECT identity,document FROM turns WHERE turn_key=?", (key,)).fetchone()
+        if not row or json.loads(row["identity"]) != identity:
+            return None
+        document = json.loads(row["document"])
+        effect = cls._last_inference(document, key, call)
+        if effect and (allow_active or effect["state"] == "unknown"):
+            if allow_active and "resume_id" in document["steps"][-1]:
+                effect["resume_id"] = document["steps"][-1]["resume_id"]
+            return effect
+        return None
+
+    @staticmethod
+    def _last_inference(document, key, call):
+        steps = document["steps"]
+        if (not steps or document["connection_hash"] != digest(asdict(call.connection))
+                or any(item["phase"] != "complete" for item in document["calls"])
+                or not transcripts.settled({"steps": steps[:-1], "calls": document["calls"]})):
+            return None
+        step = steps[-1]
+        kind = step.get("kind", "model")
+        if (kind not in {"model", "compaction"} or step.get("phase") != "dispatched"
+                or step.get("dispatch_admitted") is not True
+                or step.get("dispatch_id") != digest([key, kind, len(steps)])[:32]):
+            return None
+        state = step.get("dispatch_state")
+        if document["phase"] == kind + "_pending":
+            if document["state"] not in {"running", "unknown"} or state is not None:
+                return None
+            # Older subscription journals cannot prove whether the client survived Core.
+            if call.connection.auth_method == "oauth" and "client_group" not in step:
+                return None
+        elif (document["phase"] != kind + "_unknown" or document["state"] != "unknown"
+              or state not in {None, "unknown"}):
+            return None
+        group = step.get("client_group", 0)
+        if type(group) is not int or group < 0 or group > 2**31 - 1:
+            return None
+        if not group_exited(group):
+            raise BlockingIOError("Client shutdown unconfirmed")
+        return {"dispatch_id": step["dispatch_id"], "kind": kind, "state": state or "active"}
+
+    def recover_inference(self, call, effect):
+        """Finish local crash bookkeeping under the original lock, without an adapter request."""
+        key = digest(self._identity(call))
+        with self._lock(key) as acquired:
+            if not acquired:
+                return None
+            document = self._read(key)
+            actual = self._last_inference(document, key, call) if document else None
+            if (not actual or document["steps"][-1].get("resume_id", call.original_operation_id) != call.operation_id
+                    or actual["dispatch_id"] != effect["dispatch_id"] or actual["kind"] != effect["kind"]
+                    or actual["state"] == "active" and effect["state"] != "active"
+                    or document["steps"][-1].get("dispatch_reported") and effect["state"] == "active"):
+                return None
+            kind = actual["kind"]
+            if kind == "compaction":
+                plan = document["compactions"][-1]
+                if plan["steps"][-1].get("dispatch_id") != actual["dispatch_id"]:
+                    return None
+                plan["state"] = "unknown"
+            document.update(phase=kind + "_unknown", state="unknown",
+                            reason=document.get("reason") or kind + "_outcome_unknown")
+            self._dispatch_finished(call, key, document, kind, actual["dispatch_id"], "unknown")
+            return self._result(call, document, confirms=True)
 
     @staticmethod
     def memory_uses(root, member_id, reference):
@@ -387,12 +459,20 @@ class ReefAgentBackend:
         remaining = settings["max_elapsed_seconds"]
         if remaining is not None:
             remaining -= self.clock() - document["created"]
-        return inference.infer(self.model, policy, remaining=remaining, record=record, refusals=_PROVIDER_HOLDS,
-            model=call.connection.model, input_items=payload["input_items"], tools=payload["tools"],
-            credential_ref=call.connection.credential_ref, guard=model_guard,
-            timeout_seconds=self._request_timeout(settings, document),
-            max_response_bytes=settings["max_response_bytes"],
-            interrupted=lambda: self._interrupted(key), **output_options)
+        def client_group(group):
+            step = document["steps"][-1]
+            if group is None and not group_exited(step.get("client_group", 0)):
+                raise BlockingIOError("Previous client group is still active")
+            step["client_group"] = group
+            self._save(key, document)
+
+        with observe_client_groups(client_group):
+            return inference.infer(self.model, policy, remaining=remaining, record=record, refusals=_PROVIDER_HOLDS,
+                model=call.connection.model, input_items=payload["input_items"], tools=payload["tools"],
+                credential_ref=call.connection.credential_ref, guard=model_guard,
+                timeout_seconds=self._request_timeout(settings, document),
+                max_response_bytes=settings["max_response_bytes"],
+                interrupted=lambda: self._interrupted(key), **output_options)
 
     def _dispatch_block(self, call, kind, operation_id):
         key = self._turn_key(call)
@@ -416,6 +496,15 @@ class ReefAgentBackend:
         except Exception:
             pass
         return "dispatch_admission_denied"
+
+    def _admit_inference(self, call, key, document):
+        step = document["steps"][-1]
+        step["dispatch_admitted"] = True
+        if call.connection.auth_method == "oauth":
+            step["client_group"] = 0
+        if call.original_operation_id and call.operation_id != call.original_operation_id:
+            step["resume_id"] = call.operation_id
+        self._save(key, document)
 
     def _dispatch_finished(self, call, key, document, kind, operation_id, state):
         records, identity = (document["calls"], "operation_id") if kind == "tool" else (document["steps"], "dispatch_id")
@@ -1154,8 +1243,7 @@ class ReefAgentBackend:
                 document["model_steps"] -= 1
                 self._hold(key, document, reason)
                 continue
-            document["steps"][-1]["dispatch_admitted"] = True
-            self._save(key, document)
+            self._admit_inference(call, key, document)
             trace_n = None
             try:
                 model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings,
@@ -1361,8 +1449,8 @@ class ReefAgentBackend:
             document["phase"] = "compaction_ready"
             self._hold(key, document, reason)
             return False
-        step["dispatch_admitted"] = document["steps"][-1]["dispatch_admitted"] = True
-        self._save(key, document)
+        step["dispatch_admitted"] = True
+        self._admit_inference(call, key, document)
         try:
             model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings,
                                             "compaction", dispatch_id)
@@ -1778,6 +1866,7 @@ class ReefAgentBackend:
             if (document is None or document.get("connection_hash") != digest(asdict(call.connection))
                     or document.get("phase") not in {"model_pending", "model_unknown", "compaction_pending", "compaction_unknown"}
                     or any(item.get("phase") != "complete" for item in document["calls"])
+                    or not group_exited(document["steps"][-1].get("client_group", 0))
                     or not self._allowed(guard, "rotate", {})):
                 return False
             with self._db(write=True) as db:

@@ -403,6 +403,45 @@ class BrainManager:
             operation_receipts.encode(db, result)))
         return Outcome("known", result)
 
+    def recover_inference(self, context, member_id, original, generation, effect, *, resume_id=None):
+        """Reconcile a lost worker under exclusive host ownership. Dispatch remains unknown."""
+        if context.principal == member_id or self._member(context, member_id, effect=True) is None:
+            return False
+        key = self._key(context, original)
+        with self._connect(write=True) as db:
+            binding, active = self._binding(db, member_id), self._operation(db, key)
+            if (not binding or binding["generation"] != generation or binding["active_key"] != key
+                    or binding["turn_id"] != original or not active or active["action"] != "submit"
+                    or active["member_id"] != member_id or active["generation"] != generation
+                    or active["state"] in TERMINAL or transcripts.manager_expired(db, key)):
+                return False
+            worker = self._operation(db, self._key(context, resume_id)) if resume_id else active
+            if resume_id and (not worker or worker["target_key"] != key or worker["action"] != "resume"
+                              or worker["member_id"] != member_id or worker["generation"] != generation):
+                return False
+            lost = self._dispatch_lost(worker) and worker["state"] == "running" and not worker["result"]
+            unreported = (worker["phase"] == "settled" and worker["state"] == active["state"] == "unknown"
+                          and binding["reason"] == "backend_outcome_unavailable" and effect["state"] == "active")
+            if (not (lost or unreported) or db.execute(
+                        "SELECT 1 FROM operations WHERE member_id=? AND generation=? AND phase!='settled' "
+                        "AND operation_key NOT IN (?,?)", (member_id, generation, key, worker["operation_key"])).fetchone()):
+                return False
+            connection = self._profile(binding)
+            args = {"member_id": member_id, "connection_id": connection.connection_id,
+                    "revision": connection.revision, "expected_generation": generation}
+            recover = getattr(self.protocols.resolve(connection), "recover_inference", None)
+            if not callable(recover) or not self._allowed(context, "rotate", args, worker["operation_id"]):
+                return False
+            call = BackendCall(connection, member_id, generation, binding["session_id"], original,
+                               worker["operation_id"], context=context, original_operation_id=original)
+            result = recover(call, effect)
+            if (not isinstance(result, BackendResult) or result.state != "unknown" or not result.confirms_turn
+                    or result.turn_id != original):
+                return False
+            if lost:
+                self._finish(worker["operation_key"], generation, result, transaction=db)
+            return True
+
     def _rotate(self, db, context, arguments, operation_id, key, binding):
         """Retain an unknown receipt while a trusted local adapter fences dispatch.
 
@@ -767,7 +806,11 @@ class BrainManager:
                 if controls and not reconcile:
                     db.execute("UPDATE bindings SET active_key=? WHERE member_id=?", (key, operation["member_id"]))
                 if reconcile:
-                    phase = "settled" if result.state in TERMINAL | {"ready"} else original["phase"]
+                    # A confirmed resume can move an auth-required submit past
+                    # its unsent state. The original must no longer be queued
+                    # for replay after the adapter records an uncertain send.
+                    resolved_queue = original["phase"] == "queued" and result.state in {"unknown", "held", "waiting_permission"}
+                    phase = "settled" if resolved_queue or result.state in TERMINAL | {"ready"} else original["phase"]
                     db.execute("UPDATE operations SET state=?,phase=?,owner=? WHERE operation_key=?",
                                (result.state, phase, self.instance, target))
             # auth_required is an adapter guarantee that no task effect was sent.

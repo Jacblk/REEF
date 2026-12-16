@@ -1,9 +1,12 @@
 """Service recovery preserves original operations and private Core contents."""
 
+from contextlib import closing
 import json
 import os
 import select
 import signal
+import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -62,10 +65,10 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             raise ModelStepError("fixture_reply_lost", uncertain=True)
 
         self.steps.append(lost)
-        with CoreService(self.core) as service:
+        with CoreService(self.core, auto_isolate_models=False) as service:
             service.request("run", member_id=first, operation_id=original, objective="Call once")
             self.wait_receipt(service, original, "unknown")
-        with CoreService(self.reopen()) as service:
+        with CoreService(self.reopen(), auto_isolate_models=False) as service:
             before = service.request("lookup", operation_id=original)["result"]
             self.assertEqual(before["state"], "unknown")
             for action, arguments in (("conversation_open", {"member_id": other}),
@@ -115,6 +118,56 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             self.assertEqual(settled["outcome"]["reason"], "member_execution_held")
             self.assertIsNone(self.core._resources.owner(member))
         self.assertEqual(self.model_requests, [])
+
+    def test_worker_exception_before_claim_releases_an_unused_service_reservation(self):
+        member, op = self.member(), uuid4().hex
+        brain = self.core.brain
+
+        def unavailable(target, action, **options):
+            if action == "run":
+                raise BlockingIOError("Temporary local failure before execution")
+            return brain(target, action, **options)
+
+        with CoreService(self.core) as service:
+            args = dict(member_id=member, operation_id=op, objective="Never sent")
+            with patch.object(self.core, "brain", side_effect=unavailable):
+                self.assertEqual(service.request("run", **args)["status"], "known")
+                receipt = self.wait_receipt(service, op, "settled")
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertEqual(receipt["outcome"]["reason"], "model_request_not_started")
+            self.assertEqual(receipt["outcome"]["operation_state"], "failed")
+            self.assertIsNone(self.core._resources.owner(member))
+            self.assertEqual(service.request("run", **args)["result"], receipt)
+            self.assertEqual(self.model_requests, [])
+            self.steps.append(self.final("New request"))
+            new = uuid4().hex
+            service.request("run", member_id=member, operation_id=new, objective="Independent")
+            finished = self.wait_receipt(service, new, "settled")
+            self.assertEqual(finished["outcome"]["operation_state"], "completed", finished)
+            self.assertEqual(len(self.model_requests), 1)
+
+    def test_late_claim_cannot_be_released_by_an_earlier_worker_failure(self):
+        from tests.core.test_private_chat import PrivateChatTests
+
+        member, op, execution = self.member(), uuid4().hex, uuid4().hex
+        brain = self.core.brain
+
+        def competing_claim(target, action, **options):
+            if action == "run":
+                raise BlockingIOError("Earlier worker failed")
+            result = brain(target, action, **options)
+            if action == "lookup" and options.get("operation_id") == op:
+                self.core._resources.begin(op, execution)
+            return result
+
+        with CoreService(self.core) as service, patch.object(self.core, "brain", side_effect=competing_claim):
+            service.request("run", member_id=member, operation_id=op, objective="Once")
+            receipt = PrivateChatTests.completed(self, service, op)["result"]
+            self.assertEqual(receipt["state"], "unknown", receipt)
+            grant = self.core._resources.owner(member)
+            self.assertEqual(grant["execution_id"], execution, grant)
+            self.assertTrue(grant["worker"])
+            self.assertEqual(self.model_requests, [])
 
     def test_pressure_blocks_new_receipts_but_keeps_stop_and_settlement_available(self):
         member = self.member()
@@ -242,14 +295,14 @@ class CoreServiceRecoveryTests(unittest.TestCase):
         self.steps.append(uncertain)
         arguments = {"member_id": member_id, "operation_id": operation_id,
                      "objective": "Preserve the original uncertain operation"}
-        with CoreService(self.core) as service:
+        with CoreService(self.core, auto_isolate_models=False) as service:
             service.request("run", **arguments)
             receipt = self.wait_receipt(service, operation_id, "unknown")
             self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
             self.assertEqual(service.request("run", **arguments)["result"]["state"], "unknown")
             conflict = service.request("run", **{**arguments, "objective": "Changed input"})
             self.assertEqual(conflict["reason"], "operation_conflict")
-        with CoreService(self.reopen()) as service:
+        with CoreService(self.reopen(), auto_isolate_models=False) as service:
             self.assertEqual(service.request("lookup", operation_id=operation_id)["result"]["state"], "unknown")
             refused_requests = []
             for action in ("run", "allocate", "start"):
@@ -270,7 +323,7 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             self.assertEqual(resumed["status"], "known", resumed)
             recovered = self.wait_receipt(service, recovery_id, "unknown")
             self.assertEqual(recovered["outcome"]["operation_state"], "unknown")
-        with CoreService(self.reopen()) as service:
+        with CoreService(self.reopen(), auto_isolate_models=False) as service:
             for action, values, refused in refused_requests:
                 self.assertEqual(service.request(action, **values), refused)
             self.assertEqual(service.request("lookup", operation_id=operation_id)["result"]["state"], "unknown")
@@ -305,24 +358,80 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             self.assertEqual(result["outcome"]["operation_state"], "completed", result)
         self.assertEqual(len(self.model_requests), 2)
 
-    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
-                         "Requires Linux process death and inherited controlled I/O")
-    def test_process_death_leaves_unknown_receipt_without_automatic_replay(self):
-        member_id, operation_id = self.member(), uuid4().hex
+    def kill_model_worker(self, *, foreground=False, resume=False, direct=False):
+        member_id, operation_id = self.member(bind_account=not direct), uuid4().hex
         read_pipe, write_pipe = os.pipe()
 
         def interrupted_model(request):
             os.write(write_pipe, b"model-started")
             threading.Event().wait()
 
-        self.steps.append(interrupted_model)
+        if direct:
+            from reef.brains import DeepSeekResponsesModel
+            from reef.core._impl.api_keys import CoreApiKeyAccess
+
+            first = resume
+
+            def transport(*args, **kwargs):
+                nonlocal first
+                if os.getpid() == parent:
+                    if first:
+                        first = False
+                        return 429, b"{}"
+                    self.model_requests.append("direct")
+                    response = {"id": "resp_second", "status": "completed",
+                                **self.final("Independent result")}
+                    return 200, ("event: response.completed\ndata: " + json.dumps({
+                        "type": "response.completed", "response": response}) + "\n\n").encode()
+                return interrupted_model(None)
+
+            parent = os.getpid()
+
+            def model(broker, **options):
+                return DeepSeekResponsesModel(broker, transport=transport, **options)
+
+            def access(root, **options):
+                return CoreApiKeyAccess(root, model_factory=model, **options)
+
+            self.factories["api_model_access_factory"] = access
+            self.core = self.reopen()
+            self.core.register_deepseek()
+            self.core.model_access("deepseek-flash").set_key("offline-test-key")
+            self.core.bind_model(member_id, "deepseek-flash")
+        else:
+            self.steps.append(interrupted_model)
+        command = dict(member_id=member_id, operation_id=operation_id,
+                       objective="Original process will be terminated")
+        if resume:
+            from reef.brains import AuthRequired
+
+            def hold(request):
+                raise AuthRequired("credential_required")
+
+            self.steps.appendleft(hold)
+            if foreground:
+                paused = self.core.brain(action="run", **command)
+                self.assertEqual(paused["result"]["operation_state"], "held" if direct else "auth_required", paused)
+            else:
+                with CoreService(self.core) as service:
+                    service.request("run", **command)
+                    paused = self.wait_receipt(service, operation_id, "settled")
+                    self.assertEqual(paused["outcome"]["operation_state"], "auth_required")
+            self.model_requests.clear()
         child = os.fork()
         if child == 0:
             os.close(read_pipe)
             try:
-                with CoreService(self.reopen()) as service:
-                    service.request("run", member_id=member_id, operation_id=operation_id,
-                                    objective="Original process will be terminated")
+                if foreground and resume:
+                    self.reopen().brain(member_id, "resume", operation_id=uuid4().hex)
+                elif foreground:
+                    self.reopen().brain(action="run", **command)
+                else:
+                    with CoreService(self.reopen()) as service:
+                        if resume:
+                            service.request("resume", member_id=member_id, operation_id=uuid4().hex)
+                        else:
+                            service.request("run", **command)
                 os._exit(2)
             except BaseException:
                 os._exit(3)
@@ -338,7 +447,170 @@ class CoreServiceRecoveryTests(unittest.TestCase):
         self.assertTrue(os.WIFSIGNALED(status))
         self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
         self.steps.clear()
+        return member_id, operation_id
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_during_resume_keeps_the_pause_and_isolates_the_interrupted_resume(self):
+        member, original = self.kill_model_worker(resume=True)
         with CoreService(self.reopen()) as service:
+            paused = service.request("lookup", operation_id=original)["result"]
+            self.assertEqual(paused["outcome"]["operation_state"], "auth_required")
+            controls = service.request("snapshot")["result"]["operations"]
+            resume, = [item for item in controls if item["action"] == "resume"]
+            receipt = service.request("lookup", operation_id=resume["operation_id"])["result"]
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertTrue(receipt["outcome"]["automatic"])
+            self.assertEqual(receipt["outcome"]["target_operation_id"], original)
+            self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 2)
+            self.assertEqual(self.model_requests, [])
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_of_foreground_subscription_allows_new_work_without_a_service(self):
+        self.assert_foreground_recovered(direct=False)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_of_foreground_api_allows_new_work_without_a_service(self):
+        self.assert_foreground_recovered(direct=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_during_foreground_api_resume(self):
+        self.assert_foreground_recovered(direct=True, resume=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_during_api_resume_with_explicit_owner(self):
+        member, original = self.kill_model_worker(foreground=True, direct=True, resume=True)
+        core = self.reopen()
+        self.steps.append(self.final("Independent result"))
+        with core.execution_owner():
+            fresh = core.brain(member, "run", operation_id=uuid4().hex, objective="New work")
+            self.assertEqual(fresh["status"], "known", fresh)
+            self.assertEqual(fresh["result"]["operation_state"], "completed", fresh)
+            self.assertEqual(core.brain(member, "lookup", operation_id=original)["result"]["operation_state"], "unknown")
+        self.assertEqual(len(self.model_requests), 1)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_during_foreground_subscription_resume(self):
+        self.assert_foreground_recovered(direct=False, resume=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_during_foreground_subscription_at_startup(self):
+        member, original = self.kill_model_worker(foreground=True, resume=True)
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 2)
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+            old = self.core.brain(member, "lookup", operation_id=original)["result"]
+            self.assertEqual(old["operation_state"], "unknown", old)
+            self.assertEqual(self.model_requests, [])
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_before_a_fresh_foreground_allocation(self):
+        member, original = self.kill_model_worker(foreground=True)
+        core = self.reopen()
+        self.steps.append(self.final("New allocation"))
+        command = {"member_id": member, "operation_id": uuid4().hex, "objective": "New work"}
+        follow = core.allocate_activities([command], uuid4().hex)
+        self.assertEqual(follow["status"], "known", follow)
+        self.assertEqual(follow["result"]["activity"]["result"]["operation_state"], "completed", follow)
+        self.assertEqual(core.brain(member, "lookup", operation_id=original)["result"]["operation_state"], "unknown")
+        self.assertEqual(len(self.model_requests), 1)
+
+    def assert_foreground_recovered(self, *, direct, resume=False):
+        member, original = self.kill_model_worker(foreground=True, direct=direct, resume=resume)
+        core = self.reopen()
+        if not resume:
+            self.assertEqual(core.brain(member, "lookup", operation_id=original)["result"]["operation_state"], "unknown")
+        self.assertEqual(core.brain(member, "read")["result"]["brain"]["generation"], 1)
+        self.steps.append(self.final("Independent result"))
+        follow = core.brain(member, "run", operation_id=uuid4().hex, objective="New task")
+        self.assertEqual(follow["status"], "known", follow)
+        self.assertEqual(follow["result"]["operation_state"], "completed", follow)
+        self.assertEqual(follow["result"]["brain"]["generation"], 2)
+        self.assertEqual(core.brain(member, "lookup", operation_id=original)["result"]["operation_state"], "unknown")
+        self.assertEqual(len(self.model_requests), 1)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_during_api_key_inference_releases_the_member_without_another_call(self):
+        member, original = self.kill_model_worker(direct=True)
+        with CoreService(self.reopen()) as service:
+            receipt = service.request("lookup", operation_id=original)["result"]
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertTrue(receipt["outcome"]["automatic"])
+            self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 2)
+            self.assertEqual(self.model_requests, [])
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_isolates_only_the_interrupted_inference_on_restart(self):
+        member, original = self.kill_model_worker()
+        with CoreService(self.reopen()) as service:
+            receipt = service.request("lookup", operation_id=original)["result"]
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
+            self.assertEqual(receipt["outcome"]["reason"], "service_execution_interrupted")
+            self.assertTrue(receipt["outcome"]["automatic"])
+            repeated = service.request("run", member_id=member, operation_id=original,
+                                       objective="Original process will be terminated")
+            self.assertEqual(repeated["result"], receipt)
+            self.assertEqual(self.model_requests, [])
+            self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 2)
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("lookup", operation_id=original)["result"], receipt)
+            self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 2)
+            self.steps.append(self.final("Independent result"))
+            follow = uuid4().hex
+            started = service.request("run", member_id=member, operation_id=follow, objective="New task")
+            self.assertEqual(started["status"], "known", started)
+            finished = self.wait_receipt(service, follow, "settled")
+            self.assertEqual(finished["outcome"]["operation_state"], "completed")
+            self.assertEqual(len(self.model_requests), 1)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process groups and inherited controlled I/O")
+    def test_process_death_waits_for_surviving_client_group_then_recovers_without_a_restart(self):
+        member, original = self.kill_model_worker()
+        with subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"],
+                              stdin=subprocess.PIPE, start_new_session=True) as client:
+            try:
+                with closing(sqlite3.connect(self.root / "harness" / "harness.sqlite")) as db:
+                    db.execute("UPDATE turns SET document=json_set(document,'$.steps[#-1].client_group',?)",
+                               (client.pid,))
+                    db.commit()
+                with CoreService(self.reopen()) as service:
+                    before = service.request("lookup", operation_id=original)["result"]
+                    self.assertEqual(before["state"], "unknown", before)
+                    self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 1)
+                    denied = service.request("run", member_id=member, operation_id=uuid4().hex,
+                                             objective="Must wait for CLI shutdown")
+                    self.assertEqual(denied["reason"], "original_operation_unresolved", denied)
+                    self.assertIsNone(client.poll())
+                    resumed = service.request("resume", member_id=member, operation_id=uuid4().hex)
+                    self.assertEqual(resumed["reason"], "original_operation_unresolved", resumed)
+                    direct = service.core.brain(member, "resume", operation_id=uuid4().hex)
+                    self.assertEqual(direct["status"], "rejected", direct)
+                    self.assertEqual(direct["reason"], "original_operation_unresolved", direct)
+                    client.stdin.close()
+                    client.wait(timeout=5)
+                    after = self.wait_receipt(service, original, "settled")
+                    self.assertTrue(after["outcome"]["automatic"])
+                    self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 2)
+                    self.assertEqual(self.model_requests, [])
+            finally:
+                client.stdin.close()
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "fork"),
+                         "Requires Linux process death and inherited controlled I/O")
+    def test_process_death_in_manual_mode_leaves_unknown_receipt_without_automatic_replay(self):
+        member_id, operation_id = self.kill_model_worker()
+        with CoreService(self.reopen(), auto_isolate_models=False) as service:
             receipt = service.request("lookup", operation_id=operation_id)["result"]
             self.assertEqual(receipt["state"], "unknown", receipt)
             self.assertEqual(receipt["outcome"]["reason"], "service_execution_interrupted")
@@ -353,8 +625,16 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             operations = {item["operation_id"]: item for item in snapshot["operations"]}
             self.assertEqual(operations[operation_id]["state"], "unknown")
             self.assertEqual(operations[replacement_id]["state"], "refused")
-        with CoreService(self.reopen()) as service:
+        with CoreService(self.reopen(), auto_isolate_models=False) as service:
             self.assertEqual(service.request("run", member_id=member_id, operation_id=replacement_id,
                                             objective="Replacement is not recovery"), denied)
             self.assertEqual(service.request("lookup", operation_id=operation_id)["result"]["state"], "unknown")
+            args = dict(member_id=member_id, target_operation_id=operation_id)
+            review = service.request("model_recovery_check", **args)
+            self.assertEqual(review["status"], "known", review)
+            self.assertEqual(service.request("read", member_id=member_id)["result"]["generation"], 1)
+            confirmed = service.request("model_recovery_fence", **args, operation_id=uuid4().hex,
+                                        confirmation=review["result"]["confirmation"])
+            self.assertEqual(confirmed["status"], "known", confirmed)
+            self.assertEqual(service.request("read", member_id=member_id)["result"]["generation"], 2)
         self.assertEqual(self.model_requests, [])

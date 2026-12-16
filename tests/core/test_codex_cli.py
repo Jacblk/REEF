@@ -303,6 +303,61 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertFalse(proof["eligible"])
             self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 1)
 
+    def test_cli_exit_before_input_restarts_preflight_without_repeating_a_turn(self):
+        with CoreService(self.core) as service:
+            member, _ = self.connected(service)
+            self.core.configure_request("native", max_retries=1, backoff_seconds=.05)
+            self.mode("close-once")
+            op = uuid4().hex
+            offset = len((self.control / "requests").read_text())
+            service.request("run", member_id=member, operation_id=op, objective="Offline discovery")
+            receipt = self.completed(service, op)["result"]
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed", receipt)
+            methods = (self.control / "requests").read_text()[offset:].splitlines()
+            self.assertEqual(methods.count("thread/start"), 3)
+            self.assertEqual(methods.count("turn/start"), 2)
+            self.assertEqual(methods.count("account/rateLimits/read"), 2)
+            self.assertNotIn("fenced_by", receipt["outcome"])
+
+    def test_cli_exit_respects_disabled_retries_and_keeps_the_original_turn_held(self):
+        with CoreService(self.core) as service:
+            member, _ = self.connected(service)
+            self.core.configure_request("native", max_retries=0)
+            self.mode("close-once")
+            op = uuid4().hex
+            service.request("run", member_id=member, operation_id=op, objective="Offline discovery")
+            receipt = self.completed(service, op)["result"]
+            self.assertEqual(receipt["outcome"]["operation_state"], "held", receipt)
+            self.assertEqual(receipt["outcome"]["reason"], "codex_cli_check_failed")
+            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("fenced_by", receipt["outcome"])
+
+    def test_lost_reply_releases_the_shared_account_without_another_turn_or_login(self):
+        with CoreService(self.core) as service:
+            member, account = self.connected(service)
+            other = self.member(name="Moss", bind_account=False)
+            self.assertEqual(self.assign(service, account, other)["status"], "known")
+            binding = self.core.member_account(member)
+            self.mode("drop")
+            op = uuid4().hex
+            args = dict(member_id=member, operation_id=op, objective="Offline once")
+            self.assertEqual(service.request("run", **args)["status"], "known")
+            receipt = self.completed(service, op)["result"]
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
+            self.assertEqual(receipt["outcome"]["account_binding"], binding)
+            self.assertEqual(self.core.member_account(member), binding)
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+            self.assertEqual(service.request("run", **args)["result"], receipt)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 1)
+            self.mode("")
+            fresh = uuid4().hex
+            new = service.request("run", member_id=other, operation_id=fresh, objective="Offline independent task")
+            self.assertEqual(new["status"], "known", new)
+            result = self.completed(service, fresh)["result"]["outcome"]
+            self.assertEqual(result["operation_state"], "completed", result)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 3)
+
     def test_uncertain_dispatch_stays_unknown_on_replay_and_after_restart(self):
         with CoreService(self.core) as service:
             member, _ = self.connected(service)
@@ -313,8 +368,14 @@ class CodexSubscriptionTests(unittest.TestCase):
         self.core = self.native_core()
         with CoreService(self.core):
             replay = self.core.brain(member, "run", operation_id=operation, objective="Only once", wait_seconds=8)
-            self.assertNotEqual((replay.get("result") or {}).get("operation_state"), "completed")
-            self.assertEqual(self.core.brain(member, "read")["result"]["brain"]["state"], "unknown")
+            self.assertEqual(replay["result"], result["result"])
+            lookup = self.core.brain(member, "lookup", operation_id=operation)
+            self.assertEqual(lookup["result"]["operation_state"], "unknown", lookup)
+            current = self.core.brain(member, "read")["result"]["brain"]
+            self.assertEqual(current["state"], "bound")
+            self.assertEqual(current["generation"], result["result"]["brain"]["generation"] + 1)
+            self.assertEqual(current["connection"], result["result"]["brain"]["connection"])
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
             self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 1)
 
     def test_legacy_route_is_inert_and_binding_requires_a_new_explicit_registration(self):

@@ -977,7 +977,8 @@ class CoreResources:
         db.execute("INSERT OR REPLACE INTO rotation(member_id,last_granted) VALUES (?,?)", (member_id, revision))
         return self._record(db, operation_id, request, _reply("known", grant))
 
-    def admit_api_key(self, member_id, operation_id, *, connection_id, demand_hash=None, request_kind="human"):
+    def admit_api_key(self, member_id, operation_id, *, connection_id, demand_hash=None, request_kind="human",
+                      recovering_turn=False):
         """Reserve one local worker for an API-key turn, without a subscription account."""
         _identifier(member_id)
         _identifier(operation_id)
@@ -988,12 +989,15 @@ class CoreResources:
                     or re.fullmatch(r"[0-9a-f]{64}", demand_hash) is None)):
             raise ValueError("Invalid API-key activity admission")
         with self._admission_gate.hold(), self._database(write=True) as db:
-            return self._admit_api_key(db, member_id, operation_id, demand_hash, connection_id, request_kind)
+            return self._admit_api_key(db, member_id, operation_id, demand_hash, connection_id, request_kind,
+                continuing=(recovering_turn is True and request_kind == "human" and demand_hash is None))
 
-    def begin(self, operation_id, execution_id):
-        """Claim an admitted turn once; a new process cannot replay an old claim."""
+    def begin(self, operation_id, execution_id, *, foreground=False, service_resume=None):
+        """Pin the executing entry point. Only a known pause can transfer ownership."""
         _identifier(operation_id)
         _identifier(execution_id)
+        if service_resume is not None:
+            _identifier(service_resume)
         with self._database(write=True) as db:
             grant = self._grant(db, operation_id)
             reason = None if grant is not None and grant.get("recovering") and grant["worker"] else self._check(db, grant)
@@ -1006,6 +1010,13 @@ class CoreResources:
                             account_ref=grant["account_ref"], operation_id=operation_id)
                 return _reply("unknown", grant, "original_execution_unconfirmed")
             if grant.get("execution_id") is None:
+                if service_resume is not None:
+                    grant["service_resume"] = service_resume
+                    if foreground:
+                        grant["foreground"] = True
+                elif foreground and not grant.get("recovering"):
+                    grant["foreground"] = True
+                    grant.pop("service_resume", None)
                 grant.update(execution_id=execution_id, updated_at_ns=self._clock())
                 self._save_grant(db, grant)
                 self._event(db, "execution_claimed", member_id=grant["member_id"],
@@ -1182,26 +1193,38 @@ class CoreResources:
                 "GROUP BY kind,state ORDER BY kind,state", (operation_id,))]
 
     @staticmethod
-    def _uncertain_inference(db, original):
+    def _uncertain_inference(db, original, *, allow_active=False):
         # An unknown inference can be isolated only after every other effect settled.
         rows = db.execute("SELECT dispatch_id,kind,state FROM dispatches "
                           "WHERE operation_id=? AND state!='settled' LIMIT 2", (original,)).fetchall()
-        if len(rows) != 1 or rows[0]["state"] != "unknown" or rows[0]["kind"] not in {"model", "compaction"}:
+        states = {"unknown", "active"} if allow_active else {"unknown"}
+        if len(rows) != 1 or rows[0]["state"] not in states or rows[0]["kind"] not in {"model", "compaction"}:
             return None
         return dict(rows[0])
 
-    def uncertain_inference(self, original):
+    def uncertain_inference(self, original, *, allow_active=False):
         with self._database() as db:
-            return self._uncertain_inference(db, original)
+            return self._uncertain_inference(db, original, allow_active=allow_active)
+
+    @staticmethod
+    def subscription_owner(grant):
+        """Pin one registration, subscriber and binding version without exporting their values."""
+        return digest([grant["route_id"], grant["account_ref"], grant["binding_version"]])
 
     def close_fenced_inference(self, review, fence_id):
-        """Release a local API worker after verified generation rotation. Keep remote uncertainty."""
+        """Release this local owner after verified rotation. Keep provider evidence unchanged."""
         original = review["target_operation_id"]
         with self._admission_gate.hold(), self._database(write=True) as db:
             grant = self._grant(db, original)
-            if (not grant or grant.get("admission") != "api_key" or grant["account_ref"] or grant["worker"]
-                    or grant["member_id"] != review["member_id"] or grant["turn_id"] != original
-                    or grant.get("connection_id") != review["connection_id"]):
+            if (not grant or grant["worker"] or grant["member_id"] != review["member_id"]
+                    or grant["turn_id"] != original):
+                return False
+            if "subscription" in review:
+                if (grant.get("admission") is not None or not grant["account_ref"]
+                        or self.subscription_owner(grant) != review["subscription"]):
+                    return False
+            elif (grant.get("admission") != "api_key" or grant["account_ref"]
+                  or grant.get("connection_id") != review["connection_id"]):
                 return False
             if grant["state"] == "ended":
                 return grant.get("fenced_by") == fence_id
@@ -1210,6 +1233,8 @@ class CoreResources:
                 return False
             # The dispatch and brain still report unknown. They cannot be compacted or replayed.
             grant.update(state="ended", fenced_by=fence_id, updated_at_ns=self._clock())
+            if review.get("automatic"):
+                grant["automatic"] = True
             if grant["stop_state"] != "none":
                 grant["stop_state"] = "ended"
             self._save_grant(db, grant)
@@ -1301,7 +1326,7 @@ class CoreResources:
                 response = _reply("known", grant)
             return self._record(db, command_id, request, response)
 
-    def finish(self, operation_id, state, reason=None, *, worker_quiescent=False):
+    def finish(self, operation_id, state, reason=None, *, worker_quiescent=False, unused_for=None):
         """End only with reconciled effect evidence; held/unknown retain the account."""
         _identifier(operation_id)
         if type(worker_quiescent) is not bool or state not in _STATES - {"active"} or reason is not None and (
@@ -1311,6 +1336,13 @@ class CoreResources:
             grant = self._grant(db, operation_id)
             if grant is None:
                 return _reply("unknown", reason="activity_unknown")
+            # A worker may have claimed this reservation while the service
+            # checked the brain. Recheck non-use in the release transaction.
+            if unused_for is not None and (
+                    state != "ended" or grant["member_id"] != unused_for or grant["state"] != "active"
+                    or grant["execution_id"] is not None or grant["turn_id"] is not None
+                    or db.execute("SELECT 1 FROM dispatches WHERE operation_id=? LIMIT 1", (operation_id,)).fetchone()):
+                return _reply("rejected", reason="original_activity_unresolved")
             if grant["state"] == "ended":
                 return _reply("known", grant)
             unresolved = db.execute("SELECT 1 FROM dispatches WHERE operation_id=? AND state!='settled'",
@@ -1419,7 +1451,8 @@ class CoreResources:
             return {"revision": self._setting(db, "revision", 0), "supply": self._setting(db, "supply"),
                 "operation_prefix": self._setting(db, "operation_prefix", ""),
                 "occupancy": {"workers": db.execute("SELECT COUNT(*) FROM grants WHERE worker=1").fetchone()[0],
-                    "account_owners": db.execute("SELECT COUNT(*) FROM grants WHERE state!='ended'").fetchone()[0],
+                    "account_owners": db.execute("SELECT COUNT(*) FROM grants WHERE state!='ended' "
+                                                 "AND account_ref!=''").fetchone()[0],
                     "unresolved": db.execute("SELECT COUNT(*) FROM grants WHERE state IN ('held','unknown')").fetchone()[0]},
                 "activities": activities, "observations": observations,
                 "snapshot_truncated": {"activities": {"available": total, "returned": len(activities)}} if total > len(activities) else {},

@@ -179,6 +179,35 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     expect(await screen.findByText("Design")).toBeInTheDocument();
   });
 
+  it("distinguishes an automatically isolated message from a successful response without a client retry", async () => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    const member = "1".repeat(32);
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action === "conversations") return { status: "known", reason: null, result: {
+        conversations: [{ kind: "private", member_id: member, conversation_id: "chat" }], human_id: "viewer",
+      } };
+      if (action === "conversation_history") return { status: "known", reason: null, result: {
+        human_id: "viewer", conversation_id: "chat", messages: [{
+          conversation_id: "chat", author_id: "viewer", message_id: "one", sequence: 1, body: "My question",
+          wake: { member_id: member, state: "unknown", activity_state: "isolated", automatic: true,
+            reason: "model_stream_unconfirmed" }, expires_ns: (Date.now() + 60000) * 1e6,
+        }, {
+          conversation_id: "chat", author_id: "viewer", message_id: "two", sequence: 2, body: "Another question",
+          wake: { member_id: member, state: "admitted", activity_state: "failed",
+            reason: "model_request_not_started" }, expires_ns: (Date.now() + 60000) * 1e6,
+        }],
+      } };
+      return request(action, args, lane);
+    });
+    render(<App clientOverride={client} />);
+    expect(await screen.findByText(/automatically isolated/i)).toHaveTextContent(/result unknown.*recovery did not resend/i);
+    expect(screen.getAllByText("Saved")).toHaveLength(2);
+    expect(screen.getByText(/no model request was sent/i)).toBeInTheDocument();
+    expect(screen.getByText(/may have been billed/i)).toBeInTheDocument();
+    expect(calls.mock.calls.some(([action]) => ["model_recovery_fence", "conversation_send", "resume"].includes(action))).toBe(false);
+  });
+
   it.each(["send", "lookup"])("keeps the saved and refused wake receipt if history fails after %s", async source => {
     const user = userEvent.setup();
     const client = createBrowserClient(new DemoCoreBackend());
@@ -326,7 +355,12 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     expect(calls.mock.calls.filter(([action]) => action === "account_verify")).toHaveLength(1);
   });
 
-  it.each(["uncertain", "disconnected", "pending after restart"])("checks the original isolation receipt when the reply is %s", async failure => {
+  it.each([
+    ["uncertain", "DeepSeek", "api_credentials", "deepseek-flash"],
+    ["disconnected", "OpenAI", "oauth", "gpt-test"],
+    ["pending after restart", "Custom", "api_credentials", "custom-test"],
+    ["uncertain", "Ollama", "none", "local-test"],
+  ])("checks the original isolation receipt when the reply is %s for %s", async (failure, provider, auth, model) => {
     const user = userEvent.setup();
     const client = createBrowserClient(new DemoCoreBackend());
     const request = client.request;
@@ -339,8 +373,7 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
         const fern = (result.members as Record<string, unknown>[])[0];
         return { status: "known", reason: null, result: { ...result,
           members: [{ ...fern, brain_state: "unknown", brain_generation: 3,
-            connection: { provider: "DeepSeek", model: "deepseek-flash", auth_method: "api_credentials",
-              connection_id: "deepseek-flash" } }],
+            connection: { provider, model, auth_method: auth, connection_id: "test-route" } }],
           resources: { activities: [{ operation_id: target, member_id: member,
             state: "unknown", reason: "model_stream_unconfirmed", stop_state: "none" }] },
         } };
@@ -352,7 +385,7 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
       }
       if (action === "model_recovery_check") return { status: "known", reason: null, result: {
         member_id: member, target_operation_id: target, generation: 3, model_requests: 17,
-        provider: "DeepSeek", model: "deepseek-flash", connection_id: "deepseek-flash", request_kind: "autonomous",
+        provider, model, connection_id: "test-route", request_kind: "autonomous",
         reason: "model_stream_unconfirmed", confirmation: "a".repeat(64),
       } };
       if (action === "model_recovery_fence") {
@@ -375,8 +408,10 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
       return;
     }
     expect(await screen.findByText(/17 model requests/)).toBeInTheDocument();
-    expect(screen.getByRole("dialog")).toHaveTextContent(/automatic activity.*deepseek-flash/i);
-    expect(screen.getByText(/may have been billed/i)).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toHaveTextContent(/automatic activity/i);
+    expect(screen.getByRole("dialog")).toHaveTextContent(model);
+    if (auth === "none") expect(screen.getByRole("dialog")).not.toHaveTextContent(/billed|charged/i);
+    else expect(screen.getByRole("dialog")).toHaveTextContent(/may have charged/i);
     expect(calls.mock.calls.some(([action]) => action === "model_recovery_fence")).toBe(false);
     await user.click(screen.getByRole("button", { name: "Isolate and allow new work" }));
     const applied = calls.mock.calls.find(([action]) => action === "model_recovery_fence");

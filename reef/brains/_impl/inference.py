@@ -4,7 +4,8 @@ from dataclasses import dataclass
 import math
 import time
 
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelRequestPolicy, ModelStepError
+from reef.brains.contracts import (MODEL_REQUEST_MAX_BYTES, ClientPreflightInterrupted,
+                                   ModelRequestPolicy, ModelStepError)
 
 
 @dataclass(frozen=True)
@@ -107,11 +108,13 @@ def infer(adapter, policy, *, remaining, record, refusals, **request):
             if stopped():
                 raise ModelStepError("model_interrupted" if request["interrupted"]() else "model_total_timeout")
             return adapter.step(**request, attempt=attempt)
-        except Transient as error:
+        except (Transient, ClientPreflightInterrupted) as error:
             unconfirmed |= error.uncertain
-            pause = max(delay, error.retry_after)
+            pause = max(delay, error.retry_after) if isinstance(error, Transient) else delay
             if (retries >= policy.max_retries or deadline is not None and time.monotonic() + pause >= deadline
                     or not allowed() or not wait(pause, stopped) or not allowed()):
+                if isinstance(error, ClientPreflightInterrupted) and not unconfirmed:
+                    raise  # The caller can resume this known-unsent step after repair.
                 raise ModelStepError(error.reason, uncertain=unconfirmed) from None
             retries += 1
             record(retries, error.reason, unconfirmed)

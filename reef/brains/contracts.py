@@ -71,6 +71,15 @@ class ModelRequestBlocked(ModelStepError):
         super().__init__(reason)
 
 
+class ClientPreflightInterrupted(ModelRequestBlocked):
+    """A temporary client transport loss before any member input was handed off."""
+
+    @classmethod
+    def check(cls, error, reason, *, sent, interrupted):
+        if not sent and isinstance(error, (ConnectionError, TimeoutError)) and not interrupted():
+            raise cls(reason) from None
+
+
 @dataclass(frozen=True)
 class InputBudgetPolicy:
     """Trusted request admission, separate from the compaction trigger.

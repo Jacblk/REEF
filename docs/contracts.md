@@ -635,9 +635,11 @@ disks and member files stay uncovered. Restored data cannot dispatch work.
 
 Subscription turns atomically acquire a member/account ownership claim and a
 separate worker permit. The canonical account reference, binding version and
-original operation remain pinned across requests, compaction and tools. Held or
-unknown work retains its account; a quiet worker, timeout, reconnect or stale
-completion cannot release another turn's claim. Human-origin busy or applicable
+original operation remain pinned across requests, compaction and tools.
+Held work retains its account. Unknown work also retains it until reconciliation
+or [verified isolation of one model dispatch](desktop-service.md#recover-an-interrupted-model-request).
+A quiet worker, timeout, reconnect or stale completion cannot release another
+turn's claim. Human-origin busy or applicable
 usage-denied wakes receive terminal original-ID refusals without a replay queue.
 
 `Core.resource_snapshot` and `resource_events`, the corresponding protected

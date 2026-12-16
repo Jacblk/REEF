@@ -52,6 +52,8 @@ def parser():
     export.add_argument("--destination", type=Path, required=True)
     export.add_argument("--operation-id", required=True)
     serve = commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
+    serve.add_argument("--manual-model-recovery", action="store_true",
+                       help="Require operator confirmation before isolating an uncertain model request")
     serve.add_argument("--pressure-memory-mb", type=int, default=256,
                        help="Minimum available host memory in MiB")
     serve.add_argument("--pressure-storage-mb", type=int, default=256,
@@ -486,6 +488,8 @@ def run(options):
                 service_options["startup_group"] = managed.group
             if options.subscription_evidence_dir is not None:
                 service_options["subscription_evidence_dir"] = options.subscription_evidence_dir
+            if options.manual_model_recovery:
+                service_options["auto_isolate_models"] = False
             core = Core(options.root, decision_model=adapter, birth_reminder_sender=mailbox, **core_options)
             with CoreService(core, reminder_reply_poller=mailbox, **service_options,
                              pressure_memory_mb=options.pressure_memory_mb,

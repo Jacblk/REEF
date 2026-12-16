@@ -116,6 +116,15 @@ def _private(path, *, directory=False):
         raise PermissionError("Service storage must be owner-private")
 
 
+def _receipt_data(row):
+    """Leave damaged bytes intact. They cannot authorize a transition for this activity."""
+    try:
+        data = json.loads(row["outcome"])
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _summary(outcome):
     """Do not place member prompts, tool data, credentials or outputs in UI receipts."""
     result = outcome.get("result") or {}
@@ -143,8 +152,11 @@ class CoreService:
 
     def __init__(self, core, *, reminder_reply_poller=None, subscription_evidence_dir=None, startup_group=None,
                  pressure_memory_mb=256, pressure_storage_mb=256, pressure_stop_members=(),
-                 pressure_sample=None):
+                 pressure_sample=None, auto_isolate_models=True):
         self.core = core
+        if type(auto_isolate_models) is not bool:
+            raise ValueError("Invalid model recovery setting")
+        self._auto_isolate_models = auto_isolate_models
         if startup_group is not None and (type(startup_group) is not str or not _ID.fullmatch(startup_group)):
             raise ValueError("Invalid managed startup group")
         self._startup_group = startup_group
@@ -226,7 +238,17 @@ class CoreService:
                     member_id TEXT NOT NULL, state TEXT NOT NULL, at_ns INTEGER NOT NULL)""")
                 now = time.time_ns()
                 for row in db.execute("SELECT * FROM receipts WHERE state IN ('accepted','running')").fetchall():
-                    prior = json.loads(row["outcome"])
+                    prior = _receipt_data(row)
+                    if prior is None:
+                        continue
+                    if row["action"] in {"run", "resume"}:
+                        expected = {"account_binding"} if "account_binding" in prior else set()
+                        if row["action"] == "resume":
+                            expected.add("target_operation_id")
+                            if not isinstance(prior.get("target_operation_id"), str) or not _ID.fullmatch(prior["target_operation_id"]):
+                                continue
+                        if set(prior) != expected or not isinstance(prior.get("account_binding", {}), dict):
+                            continue
                     outcome = {"status": "unknown", "reason": "service_execution_interrupted"}
                     if row["action"] == "connection_assign" and "pending_assignment" in prior:
                         outcome["pending_assignment"] = prior["pending_assignment"]
@@ -265,10 +287,11 @@ class CoreService:
                 self._retention = {"state": "unavailable", "reason": error.reason}
             self._pressure.start()
             pending = self._recover_habitat_operations()
+            self.core._startup_wakes = self._startup_invitations()
+            self._recovery = model_recovery.AutomaticRecovery(self)
             model_recovery.reconcile(self)
             self._recover_activity_workers()
             self.core.recover_autonomy()
-            self.core._startup_wakes = self._startup_invitations()
             self._opened = True
             self.core._chat_service = self
             if self.core._decisions.reminder_sender is None and self._reminder_reply_poller is None:
@@ -370,8 +393,11 @@ class CoreService:
         rows = db.execute("SELECT operation_id,state,outcome FROM receipts WHERE " + _DETAILED +
                           " AND updated_ns<? ORDER BY updated_ns LIMIT 128", (cutoff,)).fetchall()
         for row in rows:
-            old = json.loads(row["outcome"])
-            minimal = {key: old[key] for key in ("status", "reason", "operation_state", "target_operation_id", "fenced_by", "generation")
+            old = _receipt_data(row)
+            if old is None:
+                continue
+            minimal = {key: old[key] for key in ("status", "reason", "operation_state", "target_operation_id",
+                                                  "fenced_by", "generation", "automatic")
                        if key in old}
             minimal["details_expired"] = True
             if row["state"] == "refused":
@@ -383,10 +409,13 @@ class CoreService:
 
     @staticmethod
     def _view(row):
+        data = _receipt_data(row)
+        if data is None:
+            data = {"status": "unknown", "reason": "receipt_unavailable"}
         return {"operation_id": row["operation_id"], "member_id": row["member_id"],
                 "action": row["action"], "state": row["state"],
                 "created_at_ns": row["created_ns"], "updated_at_ns": row["updated_ns"],
-                "outcome": receipt_outcome(json.loads(row["outcome"]))}
+                "outcome": receipt_outcome(data)}
 
     @staticmethod
     def _update(db, op, member, state, outcome, now=None):
@@ -1715,6 +1744,15 @@ class CoreService:
         row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchone()
         return row[0] if row else 0
 
+    def _owns_activity(self, member, operation):
+        with self._lock:
+            return self._active.get(member) == operation
+
+    def _recovery_pending(self, member):
+        # Callers sharing this Core can enter through Core.brain as well as the socket.
+        with self._lock:
+            return self._recovery.pending(member)
+
     def _submit(self, action, arguments, *, expected_target=None, startup=False):
         op, member = arguments["operation_id"], arguments["member_id"]
         fingerprint = digest([action, arguments])
@@ -1773,7 +1811,8 @@ class CoreService:
                     observed = self.core.brain(member, "read")
                     if observed["status"] != "known":
                         return _reply(observed["status"], reason=observed.get("reason"))
-                    connection = self.core._route(member, (observed.get("result") or {}).get("brain") or {})
+                    brain = (observed.get("result") or {}).get("brain") or {}
+                    connection = self.core._route(member, brain)
                     if connection is None:
                         return refuse("model_not_configured")
                     if subscription_route(connection):
@@ -1783,6 +1822,14 @@ class CoreService:
                             return refuse("auth_required")
                     else:
                         return refuse("subscription_route_required")
+                    if (action == "run" and not startup and self._auto_isolate_models
+                            and recorded.get("reason") == "operation_unknown"
+                            and (brain.get("state") in model_recovery.RECOVERABLE_STATES or member in self._restart_recovery)):
+                        owner = self.core._resources.owner(member)
+                        if model_recovery.prepare_foreground(self.core, member, op, brain, owner):
+                            self._restart_recovery.pop(member, None)
+                        elif brain.get("state") == "unknown":
+                            return refuse("original_operation_unresolved")
                     if action == "resume":
                         owner = self.core._resources.owner(member)
                         target = owner["operation_id"] if owner else (observed.get("result") or {}).get("brain", {}).get("turn_id")
@@ -1842,13 +1889,16 @@ class CoreService:
             return _reply("known", self._view(row))
 
     def _release_unused_run(self, member, op, reason):
-        # A hold can land between the service reservation and worker admission.
-        # Never release an attached turn or an earlier unresolved execution.
-        grant = self.core._resources.lookup(op).get("result") or {}
-        if (grant.get("member_id") == member and grant.get("state") == "active"
-                and grant.get("execution_id") is None and grant.get("turn_id") is None
-                and not self.core._resources.dispatches(op)):
-            self.core._resources.finish(op, "ended", reason=reason, worker_quiescent=True)
+        """Reconcile a failed handoff only if neither journal has an execution."""
+        try:
+            if self.core.brain(member, "lookup", operation_id=op).get("reason") != "operation_not_found":
+                return False
+            released = self.core._resources.finish(op, "ended", reason=reason, worker_quiescent=True,
+                                                   unused_for=member)
+            return (released.get("result") or {}).get("state") == "ended"
+        except (OSError, ValueError, sqlite3.Error):
+            # Startup can review the reservation if storage was unavailable.
+            return False
 
     def _perform(self, action, arguments, account=None):
         op, member = arguments["operation_id"], arguments["member_id"]
@@ -1862,9 +1912,6 @@ class CoreService:
                 outcome = self.core.brain(member, "interrupt" if action == "activity_stop" else action,
                     operation_id=op, objective=arguments.get("objective"), wait_seconds=None,
                     target_operation_id=arguments.get("target_operation_id"))
-                if (action == "run" and outcome["status"] == "rejected"
-                        and outcome.get("reason") == "member_execution_held"):
-                    self._release_unused_run(member, op, outcome["reason"])
                 while action not in _CONTROLS and (outcome.get("result") or {}).get("operation_state") in {"running", "queued"}:
                     time.sleep(.03)
                     outcome = self.core.brain(member, "lookup", operation_id=op)
@@ -1894,6 +1941,10 @@ class CoreService:
         except BaseException:
             summary, state = {"status": "unknown", "reason": "service_execution_interrupted"}, "unknown"
         finally:
+            if action == "run" and not summary.get("turn_id") and (state == "unknown" or summary["status"] == "rejected"):
+                reason = "model_request_not_started" if state == "unknown" else summary.get("reason")
+                if self._release_unused_run(member, op, reason) and state == "unknown":
+                    summary, state = {"status": "known", "reason": reason, "operation_state": "failed"}, "settled"
             if account is not None:
                 summary["account_binding"] = account
             if arguments.get("target_operation_id") is not None:
@@ -1920,13 +1971,15 @@ class CoreService:
                             autonomous_state, reason=summary.get("reason"))
                         self._settle_activity_receipts(member, original)
                 except (OSError, sqlite3.Error):
-                    # The previous durable receipt remains unresolved on restart.
-                    pass
+                    if action in {"run", "resume"} and state == "unknown":
+                        self._recovery.lost_receipt(member, arguments.get("target_operation_id") or op, op, summary)
                 if self._active.get(member) == op:
                     self._active.pop(member, None)
                 if action in _CONTROLS:
                     self._controls.discard(member)
                 self._workers.pop(op, None)
+                if (action in {"run", "resume"} and state == "unknown") or action in _CONTROLS:
+                    self._recovery.isolate_if_safe(member, arguments.get("target_operation_id") or op)
 
     def poll_host_pressure(self):
         """Run one trusted observation, without accepting metrics over the socket."""
@@ -2055,6 +2108,8 @@ class CoreService:
                 self.core._next_autonomy_poll_ns = None
                 break
             try:
+                with self._lock:
+                    self._recovery.repair_next()
                 if not headroom(self._path)["admission_closed"]:
                     with self._lock, self._database() as db:
                         self._compact_history(db)
@@ -2248,6 +2303,8 @@ class CoreService:
                 continue
 
     def _pending_blocks(self, db, member, action):
+        if self._recovery.pending(member):
+            return True
         rows = db.execute("SELECT action,state,operation_id FROM receipts WHERE member_id=? "
                           "AND state IN ('unknown','accepted','running') LIMIT 2", (member,)).fetchall()
         if not rows:
@@ -2293,8 +2350,8 @@ class CoreService:
     def _recover_activity_workers(self):
         """Use exclusive startup ownership, never a quiet UI, as quiescence proof.
 
-        This runs before any new worker exists. Uncertain remote effects retain
-        account ownership even though the previous local execution has ended.
+        This runs before any new worker exists. Only a verified model isolation
+        can release an owner with an uncertain remote effect.
         """
         self._restart_recovery = {}
         pending_stops = set()
@@ -2304,7 +2361,10 @@ class CoreService:
         with self._database() as db:
             for row in db.execute("SELECT * FROM receipts WHERE action IN ('run','resume','activity_stop','interrupt') "
                                   "AND state IN ('unknown','accepted','running')"):
-                target = row["operation_id"] if row["action"] == "run" else json.loads(row["outcome"]).get("target_operation_id")
+                data = _receipt_data(row)
+                if data is None:
+                    continue
+                target = row["operation_id"] if row["action"] == "run" else data.get("target_operation_id")
                 if isinstance(target, str) and _ID.fullmatch(target):
                     originals.add((row["member_id"], target))
                     if row["action"] in _CONTROLS:
@@ -2341,6 +2401,8 @@ class CoreService:
                 self.core._resources.finish(original, "unknown",
                     reason="service_execution_interrupted", worker_quiescent=True)
             stopped = original in pending_stops or grant["stop_state"] != "none"
+            if not stopped and self._recovery.isolate_if_safe(member, original):
+                continue
             self._restart_recovery[member] = {"operation_id": original,
                 "state": "blocked" if stopped else "pending", "reason": "activity_stopped" if stopped else None}
 
@@ -2350,7 +2412,7 @@ class CoreService:
         snapshot = evidence(self.core, member, original)
         with self._lock:
             if (self._closing or self._autonomy_stop.is_set() or member in self._controls
-                    or self._restart_recovery[member]["state"] == "blocked"):
+                    or self._restart_recovery.get(member, {}).get("state") != "pending"):
                 return None, "activity_stopped"
             if member in self._active:
                 return None, "member_busy"
@@ -2386,13 +2448,18 @@ class CoreService:
                 # Preserve custody and continue reviewing unrelated activities.
                 result = {"state": "blocked", "reason": "restart_recovery_unavailable"}
             with self._lock:
-                if self._restart_recovery[member] is pending:
+                if self._restart_recovery.get(member) is pending:
                     self._restart_recovery[member] = {"operation_id": original, **result}
 
     def _finish_model_isolation(self, member, original):
         # Close only the spent local opportunity. Uncertainty about the remote
         # effect and the original model generation survives this reconciliation.
         self.core._autonomy.reconcile(member, original, "ended", reason="model_request_isolated")
+        # An invitation that was blocked by this turn must not start a new
+        # inference just because recovery released the worker and account.
+        wake = self.core._startup_wakes.get(member)
+        if wake and wake["state"] == "pending":
+            self._reserve_invitation(member, {**wake, "state": "blocked", "reason": "model_request_isolated"})
         self._settle_activity_receipts(member, original)
         self._restart_recovery.pop(member, None)
 
@@ -2412,12 +2479,16 @@ class CoreService:
                 "AND action IN ('run','resume','activity_stop','interrupt') "
                 "AND state IN ('unknown','accepted','running')", (member,)).fetchall()
             for row in rows:
-                prior = json.loads(row["outcome"])
+                prior = _receipt_data(row)
+                if prior is None:
+                    continue
                 target = row["operation_id"] if row["action"] == "run" else prior.get("target_operation_id")
                 if target != original:
                     continue
                 if grant.get("fenced_by"):
                     prior.update(status="unknown", operation_state="unknown", fenced_by=grant["fenced_by"])
+                    if grant.get("automatic"):
+                        prior["automatic"] = True
                     self._update(db, row["operation_id"], member, "settled", prior)
                     continue
                 outcome = {"status": "known", "operation_state": "ended", "turn_id": grant.get("turn_id"),

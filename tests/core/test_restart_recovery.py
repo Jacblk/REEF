@@ -27,13 +27,14 @@ class RestartRecoveryTests(unittest.TestCase):
     enable_memories = recovery.ActivityRecoveryTests.enable_memories
     allow_source = recovery.ActivityRecoveryTests.allow_source
 
+    # Exercise the decision model fallback with automatic isolation explicitly disabled.
     def interrupt_model(self):
         def uncertain(request):
             raise ModelStepError("model_timeout", uncertain=True)
 
         self.steps.append(uncertain)
         member, original = self.member(), uuid4().hex
-        with CoreService(self.core) as service:
+        with CoreService(self.core, auto_isolate_models=False) as service:
             accepted = service.request("run", member_id=member, operation_id=original,
                                        objective="Private objective")
             self.assertEqual(accepted["status"], "known", accepted)
@@ -102,7 +103,7 @@ class RestartRecoveryTests(unittest.TestCase):
             self.core = self.reopen()
             expired = laya.send(server, laya.request_body(timeout_seconds=.25))
             self.assertEqual(expired[1]["reason"], "deadline_exceeded")
-            with CoreService(self.core) as service:
+            with CoreService(self.core, auto_isolate_models=False) as service:
                 try:
                     self.assertTrue(refused.wait(3))
                     self.assertEqual(replies[0]["reason"], "local_service_busy")
@@ -255,7 +256,7 @@ class RestartRecoveryTests(unittest.TestCase):
                 choice = Decision(answer)
                 self.factories["decision_model"] = choice
                 self.core = self.reopen()
-                with CoreService(self.core) as service:
+                with CoreService(self.core, auto_isolate_models=False) as service:
                     review = self.review(service)
                     self.assertEqual((review["state"], review["operation_id"]), ("abstained", original))
                     self.assertEqual(review["reason"], answer["reason"])
@@ -266,7 +267,7 @@ class RestartRecoveryTests(unittest.TestCase):
 
     def test_laya_approval_never_repeats_an_unknown_provider_effect(self):
         member, original = self.interrupt_model()
-        with self.restart("resume") as service:
+        with self.restart("resume", auto_isolate_models=False) as service:
             review = self.review(service)
             self.assertEqual((review["operation_id"], review["state"]), (original, "submitted"), review)
             receipt = self.wait_receipt(service, review["resume_operation_id"], "unknown")
@@ -286,7 +287,7 @@ class RestartRecoveryTests(unittest.TestCase):
     def test_decline_and_invalid_selection_keep_custody_without_automatic_cleanup(self):
         member, original = self.interrupt_model()
         for selected, expected in (("leave_pending", "declined"), ("rerun", "abstained")):
-            with self.restart(selected) as service:
+            with self.restart(selected, auto_isolate_models=False) as service:
                 review = self.review(service)
                 self.assertEqual((review["operation_id"], review["state"]), (original, expected))
                 self.assertEqual(len(service.request("snapshot")["result"]["operations"]), 1)
@@ -303,7 +304,7 @@ class RestartRecoveryTests(unittest.TestCase):
             return {"observed_at_ns": time.time_ns(), "memory": {"available_bytes": 0},
                     "storage": {"available_bytes": 2**32}}
 
-        with self.restart("resume", pressure_sample=pressure) as service:
+        with self.restart("resume", pressure_sample=pressure, auto_isolate_models=False) as service:
             review = self.review(service)
             self.assertEqual(review["operation_id"], original)
             self.assertEqual(review["reason"], "host_exhaustion_admission_frozen")
@@ -385,7 +386,7 @@ class RestartRecoveryTests(unittest.TestCase):
             entered.set()
             release.wait(5)
 
-        with self.restart("resume", before_selection=wait) as service:
+        with self.restart("resume", before_selection=wait, auto_isolate_models=False) as service:
             try:
                 self.assertTrue(entered.wait(3))
                 stop = uuid4().hex
