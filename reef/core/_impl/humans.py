@@ -28,6 +28,7 @@ _DEPARTURE_PHASES = frozenset({
     "purging_members",
     "purging_groups",
     "purging_human_assets",
+    "removing_linux_account",
     "completed",
 })
 _TASK_STATES = frozenset({"pending", "sealed", "purged", "failed"})
@@ -113,7 +114,9 @@ class HumanRegistry:
             "display_name": row["display_name"],
             "role": row["role"],
             "linux_uid": row["linux_uid"],
-            "state": row["state"],
+            "state": "suspended" if row["state"] == "active" and row["suspended"] else row["state"],
+            "access_revision": row["access_revision"],
+            "login_name": row["login_name"],
             "created_at_ns": row["created_at_ns"],
             "departed_at_ns": row["departed_at_ns"],
             "departure_reason": row["departure_reason"],
@@ -139,6 +142,12 @@ class HumanRegistry:
                 created_at_ns INTEGER NOT NULL,
                 departed_at_ns INTEGER,
                 departure_reason TEXT)""")
+            # Keep the original departure state machine intact on older profiles.
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(humans)")}
+            for name, declaration in (("suspended", "INTEGER NOT NULL DEFAULT 0"),
+                                      ("access_revision", "INTEGER NOT NULL DEFAULT 0"), ("login_name", "TEXT")):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE humans ADD COLUMN {name} {declaration}")
             db.execute("""CREATE TABLE IF NOT EXISTS member_creators (
                 member_id TEXT PRIMARY KEY,
                 creator_human_id TEXT NOT NULL,
@@ -250,7 +259,7 @@ class HumanRegistry:
             self._ensure()
             with self._database() as db:
                 rows = db.execute(
-                    """SELECT * FROM humans WHERE state='active'
+                    """SELECT * FROM humans WHERE state='active' AND suspended=0
                        ORDER BY CASE WHEN role='admin' THEN 0 ELSE 1 END, created_at_ns, human_id"""
                 ).fetchall()
                 return [self._row_to_human(row) for row in rows]
@@ -283,7 +292,7 @@ class HumanRegistry:
             self._ensure()
             with self._database() as db:
                 row = db.execute(
-                    "SELECT * FROM humans WHERE linux_uid=? AND state='active'", (uid,)
+                    "SELECT * FROM humans WHERE linux_uid=? AND state='active' AND suspended=0", (uid,)
                 ).fetchone()
                 return None if row is None else self._row_to_human(row)
 
@@ -345,7 +354,50 @@ class HumanRegistry:
                 ).fetchall()
                 return [row["member_id"] for row in rows]
 
-    def add_human(self, caller_human_id, *, display_name, linux_uid=None, operation_id):
+    def reserve_account_change(self, caller, operation_id, action, fields):
+        """Reserve the human operation before the Linux broker can make changes."""
+        if not self.is_admin(caller):
+            return _reply("rejected", reason="admin_required")
+        if not _valid_id(operation_id):
+            return _reply("rejected", reason="invalid_operation_id")
+        if action == "human_provision":
+            if (not _valid_display_name(fields.get("display_name")) or set(fields) != {"display_name", "login_name"}
+                    or type(fields["login_name"]) is not str
+                    or not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", fields["login_name"])):
+                return _reply("rejected", reason="invalid_account_request")
+            fields = {**fields, "display_name": fields["display_name"].strip()}
+        elif action != "human_reset_password" or set(fields) != {"human_id"} or not _valid_id(fields["human_id"]):
+            return _reply("rejected", reason="invalid_account_request")
+        fingerprint = digest([action, fields])
+        with self._lock:
+            self._ensure()
+            with self._database(write=True) as db:
+                prior = self._prior(db, operation_id, caller, action, fingerprint)
+                if prior is not None:
+                    return prior
+                result = _reply("unknown", fields, "account_reservation_pending")
+                self._record_op(db, operation_id, caller, action, fingerprint, result)
+                return result
+
+    def pending_logins(self):
+        """Reconcile only reservations. Password issuance always needs an explicit request."""
+        with self._lock:
+            if not self.path.exists():
+                return []
+            self._ensure()
+            with self._database() as db:
+                rows = db.execute("SELECT operation_id,response FROM human_operations "
+                                  "WHERE action='human_provision' AND actor_human_id=?", (self.admin_id,))
+                return [(row["operation_id"], reply) for row in rows
+                        if (reply := json.loads(row["response"])).get("status") == "unknown"]
+
+    def finish_account_change(self, operation_id, action, status, reason):
+        """Save the public outcome only. Passwords never enter the registry."""
+        with self._lock, self._database(write=True) as db:
+            db.execute("UPDATE human_operations SET response=? WHERE operation_id=? AND action=?",
+                       (canonical(_reply(status, reason=reason)), operation_id, action))
+
+    def add_human(self, caller_human_id, *, display_name, linux_uid=None, operation_id, login_name=None):
         if not _valid_id(operation_id):
             return _reply("rejected", reason="invalid_operation_id")
         if not _valid_display_name(display_name):
@@ -356,22 +408,26 @@ class HumanRegistry:
             return _reply("rejected", reason="admin_required")
         clean_name = display_name.strip()
         fingerprint = digest({"action": "human_add", "display_name": clean_name, "linux_uid": linux_uid})
+        action = "human_add"
+        if login_name is not None:
+            action = "human_provision"
+            fingerprint = digest([action, {"display_name": clean_name, "login_name": login_name}])
         with self._lock:
             self._ensure()
             with self._database(write=True) as db:
-                prior = self._prior(db, operation_id, caller_human_id, "human_add", fingerprint)
+                prior = self._prior(db, operation_id, caller_human_id, action, fingerprint)
                 if prior is not None:
-                    return prior
-                if linux_uid is not None:
-                    if self.admin_uid is not None and linux_uid == self.admin_uid:
-                        result = _reply("rejected", reason="linux_uid_in_use")
-                        self._record_op(db, operation_id, caller_human_id, "human_add", fingerprint, result)
-                        return result
-                    taken = db.execute("SELECT human_id FROM humans WHERE linux_uid=?", (linux_uid,)).fetchone()
-                    if taken is not None:
-                        result = _reply("rejected", reason="linux_uid_in_use")
-                        self._record_op(db, operation_id, caller_human_id, "human_add", fingerprint, result)
-                        return result
+                    if action != "human_provision" or prior.get("reason") != "account_reservation_pending":
+                        return prior
+                    # Replace the reservation and bind its UID in this same transaction.
+                    db.execute("DELETE FROM human_operations WHERE operation_id=?", (operation_id,))
+                if linux_uid is not None and (linux_uid == self.admin_uid or db.execute(
+                        "SELECT 1 FROM humans WHERE linux_uid=?", (linux_uid,)).fetchone()):
+                    result = (_reply("unknown", {"login_name": login_name, "linux_uid": linux_uid},
+                                     "account_cancellation_pending") if login_name else
+                              _reply("rejected", reason="linux_uid_in_use"))
+                    self._record_op(db, operation_id, caller_human_id, action, fingerprint, result)
+                    return result
                 human_id = digest(["human", self._profile_id, operation_id])[:32]
                 if human_id == self.admin_id or db.execute(
                         "SELECT 1 FROM humans WHERE human_id=?", (human_id,)).fetchone() is not None:
@@ -380,20 +436,49 @@ class HumanRegistry:
                 db.execute(
                     """INSERT INTO humans (
                         human_id, display_name, role, linux_uid, state, created_at_ns,
-                        departed_at_ns, departure_reason
-                    ) VALUES (?, ?, 'member', ?, 'active', ?, NULL, NULL)""",
-                    (human_id, clean_name, linux_uid, now),
+                        departed_at_ns, departure_reason, login_name
+                    ) VALUES (?, ?, 'member', ?, 'active', ?, NULL, NULL, ?)""",
+                    (human_id, clean_name, linux_uid, now, login_name),
                 )
                 row = db.execute("SELECT * FROM humans WHERE human_id=?", (human_id,)).fetchone()
                 result = _reply("known", {"human": self._row_to_human(row)})
-                self._record_op(db, operation_id, caller_human_id, "human_add", fingerprint, result)
+                self._record_op(db, operation_id, caller_human_id, action, fingerprint, result)
                 return result
 
-    @staticmethod
-    def leave_confirmation(human_id, member_ids):
-        return digest(["human_leave_confirm", human_id, sorted(set(member_ids))])
+    def set_suspended(self, caller, human_id, suspended, operation_id):
+        """Fence old sessions on each reversible access change, including resume."""
+        if not self.is_admin(caller):
+            return _reply("rejected", reason="admin_required")
+        if human_id == self.admin_id:
+            return _reply("rejected", reason="admin_cannot_be_suspended")
+        action = "human_suspend" if suspended else "human_resume"
+        fingerprint = digest([action, human_id])
+        with self._lock:
+            self._ensure()
+            with self._database(write=True) as db:
+                prior = self._prior(db, operation_id, caller, action, fingerprint)
+                if prior is not None:
+                    return prior
+                row = db.execute("SELECT * FROM humans WHERE human_id=?", (human_id,)).fetchone()
+                if row is None or row["state"] != "active":
+                    return _reply("rejected", reason="human_not_active")
+                db.execute("UPDATE humans SET suspended=?,access_revision=access_revision+1 "
+                           "WHERE human_id=? AND suspended!=?", (int(suspended), human_id, int(suspended)))
+                current = db.execute("SELECT * FROM humans WHERE human_id=?", (human_id,)).fetchone()
+                result = _reply("known", {"human": self._row_to_human(current)})
+                self._record_op(db, operation_id, caller, action, fingerprint, result)
+                return result
 
-    def request_leave(self, caller_human_id, *, member_ids, operation_id=None):
+    def activity_paused(self, member_id):
+        creator = self.member_creator(member_id)
+        return creator is not None and creator != self.admin_id and not self.is_active(creator)
+
+    @staticmethod
+    def leave_confirmation(human_id, member_ids, impact=None):
+        material = ["human_leave_confirm", human_id, sorted(set(member_ids))]
+        return digest(material if impact is None else [*material, impact])
+
+    def request_leave(self, caller_human_id, *, member_ids, operation_id=None, impact=None):
         if operation_id is not None and not _valid_id(operation_id):
             return _reply("rejected", reason="invalid_operation_id")
         if self.is_admin(caller_human_id):
@@ -401,7 +486,7 @@ class HumanRegistry:
         if not self.is_active(caller_human_id):
             return _reply("rejected", reason="human_not_authorized")
         targets = sorted(set(member_ids))
-        confirmation = self.leave_confirmation(caller_human_id, targets)
+        confirmation = self.leave_confirmation(caller_human_id, targets, impact)
         preview = _reply("known", {
             "human_id": caller_human_id,
             "confirmation": confirmation,
@@ -445,7 +530,7 @@ class HumanRegistry:
             )
         return self._job_view(db, human_id)
 
-    def confirm_leave(self, caller_human_id, *, confirmation, member_ids, operation_id):
+    def confirm_leave(self, caller_human_id, *, confirmation, member_ids, operation_id, impact=None):
         if not _valid_id(operation_id):
             return _reply("rejected", reason="invalid_operation_id")
         if self.is_admin(caller_human_id):
@@ -467,7 +552,7 @@ class HumanRegistry:
                 if row["state"] != "active":
                     return _reply("rejected", reason="human_already_departing" if row["state"] == "departing"
                                   else "human_already_departed")
-                expected = self.leave_confirmation(caller_human_id, targets)
+                expected = self.leave_confirmation(caller_human_id, targets, impact)
                 if confirmation != expected:
                     result = _reply("rejected", reason="leave_confirmation_mismatch")
                     self._record_op(db, operation_id, caller_human_id, "human_leave_confirm", fingerprint, result)
@@ -619,7 +704,22 @@ class HumanRegistry:
                     (now, canonical(merged), human_id),
                 )
                 db.execute(
-                    "UPDATE humans SET state='departed', linux_uid=NULL, departed_at_ns=? WHERE human_id=?",
-                    (now, human_id),
+                    "UPDATE humans SET state='departed', linux_uid=NULL, login_name=NULL, suspended=0, "
+                    "display_name='Deleted account', departed_at_ns=? WHERE human_id=?", (now, human_id),
                 )
+                # Creation and access receipts held a copy of the original identity.
+                # Preserve conflict detection and the stable human ID on replay.
+                deleted = self._row_to_human(db.execute(
+                    "SELECT * FROM humans WHERE human_id=?", (human_id,)).fetchone())
+                receipts = db.execute(
+                    "SELECT operation_id, response FROM human_operations WHERE "
+                    "action IN ('human_add','human_provision','human_suspend','human_resume') "
+                    "AND instr(CAST(response AS TEXT), ?) > 0", (human_id,)).fetchall()
+                for receipt in receipts:
+                    response = json.loads(receipt["response"])
+                    person = (response.get("result") or {}).get("human")
+                    if person and person["human_id"] == human_id:
+                        response["result"]["human"] = deleted
+                        db.execute("UPDATE human_operations SET response=? WHERE operation_id=?",
+                                   (canonical(response), receipt["operation_id"]))
                 return self._job_view(db, human_id)

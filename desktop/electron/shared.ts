@@ -3,6 +3,7 @@
  * strict validation helpers used across Electron main, preload, and renderer.
  */
 
+export const INSTALLED_SSH_BRIDGE = "/usr/local/bin/reef-ssh";
 export const LOCAL_REEF_ID = "reef-local";
 export const LOCAL_STAGES = ["checking", "preparing", "verifying", "configuring", "starting", "connecting"] as const;
 export type LocalStage = (typeof LOCAL_STAGES)[number];
@@ -15,11 +16,18 @@ export function isLocalWarning(value: string): value is LocalWarning {
 
 export type ConnectionMode = "local" | "ssh" | "demo";
 
+export interface LoginCredentials {
+  password: string;
+  newPassword?: string;
+}
+
 export interface ConnectionProfile {
+  sshAuth?: "password" | "system";
+  sharedSocket?: boolean;
   id: string;
   name: string;
   mode: ConnectionMode;
-  /** Absolute path to the private Core root on the Linux Core host. */
+  /** Core root or shared socket path. Empty for the installed SSH bridge. */
   coreRoot: string;
   /** Optional Python executable path on the Linux host (defaults to python3). */
   pythonExecutable?: string;
@@ -63,6 +71,7 @@ export interface ServiceReply<T = Record<string, unknown>> {
 
 export interface BridgeStateEvent {
   connected: boolean;
+  sessionId?: string;
   profileId: string | null;
   mode: ConnectionMode | null;
   detail: string | null;

@@ -4,7 +4,6 @@ The workspace capability is deliberately filesystem-only in this CLI. Trusted
 embeddings can inject a process runner with an independently enforced boundary.
 """
 
-import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -17,7 +16,7 @@ from reef.capabilities import Context, Session, WorkspaceAdapter
 from reef.members import MemberRegistry, MembersAdapter
 from reef.brains import (AuthRequired, BrainConnection, BrainManager, BrainsAdapter,
                          CodexCLI, ProtocolRegistry, RefreshUnknown)
-from reef.brains._impl.operator import current_principal, read_json, write_new_json, bounded_seconds
+from reef.brains._impl.operator import current_principal, read_json, write_new_json, parser
 from reef.brains._impl.harness import ReefAgentBackend
 from reef.brains.contracts import ModelStepError
 
@@ -211,32 +210,6 @@ def execute(options, principal, profile, *, model=None):
             latest = session.lookup(observed["operation"])
             observed.clear()
             observed.update(latest)
-
-
-def parser():
-    result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--root", type=Path, required=True, help="Private Reef agent profile")
-    commands = result.add_subparsers(dest="action", required=True)
-    init = commands.add_parser("init")
-    init.add_argument("--workspace", type=Path, required=True)
-    init.add_argument("--model", required=True, help="Account-visible model slug")
-    init.add_argument("--max-steps", type=int, default=12)
-    init.add_argument("--max-tool-calls", type=int, default=24)
-    init.add_argument("--model-timeout-seconds", type=bounded_seconds, default=60)
-    init.add_argument("--max-elapsed-seconds", type=bounded_seconds, default=300)
-    init.add_argument("--max-total-tokens", type=int, default=32768)
-    commands.add_parser("login", help="Link this profile to the current Codex CLI ChatGPT account")
-    for action in ("logout", "status", "models", "probe", "read"):
-        commands.add_parser(action)
-    events = commands.add_parser("events")
-    events.add_argument("--cursor", type=int, default=0)
-    for action in ("run", "resume", "interrupt"):
-        child = commands.add_parser(action)
-        child.add_argument("--operation-id", required=True)
-        child.add_argument("--wait-seconds", type=bounded_seconds, default=180)
-        if action == "run":
-            child.add_argument("--objective", required=True)
-    return result
 
 
 def run(options):

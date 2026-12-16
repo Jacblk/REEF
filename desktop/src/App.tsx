@@ -10,11 +10,12 @@ import { ChatView } from "./features/chat/ChatView";
 import { MembersView } from "./features/members/MembersView";
 import { OnboardingView } from "./features/onboarding/OnboardingView";
 import { DesktopSetup } from "./features/settings/DesktopSetup";
+import { RemoteLogin } from "./features/settings/RemoteLogin";
 import { SettingsView } from "./features/settings/SettingsView";
 
 const MainContent: React.FC = () => {
   const { connection } = useApp();
-  return <Workspace key={connection.profileId ?? "disconnected"} />;
+  return <Workspace key={connection.connected ? connection.sessionId ?? connection.profileId : "disconnected"} />;
 };
 
 const Workspace: React.FC = () => {
@@ -73,12 +74,32 @@ const Workspace: React.FC = () => {
       await connectProfile(demoProfile.id);
     };
 
+    if (client.passwordLogin && !local) {
+      return <div className="flex flex-1 overflow-auto px-6 pb-14">
+        <div className="m-auto w-full max-w-md space-y-4">
+          <RemoteLogin />
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button size="sm" variant="ghost" onClick={() => { setSettingsSection("profiles"); setRoute("settings"); }}>
+              <Plug size={15} />{t.app.openConnectionSettings}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => void launchDemo()}>
+              <Sparkles size={15} />{t.app.launchPreview}
+            </Button>
+          </div>
+          {connection.detail && connection.mode !== "ssh" && <p role="status" className="text-center text-sm">
+            {translateReason(connection.detail, lang)}
+          </p>}
+        </div>
+      </div>;
+    }
     return (
-      <div className="flex flex-1 items-center justify-center bg-[var(--bg-app)]">
+      <div className="flex flex-1 flex-col items-center overflow-auto bg-[var(--bg-app)] px-6 py-5">
+        <div className="my-auto w-full max-w-xl">
+        {client.passwordLogin && <RemoteLogin />}
         <EmptyState
           icon={local ? <Monitor className="h-6 w-6 text-indigo-500" /> : <Plug className="h-6 w-6 text-indigo-500" />}
           title={connecting ? t.app.connecting : local && !saved ? t.local.welcome : t.app.noConnectionTitle}
-          body={connection.detail ? translateReason(connection.detail, lang) : local && !saved ? t.local.intro : t.app.noConnectionBody}
+          body={connection.detail && !(client.passwordLogin && connection.mode === "ssh") ? translateReason(connection.detail, lang) : local && !saved ? t.local.intro : t.app.noConnectionBody}
           action={
             <div className="flex flex-wrap justify-center gap-2">
               {local && (
@@ -104,6 +125,7 @@ const Workspace: React.FC = () => {
             </div>
           }
         />
+        </div>
       </div>
     );
   }

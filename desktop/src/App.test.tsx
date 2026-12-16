@@ -489,13 +489,13 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     // Switch to Safety & Lifecycle and submit a priority temporary safeguard
     await user.click(screen.getByRole("button", { name: /Safety & Lifecycle/i }));
     const reasonInput = await screen.findByPlaceholderText(/Briefly describe why/i);
-    await user.type(reasonInput, "check pause");
+    await user.type(reasonInput, "安全检查 Check pause");
     await user.click(screen.getByRole("button", { name: /Apply safeguard/i }));
 
     await waitFor(() => {
       expect(requestSpy).toHaveBeenCalledWith(
         "lifecycle_control",
-        expect.objectContaining({ action: "emergency_stop", reason: "check_pause" }),
+        expect.objectContaining({ action: "emergency_stop", reason: "安全检查 Check pause" }),
         "priority"
       );
     });

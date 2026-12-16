@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
+from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
     _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard, _refusal_error)
 from reef.brains._impl.protocol_convert import anthropic_to_responses, responses_to_anthropic
@@ -270,6 +271,9 @@ class AnthropicMessagesModel:
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
         self.transport = transport
+
+    def catalog(self):
+        return catalog(self, "/messages", anthropic_version=self.anthropic_version)
 
     def step(
         self,

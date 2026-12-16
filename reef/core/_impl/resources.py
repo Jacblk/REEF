@@ -1421,24 +1421,35 @@ class CoreResources:
         with self._database() as db:
             return self._setting(db, "revision", 0)
 
-    def activity_window(self, *, start, limit, target):
+    @staticmethod
+    def _grant_scope(visible_members):
+        if visible_members is None:
+            return "", ()
+        return " WHERE member_id IN (SELECT value FROM json_each(?))", (canonical(sorted(visible_members)),)
+
+    def activity_window(self, *, start, limit, target, visible_members=None):
         """Read original grants in recovery order without loading all settled history."""
         with self._database() as db:
-            scope, args = (" WHERE operation_id=?", (target,)) if target else ("", ())
+            scope, args = self._grant_scope(visible_members)
+            if target:
+                scope += (" AND " if scope else " WHERE ") + "operation_id=?"
+                args += (target,)
             total = db.execute("SELECT count(*) FROM grants" + scope, args).fetchone()[0]
             rows = db.execute("SELECT data FROM grants" + scope +
                               " ORDER BY state IN ('held','unknown') DESC,state='ended',rowid DESC LIMIT ? OFFSET ?",
                               (*args, limit, start))
             return [json.loads(row[0]) for row in rows], total, self._setting(db, "revision", 0)
 
-    def snapshot(self, member_id=None):
+    def snapshot(self, member_id=None, *, visible_members=None):
         """Read authoritative local observations without inference or provider I/O."""
         if member_id is not None:
             _identifier(member_id)
         with self._database() as db:
-            query, arguments = "SELECT data FROM grants", ()
+            scope, arguments = self._grant_scope(visible_members)
+            query = "SELECT data FROM grants" + scope
             if member_id is not None:
-                query, arguments = query + " WHERE member_id=?", (member_id,)
+                query += (" AND " if scope else " WHERE ") + "member_id=?"
+                arguments += (member_id,)
             activities = [json.loads(row[0]) for row in db.execute(
                 query + " ORDER BY state IN ('held','unknown') DESC,state='ended',rowid DESC LIMIT 128", arguments)]
             total = db.execute(query.replace("SELECT data", "SELECT COUNT(*)"), arguments).fetchone()[0]

@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import socket
 import sqlite3
 import stat
@@ -33,7 +34,7 @@ from .host_pressure import HostPressure
 from .mailbox_settings import MailboxSettings
 from .subscription_evidence import SubscriptionEvidence
 from .control_storage import headroom, receipt_outcome
-from . import collaboration, model_recovery, status_pages
+from . import collaboration, model_recovery, model_settings, status_pages
 from .page_cursor import parse_cursor
 from .routes import (CODING_PROVIDERS, COPILOT, KIMI_CODE, SUBSCRIPTION_PROVIDERS, api_key_route,
                      direct_route, subscription_route)
@@ -88,21 +89,22 @@ _LIFECYCLE_ACTIONS = _LIFECYCLE_READS | _LIFECYCLE_MUTATIONS
 _LIFECYCLE_CONTROL_ACTIONS = frozenset({"emergency_stop", "suspend", "isolate"})
 _GOVERNANCE_ACTIONS = frozenset({"set_public_rule", "grant_authority", "transfer_role", "expand_authority"})
 _HUMAN_ACTIONS = frozenset({
-    "humans", "human_add", "human_remove",
+    "humans", "human_add", "human_remove", "human_suspend", "human_resume",
     "human_leave_request", "human_leave_confirm", "human_departure_status",
+    "human_provision", "human_reset_password", "human_remove_preview",
 })
 _ADMIN_ONLY_ACTIONS = frozenset({
     "retained_storage_configure", "retained_storage_release", "resource_admissions_restore",
     "recovery_export_metadata", "recovery_status", "recovery_lookup",
     "preview_deployment", "migrate_deployment", "rollback_deployment",
     "migrate_ports", "release_ports",
-    "model_recovery_check", "model_recovery_fence",
+    "model_recovery_check", "model_recovery_fence", "member_create",
 })
 _CREATOR_ONLY_MEMBER_ACTIONS = frozenset({
     "run", "resume", "allocate", "start", "habitat_configure",
     "habitat_apply_suggestion", "habitat_snapshot", "habitat_restore",
     "resume_allocation", "connection_bind_member", "account_bind",
-    "connection_assign", "state_loss_continue",
+    "connection_assign", "state_loss_continue", "member_rename", "member_remove",
 })
 _CREATOR_OR_ADMIN_MEMBER_ACTIONS = frozenset({
     "stop", "interrupt", "activity_stop", "read", "habitat",
@@ -173,8 +175,12 @@ class CoreService:
 
     def __init__(self, core, *, reminder_reply_poller=None, subscription_evidence_dir=None, startup_group=None,
                  pressure_memory_mb=256, pressure_storage_mb=256, pressure_stop_members=(),
-                 pressure_sample=None, auto_isolate_models=True):
+                 pressure_sample=None, auto_isolate_models=True, account_host=None):
         self.core = core
+        self.core.access.host = account_host
+        self._human_lock = threading.RLock()
+        self._account_maintenance = "not_checked"
+        self._policy_change = threading.Lock()
         if type(auto_isolate_models) is not bool:
             raise ValueError("Invalid model recovery setting")
         self._auto_isolate_models = auto_isolate_models
@@ -315,7 +321,7 @@ class CoreService:
                 self._retention = {"state": "unavailable", "reason": error.reason}
             self._pressure.start()
             pending = self._recover_habitat_operations()
-            self.core.process_pending_departures()
+            self._maintain_accounts()
             self.core._startup_wakes = self._startup_invitations()
             self._recovery = model_recovery.AutomaticRecovery(self)
             model_recovery.reconcile(self)
@@ -531,6 +537,10 @@ class CoreService:
             "mailbox_status": set(),
             "mailbox_configure": {"expected_revision", "configuration"},
             "mailbox_disable": {"expected_revision"},
+            **model_settings.ACTIONS,
+            "member_create": {"connection_id", "display_name", "initial_note", "operation_id"},
+            "member_remove": {"member_id", "confirm_member_id", "operation_id"},
+            "member_rename": {"member_id", "display_name", "operation_id"},
             "connections": set(),
             "connection_set_default": {"expected_default"},
             "connection_register": {"connection_id", "provider"},
@@ -567,8 +577,13 @@ class CoreService:
             "state_loss_disclosures": {"member_id"},
             "state_loss_continue": {"member_id", "operation_id"},
             "humans": set(),
+            "human_provision": {"display_name", "login_name", "operation_id"},
+            "human_reset_password": {"human_id", "operation_id"},
+            "human_remove_preview": {"human_id"},
             "human_add": {"display_name", "linux_uid", "operation_id"},
             "human_remove": {"human_id", "operation_id"},
+            "human_suspend": {"human_id", "operation_id"},
+            "human_resume": {"human_id", "operation_id"},
             "human_leave_request": set(),
             "human_leave_confirm": {"confirmation", "operation_id"},
             "human_departure_status": set()}
@@ -577,6 +592,7 @@ class CoreService:
             "conversation_stage": {"mentions", "membership_id", "previous_id"},
             "habitat_capacity": {"member_id"},
             "account_register": {"provider"},
+            "connection_models": {"offset"},
             "login_start": {"allow_plaintext"},
             "connection_set_default": {"connection_id", "clear"},
             "connection_assign": {"account_id"},
@@ -588,6 +604,7 @@ class CoreService:
             "birth_status": {"request_id"},
             "lifecycle_status": {"member_id"},
             "human_departure_status": {"human_id"},
+            "human_remove": {"confirmation"},
         }
         if action in {"resources", "resource_events"}:
             allowed = {"member_id"} | ({"cursor"} if action == "resource_events" else set())
@@ -602,11 +619,11 @@ class CoreService:
             HabitatsAdapter.commands[_HABITAT_ACTIONS[action]].validate(settings)
         elif action == "snapshot_page":
             status_pages.validate(arguments)
-        elif action == "accounts":
+        elif action in {"accounts", "humans"}:
             cursor = arguments.get("cursor", "")
             if set(arguments) - {"cursor"} or type(cursor) is not str:
                 raise ValueError("Invalid account cursor")
-            if not _ID.fullmatch(cursor):
+            if action == "humans" or not _ID.fullmatch(cursor):
                 parse_cursor(cursor)
         elif action == "group_manage":
             optional = {"member_id", "title", "invitation_id", "expected_version"}
@@ -643,6 +660,10 @@ class CoreService:
         if "confirmation" in arguments and (type(arguments["confirmation"]) is not str
                 or re.fullmatch(r"[0-9a-f]{64}", arguments["confirmation"]) is None):
             raise ValueError("Invalid recovery confirmation")
+        if action == "human_provision" and (not _text(arguments["display_name"], 64)
+                or type(arguments["login_name"]) is not str
+                or not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", arguments["login_name"])):
+            raise ValueError("Invalid managed login")
         if action == "human_add":
             if not _text(arguments["display_name"], 64):
                 raise ValueError("Invalid human display name")
@@ -777,20 +798,34 @@ class CoreService:
         return False
 
     def _human_request(self, action, arguments, *, actor_human_id):
-        mutating = action in {"human_add", "human_remove", "human_leave_confirm"}
-        with self._track_lifecycle(mutating=mutating) as active:
+        mutating = action not in {"humans", "human_leave_request", "human_remove_preview", "human_departure_status"}
+        with self._human_lock, self._track_lifecycle(mutating=mutating) as active:
             if not active:
                 return _reply("rejected", reason="service_stopping")
             if action == "humans":
-                return self.core.list_humans(actor_human_id=actor_human_id)
+                reply = self.core.list_humans(actor_human_id=actor_human_id)
+                if reply["status"] != "known":
+                    return reply
+                humans = reply["result"]["humans"]
+                version = digest([self._epoch, actor_human_id, humans])
+                prior, start = parse_cursor(arguments.get("cursor", ""))
+                if prior and (prior != version or start >= len(humans)):
+                    return _reply("unknown", reason="snapshot_changed")
+                end = start + 32
+                return _reply("known", {"humans": humans[start:end],
+                    "next_cursor": f"{version}:{end}" if len(humans) > end else ""})
             if action == "human_add":
                 return self.core.add_human(
                     arguments["display_name"], arguments["linux_uid"], arguments["operation_id"],
                     actor_human_id=actor_human_id,
                 )
+            if action in {"human_suspend", "human_resume", "human_provision", "human_reset_password"}:
+                return self.core.access.manage(actor_human_id, action, **arguments)
+            if action == "human_remove_preview":
+                return self.core.preview_human_removal(arguments["human_id"], actor_human_id=actor_human_id)
             if action == "human_remove":
                 return self.core.remove_human(
-                    arguments["human_id"], arguments["operation_id"],
+                    arguments["human_id"], arguments["operation_id"], confirmation=arguments.get("confirmation"),
                     actor_human_id=actor_human_id,
                 )
             if action == "human_leave_request":
@@ -823,6 +858,16 @@ class CoreService:
             if action in _CREATOR_OR_ADMIN_MEMBER_ACTIONS and "member_id" in arguments and not is_admin:
                 if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
                     return _reply("rejected", reason="member_creator_required")
+            if action in model_settings.ACTIONS:
+                with self._track_lifecycle(mutating=action == "connection_configure") as active:
+                    if not active:
+                        return _reply("rejected", reason="service_stopping")
+                    return model_settings.handle(self, actor_human_id, action, arguments)
+            if action in {"member_create", "member_remove", "member_rename"}:
+                with self._human_lock, self._lock:
+                    if self._closing or not self.core.humans.is_active(actor_human_id):
+                        return _reply("rejected", reason="service_access_unavailable")
+                    return self._identity_command(action, arguments, actor_human_id)
             if action in _MUTATIONS:
                 return self._submit(action, arguments, owner_human_id=actor_human_id)
             if action in _LIFECYCLE_ACTIONS:
@@ -891,14 +936,8 @@ class CoreService:
                         if "member_id" in arguments and not is_admin:
                             if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
                                 return _reply("rejected", reason="member_creator_required")
-                        data = self.core.resource_snapshot(arguments.get("member_id"))
+                        data = self.core.resource_snapshot(arguments.get("member_id"), actor_human_id=actor_human_id)
                         if "member_id" not in arguments:
-                            if not is_admin:
-                                owned = set(self.core.humans.members_for_creator(actor_human_id))
-                                data["activities"] = [a for a in data.get("activities", [])
-                                                      if a.get("member_id") in owned]
-                                data["observations"] = [o for o in data.get("observations", [])
-                                                        if o.get("member_id") in owned]
                             data["section_versions"] = {"observations": status_pages.section_version(
                                 self._epoch, "observations", data["observations"])}
                         return _reply("known", self._resource_projection(data))
@@ -1118,16 +1157,10 @@ class CoreService:
                     if target is not None and self.core.humans.member_creator(target) != resolved_id:
                         return _reply("rejected", reason="member_creator_required")
                 status = self.core.decision_status(target)
-                if (target is None and not self.core.humans.is_admin(resolved_id)
-                        and status.get("status") == "known" and isinstance(status.get("result"), dict)):
-                    owned = set(self.core.humans.members_for_creator(resolved_id))
+                if not self.core.humans.is_admin(resolved_id) and status.get("status") == "known":
+                    births = self.core.birth_request_status(actor=actor)
                     result = dict(status["result"])
-                    if "controls" in result:
-                        result["controls"] = [c for c in result["controls"] if c.get("member_id") in owned]
-                    if "terminations" in result and isinstance(result["terminations"], dict):
-                        result["terminations"] = {m: v for m, v in result["terminations"].items() if m in owned}
-                    elif "terminations" in result and isinstance(result["terminations"], list):
-                        result["terminations"] = [t for t in result["terminations"] if t.get("member_id") in owned]
+                    result["queued_births"] = (births.get("result") or {}).get("queue", [])
                     return _reply("known", result)
                 return status
             if action == "lifecycle_control":
@@ -1343,6 +1376,60 @@ class CoreService:
                     and isinstance(error, (ValueError, PermissionError))):
                 return _reply("rejected", reason="account_action_unavailable")
             return uncertain
+
+    def _identity_command(self, action, arguments, actor):
+        """Record only the identity transition. Keep names and initial notes in the registry."""
+        op = arguments["operation_id"]
+        member = arguments.get("member_id", "")
+        fingerprint = digest([actor, action, arguments])
+        if member and self.core.humans.member_creator(member) != actor:
+            return _reply("rejected", reason="member_creator_required")
+        if action == "member_remove" and arguments["confirm_member_id"] != member:
+            return _reply("rejected", reason="confirmation_required")
+        if action in {"member_create", "member_rename"} and not _text(arguments["display_name"], 80):
+            return _reply("rejected", reason="invalid_member_name")
+        if action == "member_create":
+            note = arguments["initial_note"]
+            if type(note) is not str or not note.strip() or len(note) > 4096 or "\x00" in note:
+                return _reply("rejected", reason="invalid_initial_note")
+            self.core.connection(arguments["connection_id"], actor_human_id=actor)
+        with self._database() as db:
+            row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+            if row:
+                if row["request_hash"] != fingerprint or not self._receipt_visible(db, row, actor):
+                    return _reply("rejected", reason="operation_conflict")
+                return _receipt_data(row) if row["state"] == "settled" else _reply(
+                    "unknown", {"operation_id": op}, "original_operation_unresolved")
+            if member and (member in self._active or member in self._controls or db.execute(
+                    "SELECT 1 FROM receipts WHERE member_id=? AND state IN ('accepted','running','unknown') LIMIT 1",
+                    (member,)).fetchone()):
+                return _reply("rejected", reason="member_busy")
+            if headroom(self._path)["admission_closed"]:
+                return _reply("rejected", reason="service_receipt_capacity_unavailable")
+            now = time.time_ns()
+            db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
+                       (op, fingerprint, action, member, "accepted", now, now, canonical({})))
+            db.execute("INSERT INTO receipt_owners VALUES (?,?)", (op, actor))
+            self._update(db, op, member, "accepted", {}, now)
+        try:
+            if action == "member_create":
+                result = self.core.create_member(arguments["display_name"], arguments["initial_note"], op,
+                    connection_id=arguments["connection_id"], actor_human_id=actor)
+            elif action == "member_rename":
+                result = self.core.rename_member(member, arguments["display_name"], op)
+            else:
+                result = self.core.remove_member(member, op)
+            identity = (result.get("result") or {}).get("member") or {}
+            member = identity.get("member_id", member)
+            reply = _reply(result["status"], {"operation_id": op, "member_id": member,
+                "identity_state": identity.get("identity_state")}, result.get("reason"))
+        except (PermissionError, ValueError, TypeError, KeyError, OSError, sqlite3.Error):
+            # Registration may have crossed its durable boundary before a binding failed.
+            reply = _reply("unknown", {"operation_id": op}, "original_operation_unresolved")
+        with self._database() as db:
+            db.execute("UPDATE receipts SET member_id=? WHERE operation_id=?", (member, op))
+            self._update(db, op, member, "unknown" if reply["status"] == "unknown" else "settled", reply)
+        return reply
 
     def _account_command(self, action, arguments, *, actor_human_id=None):
         """Reserve a global operation identity before local account effects."""
@@ -1650,18 +1737,12 @@ class CoreService:
                     **status_pages.window(page_request), owner_human_id=owner)
                 return status_pages.page(self._epoch, page_request, rows, total=total, revision=revision)
             if section == "activities":
-                if is_admin:
-                    rows, total, revision = self.core._resources.activity_window(**status_pages.window(page_request))
-                    return status_pages.page(self._epoch, page_request, rows, total=total, revision=revision)
-                owned = set(self.core.humans.members_for_creator(owner))
-                activities = [r for r in self.core._resources.snapshot()["activities"]
-                              if r.get("member_id") in owned]
-                return status_pages.page(self._epoch, page_request, activities)
-            if page_request["section"] == "observations":
-                observations = self.core._resources.snapshot()["observations"]
-                if not is_admin:
-                    owned = set(self.core.humans.members_for_creator(owner))
-                    observations = [o for o in observations if o.get("member_id") in owned]
+                owned = None if is_admin else self.core.humans.members_for_creator(owner)
+                rows, total, revision = self.core._resources.activity_window(
+                    **status_pages.window(page_request), visible_members=owned)
+                return status_pages.page(self._epoch, page_request, rows, total=total, revision=revision)
+            if section == "observations":
+                observations = self.core.resource_snapshot(actor_human_id=owner)["observations"]
                 return status_pages.page(self._epoch, page_request, observations)
         members = []
         now_decision = self.core._decision_clock()
@@ -1670,29 +1751,16 @@ class CoreService:
         termination_clock_active_count = 0
         state_loss_members = []
         total_state_loss_disclosures = 0
-        directory = sections.read("members", self.core._visible_members, [])
+        directory = sections.read("members", lambda: self.core._visible_members(actor_human_id=owner), [])
         if "members" in sections.unavailable:
             sections.unavailable.update(("lifecycle", "account_bindings"))
             if page_request and page_request["section"] == "members":
                 return _reply("unknown", reason="status_section_unavailable")
-        visible_lifecycle_ids = [
-            item["member_id"] for item in directory
-            if is_admin or item.get("creator_human_id") == owner
-        ]
+        visible_lifecycle_ids = [item["member_id"] for item in directory]
         decisions = sections.read("lifecycle", lambda: self.core._decisions.visible_status(
             visible_lifecycle_ids), {})
         for item in directory:
             member = item["member_id"]
-            can_inspect_lifecycle = is_admin or item.get("creator_human_id") == owner
-            if not can_inspect_lifecycle:
-                row = {"member_id": member, "display_name": item["name"],
-                       "identity_state": item["identity_state"],
-                       "creator_human_id": item.get("creator_human_id"),
-                       "creator_label": item.get("creator_label"),
-                       "restart_recovery": None,
-                       "lifecycle": None}
-                members.append(row)
-                continue
             decision = decisions.get(member, {})
             termination = decision.get("termination") or {}
             term_stage = termination.get("stage")
@@ -1760,7 +1828,7 @@ class CoreService:
         )
         if "accounts" in sections.unavailable:
             sections.unavailable.add("account_bindings")
-        resources = sections.read("resources", self.core.resource_snapshot, {
+        resources = sections.read("resources", lambda: self.core.resource_snapshot(actor_human_id=owner), {
             "observations": [], "activities": [], "revision": None, "occupancy": {},
             "operation_prefix": "", "limits": {}})
         retained = resources.get("retained_storage") or {
@@ -1871,10 +1939,7 @@ class CoreService:
             section = page_request["section"]
             if section == "members":
                 return status_pages.page(self._epoch, page_request, members, project=enrich)
-            obligations = (retained["obligations"] if is_admin else [
-                item for item in retained["obligations"]
-                if item.get("member_id") in visible_member_set
-            ])
+            obligations = retained["obligations"]
             collections = {"births": ("births", birth_items), "active_controls": ("lifecycle", active_controls),
                            "obligations": ("resources", obligations)}
             if section in collections:
@@ -1924,13 +1989,18 @@ class CoreService:
                                     "admission_frozen": bool(resources.get("admission_frozen", False)),
                                     "retained_storage": dict(lifecycle_summary["retained_storage"])},
                       "births": births_summary,
-                      "host_pressure": dict(self._pressure.status),
+                      "host_pressure": dict(self._pressure.status) if is_admin else {
+                          key: value for key, value in self._pressure.status.items()
+                          if key in {"state", "reason", "observed_at_ns", "memory_available_bytes",
+                                     "storage_available_bytes", "memory_minimum_bytes", "storage_minimum_bytes"}},
                       "lifecycle": lifecycle_summary,
                       "recovery": sections.read("recovery", self.core.recovery_status, {}) if is_admin else {},
                       "snapshot_unavailable": sorted(sections.unavailable),
                       "login_attempts": login_attempts,
                       "operations": rows,
                       "cursor": {"epoch": self._epoch, "after": sequence} if sequence is not None else None}
+        if is_admin:
+            snapshot["service"]["account_maintenance"] = self._account_maintenance
         if fault is not None:
             snapshot["conversations_store"] = fault
         return _reply("known", self._snapshot_projection(snapshot))
@@ -2070,6 +2140,8 @@ class CoreService:
 
                 if self._closing:
                     return refuse("service_stopping")
+                if action in {"run", "resume", "start"} and self.core.humans.activity_paused(member):
+                    return refuse("human_suspended")
                 if action == "habitat_apply_suggestion" and self.core._decision_model is None:
                     return refuse("decision_model_not_configured")
                 if action not in _CONTROLS and action != "stop" and self.core._resources.host_frozen():
@@ -2935,15 +3007,50 @@ class CoreService:
         finally:
             self._autonomy_gate.release()
 
-    def _serve_review(self, peer, request, actor_human_id=None):
-        """Finish a model re-check even if the original client disconnects."""
-        resolved = self.core.humans.admin_id if actor_human_id is None else actor_human_id
+    def _serve_peer(self, peer, uid, limits):
+        """Authenticate and finish one exchange without blocking unrelated control connections."""
         with peer:
-            result = self.request_as(resolved, request["action"], **request["arguments"])
+            peer.settimeout(3)
             try:
+                actor = self._resolve_peer_human(uid)
+                if actor is None:
+                    return
+                request = _receive(peer)
+                if (type(request) is not dict or set(request) != {"version", "request_id", "action", "arguments"}
+                        or type(request["version"]) is not int or request["version"] != 1
+                        or type(request["request_id"]) is not str or not _ID.fullmatch(request["request_id"])
+                        or type(request["action"]) is not str or type(request["arguments"]) is not dict):
+                    raise ValueError("Invalid service envelope")
+                action = request["action"]
+                limit = limits.get(action)
+                if limit is not None:
+                    # Keep read and review workers observable by their allowlisted
+                    # action after moving peer authentication off the listener.
+                    threading.current_thread().name = "reef-" + action
+                if limit is not None and not limit.acquire(blocking=False):
+                    reason = {"termination_stage_b": "termination_review_busy",
+                              "habitat_suggest": "habitat_suggestion_busy"}.get(action, "status_read_busy")
+                    result = _reply("unknown", reason=reason)
+                else:
+                    try:
+                        result = self.request_as(actor, action, **request["arguments"])
+                    finally:
+                        if limit is not None:
+                            limit.release()
                 _send(peer, {"request_id": request["request_id"], **result})
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error):
+                return
+
+    def _maintain_accounts(self):
+        """A failed cleanup stays pending. It must not block the next control connection."""
+        try:
+            with self._human_lock:
+                self.core.access.recover()
+                results = self.core.process_pending_departures()
+                self._account_maintenance = ("pending" if any(job["phase"] != "completed" for job in results)
+                                             else "ready")
+        except (OSError, ValueError, sqlite3.Error):
+            self._account_maintenance = "unavailable"
 
     def _maintain_chat(self, *, transcripts):
         # Fast backlog ticks drain the conversation store only. The separate
@@ -2964,7 +3071,7 @@ class CoreService:
         if uid == os.geteuid():
             return self.core.humans.admin_id
         record = self.core.humans.resolve_uid(uid)
-        if record is None or record["state"] != "active":
+        if record is None or record["state"] != "active" or not self.core.access.login_ready(record):
             return None
         return record["human_id"]
 
@@ -2979,30 +3086,39 @@ class CoreService:
         if socket_mode not in (0o600, 0o660):
             raise ValueError("Socket mode must be 0o600 or 0o660")
         stop_event = stop_event or threading.Event()
-        if socket_path is None:
-            path = self.root / "control.sock"
-            effective_mode = 0o600
-        else:
+        paths = {self.root / "control.sock": 0o600}
+        if socket_path is not None:
             path = Path(socket_path).absolute()
             safe_directory(path.parent)
-            effective_mode = socket_mode
-        if path.exists() or path.is_symlink():
-            info = path.lstat()
-            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
-                raise PermissionError("Invalid previous control socket")
-            path.unlink()
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        identity = None
-        review_pools = {"termination_stage_b": [], "habitat_suggest": [], "snapshot": [],
-                        "snapshot_page": [], "resources": [], "accounts": [], "account_status": [],
-                        "account_logout": [], "subscription_check": []}
+            if path not in paths:
+                paths[path] = socket_mode
+        listeners = []
+        identities = {}
+        # Independent limits keep slow provider, account and model reviews from
+        # consuming another action's capacity. Reserve space for the local owner.
+        limits = {action: threading.BoundedSemaphore(2) for action in (
+            "snapshot", "snapshot_page", "resources", "accounts", "account_status", "account_logout",
+            "subscription_check", "connection_models", "connection_configure", *_HUMAN_ACTIONS)}
+        limits["termination_stage_b"] = threading.BoundedSemaphore(_MAX_STAGE_B_REVIEWS)
+        limits["habitat_suggest"] = threading.BoundedSemaphore(1)
+        workers = {}
+        maintenance = None
+        owner_uid = os.geteuid()
         try:
-            with unix_socket_address(path) as address:
-                listener.bind(address)
-            path.chmod(effective_mode)
-            identity = (path.stat().st_dev, path.stat().st_ino)
-            listener.listen(16)
-            listener.settimeout(.2)
+            for path, mode in paths.items():
+                if path.exists() or path.is_symlink():
+                    info = path.lstat()
+                    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
+                        raise PermissionError("Invalid previous control socket")
+                    path.unlink()
+                listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                listeners.append(listener)
+                with unix_socket_address(path) as address:
+                    listener.bind(address)
+                identities[path] = (path.stat().st_dev, path.stat().st_ino)
+                path.chmod(mode)
+                listener.listen(16)
+                listener.settimeout(.2)
             stable_at = time.monotonic() + 600
             next_transcripts = time.monotonic() + 60
             next_maintenance = time.monotonic()
@@ -3014,61 +3130,42 @@ class CoreService:
                     transcripts = time.monotonic() >= next_transcripts
                     self._maintain_chat(transcripts=transcripts)
                     if transcripts:
+                        if maintenance is None or not maintenance.is_alive():
+                            maintenance = threading.Thread(target=self._maintain_accounts,
+                                                           name="reef-account-maintenance")
+                            maintenance.start()
                         next_transcripts = time.monotonic() + 60
                     backlog = ((self._retention.get("history") or {}).get("result") or {}).get("more")
                     next_maintenance = min(next_transcripts, time.monotonic() + 0.2) if backlog else next_transcripts
                 try:
-                    peer, _ = listener.accept()
+                    readable, _, _ = select.select(listeners, [], [], .2)
+                    if not readable:
+                        continue
+                    peer, _ = readable[0].accept()
                 except TimeoutError:
                     continue
-                with peer:
-                    peer.settimeout(3)
-                    try:
-                        _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                        actor_human_id = self._resolve_peer_human(uid)
-                        if actor_human_id is None:
-                            continue
-                        request = _receive(peer)
-                        if (type(request) is not dict or set(request) != {"version", "request_id", "action", "arguments"}
-                                or type(request["version"]) is not int or request["version"] != 1
-                                or type(request["request_id"]) is not str
-                                or not _ID.fullmatch(request["request_id"]) or type(request["arguments"]) is not dict):
-                            raise ValueError("Invalid service envelope")
-                        # Keep human stops available during a model review. Hardware
-                        # advice must not consume Stage B's review capacity.
-                        action = request["action"]
-                        if type(action) is str and action in review_pools:
-                            reviews = review_pools[action]
-                            reviews[:] = [worker for worker in reviews if worker.is_alive()]
-                            limit = (_MAX_STAGE_B_REVIEWS if action == "termination_stage_b" else
-                                     1 if action == "habitat_suggest" else 2)
-                            if len(reviews) < limit:
-                                channel = peer.dup()
-                                worker = threading.Thread(target=self._serve_review,
-                                                          args=(channel, request, actor_human_id),
-                                                          name="reef-" + action)
-                                try:
-                                    worker.start()
-                                except RuntimeError:
-                                    channel.close()
-                                else:
-                                    reviews.append(worker)
-                                    continue
-                            reason = {"termination_stage_b": "termination_review_busy",
-                                      "habitat_suggest": "habitat_suggestion_busy"}.get(action, "status_read_busy")
-                            result = _reply("unknown", reason=reason)
-                        else:
-                            result = self.request_as(actor_human_id, request["action"], **request["arguments"])
-                        _send(peer, {"request_id": request["request_id"], **result})
-                    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                try:
+                    _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                    workers = {worker: peer_uid for worker, peer_uid in workers.items() if worker.is_alive()}
+                    if (sum(value == uid for value in workers.values()) >= 16 or
+                            uid != owner_uid and sum(value != owner_uid for value in workers.values()) >= 64):
+                        peer.close()
                         continue
+                    worker = threading.Thread(target=self._serve_peer, args=(peer, uid, limits), name="reef-control")
+                    worker.start()
+                    workers[worker] = uid
+                except (OSError, RuntimeError):
+                    peer.close()
         finally:
-            listener.close()
-            for reviews in review_pools.values():
-                for worker in reviews:
-                    worker.join()
-            if identity and path.exists() and (path.stat().st_dev, path.stat().st_ino) == identity:
-                path.unlink()
+            for listener in listeners:
+                listener.close()
+            for worker in workers:
+                worker.join()
+            if maintenance is not None and maintenance.ident is not None:
+                maintenance.join()
+            for path, identity in identities.items():
+                if path.exists() and (path.lstat().st_dev, path.lstat().st_ino) == identity:
+                    path.unlink()
 
 
 def _receive(peer):

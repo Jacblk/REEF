@@ -1,6 +1,54 @@
-# Reef Desktop 0.2.1 for Linux x64
+# Reef Desktop 0.2.1
 
-Both Linux packages include the desktop, Core, the Python bridge and a
+## Reef Remote
+
+Use this build to connect to a separately managed Linux Core from macOS,
+Windows or Linux. It contains the Electron UI, SSH password transport and
+license notices. It omits the local Core, Python setup helpers, guest template
+and Linux desktop installation prompts. [Individual SSH accounts](managed-ssh.md)
+require the corresponding host bridge. The system key option also needs an
+OpenSSH client and a previously verified server. Interactive Preview uses
+synthetic data.
+
+Build from the repository root with Node 22.12+ and npm. Run the checks on
+each target OS. The routing check also needs Python 3.11+ on the build host.
+
+```sh
+cd desktop
+npm ci
+npm run typecheck
+npm test
+python -I -B ../tools/check_desktop_access.py
+```
+
+| Build host | Command | Target formats |
+| --- | --- | --- |
+| macOS | `npm run package:mac` | DMG and ZIP for the selected machine architecture |
+| Windows | `npm run package:win` | NSIS installer and ZIP |
+| Linux | `npm run package:remote:linux` | AppImage and tar.gz |
+
+For portable test archives select one target explicitly. Use `--x64` for
+Intel Macs and `--arm64` for Apple silicon. These commands run in `desktop/`.
+
+```sh
+npm run package:remote -- --mac zip --arm64
+npm run package:remote -- --mac zip --x64
+npm run package:remote -- --win zip --x64
+npm run package:remote -- --linux tar.gz --x64
+```
+
+The files land in `desktop/release/remote/`. Extract the entire archive,
+keep the accompanying libraries and open the app. The Linux tarball starts
+with `reef-desktop` and needs a functioning Chromium sandbox. ZIP and tar.gz
+builds can be assembled without a native installer. A cross-build establishes
+packaging only. Before distribution, validate launch, fingerprint confirmation,
+first password change, sign-out and reconnect on the actual OS. Apply signing
+and macOS notarization according to the release policy. The package scripts
+do not publish or supply signing identities.
+
+## Linux x64 with local Core
+
+Both full Linux packages include the desktop, Core, the Python bridge and a
 compressed Debian 13 guest template. Setup runs only after you choose
 **Create local Reef**. No guest boots and no model or backup is connected
 during installation.
@@ -142,9 +190,10 @@ software manager leaves the data and running work intact.
 - For an independently managed local service, choose **Local Linux** and
   enter its private profile root. Leave the checkout blank for the packaged
   bridge. `--root` and `REEF_CORE_ROOT` also select existing services.
-- For SSH, use a trusted OpenSSH host with non-interactive authentication,
-  a private profile root and the remote checkout path. Verify the server
-  identity independently. Both Python and Core run on that host.
+- For a managed remote login, use the sign-in form and verify the server key.
+  For an existing `SSH key` profile, supply the trusted host and remote
+  checkout path, then choose the private profile root or shared socket.
+  Both Python and Core run on the Linux host.
 - A connection test reads a snapshot. It never starts or provisions Core.
 
 **Off-host backup is optional.** No repository, keys, schedule or recovery

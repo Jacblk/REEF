@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 from pathlib import Path
 import threading
 import unittest
@@ -40,6 +41,62 @@ class _PipeStream:
 
 
 class DesktopBridgeTests(unittest.TestCase):
+    def test_every_cli_service_action_reaches_core_and_only_explicit_actions_are_routed(self):
+        import argparse
+        from reef.core import operator_parser
+        commands = next(a.choices for a in operator_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        actions = next(a.choices for a in commands["service"]._actions if a.dest == "command")
+        client = _FakeClient(lambda action, args: {"status": "known", "result": action, "reason": None})
+        svc = bridge.DesktopBridge(Path("/tmp/unused"), client_factory=lambda *_: client)
+        self.addCleanup(svc.close)
+        self.assertEqual(set(actions) - bridge.CORE_ALLOWED_ACTIONS, set())
+        for action in actions:
+            self.assertEqual(svc.dispatch_one(action, {})["result"], action)
+        for action in ("shell", "serve", "recovery-stage", "init", "delete-resource-history"):
+            self.assertEqual(svc.dispatch_one(action, {})["reason"], "bridge_action_not_allowed")
+
+    def test_managed_session_requires_password_change_and_rejects_stale_bridge(self):
+        state = {"password_change_required": True, "epoch": "v1"}
+        calls = []
+
+        def account(action, **args):
+            if action == "change_password":
+                self.assertEqual(args, {"password": "replacement", "epoch": "v1"})
+                state.update(password_change_required=False, epoch="v2")
+            return dict(status="known", result=state.copy(), reason=None)
+
+        def handle(action, args):
+            calls.append(action)
+            return dict(status="known", result={}, reason=None)
+
+        svc = bridge.DesktopBridge(Path("/tmp/unused"), client_factory=lambda *_: _FakeClient(handle),
+                                   account_client=account)
+        self.addCleanup(svc.close)
+        self.assertTrue(svc.dispatch_one("bridge_ping", {})["result"]["password_change_required"])
+        self.assertEqual(svc.dispatch_one("humans", {})["reason"], "password_change_required")
+        self.assertEqual(calls, [])
+        self.assertEqual(svc.dispatch_one("password_change", {"password": "replacement"})["status"], "known")
+        self.assertEqual(svc.dispatch_one("humans", {})["status"], "known")
+        state.update(epoch="v3")
+        self.assertEqual(svc.dispatch_one("snapshot", {})["reason"], "session_revoked")
+        self.assertEqual(calls, ["humans"])
+
+    @unittest.skipUnless(os.name == "posix", "Managed Linux SSH sessions")
+    def test_revoked_ssh_bridge_exits_even_with_an_idle_or_partial_input_frame(self):
+        state = {"epoch": "first"}
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as source, os.fdopen(writer, "wb") as output:
+            server = bridge.DesktopBridge(Path("/unused"), input_stream=source, output_stream=io.BytesIO(),
+                account_client=lambda *_: {"status": "known", "result": state.copy()})
+            server.session_poll = .03
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            output.write(b'{"id":')
+            output.flush()
+            state["epoch"] = "revoked"
+            thread.join(1)
+            self.assertFalse(thread.is_alive())
+
     def test_bridge_ping_does_not_open_core_socket(self):
         called = []
 

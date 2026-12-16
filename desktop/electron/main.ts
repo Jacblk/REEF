@@ -1,9 +1,12 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
+import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { linuxDesktop } from "./linuxDesktop";
 import { systemChineseSupport } from "./chineseSupport";
 import { isDeepStrictEqual } from "node:util";
+import type { LoginCredentials } from "./shared";
+import { passwordTransport, verifyHostKey } from "./passwordSsh";
 import { BridgeManager } from "./bridge";
 import { localSetup } from "./local";
 import { ProfileStore } from "./profiles";
@@ -21,11 +24,27 @@ import {
 app.enableSandbox();
 
 let mainWindow: BrowserWindow | null = null;
-const packagedLinux = app.isPackaged && process.platform === "linux" && process.arch === "x64";
+const remoteOnly = process.platform !== "linux" || (app.isPackaged &&
+  !existsSync(path.join(process.resourcesPath, "tools", "reef_local_setup.py")));
+const packagedLinux = app.isPackaged && !remoteOnly && process.arch === "x64";
 const rendererPath = path.join(__dirname, "..", "dist", "index.html");
 // A packaged AppImage can mount at a different path on each launch.
 const localRepoRoot = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "..", "..");
-const bridge = new BridgeManager(localRepoRoot);
+const bridge = new BridgeManager(localRepoRoot, undefined, passwordTransport(
+  verifyHostKey(app.getPath("userData"), async (host, port, fingerprint) => {
+    const owner = mainWindow;
+    if (!owner || owner.isDestroyed()) return false;
+    const lang = profileStore.load().preferences.language;
+    const zh = lang === "zh" || (lang === "auto" && app.getLocale().startsWith("zh"));
+    const { response } = await dialog.showMessageBox(owner, {
+      type: "question", defaultId: 0, cancelId: 0,
+      message: zh ? "请与管理员核对服务器指纹" : "Verify the SSH fingerprint with your administrator",
+      detail: host + " · " + port + "\n\n" + fingerprint,
+      buttons: zh ? ["取消", "指纹一致，信任此服务器"] : ["Cancel", "Trust matching fingerprint"],
+    });
+    return response === 1 && mainWindow === owner;
+  })
+));
 let profileStore: ProfileStore;
 
 function parseCliRoot(argv: string[]): string | null {
@@ -64,7 +83,7 @@ function createWindow(): void {
     minWidth: 960,
     minHeight: 620,
     title: "Reef",
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    titleBarStyle: "default",
     backgroundColor: "#f8fafc",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -72,7 +91,7 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: true,
-      additionalArguments: packagedLinux ? ["--reef-linux-desktop"] : [],
+      additionalArguments: remoteOnly ? ["--reef-remote-only"] : packagedLinux ? ["--reef-linux-desktop"] : [],
     },
   });
 
@@ -152,7 +171,7 @@ function registerIpc(): void {
     }
   });
 
-  if (process.platform === "linux" && process.arch === "x64") {
+  if (!remoteOnly && process.arch === "x64") {
     ipcMain.handle("reef:local:create", () => connectLocal(true));
   }
 
@@ -174,10 +193,10 @@ function registerIpc(): void {
     return profileStore.save({ ...current, preferences: prefs });
   });
 
-  ipcMain.handle("reef:bridge:connect", async (_event, profileId: string) => {
+  ipcMain.handle("reef:bridge:connect", async (_event, profileId: string, credentials?: LoginCredentials) => {
     const current = profileStore.load();
     const target = current.profiles.find((p) => p.id === profileId);
-    if (!target) {
+    if (!target || (remoteOnly && (target.mode === "local" || target.id === LOCAL_REEF_ID))) {
       bridge.disconnect();
       return {
         connected: false,
@@ -188,7 +207,7 @@ function registerIpc(): void {
     }
     if (target.id === LOCAL_REEF_ID) return connectLocal(false);
     profileStore.save({ ...current, activeProfileId: target.id });
-    return bridge.connect(target);
+    return bridge.connect(target, undefined, credentials);
   });
 
   ipcMain.handle("reef:bridge:disconnect", () => {
@@ -197,7 +216,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("reef:bridge:test", (_event, profile: ConnectionProfile) =>
-    bridge.testConnection(profile)
+    remoteOnly && profile.mode === "local" ? { status: "rejected", reason: "unsupported_host" } : bridge.testConnection(profile)
   );
 
   ipcMain.handle("reef:bridge:state", () => bridge.getState());
@@ -206,8 +225,10 @@ function registerIpc(): void {
     "reef:bridge:request",
     (
       _event,
-      payload: { action: string; args?: Record<string, unknown>; lane?: RequestLane }
-    ) => bridge.request(payload.action, payload.args ?? {}, payload.lane ?? "normal")
+      payload: { action: string; args?: Record<string, unknown>; lane?: RequestLane; sessionId?: string }
+    ) => payload.sessionId && payload.sessionId === bridge.getState().sessionId
+      ? bridge.request(payload.action, payload.args ?? {}, payload.lane ?? "normal")
+      : { status: "rejected", reason: "session_revoked", result: null }
   );
 
   ipcMain.handle("reef:device:open", async (_event, url: string) => {
@@ -227,14 +248,15 @@ function registerIpc(): void {
 app.whenReady().then(async () => {
   profileStore = new ProfileStore(app.getPath("userData"));
   const stored = profileStore.load();
-  const root = process.platform === "linux" ? parseCliRoot(process.argv) : null;
+  const root = remoteOnly ? null : parseCliRoot(process.argv);
   const initial = root ? profileStore.save(ensureCliProfile(stored, root)) : stored;
   const activeProfile = initial.profiles.find((p) => p.id === initial.activeProfileId);
 
   registerIpc();
   createWindow();
 
-  if (activeProfile && activeProfile.mode !== "demo") {
+  if (activeProfile && activeProfile.mode !== "demo" && !activeProfile.sshAuth &&
+      !(remoteOnly && activeProfile.mode === "local")) {
     if (activeProfile.id === LOCAL_REEF_ID) void connectLocal(false);
     else void bridge.connect(activeProfile);
   }

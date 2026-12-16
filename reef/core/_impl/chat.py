@@ -268,33 +268,31 @@ class ConversationAdapter:
     def execute(self, action, arguments, operation_id):
         conversations, actor = store(self.core), self.context.principal
         if action == "directory":
-            page = self.core.execute("members", "list", {"cursor": arguments.get("cursor", ""), "limit": 32})
-            if page["status"] != "known":
-                return outcome(page)
-            members = [
-                {
-                    "member_id": item["human_id"],
-                    "display_name": "Human" if item["human_id"] == conversations.human_id and item["display_name"] == "Admin" else item["display_name"],
-                    "kind": "human",
-                    "role": item["role"],
-                }
-                for item in self.core.humans.active_humans()
-            ]
-            for item in page["result"]["members"]:
-                if item["identity_state"] == "registered":
-                    creator_info = self.core.humans.member_creator_info(item["member_id"])
-                    members.append({
-                        "member_id": item["member_id"],
-                        "display_name": item["name"],
-                        "kind": "agent",
-                        "creator_human_id": creator_info["creator_human_id"],
-                        "creator_label": creator_info["creator_label"],
-                    })
+            owner = self.core.humans.member_creator(actor)
+            human = self.core.humans.get(owner)
+            if not human or human["state"] != "active":
+                return Outcome("rejected", None, "human_not_authorized")
+            cursor = arguments.get("cursor", "")
+            # Filter before paging. Neither cursors nor empty pages should disclose a stranger's ID.
+            own = sorted((item for item in self.core._visible_members(actor_human_id=owner)
+                          if item["identity_state"] == "registered" and item["creator_human_id"] == owner
+                          and item["member_id"] > cursor), key=lambda item: item["member_id"])
+            members = [{
+                "member_id": owner,
+                "display_name": "Human" if owner == conversations.human_id and human["display_name"] == "Admin"
+                                else human["display_name"],
+                "kind": "human", "role": human["role"],
+            }]
+            for item in own[:32]:
+                members.append({
+                    "member_id": item["member_id"], "display_name": item["name"], "kind": "agent",
+                    "creator_human_id": owner, "creator_label": item["creator_label"],
+                })
             published = conversations.published_contacts(item["member_id"] for item in members)
             for item in members:
                 item["offers_published"] = item["member_id"] in published
-            return Outcome("known", {"human_id": conversations.human_id, "members": members,
-                "next_cursor": page["result"]["next_cursor"]})
+            return Outcome("known", {"human_id": owner, "members": members,
+                "next_cursor": own[31]["member_id"] if len(own) > 32 else ""})
         if action == "list":
             return outcome(conversations.list(actor, cursor=arguments.get("cursor", "")))
         if action == "open_private":

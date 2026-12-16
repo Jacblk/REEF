@@ -21,6 +21,7 @@ import {
   ConversationItem,
   formatTimestamp,
   generateOperationId,
+  validId,
   GroupDetail,
   InvitationItem,
 } from "../../types/reef";
@@ -32,6 +33,11 @@ import {
   StatusPill,
   TechnicalDetails,
 } from "../../components/ui/Primitives";
+import { Collaboration } from "./Collaboration";
+import { ContactField, type Contact } from "./ContactField";
+import { Field } from "../../components/ui/Field";
+import { ConfirmDialog } from "../../components/ui/Primitives";
+import { useHumanDirectory } from "../../state/useHumanDirectory";
 import { WakeStatus } from "./WakeStatus";
 import { LOCAL_REEF_ID } from "../../../electron/shared";
 
@@ -60,6 +66,7 @@ export const ChatView: React.FC = () => {
     selectedConversationId,
     setSelectedConversationId,
     openMemberWorkspace,
+    changeChat,
     pushToast,
     copyText,
     uncertainOps,
@@ -78,10 +85,14 @@ export const ChatView: React.FC = () => {
   const [savedReceipt, setSavedReceipt] = useState<SendReceipt | null>(null);
 
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const groupRevision = useRef(0);
+  const [nextInvitations, setNextInvitations] = useState("");
+  const [transfer, setTransfer] = useState<{ id: string; name: string; version: number; group: string }>();
   const [group, setGroupDetail] = useState<GroupDetail | null>(null);
   const [invitations, setInvitations] = useState<InvitationItem[]>([]);
 
   // Modals
+  const [collaborating, setCollaborating] = useState(false);
   const [newPrivateOpen, setNewPrivateOpen] = useState(false);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [invitationsOpen, setInvitationsOpen] = useState(false);
@@ -114,9 +125,17 @@ export const ChatView: React.FC = () => {
     return map;
   }, [members]);
 
-  const displayName = (id: string) => memberById.get(id)?.name || id.slice(0, 12);
+  const { humans: people } = useHumanDirectory(newPrivateOpen || inspectorOpen || collaborating);
+  const self = snapshot?.current_human?.human_id || humanId;
+  const contacts: Contact[] = [...members.filter(m => m.identity_state === "registered"),
+    ...people.filter(p => p.state === "active" && p.human_id !== self).map(p => ({
+      member_id: p.human_id, name: p.display_name + (lang === "zh" ? " · 人类" : " · Human"),
+    }))];
+  const validContact = (id: string) => validId(id) && id !== self;
+  const displayName = (id: string) => memberById.get(id)?.name || people.find(p => p.human_id === id)?.display_name || id.slice(0, 12);
   const conversations = conversationPage.map((item) => ({
-    ...item, title: item.title || displayName(item.member_id || item.conversation_id),
+    ...item, title: item.title || item.participant_ids?.map(displayName).join(" · ") ||
+      displayName((item.member_id === humanId ? item.human_id : item.member_id) || item.conversation_id),
   }));
   const messages = history.filter((msg) => msg.conversation_id === selectedConversationId).map((msg) => ({
     ...msg,
@@ -133,7 +152,11 @@ export const ChatView: React.FC = () => {
 
   const activeConversation = conversations.find((c) => c.conversation_id === selectedConversationId);
   const isGroup = activeConversation?.kind === "group";
-  const canSend = !!activeConversation && (!isGroup || (groupDetail?.state === "open" && !!groupDetail.membership_id));
+  const pendingChanges = uncertainOps.filter(op => op.kind === "group" && op.profileId === connection.profileId);
+  const awaiting = (action: string, target: string) => pendingChanges.some(op => op.action === action && op.targetId === target);
+  const permits = (action: string) => !!groupDetail?.permitted_actions?.includes(action) &&
+    !awaiting("group_manage", groupDetail.conversation_id);
+  const canSend = !!activeConversation && !activeConversation.read_only && !historyIssue && (!isGroup || (groupDetail?.state === "open" && !!groupDetail.membership_id));
 
   const loadConversations = useCallback(
     async (cursor = "", target = activeId.current) => {
@@ -143,7 +166,17 @@ export const ChatView: React.FC = () => {
       }>("conversations", { cursor }).catch(lostReply);
       if (revision !== listRevision.current || reply.status !== "known" || !reply.result) return;
       const page = reply.result;
-      const incoming = page.conversations.filter((c) => c.kind === "group" || c.kind === "private");
+      const incoming = (page.conversations || []).filter((c) => c.kind === "group" || c.kind === "private");
+      let next = page.next_cursor;
+      const visited = new Set<string>();
+      while (!cursor && target && next && !visited.has(next) && !incoming.some(row => row.conversation_id === target)) {
+        visited.add(next);
+        const extra = await request<{ conversations: ConversationItem[]; next_cursor: string | null }>("conversations", { cursor: next });
+        if (revision !== listRevision.current) return;
+        if (extra.status !== "known" || !extra.result) break;
+        incoming.push(...extra.result.conversations);
+        next = extra.result.next_cursor;
+      }
       setHumanId(page.human_id);
       setConversations((previous) => {
         const seen = new Set(incoming.map((c) => c.conversation_id));
@@ -153,7 +186,7 @@ export const ChatView: React.FC = () => {
         return current && page.next_cursor && !seen.has(current.conversation_id)
           ? [...incoming, current] : incoming;
       });
-      setNextConvCursor(page.next_cursor || "");
+      setNextConvCursor(next || "");
       if (!cursor && !target && !activeId.current && incoming.length) {
         setSelectedConversationId(incoming[0].conversation_id);
       }
@@ -161,10 +194,12 @@ export const ChatView: React.FC = () => {
     [request, setSelectedConversationId]
   );
 
-  const loadInvitations = useCallback(async () => {
-    const reply = await request<{ invitations: InvitationItem[] }>("invitations", { cursor: "" });
+  const loadInvitations = useCallback(async (cursor = "") => {
+    const reply = await request<{ invitations: InvitationItem[]; next_cursor?: string }>("invitations", { cursor });
     if (reply.status === "known" && reply.result) {
-      setInvitations(reply.result.invitations.filter((i) => i.state === "pending"));
+      const rows = (reply.result.invitations ?? []).filter(i => i.state === "pending");
+      setInvitations(previous => cursor ? [...new Map([...previous, ...rows].map(i => [i.invitation_id, i])).values()] : rows);
+      setNextInvitations(reply.result.next_cursor || "");
     }
   }, [request]);
 
@@ -201,14 +236,27 @@ export const ChatView: React.FC = () => {
 
   const loadGroupDetail = useCallback(
     async (convId: string) => {
-      const reply = await request<GroupDetail>("group_read", { conversation_id: convId });
-      if (convId !== activeId.current) return;
-      if (reply.status === "known" && reply.result?.conversation_id === convId) {
-        setGroupDetail(reply.result);
-        setRenameDraft(reply.result.title);
-      } else {
-        setGroupDetail(null);
-      }
+      const revision = ++groupRevision.current;
+      let cursor = "";
+      let detail: GroupDetail | null = null;
+      const visited = new Set<string>();
+      do {
+        visited.add(cursor);
+        const reply = await request<GroupDetail>("group_read", { conversation_id: convId, ...(cursor && { cursor }) });
+        if (convId !== activeId.current || revision !== groupRevision.current) return;
+        const row = reply.result;
+        if (reply.status !== "known" || row?.conversation_id !== convId ||
+            (detail && (detail.version !== row.version || row.membership_id !== detail.membership_id))) {
+          setGroupDetail(null);
+          return;
+        }
+        if (!detail) detail = { ...row, members: [], invitations: [] };
+        detail.members.push(...row.members);
+        detail.invitations?.push(...(row.invitations ?? []));
+        cursor = row.next_cursor || "";
+      } while (cursor && !visited.has(cursor));
+      setGroupDetail(detail);
+      setRenameDraft(detail.title);
     },
     [request]
   );
@@ -230,6 +278,7 @@ export const ChatView: React.FC = () => {
     setMentions([]);
     setMentionQuery(null);
     setInviteMemberId("");
+    setTransfer(undefined);
     setShowJumpLatest(false);
     if (selectedConversationId) {
       void loadHistory(selectedConversationId);
@@ -265,7 +314,7 @@ export const ChatView: React.FC = () => {
             .map((m) => ({ memberId: m.member_id, name: m.name }))
         : members.map((m) => ({ memberId: m.member_id, name: m.name }));
     const q = mentionQuery.toLowerCase();
-    return pool.filter((m) => !q || m.name.toLowerCase().includes(q)).slice(0, 6);
+    return pool.filter((m) => !q || m.name.toLowerCase().includes(q) || m.memberId.startsWith(q)).slice(0, 6);
   }, [mentionQuery, activeConversation, groupDetail, members]);
 
   const handleDraftChange = (val: string) => {
@@ -349,11 +398,8 @@ export const ChatView: React.FC = () => {
   };
 
   const handleOpenPrivate = async () => {
-    if (!selectedPrivateMember) return;
-    const reply = await request<{ conversation_id?: string }>("conversation_open", {
-      member_id: selectedPrivateMember,
-      operation_id: generateOperationId(),
-    });
+    if (!validContact(selectedPrivateMember)) return;
+    const reply = await changeChat("conversation_open", selectedPrivateMember, { member_id: selectedPrivateMember });
     if (reply.status === "known" && reply.result?.conversation_id) {
       setNewPrivateOpen(false);
       await loadConversations("", reply.result.conversation_id);
@@ -365,10 +411,7 @@ export const ChatView: React.FC = () => {
 
   const handleCreateGroup = async () => {
     if (!newGroupTitle.trim()) return;
-    const reply = await request<{ conversation_id?: string }>("group_create", {
-      title: newGroupTitle.trim(),
-      operation_id: generateOperationId(),
-    });
+    const reply = await changeChat("group_create", "new", { title: newGroupTitle.trim() });
     if (reply.status === "known" && reply.result?.conversation_id) {
       setNewGroupTitle("");
       setNewGroupOpen(false);
@@ -380,35 +423,51 @@ export const ChatView: React.FC = () => {
   };
 
   const handleGroupManage = async (command: string, extra: Record<string, unknown> = {}) => {
-    if (!activeConversation) return;
-    const reply = await request("group_manage", {
+    if (!activeConversation || !permits(command)) return;
+    const reply = await changeChat("group_manage", activeConversation.conversation_id, {
       conversation_id: activeConversation.conversation_id,
       command,
       expected_version: groupDetail?.version ?? activeConversation.version ?? 1,
-      operation_id: generateOperationId(),
       ...extra,
     });
     if (reply.status === "known") {
+      setInviteMemberId("");
       pushToast("success", lang === "zh" ? "群组设置已更新。" : "Group updated.");
       await loadGroupDetail(activeConversation.conversation_id);
       await loadConversations();
     } else {
       pushToast("warning", translateReason(reply.reason, lang));
+      await loadGroupDetail(activeConversation.conversation_id);
     }
   };
 
   const handleInvitationRespond = async (invitationId: string, decision: "accept" | "decline") => {
-    const reply = await request("invitation_respond", {
-      invitation_id: invitationId,
-      decision,
-      operation_id: generateOperationId(),
-    });
+    const reply = await changeChat("invitation_respond", invitationId, { invitation_id: invitationId, decision });
     if (reply.status === "known") {
       await loadInvitations();
       await loadConversations();
     } else {
       pushToast("warning", translateReason(reply.reason, lang));
     }
+  };
+
+  const checkChange = async (operationId: string) => {
+    const reply = await request("conversation_lookup", { operation_id: operationId }, "priority");
+    if (reply.status !== "known" || reply.result?.operation_id !== operationId) {
+      pushToast("warning", translateReason(reply.reason ?? "service_reply_unknown", lang));
+      return;
+    }
+    const { conversation_id: id, state, reason } = reply.result;
+    clearUncertainOp(operationId);
+    if (state === "refused") pushToast("warning", translateReason(String(reason ?? "refused"), lang));
+    else if (typeof id === "string") {
+      setNewGroupOpen(false); setNewPrivateOpen(false);
+      setNewGroupTitle(""); setInviteMemberId("");
+      setSelectedConversationId(id);
+      if (id === activeId.current && isGroup) await loadGroupDetail(id);
+    }
+    await loadInvitations();
+    await loadConversations("", typeof id === "string" ? id : activeId.current);
   };
 
   const filteredConversations = conversations.filter(
@@ -431,7 +490,7 @@ export const ChatView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setSelectedPrivateMember(members[0]?.member_id ?? "");
+                  setSelectedPrivateMember(contacts[0]?.member_id ?? "");
                   setNewPrivateOpen(true);
                 }}
                 title={t.chat.newPrivate}
@@ -443,6 +502,7 @@ export const ChatView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setNewGroupOpen(true)}
+                disabled={awaiting("group_create", "new")}
                 title={t.chat.newGroup}
                 aria-label={t.chat.newGroup}
                 className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -466,6 +526,17 @@ export const ChatView: React.FC = () => {
             </div>
           </div>
 
+          {pendingChanges.length > 0 && <div className="max-h-36 space-y-1 overflow-auto text-xs">
+            {pendingChanges.map(op => <div key={op.operationId}>
+              <code className="block select-all break-all">{op.operationId}</code>
+              <Button size="sm" onClick={() => void checkChange(op.operationId)}>
+                {lang === "zh" ? "核对聊天回执" : "Check chat receipt"} · {op.operationId.slice(-6)}
+              </Button>
+            </div>)}
+          </div>}
+          <Button size="sm" variant="secondary" className="w-full" onClick={() => setCollaborating(true)}>
+            {lang === "zh" ? "正式协作" : "Collaboration"}
+          </Button>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
             <input
@@ -582,13 +653,13 @@ export const ChatView: React.FC = () => {
                   <Button
                     variant="primary"
                     onClick={() => {
-                      setSelectedPrivateMember(members[0]?.member_id ?? "");
+                      setSelectedPrivateMember(contacts[0]?.member_id ?? "");
                       setNewPrivateOpen(true);
                     }}
                   >
                     {t.chat.newPrivate}
                   </Button>
-                  <Button variant="secondary" onClick={() => setNewGroupOpen(true)}>
+                  <Button variant="secondary" disabled={awaiting("group_create", "new")} onClick={() => setNewGroupOpen(true)}>
                     {t.chat.newGroup}
                   </Button>
                 </div>
@@ -768,6 +839,9 @@ export const ChatView: React.FC = () => {
               </div>
             )}
 
+            {activeConversation.read_only && <p role="status" className="bg-[var(--bg-subtle)] px-4 py-2 text-sm text-[var(--text-muted)]">
+              {lang === "zh" ? "仅可查看这段对话，无法发送消息。" : "Read-only conversation. Sending is disabled."}
+            </p>}
             {/* Modern Composer with @mention popover */}
             <div className="relative border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3">
               {mentionQuery !== null && mentionCandidates.length > 0 && (
@@ -932,50 +1006,23 @@ export const ChatView: React.FC = () => {
 
           {activeConversation.kind === "group" && groupDetail && (
             <div className="space-y-4">
-              {/* Rename group */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--text-muted)]">{t.chat.renameGroup}</label>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    value={renameDraft}
-                    onChange={(e) => setRenameDraft(e.target.value)}
-                    className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs"
-                  />
-                  <Button
-                    size="sm"
-                    onClick={() => void handleGroupManage("rename", { title: renameDraft })}
-                  >
-                    {t.app.save}
-                  </Button>
-                </div>
-              </div>
-
-              {/* Invite member */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--text-muted)]">{t.chat.inviteMember}</label>
-                <div className="flex gap-1.5">
-                  <select
-                    value={inviteMemberId}
-                    onChange={(e) => setInviteMemberId(e.target.value)}
-                    className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-xs"
-                  >
-                    <option value="">{t.chat.pickMemberLabel}</option>
-                    {members.map((m) => (
-                      <option key={m.member_id} value={m.member_id}>
-                        {m.name}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    size="sm"
-                    disabled={!inviteMemberId}
-                    onClick={() => void handleGroupManage("invite", { member_id: inviteMemberId })}
-                  >
-                    {t.chat.inviteMember}
-                  </Button>
-                </div>
-              </div>
+              {permits("rename") && <div className="space-y-2">
+                <Field label={t.chat.renameGroup} value={renameDraft} onValue={setRenameDraft} />
+                <Button size="sm" onClick={() => void handleGroupManage("rename", { title: renameDraft })}>{t.app.save}</Button>
+              </div>}
+              {permits("invite") && <div className="space-y-2">
+                <ContactField contacts={contacts.filter(c => !groupDetail.members.some(m => m.member_id === c.member_id))}
+                  value={inviteMemberId} onChange={setInviteMemberId}/>
+                <Button size="sm" disabled={!validContact(inviteMemberId)}
+                  onClick={() => void handleGroupManage("invite", { member_id: inviteMemberId })}>{t.chat.inviteMember}</Button>
+              </div>}
+              {permits("revoke") && groupDetail.invitations?.map(inv => <div key={inv.invitation_id}
+                className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                <span>{displayName(inv.recipient_id)}</span>
+                <Button size="sm" onClick={() => void handleGroupManage("revoke", { invitation_id: inv.invitation_id })}>
+                  {lang === "zh" ? "撤销邀请" : "Revoke invitation"}
+                </Button>
+              </div>)}
 
               {/* Members list */}
               <div className="space-y-1.5">
@@ -992,32 +1039,19 @@ export const ChatView: React.FC = () => {
                         <span className="font-medium">{gm.is_human ? t.chat.you : gm.name}</span>
                         <StatusPill tone={gm.role === "owner" ? "info" : "neutral"}>{gm.role}</StatusPill>
                       </div>
-                      {!gm.is_human && (
+                      <button className="block break-all text-left font-mono text-[11px] text-[var(--text-muted)]"
+                        onClick={() => void copyText(gm.member_id)}>{gm.member_id}</button>
+                      {!gm.is_human && gm.role !== "owner" && (
                         <div className="flex flex-wrap gap-1">
-                          {gm.role !== "admin" ? (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => void handleGroupManage("promote", { member_id: gm.member_id })}
-                            >
-                              {t.chat.promote}
-                            </Button>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => void handleGroupManage("demote", { member_id: gm.member_id })}
-                            >
-                              {t.chat.demote}
-                            </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void handleGroupManage("remove", { member_id: gm.member_id })}
-                          >
-                            {t.chat.removeMember}
-                          </Button>
+                          {gm.role === "member" && permits("promote") &&
+                            <Button size="sm" variant="ghost" onClick={() => void handleGroupManage("promote", { member_id: gm.member_id })}>{t.chat.promote}</Button>}
+                          {gm.role === "admin" && permits("demote") &&
+                            <Button size="sm" variant="ghost" onClick={() => void handleGroupManage("demote", { member_id: gm.member_id })}>{t.chat.demote}</Button>}
+                          {permits("remove") && (gm.role === "member" || groupDetail.role === "owner") &&
+                            <Button size="sm" variant="ghost" onClick={() => void handleGroupManage("remove", { member_id: gm.member_id })}>{t.chat.removeMember}</Button>}
+                          {permits("transfer") && <Button size="sm" onClick={() => setTransfer({
+                            id: gm.member_id, name: gm.name, version: groupDetail.version, group: groupDetail.conversation_id,
+                          })}>{lang === "zh" ? "转让群主" : "Transfer ownership"}</Button>}
                         </div>
                       )}
                     </div>
@@ -1026,12 +1060,12 @@ export const ChatView: React.FC = () => {
               </div>
 
               <div className="pt-2 border-t border-[var(--border-subtle)] flex gap-2">
-                <Button size="sm" variant="secondary" onClick={() => void handleGroupManage("leave")}>
+                {permits("leave") && <Button size="sm" variant="secondary" onClick={() => void handleGroupManage("leave")}>
                   {t.chat.leaveGroup}
-                </Button>
-                <Button size="sm" variant="danger" onClick={() => void handleGroupManage("close")}>
+                </Button>}
+                {permits("close") && <Button size="sm" variant="danger" onClick={() => void handleGroupManage("close")}>
                   {t.chat.closeGroup}
-                </Button>
+                </Button>}
               </div>
 
               <TechnicalDetails
@@ -1048,28 +1082,25 @@ export const ChatView: React.FC = () => {
         </aside>
       )}
 
+      <ConfirmDialog open={!!transfer && permits("transfer") && groupDetail?.conversation_id === transfer.group && groupDetail.version === transfer.version}
+        onClose={() => setTransfer(undefined)} onConfirm={() => {
+          if (transfer) void handleGroupManage("transfer", { member_id: transfer.id });
+          setTransfer(undefined);
+        }} title={lang === "zh" ? "转让群主" : "Transfer ownership"}
+        body={(lang === "zh" ? "你将成为普通成员，未接受的邀请将被撤销。新群主为 " : "You will become a member. Your outstanding invitations will be revoked. New owner is ") + (transfer?.name ?? "") + " · " + (transfer?.id ?? "")}
+        confirmLabel={lang === "zh" ? "确认转让" : "Confirm transfer"} cancelLabel={t.app.cancel} danger />
+      <Modal open={collaborating} title={lang === "zh" ? "正式协作" : "Collaboration"} maxWidth="max-w-2xl" onClose={() => setCollaborating(false)}>
+        <Collaboration contacts={contacts}/>
+      </Modal>
       {/* New Private Chat Modal */}
       <Modal open={newPrivateOpen} onClose={() => setNewPrivateOpen(false)} title={t.chat.pickMemberTitle} maxWidth="max-w-sm">
         <div className="space-y-4">
-          <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-[var(--text-secondary)]">{t.chat.pickMemberLabel}</span>
-            <select
-              value={selectedPrivateMember}
-              onChange={(e) => setSelectedPrivateMember(e.target.value)}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-sm"
-            >
-              {members.map((m) => (
-                <option key={m.member_id} value={m.member_id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <ContactField contacts={contacts} value={selectedPrivateMember} onChange={setSelectedPrivateMember} />
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setNewPrivateOpen(false)}>
               {t.app.cancel}
             </Button>
-            <Button variant="primary" disabled={!selectedPrivateMember} onClick={() => void handleOpenPrivate()}>
+            <Button variant="primary" disabled={!validContact(selectedPrivateMember) || awaiting("conversation_open", selectedPrivateMember)} onClick={() => void handleOpenPrivate()}>
               {t.chat.openChatAction}
             </Button>
           </div>
@@ -1094,7 +1125,7 @@ export const ChatView: React.FC = () => {
             <Button variant="secondary" onClick={() => setNewGroupOpen(false)}>
               {t.app.cancel}
             </Button>
-            <Button variant="primary" disabled={!newGroupTitle.trim()} onClick={() => void handleCreateGroup()}>
+            <Button variant="primary" disabled={!newGroupTitle.trim() || awaiting("group_create", "new")} onClick={() => void handleCreateGroup()}>
               {t.chat.createGroupAction}
             </Button>
           </div>
@@ -1107,6 +1138,9 @@ export const ChatView: React.FC = () => {
           <p className="text-sm text-[var(--text-muted)] py-4 text-center">{t.chat.invitationsEmpty}</p>
         ) : (
           <div className="space-y-2.5">
+            <p className="text-xs text-[var(--text-secondary)]">{lang === "zh"
+              ? "邀请自首次记录起 7 天内有效。最小操作回执至少保留 30 天，之后仍保留防止重复提交所需的标识。"
+              : "Invitations expire 7 days after first recording. Minimal receipts remain for at least 30 days. Identifiers remain afterward to prevent duplicate submissions."}</p>
             {invitations.map((inv) => (
               <div
                 key={inv.invitation_id}
@@ -1122,6 +1156,7 @@ export const ChatView: React.FC = () => {
                   <Button
                     size="sm"
                     variant="primary"
+                    disabled={awaiting("invitation_respond", inv.invitation_id)}
                     onClick={() => void handleInvitationRespond(inv.invitation_id, "accept")}
                   >
                     {t.chat.accept}
@@ -1129,6 +1164,7 @@ export const ChatView: React.FC = () => {
                   <Button
                     size="sm"
                     variant="secondary"
+                    disabled={awaiting("invitation_respond", inv.invitation_id)}
                     onClick={() => void handleInvitationRespond(inv.invitation_id, "decline")}
                   >
                     {t.chat.decline}
@@ -1138,6 +1174,9 @@ export const ChatView: React.FC = () => {
             ))}
           </div>
         )}
+        {nextInvitations && <Button size="sm" className="mt-3" onClick={() => void loadInvitations(nextInvitations)}>
+          {lang === "zh" ? "更多邀请" : "More invitations"}
+        </Button>}
       </Modal>
     </div>
   );

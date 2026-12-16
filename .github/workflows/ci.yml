@@ -61,9 +61,13 @@ jobs:
 
   desktop:
     if: github.event_name != 'schedule'
-    name: Desktop UI (Node 22)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Desktop UI (Node 22, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     defaults:
       run:
         working-directory: desktop
@@ -80,6 +84,11 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
+      - name: Set up Python for CLI coverage
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
       - name: Install desktop dependencies
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
@@ -90,6 +99,9 @@ jobs:
           npm run typecheck
           npm run test
           npm run build
+
+      - name: Check service routing and local maintenance forms
+        run: python -I -B ../tools/check_desktop_access.py
 
   archive:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

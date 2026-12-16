@@ -1,12 +1,15 @@
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import type { BridgeIO, PasswordTransport } from "./passwordSsh";
 import type { LocalSetup } from "./local";
 import {
   BridgeStateEvent,
   ConnectionProfile,
   isLocalWarning,
+  INSTALLED_SSH_BRIDGE,
   LOCAL_REEF_ID,
+  LoginCredentials,
   LocalWarning,
   posixShellQuote,
   RequestLane,
@@ -25,8 +28,9 @@ export function buildSpawnSpec(profile: ConnectionProfile, localRepoRoot: string
   if (pythonExec.includes("\0") || pythonExec.includes("\n") || pythonExec.includes("\r")) {
     throw new Error("Invalid Python executable path");
   }
+  const installed = profile.mode === "ssh" && profile.sshAuth === "system";
   const coreRoot = profile.coreRoot.trim();
-  if (!coreRoot || coreRoot.includes("\0") || coreRoot.includes("\n") || coreRoot.includes("\r")) {
+  if ((!coreRoot && !installed) || coreRoot.includes("\0") || coreRoot.includes("\n") || coreRoot.includes("\r")) {
     throw new Error("Invalid Core root path");
   }
 
@@ -41,7 +45,7 @@ export function buildSpawnSpec(profile: ConnectionProfile, localRepoRoot: string
     const bridgeScript = path.join(repo, "tools", "reef_desktop_bridge.py");
     return {
       command: pythonExec,
-      args: ["-B", bridgeScript, "--root", coreRoot],
+      args: ["-B", bridgeScript, profile.sharedSocket ? "--socket" : "--root", coreRoot],
     };
   }
 
@@ -49,7 +53,7 @@ export function buildSpawnSpec(profile: ConnectionProfile, localRepoRoot: string
     const host = validateSshHost(profile.sshHost || "");
     const destination = profile.sshUser?.trim() ? `${validateSshUser(profile.sshUser)}@${host}` : host;
     const remoteRepo = (profile.repoPath || "").trim();
-    if (!remoteRepo) {
+    if (!installed && !remoteRepo) {
       throw new Error("Remote REEF checkout path is required for SSH connections");
     }
     const remoteBridge = `${remoteRepo.replace(/\/+$/, "")}/tools/reef_desktop_bridge.py`;
@@ -77,11 +81,15 @@ export function buildSpawnSpec(profile: ConnectionProfile, localRepoRoot: string
       }
       sshArgs.push("-i", keyFile);
     }
-    const remoteCmd = [
+    if (installed) {
+      sshArgs.push("-o", "StrictHostKeyChecking=yes", "-o", "PreferredAuthentications=publickey",
+        "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no");
+    }
+    const remoteCmd = installed ? INSTALLED_SSH_BRIDGE : [
       posixShellQuote(pythonExec),
       "-B",
       posixShellQuote(remoteBridge),
-      "--root",
+      profile.sharedSocket ? "--socket" : "--root",
       posixShellQuote(coreRoot),
     ].join(" ");
     sshArgs.push("--", destination, remoteCmd);
@@ -100,7 +108,10 @@ interface PendingCall {
 const DEFAULT_TIMEOUT_MS = 12_000;
 const SLOW_TIMEOUT_MS = 32_000;
 const SLOW_ACTIONS = new Set([
-  "termination_stage_b",
+  "password_change", "human_reset_password", "human_provision", "human_remove", "human_leave_confirm",
+  "human_suspend", "human_resume",
+  "connection_configure", "connection_models", "member_create", "member_remove", "recovery_export_metadata",
+  "migrate_deployment", "rollback_deployment", "termination_stage_b",
   "allocate",
   "habitat_configure",
   "habitat_suggest",
@@ -125,7 +136,8 @@ export type SpawnFn = (command: string, args: string[]) => ChildProcessWithoutNu
  * never auto-retries uncertain mutations.
  */
 export class BridgeManager {
-  private child: ChildProcessWithoutNullStreams | null = null;
+  private child: BridgeIO | null = null;
+  private connecting?: AbortController;
   private state: BridgeStateEvent = { connected: false, profileId: null, mode: null, detail: null };
   private buffer = "";
   private generation = 0;
@@ -134,7 +146,7 @@ export class BridgeManager {
   private readonly spawnFn: SpawnFn;
   private readonly localRepoRoot: string;
 
-  constructor(localRepoRoot: string, spawnFn?: SpawnFn) {
+  constructor(localRepoRoot: string, spawnFn?: SpawnFn, private readonly ssh?: PasswordTransport) {
     this.localRepoRoot = localRepoRoot;
     this.spawnFn =
       spawnFn ||
@@ -155,12 +167,12 @@ export class BridgeManager {
 
   private changeState(profile: ConnectionProfile | null, connected: boolean, detail: string | null,
                       extra: Pick<BridgeStateEvent, "localStage" | "localWarning"> = {}) {
-    this.state = { connected, profileId: profile?.id ?? null, mode: profile?.mode ?? null, detail, ...extra };
+    this.state = { connected, profileId: profile?.id ?? null, mode: profile?.mode ?? null, detail, ...(connected ? { sessionId: randomUUID() } : {}), ...extra };
     this.stateListener?.(this.state);
     return this.state;
   }
 
-  async connect(profile: ConnectionProfile, setup?: LocalSetup): Promise<BridgeStateEvent> {
+  async connect(profile: ConnectionProfile, setup?: LocalSetup, credentials?: LoginCredentials): Promise<BridgeStateEvent> {
     if (setup && this.state.localStage) return this.state;
     this.disconnect();
     const generation = this.generation;
@@ -178,12 +190,27 @@ export class BridgeManager {
       return this.changeState(profile, true, "Preview workspace");
     }
 
-    let child: ChildProcessWithoutNullStreams;
+    let child: BridgeIO;
     try {
-      const spec = buildSpawnSpec(profile, this.localRepoRoot);
-      child = this.spawnFn(spec.command, spec.args);
-    } catch {
-      return this.changeState(profile, false, "invalid_connection_profile");
+      if (profile.mode === "ssh" && profile.sshAuth === "password") {
+        if (!credentials?.password || !this.ssh) return this.changeState(profile, false, "ssh_password_required");
+        this.changeState(profile, false, null);
+        const controller = new AbortController();
+        this.connecting = controller;
+        child = await this.ssh(profile, credentials.password, controller.signal);
+        if (generation !== this.generation) {
+          child.kill("SIGTERM");
+          return this.state;
+        }
+        this.connecting = undefined;
+      } else {
+        const spec = buildSpawnSpec(profile, this.localRepoRoot);
+        child = this.spawnFn(spec.command, spec.args);
+      }
+    } catch (error) {
+      if (generation !== this.generation) return this.state;
+      const reason = error instanceof Error && /^ssh_[a-z_]+$/.test(error.message) ? error.message : "invalid_connection_profile";
+      return this.changeState(profile, false, reason);
     }
     this.child = child;
     this.changeState(profile, false, null, setup ? { localStage: "connecting" } : {});
@@ -207,8 +234,20 @@ export class BridgeManager {
     const ping = await this.send("bridge_ping", {}, "priority");
     if (this.child !== child) return this.state;
     if (ping.status !== "known" || ping.result?.bridge_version !== 1) {
-      lost("bridge_handshake_failed");
+      lost(ping.reason || "bridge_handshake_failed");
       return this.state;
+    }
+    if (ping.result.password_change_required === true) {
+      if (!credentials?.newPassword) {
+        lost("password_change_required");
+        return this.state;
+      }
+      const change = await this.send("password_change", { password: credentials.newPassword }, "priority");
+      if (this.child !== child) return this.state;
+      if (change.status !== "known") {
+        lost(change.reason || "invalid_new_password");
+        return this.state;
+      }
     }
     const snapshot = await this.send("snapshot", {}, "normal");
     if (this.child !== child) return this.state;
@@ -254,6 +293,11 @@ export class BridgeManager {
     }
     const current = this.state;
     return this.send(action, args, lane).then((reply) => {
+      if (this.state === current && (reply.reason === "session_revoked" ||
+          (action === "human_leave_confirm" && reply.status === "known"))) {
+        this.stopChild();
+        this.changeState(null, false, reply.reason);
+      }
       // A living bridge may outlast its Core. Let the owner explicitly reopen
       // the managed Reef without replaying any outstanding mutations.
       if (this.state === current && current.profileId === LOCAL_REEF_ID && action === "snapshot_bundle"
@@ -318,6 +362,8 @@ export class BridgeManager {
 
   disconnect(): void {
     this.generation++;
+    this.connecting?.abort();
+    this.connecting = undefined;
     this.stopChild();
     if (this.state.profileId !== null) this.changeState(null, false, null);
   }

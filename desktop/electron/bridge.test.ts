@@ -1,3 +1,4 @@
+import path from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
@@ -30,6 +31,29 @@ function makeFakeChild() {
 }
 
 describe("Electron bridge & security validation", () => {
+  it("supports a linked UID using a local Linux desktop without changing the built-in private profile", () => {
+    const profile = { id: "linked", name: "Linked", mode: "local" as const, coreRoot: "/run/reef/control.sock", sharedSocket: true };
+    expect(buildSpawnSpec(profile, "/repo").args.slice(-2)).toEqual(["--socket", profile.coreRoot]);
+    expect(buildSpawnSpec({ ...profile, id: "reef-local" }, "/repo").args.slice(-2)).toEqual(["--root", profile.coreRoot]);
+  });
+
+  it("uses the installed REEF command and the owner's system SSH key without any Core paths", () => {
+    const spec = buildSpawnSpec({ id: "remote", name: "Owner", mode: "ssh", coreRoot: "", sshAuth: "system",
+      sshHost: "reef.internal", sshUser: "reef-admin", sshPort: 2222 }, "/unused");
+    expect(spec.command).toBe("ssh");
+    expect(spec.args.slice(-3)).toEqual(["--", "reef-admin@reef.internal", "/usr/local/bin/reef-ssh"]);
+    expect(spec.args).toEqual(expect.arrayContaining(["BatchMode=yes", "StrictHostKeyChecking=yes",
+      "ClearAllForwardings=yes", "ForwardAgent=no", "-p", "2222"]));
+  });
+
+  it("uses an explicit group socket for pre-existing key-based participants", () => {
+    const spec = buildSpawnSpec({ id: "linked", name: "Linked", mode: "ssh", coreRoot: "/run/reef/control.sock",
+      sshHost: "reef.internal", sshUser: "lee", sharedSocket: true, repoPath: "/opt/reef" }, "/unused");
+    expect(spec.args).toContain("BatchMode=yes");
+    expect(spec.args.at(-1)).toContain("--socket '/run/reef/control.sock'");
+    expect(spec.args.at(-1)).not.toContain("--root");
+  });
+
   it("blocks the retired loopback callback even when the renderer asks to open it", async () => {
     const url = "http://127.0.0.1:43210/auth/start?state=" + "A".repeat(40);
     const profile = { id: "x", name: "Core", mode: "local" as const, coreRoot: "/core" };
@@ -82,7 +106,7 @@ describe("Electron bridge & security validation", () => {
     const saved: string[] = [];
     const manager = new BridgeManager("/repo", (command, args) => {
       expect(command).toBe("/usr/bin/python3");
-      expect(args.slice(0, 3)).toEqual(["-I", "-B", "/repo/tools/reef_desktop_bridge.py"]);
+      expect(args.slice(0, 3)).toEqual(["-I", "-B", path.join("/repo", "tools", "reef_desktop_bridge.py")]);
       return proc;
     });
     proc.stdin.on("data", (chunk) => {

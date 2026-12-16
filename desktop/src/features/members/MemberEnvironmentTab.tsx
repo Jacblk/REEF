@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Cpu, HardDrive, Network, RefreshCw, Sparkles } from "lucide-react";
+import { GuestPanel } from "./MemberOperations";
 import { useApp } from "../../state/AppContext";
 import { translateReason, translateState } from "../../i18n/translations";
 import { generateOperationId, HabitatDetail } from "../../types/reef";
 import { Button, Card, ConfirmDialog, StatusPill, TechnicalDetails } from "../../components/ui/Primitives";
 
-export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId }) => {
+export const MemberEnvironmentTab: React.FC<{ memberId: string; canManage?: boolean }> = ({ memberId, canManage = true }) => {
   const {
     t, lang, request, pushToast, copyText, refreshSnapshot, connection,
     uncertainOps, recordUncertainOp, clearUncertainOp,
@@ -38,8 +39,8 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
           member_id: memberId,
           state,
           initial,
-          can_edit: state === "unavailable" || state === "ready" || state === "stopped",
-          can_suggest: r.decision_model_configured === true && state !== "unknown",
+          can_edit: canManage && (state === "unavailable" || state === "ready" || state === "stopped"),
+          can_suggest: canManage && r.decision_model_configured === true && state !== "unknown",
           vcpus: Number(initial ? defaults.vcpus : r.vcpus) || 1,
           memory_mb: Number(initial ? defaults.memory_mb : r.memory_mb) || 1024,
           disk_mb: initial
@@ -64,7 +65,7 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
     } finally {
       setLoading(false);
     }
-  }, [lang, memberId, pushToast, request]);
+  }, [lang, memberId, pushToast, request, canManage]);
 
   useEffect(() => {
     void loadHabitat();
@@ -193,6 +194,7 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string }> = ({ memberId 
 
   return (
     <div className="space-y-4">
+      <GuestPanel memberId={memberId} canManage={canManage} habitat={habitat} reload={loadHabitat} hardwareBusy={!!pendingOpId || busy} />
       <Card className="p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
