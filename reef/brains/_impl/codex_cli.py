@@ -82,7 +82,7 @@ class _Server(ClientProcess):
         self.launch("app-server", "--listen", "stdio://", "--log-dir", str(self.home / "logs"),
                     *(arg for option in _OPTIONS for arg in ("-c", option)), duplex=True)
         os.set_blocking(self.process.stdin.fileno(), False)
-        self.request("initialize", {"clientInfo": {"name": "reef", "title": "Reef", "version": "0.2.1"},
+        self.request("initialize", {"clientInfo": {"name": "reef", "title": "Reef", "version": "0.2.2"},
                                     "capabilities": {"experimentalApi": True}})
         self.send({"method": "initialized", "params": {}})
         providers = self.request("modelProvider/list", {}, "codex_cli_update_required")

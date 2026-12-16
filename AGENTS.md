@@ -25,7 +25,7 @@ Talk to Michael in Simplified Chinese for replies, explanations, questions, and 
 | `tools/` | Repository checker, test runner, and the separate Laya CPU deployment |
 | `docs/` | Current architecture, contracts, development, and validation. `docs/provenance/` pins design blobs |
 | `.agents/skills/` | Agent skills (`SKILL.md` in each folder). See [Skills](#skills) |
-| `pyproject.toml` | Installs only the `reef` package, version `0.2.1` |
+| `pyproject.toml` | Installs only the `reef` package, version `0.2.2` |
 
 Public imports are `reef.capabilities`, `reef.members`, `reef.memories`, `reef.brains`, `reef.habitats`, and `reef.core`. `contracts.py` exists for capabilities, memories, brains, and habitats. Members and core publish through `__init__.py` only. `_impl` and `_foundation` are private. The old `prototypes` paths are retired; there is no compatibility package.
 
