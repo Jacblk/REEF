@@ -293,28 +293,33 @@ desktop checks an uncertain acknowledgement through `lookup`. A confirmed
 cancellation changes the original message to **Stopped**.
 
 Receipts hold identifiers, request hashes and bounded state summaries.
-After 30 days Core compacts settled and refused receipts in batches and
-expires old transport events. The original ID, arguments hash, owner, action,
-timestamps, status, reason and applicable target and operation state survive.
-Lookup reports `details_expired` and cannot repeat the action. A new request
-refused at the disk admission gate has no durable receipt or side effect.
-Pending, running and unknown evidence stays intact.
+After 30 days Core archives final refusals and eligible settled receipts in
+batches of 128. Old transport events expire separately. Lookup and the
+operations pages include archived receipts with their original visibility
+rules. After expiry lookup shows `details_expired` and only the terminal
+summary. The archive preserves the request hash, owner, timestamps, original
+outcome and target. An identical refusal remains refused and changed
+arguments conflict. Unresolved, paused, malformed and model isolation
+evidence stays live. Member identity history stays in its original store.
 
-Service receipts, lifecycle data and autonomous operations have no cumulative
-page or receipt budget. Core measures available space before routine growth.
-`snapshot.service.control_storage` reports free bytes, the control reserve,
-the write margin, an early alert and the routine admission gate. The desktop
-shows the alert. Laya receives just the two flags when choosing among feasible
-grants. Core always rechecks eligibility before dispatch.
+Monitor `snapshot.service.control_storage`. The receipt ledger uses the
+[active byte budget and verified archive](activity-admission.md#resource-ledger-headroom).
+It retains 8 MiB of physical headroom for control operations and a 256 KiB
+write margin. The disk alert starts at twice their sum. The active byte
+warning is independent of free disk space. Stops, pause, isolation,
+settlement and original recovery retain priority. These checks cannot
+guarantee space after an external write or a device failure.
 
-The current engineering margin leaves 8 MiB for controls and 256 KiB for
-the next write, with warning at twice their sum. Unknown space also closes
-routine admission. Stops, pause, isolation, settlement and original recovery
-retain priority. These measurements do not reserve filesystem blocks.
-Exhaustion by another writer, a failed device or an interrupted handoff can
-still leave an unknown result. Check the original operation before taking
-further action. The [mailbox](reminder-mailbox.md) preserves formal events
-and backs off repeated delivery failures.
+With a closed gate, Core can persist a capacity refusal without charging
+the control reserve. If no durable answer fits, a submission can return
+`unknown`. Check the original ID before any further action. For
+`recovery_required`, stop the service and follow the
+[operator procedure](activity-admission.md#upgrade-and-capacity-recovery)
+with `--store service`. This can archive recent eligible records and keeps
+the latest 2,048 transport events. Reconnect with a new snapshot. The
+service and resource stores have independent transactions and gates.
+The [mailbox](reminder-mailbox.md) preserves formal events and backs off
+repeated delivery failures.
 
 After an interrupted service process, accepted or running receipts become
 `unknown`. Core reconciles provably unused or completed activities and can

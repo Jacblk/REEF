@@ -135,7 +135,9 @@ def matches_receipt(receipt, member, original, generation):
     # A process loss can leave only the original submission and binding.
     # Accept that exact interrupted shape, never contradictory evidence.
     if outcome.get("status") == "unknown" and outcome.get("reason") == "service_execution_interrupted":
-        return not required.keys() & outcome.keys()
+        return (not {"turn_id", "brain_state", "operation_state"} & outcome.keys()
+                and type(outcome.get("generation", generation)) is int
+                and outcome.get("generation", generation) == generation)
     return (outcome.get("status") in {"known", "unknown"} and type(outcome.get("generation")) is int
             and all(outcome.get(key) == value for key, value in required.items()))
 
@@ -154,7 +156,12 @@ def matched_connection(core, member, brain, grant, receipt):
     else:
         binding = core.member_account(member) if subscription_route(connection) else None
         if (not matches_grant(connection, grant, binding)
-                or receipt is not None and receipt["outcome"].get("account_binding") != binding):
+                or grant.get("generation", brain["generation"]) != brain["generation"]
+                or receipt is not None and (
+                    receipt["outcome"].get("account_binding") != binding
+                    or receipt["outcome"].get("execution_id", grant.get("execution_id")) != grant.get("execution_id")
+                    or grant.get("execution_operation_id", receipt["operation_id"]) != receipt["operation_id"]
+                    or receipt["outcome"].get("demand_hash", grant.get("demand_hash")) != grant.get("demand_hash"))):
             return None
     return connection
 
@@ -377,7 +384,8 @@ class AutomaticRecovery:
 
     def _restore_receipt(self, member, original, repair):
         op, summary = repair.receipt
-        expected = {key: summary[key] for key in ("target_operation_id", "account_binding") if key in summary}
+        expected = {key: summary[key] for key in ("target_operation_id", "account_binding", "execution_id",
+                                                   "generation", "demand_hash") if key in summary}
         with self.service._database() as db:
             row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
             if (row and row["state"] == "running" and row["member_id"] == member
@@ -469,7 +477,7 @@ def fence(service, arguments):
     action = "model_recovery_fence"
     fingerprint = digest([action, arguments])
     with service._database() as db:
-        prior = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+        prior = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
     if prior:
         return _record(service, prior) if prior["request_hash"] == fingerprint else _reject("operation_conflict")
     checked = check(service, member, arguments["target_operation_id"])

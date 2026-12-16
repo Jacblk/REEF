@@ -53,6 +53,7 @@ class AutonomousRuntimeTests(unittest.TestCase):
             db.execute("INSERT INTO settings VALUES ('admission_closed','true')")
             db.commit()
         self.core = self.reopen()
+        self.known(self.core.recover_ledger_capacity("resources", actor={"kind": "human"}))
         original = pending["operation_id"]
         self.assertEqual(self.candidates()[0]["operation_id"], original)
         changed = self.core.allocate_activities([{"member_id": member, "operation_id": original,
@@ -68,6 +69,7 @@ class AutonomousRuntimeTests(unittest.TestCase):
             db.execute("INSERT OR REPLACE INTO settings VALUES ('admission_closed','true')")
             db.commit()
         self.core = self.reopen()
+        self.known(self.core.recover_ledger_capacity("resources", actor={"kind": "human"}))
         prefix = self.core.resource_snapshot()["operation_prefix"]
         self.assertTrue(prefix)
         conversation = self.known(self.core.open_private(member, uuid4().hex))

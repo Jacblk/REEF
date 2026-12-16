@@ -96,6 +96,14 @@ class ResourceRecoveryTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), before)
                     with db:
                         db.execute("UPDATE receipts SET state='settled'")
+                    # A phase label alone cannot convert a lost result to
+                    # terminal evidence. Finish the exact original command.
+                    self.assertTrue(self.pending(original))
+                    self.assertFalse(self.pending(uuid4().hex))
+                    with db:
+                        terminal = dict(outcome, status="known", operation_state="ended")
+                        db.execute("UPDATE receipts SET outcome=? WHERE operation_id=?",
+                                   (json.dumps(terminal), command))
                     self.assertFalse(self.pending(original))
 
     def test_missing_busy_or_damaged_enabled_store_cannot_authorize_purge(self):

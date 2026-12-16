@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import smtplib
 import socket
 import sqlite3
 import sys
@@ -842,7 +843,7 @@ class ReminderMailboxCoreServiceTests(unittest.TestCase):
             "termination_stage_a", "8" * 32, actor={"kind": "human"},
             member_id=member, intent="terminate",
         )
-        _SMTP.failure = RuntimeError("offline-core-secret")
+        _SMTP.failure = smtplib.SMTPDataError(550, b"offline-core-secret")
         self.now += max(BIRTH_REMINDER_WAIT_NS, TERMINATION_REMINDER_WAIT_NS)
         birth = core.evaluate_birth_reminders()
         termination = core.evaluate_termination_reminders()

@@ -14,7 +14,7 @@ import sys
 import time
 from uuid import UUID
 
-from reef._foundation import canonical, unix_socket_address
+from reef._foundation import canonical, safe_directory, unix_socket_address
 from reef.habitats.contracts import PORTS_PER_MEMBER
 from .deployments import binary_digest
 from .network import check_descriptors, check_ports_free, validate_ports
@@ -22,6 +22,63 @@ from .snapshots import check_disks, checked_file
 
 
 _CHILDREN = {}
+
+
+class SocketPathTooLong(ValueError):
+    def __init__(self, lengths, limit):
+        self.details = {"socket_path_bytes": lengths, "limit_bytes": limit,
+                        "remedy": "Use a shorter private Core root before provisioning."}
+        super().__init__(f"runtime_socket_path_too_long (control {lengths['control']}, "
+                         f"QMP {lengths['qmp']}, limit {limit} bytes). {self.details['remedy']}")
+
+
+def check_socket_paths(allocation, driver):
+    """Check both full addresses even when a driver can bind relative to a private cwd."""
+    lengths = allocation.socket_path_bytes
+    if len(lengths) != 2 or allocation.control_path == allocation.qmp_path:
+        raise ValueError("unsupported_qemu_path")
+    limit = getattr(driver, "socket_path_limit", None)
+    for name, path in (("control", allocation.control_path), ("qmp", allocation.qmp_path)):
+        if path.parent != allocation.runtime_dir or not path.is_absolute() or "," in path.name:
+            raise ValueError("unsupported_qemu_path")
+        if limit is not None and lengths[name] > limit:
+            if getattr(driver, "relative_sockets", False) is not True:
+                raise SocketPathTooLong(lengths, limit)
+            # The observer must also be able to reach this exact socket.
+            with unix_socket_address(path) as address:
+                if max(len(os.fsencode(path.name)), len(os.fsencode(address))) > limit:
+                    raise SocketPathTooLong(lengths, limit)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError("runtime_socket_in_use")
+
+
+def check_launch_files(allocation, driver):
+    """Validate the same private files at admission and immediately before launch."""
+    try:
+        folder = safe_directory(allocation.runtime_dir).stat()
+        if folder.st_uid != os.geteuid() or stat.S_IMODE(folder.st_mode) != 0o700:
+            raise ValueError("Unsafe runtime directory")
+    except (OSError, ValueError) as exc:
+        raise ValueError("habitat_directory_unavailable") from exc
+    check_socket_paths(allocation, driver)
+    try:
+        check_disks(allocation)
+        for disk in (allocation.disk_path, *(path for path, _ in allocation.data_disks)):
+            if disk.stat().st_mode & 0o600 != 0o600:
+                raise ValueError("Disk is not writable")
+    except (OSError, ValueError) as exc:
+        raise ValueError("habitat_disk_changed") from exc
+    try:
+        binding = allocation.runtime_dir / "member.json"
+        expected = canonical({"principal": allocation.member_id, "scope": allocation.scope}).encode("ascii")
+        checked_file(binding, len(expected))
+        if binding.read_bytes() != expected:
+            raise ValueError("Member binding differs")
+    except (OSError, ValueError) as exc:
+        raise ValueError("habitat_binding_changed") from exc
 
 
 def _valid_boot_id(value):
@@ -112,6 +169,10 @@ class Qmp:
 class LinuxQemuDriver:
     """A bootable private raw disk, user NAT and isolated control sockets."""
 
+    # Preparation is side-effect free. Only a positive authorization can
+    # hand the command to Popen or the independent systemd user manager.
+    dispatch_on_authorize = True
+    relative_sockets = True
     socket_path_limit = 107  # Linux sockaddr_un.sun_path includes the trailing NUL.
 
     def __init__(self, *, qemu_binary="qemu-system-x86_64", timeout_seconds=5, managed_guests=False):
@@ -129,11 +190,9 @@ class LinuxQemuDriver:
         return path
 
     def _relative_paths(self, allocation):
-        # Direct children can use their own private directory as cwd. The
-        # systemd manager has a separate working directory and needs full paths.
-        return not self.managed_guests and ("," in str(allocation.runtime_dir) or any(
-            path is not None and len(os.fsencode(path)) > self.socket_path_limit
-            for path in (allocation.qmp_path, allocation.control_path)))
+        # Both launch modes can bind relative to the same private directory.
+        return ("," in str(allocation.runtime_dir)
+                or any(size > self.socket_path_limit for size in allocation.socket_path_bytes.values()))
 
     def command(self, allocation):
         relative = self._relative_paths(allocation)
@@ -191,24 +250,11 @@ class LinuxQemuDriver:
             raise ValueError("non_root_linux_kvm_required")
         check_descriptors(len(allocation.data_disks))
 
+        if (not re.fullmatch("[a-f0-9]{32}", allocation.start_id or "")
+                or allocation.vm_uuid != str(UUID(allocation.start_id))):
+            raise ValueError("invalid_original_guest_start")
+        check_launch_files(allocation, self)
         command = self.command(allocation)
-        for path in (allocation.qmp_path, allocation.control_path):
-            if len(os.fsencode(path.name if self._relative_paths(allocation) else path)) > self.socket_path_limit:
-                raise ValueError("runtime_socket_path_too_long")
-            if os.path.lexists(path):
-                raise ValueError("runtime_socket_in_use")
-        try:
-            check_disks(allocation)
-        except (OSError, ValueError) as exc:
-            raise ValueError("habitat_disk_changed") from exc
-        try:
-            binding = allocation.runtime_dir / "member.json"
-            expected = canonical({"principal": allocation.member_id, "scope": allocation.scope}).encode("ascii")
-            checked_file(binding, len(expected))
-            if binding.read_bytes() != expected:
-                raise ValueError("Member binding differs")
-        except (OSError, ValueError) as exc:
-            raise ValueError("habitat_binding_changed") from exc
         check_ports_free(allocation.host_port_start)
         if self.managed_guests:
             try:
@@ -231,14 +277,13 @@ class LinuxQemuDriver:
                               env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
                                    "XDG_RUNTIME_DIR": "/run/user/" + str(os.geteuid())}).stdout.strip()
 
-    def _managed_launch(self, start_id, command):
+    def _managed_launch(self, start_id, command, cwd):
         # Use the independent, lingering user manager. No automatic guest
         # restart, inherited host secrets, or fallback into Core's cgroup.
-        if not re.fullmatch("[a-f0-9]{32}", start_id):
-            raise ValueError("Invalid original guest start")
+        working_directory = ["--working-directory=" + str(cwd)] if cwd else []
         unit = "reef-guest-" + start_id + ".service"
         self._manager(["/usr/bin/systemd-run", "--user", "--no-ask-password", "--quiet", "--collect",
-                       "--unit=" + unit, "--service-type=exec", "--expand-environment=no",
+                       "--unit=" + unit, "--service-type=exec", "--expand-environment=no", *working_directory,
                        "--property=Restart=no", "--property=LimitNOFILE=4096:524288",
                        "--property=NoNewPrivileges=yes", "--property=UMask=0077",
                        "--property=LimitCORE=0", "--property=StandardOutput=null",
@@ -251,12 +296,13 @@ class LinuxQemuDriver:
 
     def launch(self, allocation, *, authorize):
         command = self._prepare(allocation)
+        cwd = allocation.runtime_dir if self._relative_paths(allocation) else None
         if authorize() is not True:
             raise PermissionError("Current habitat start authority unavailable")
         if self.managed_guests:
-            pid = self._managed_launch(allocation.start_id, command)
+            pid = self._managed_launch(allocation.start_id, command, cwd)
         else:
-            child = subprocess.Popen(command, cwd=allocation.runtime_dir if self._relative_paths(allocation) else None,
+            child = subprocess.Popen(command, cwd=cwd,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
                                      env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, umask=0o077)

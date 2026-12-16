@@ -143,13 +143,36 @@ UTC issue time, and this boundary: a reply **only stops the seven-day timeout
 clock**; it **does not commit birth or Stage B termination**. Those effects
 require formal confirmation inside REEF.
 
-Core starts the seven-day clock only after SMTP accepts the message. A
-connection, TLS, authentication, recipient, or send failure leaves the clock
-unstarted and records the existing non-private delivery-failure event. After
-acceptance, Core's adapter atomically replaces that target's prior correlation
-in `decisions/reminder_mailbox_state.json`. The owner-private state contains no
-passwords, addresses, subjects, or message bodies and is not a recovery export
-source. Replacement makes a reply to an earlier reminder cycle stale.
+Before SMTP, Core validates the proposed state and durably reserves the
+target, token, Message-ID and reminder episode. A new delivery must fit both
+the 4,096-record and 1 MiB limits, including space for IMAP progress. Consumed
+and inactive records can be reclaimed. A transport failure before submission
+or a definite refusal releases the reservation for the usual retry schedule.
+Only SMTP acceptance followed by durable confirmation starts a seven-day
+clock. Confirmation replaces the previous correlation for that target.
+
+If acceptance is uncertain, including interruption after submission or
+failure to save confirmation or an unreadable DATA acknowledgement,
+Core leaves the clock unstarted. The same
+episode cannot send again automatically, even after restart. The service
+reports `delivery_uncertain_count` separately from delivery failures. A
+verified reply to a pending reservation retains only a derived operation ID
+and contributes to `unconfirmed_reply_count`. It cannot establish a clock
+or act as a decision. Check the provider's delivery records before resolving
+the episode in Reef. Keep the reservation until the episode is resolved.
+
+The owner-private `reminder_mailbox_state.json` lives under `decisions/`
+for the administrator and under `humans/<human_id>/` for each other owner.
+It contains no passwords, addresses, subjects or bodies. It is excluded
+from recovery exports. Version 1 loads without manual conversion. The next
+write uses version 2 with episode, reservation and scan metadata. Mailbox
+configuration stays at version 1. Older binaries cannot load version 2.
+Before upgrading, stop Core and retain a protected, consistent profile
+snapshot. Roll back to it only if no subsequent delivery or decision would
+be lost or replayed. Otherwise retain the newer state and reconcile pending
+deliveries and clocks before downgrading. Do not delete the cursor or
+pending records to force retries.
+
 For termination reminders the local correlation also records `stage_a_id`.
 That ID stays out of the message. A reply to a withdrawn Stage A cannot stop
 a new request's clock. For reminders sent before this field was stored, use
@@ -157,30 +180,55 @@ the in-REEF clock stop after checking the active Stage A.
 
 ## Reply polling is clock-stop only
 
-When configured, `CoreService.poll_reminders()` polls replies **before**
-evaluating outbound reminders and timeout withdrawal. Thus a reply already at
-the server can stop a clock at its timeout boundary. Once the seven-day
-deadline has passed, a late reply cannot reopen a birth request or a Stage A
-termination even if the timeout sweep has yet to run. Poll failures produce only
-`reply_poll_state: unavailable` and do not prevent outbound evaluation or stop
-the service. Snapshot status contains counts and state codes, never addresses,
-credentials, subjects, authentication responses, or bodies.
+The administrator's reply poll precedes outbound evaluation in
+`CoreService.poll_reminders()`. Other owners have independent background
+polls. Each timeout check requires coverage for its own active correlation,
+including when the worker is unavailable or still processing a page.
+A competing approval or Stage B is refused with `reminder_scan_pending`
+while that check is outstanding. Unrelated outbound evaluation continues.
+An SMTP-only mailbox or intentionally disabled mailbox retains the usual
+in-Reef clock and timeout behavior.
 
-The poller skips IMAP when no active reminder clock has an unconsumed
-correlation. Otherwise it selects the configured folder read-only and fetches
+When IMAP is configured, a missing correlation or lost progress file
+keeps the matching deadline pending. Recover the original private state
+and poll again. For a lost checkpoint, an empty inbox cannot prove that
+all mail at the deadline was inspected.
+
+Each poll examines at most 256 messages. At the first observation at or
+after a deadline, Core saves that clock's deadline, highest UID to examine
+and highest UID already observed on time before fetching the page. New mail
+cannot extend that range. For mail first seen after the boundary, the poller
+uses IMAP `INTERNALDATE` at the server's one-second resolution. It ignores
+the sender's `Date`. Correct server time and preservation of delivery dates
+across mailbox moves are important. A missing required timestamp or failed
+page leaves coverage unresolved. The next poll resumes from the last
+durable UID. A timely reply can stop its original clock on a later page.
+
+- `reply_poll_state` is `incomplete` while more mail remains and `polled`
+  after coverage completes. `reply_scan_complete` indicates completion.
+- `unavailable` indicates an unsuccessful poll. This provides no evidence
+  of silence. A sustained outage can defer the affected withdrawal until
+  access returns.
+- `no_reply_count` counts due clocks with a completed scan and no valid
+  reply. The separate timeout counts report actual withdrawals.
+
+Status contains counts and state codes only. The poller skips IMAP when
+there is no eligible clock or pending delivery to check. Otherwise it
+selects the configured folder read-only and fetches server timestamps and
 only allowlisted headers with `BODY.PEEK[HEADER.FIELDS ...]`. It never requests
 or stores a reply body. It requires exactly one `From` address matching the
 named human, rejects automated and bounce mail, and correlates the exact active
 Message-ID or per-reminder subject token. Guessing a bare member or request ID
-is insufficient. Successful matches call only `stop_birth_clock` or
-`stop_termination_clock` with `channel="email_reply"`; subject words such as
+is insufficient. Matches use the birth or Stage A clock-stop logic
+with `channel="email_reply"`. Subject words such as
 "approve", "commit", or "stage_b" have no effect.
 
 Core stores UIDVALIDITY, the last seen UID, and consumption state durably.
 The cursor also carries a digest of the IMAP host, port, username, and
 folder. A change to any of them or a legacy cursor without this digest
 forces a new scan, even when the new folder reports the same UIDVALIDITY.
-Consumed correlations stay consumed across this change.
+The new scan uses server delivery times for past deadlines. Consumed
+correlations cannot become active again.
 Repeated polls, UIDVALIDITY changes, and Core restarts therefore cannot replay
 a clock stop or let an old reply stop a later cycle. Words in an email can never
 invoke birth approval, Stage B, deletion, or another commit path.
@@ -203,10 +251,15 @@ protected in-REEF interfaces for those formal decisions.
 
 ## Service behavior and verification
 
-Periodic SMTP/IMAP work runs on one guarded, non-reentrant background reminder
-thread, not on the local socket accept thread. Direct `poll_reminders()` calls
-remain synchronous for deterministic tests. Shutdown stops the loop and joins
-its thread before closing Core.
+Periodic reminder evaluation runs on a guarded background thread. Direct
+`poll_reminders()` calls synchronously evaluate the administrator mailbox
+and dispatch independent polls for other owners. While an owner's IMAP poll
+is still running, changing that mailbox returns `mailbox_busy`. Another
+owner can change their own settings once the shared evaluation finishes.
+Core rechecks the owner's access before applying a matched reply. If access
+was suspended during the fetch, the reply stays unconsumed and the cursor
+does not advance past it. A later authorized poll can check the same clock
+and deadline again. Shutdown joins the workers before closing Core.
 
 The offline suite uses injected fake SMTP/IMAP transports and no real
 credentials. Run the normal repository checks:

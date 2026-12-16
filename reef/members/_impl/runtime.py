@@ -39,7 +39,7 @@ def _identifier(value):
     return value
 
 
-def _canonical(value):
+def _canonical(value, *, for_digest=False):
     def validate(item):
         if type(item) is dict:
             if any(type(key) is not str for key in item):
@@ -53,13 +53,20 @@ def _canonical(value):
             raise ValueError("Unsupported JSON value")
     validate(value)
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
-    if len(encoded.encode("ascii")) > 32768:
-        raise ValueError("Private initialization exceeds the local profile limit")
+    if len(encoded) > 32768:
+        # The seed and the first-activity observation can contain the same
+        # supplementary characters. Keep the v1 ASCII digest even when the
+        # stored JSON needs UTF-8 to fit the private record budget.
+        compact = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        if len(compact.encode("utf-8")) > 32768:
+            raise ValueError("Private initialization exceeds the local profile limit")
+        if not for_digest:
+            return compact
     return encoded
 
 
 def _digest(value):
-    return hashlib.sha256(_canonical(value).encode("ascii")).hexdigest()
+    return hashlib.sha256(_canonical(value, for_digest=True).encode("ascii")).hexdigest()
 
 
 def _directory(path):
@@ -84,29 +91,52 @@ def _sync_directory(path):
             os.close(descriptor)
 
 
-def _connect(path):
+def _connect(path, *, readonly=False):
     path = Path(path).absolute()
     _directory(path.parent)
     for candidate in (path, path.with_name(path.name + "-journal"), path.with_name(path.name + "-wal"),
                       path.with_name(path.name + "-shm")):
-        if not os.path.lexists(candidate):
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
             if candidate == path:
-                raise ValueError("Private member database is missing")
+                raise ValueError("Private member database is missing") from None
             continue
-        info = candidate.lstat()
+        if candidate != path or readonly and info.st_size == 0:
+            raise ValueError("Private member database is unavailable")
         if (candidate.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                 or candidate.resolve(strict=True) != candidate):
             raise ValueError("Invalid private database object")
         if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
             raise ValueError("Private database permissions differ")
-    db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=5, isolation_level=None)
+    mode = "ro" if readonly else "rw"
+    db = sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=0.1 if readonly else 5,
+                         isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA trusted_schema=OFF")
     db.execute("PRAGMA synchronous=FULL")
     return db
 
 
+def _initialize(*, path, member_id, seed, bound, expected):
+    with closing(_connect(path)) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE meta (member_id TEXT PRIMARY KEY, version INTEGER NOT NULL, seed TEXT NOT NULL, "
+                   "seed_sha256 TEXT NOT NULL, binding TEXT NOT NULL, binding_sha256 TEXT NOT NULL)")
+        db.execute("CREATE TABLE activation (activation_id TEXT PRIMARY KEY, expires_ns INTEGER NOT NULL, "
+                   "host_boot TEXT NOT NULL, reserved_ns INTEGER NOT NULL, launcher_pid INTEGER NOT NULL, "
+                   "launcher_start TEXT NOT NULL, worker_delay REAL NOT NULL, state TEXT NOT NULL, "
+                   "pid INTEGER, process_start TEXT, started_ns INTEGER, completion TEXT)")
+        db.execute("CREATE TABLE observations (activation_id TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("INSERT INTO meta VALUES (?,1,?,?,?,?)",
+                   (member_id, seed, expected["seed_sha256"], bound, expected["binding_sha256"]))
+        db.execute("COMMIT")
+
+
 def _metadata(db, member_id):
+    if db.execute("PRAGMA user_version").fetchone()[0] != 0:
+        raise ValueError("Unknown private runtime version")
     rows = db.execute("SELECT * FROM meta").fetchall()
     if len(rows) != 1 or rows[0]["member_id"] != member_id or rows[0]["version"] != 1:
         raise ValueError("Private member binding differs")
@@ -225,7 +255,7 @@ class LocalRuntime:
         if binding.get("initial_sha256", expected["seed_sha256"]) != expected["seed_sha256"]:
             raise ValueError("Initial state does not match its registry binding")
         if os.path.lexists(path.parent):
-            with closing(_connect(path)) as db:
+            with closing(_connect(path, readonly=True)) as db:
                 if _receipt(_metadata(db, member_id)) != expected:
                     raise ValueError("Existing member initialization differs")
             return expected
@@ -234,19 +264,7 @@ class LocalRuntime:
         try:
             descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             os.close(descriptor)
-            with closing(_connect(temporary_path)) as db:
-                db.execute("PRAGMA journal_mode=DELETE")
-                db.execute("BEGIN IMMEDIATE")
-                db.execute("CREATE TABLE meta (member_id TEXT PRIMARY KEY, version INTEGER NOT NULL, seed TEXT NOT NULL, "
-                           "seed_sha256 TEXT NOT NULL, binding TEXT NOT NULL, binding_sha256 TEXT NOT NULL)")
-                db.execute("CREATE TABLE activation (activation_id TEXT PRIMARY KEY, expires_ns INTEGER NOT NULL, "
-                           "host_boot TEXT NOT NULL, reserved_ns INTEGER NOT NULL, launcher_pid INTEGER NOT NULL, "
-                           "launcher_start TEXT NOT NULL, worker_delay REAL NOT NULL, state TEXT NOT NULL, "
-                           "pid INTEGER, process_start TEXT, started_ns INTEGER, completion TEXT)")
-                db.execute("CREATE TABLE observations (activation_id TEXT PRIMARY KEY, value TEXT NOT NULL)")
-                db.execute("INSERT INTO meta VALUES (?,1,?,?,?,?)",
-                           (member_id, seed, expected["seed_sha256"], bound, expected["binding_sha256"]))
-                db.execute("COMMIT")
+            _initialize(path=temporary_path, member_id=member_id, seed=seed, bound=bound, expected=expected)
             _sync_directory(temporary)
             try:
                 if os.path.lexists(path.parent):
@@ -255,7 +273,7 @@ class LocalRuntime:
             except OSError:
                 if not os.path.lexists(path.parent):
                     raise
-                with closing(_connect(path)) as db:
+                with closing(_connect(path, readonly=True)) as db:
                     if _receipt(_metadata(db, member_id)) != expected:
                         raise ValueError("Concurrent member initialization differs")
             _sync_directory(self.root)
@@ -271,7 +289,7 @@ class LocalRuntime:
                 temporary.rmdir()
 
     def inspect_prepared(self, member_id, binding):
-        with closing(_connect(self._path(member_id))) as db:
+        with closing(_connect(self._path(member_id), readonly=True)) as db:
             meta = _metadata(db, member_id)
             if _digest(binding) != meta["binding_sha256"]:
                 raise ValueError("Private member binding differs")
@@ -282,49 +300,28 @@ class LocalRuntime:
         path = self._path(member_id)
         if type(binding) is not dict or binding.get("member_id") != member_id:
             raise ValueError("Binding must identify the inspected member")
-        expected_binding = _digest(binding)
-        if not os.path.lexists(path.parent):
-            return {"state": "missing", "healthy": False, "reason": "private_store_missing",
-                    "baseline": None, "loss_disclosure": None}
-        _directory(path.parent)
-        for candidate in (path, path.with_name(path.name + "-journal"), path.with_name(path.name + "-wal"),
-                          path.with_name(path.name + "-shm")):
-            if not os.path.lexists(candidate):
-                continue
-            info = candidate.lstat()
-            if (candidate.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or candidate.resolve(strict=True) != candidate):
-                raise ValueError("Invalid private database object")
-            if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
-                raise ValueError("Private database permissions differ")
-        if not os.path.lexists(path):
-            return {"state": "missing", "healthy": False, "reason": "private_store_missing",
-                    "baseline": None, "loss_disclosure": None}
-        if path.lstat().st_size == 0:
-            return {"state": "empty", "healthy": False, "reason": "private_store_empty",
-                    "baseline": None, "loss_disclosure": None}
-        try:
-            with closing(_connect(path)) as db:
-                meta = _metadata(db, member_id)
-                if meta["binding_sha256"] != expected_binding:
-                    return {"state": "corrupt", "healthy": False, "reason": "private_store_unreadable",
-                            "baseline": None, "loss_disclosure": None}
-                db.execute("SELECT COUNT(*) FROM activation").fetchone()
-                db.execute("SELECT COUNT(*) FROM observations").fetchone()
-                seed = json.loads(meta["seed"])
-        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, json.JSONDecodeError):
-            return {"state": "corrupt", "healthy": False, "reason": "private_store_unreadable",
-                    "baseline": None, "loss_disclosure": None}
-        post_loss = seed.get("state") == "post_total_state_loss"
-        return {
-            "state": "ok",
-            "healthy": True,
-            "reason": None,
-            "baseline": "post_total_state_loss" if post_loss else "birth_initial",
-            "loss_disclosure": seed.get("loss_disclosure") if post_loss else None,
-        }
+        return self._inspect_database(path, member_id, binding)
 
-    def reinitialize_after_loss(self, member_id, binding, disclosure):
+    @staticmethod
+    def _inspect_database(path, member_id, binding):
+        expected_binding = _digest(binding)
+        # The isolated first-activity worker imports this module without reef.
+        from reef._state_storage import inspect_database
+
+        def read(db, _version):
+            meta = _metadata(db, member_id)
+            if meta["binding_sha256"] != expected_binding:
+                raise ValueError("Private member binding differs")
+            db.execute("SELECT COUNT(*) FROM activation").fetchone()
+            db.execute("SELECT COUNT(*) FROM observations").fetchone()
+            seed = json.loads(meta["seed"])
+            post_loss = seed.get("state") == "post_total_state_loss"
+            return {"baseline": "post_total_state_loss" if post_loss else "birth_initial",
+                    "loss_disclosure": seed.get("loss_disclosure") if post_loss else None}
+
+        return {"baseline": None, "loss_disclosure": None, **inspect_database(path, "private", read)}
+
+    def reinitialize_after_loss(self, member_id, binding, disclosure, *, recovery=None):
         """Reinitialize an active member's lost private store with explicit disclosure.
 
         Never overwrites a healthy store, never deletes pre-existing corrupt bytes
@@ -338,9 +335,8 @@ class LocalRuntime:
                 or not {"event_id", "what_lost", "detected_at_ns", "continued_from"} <= set(disclosure)):
             raise ValueError("Explicit state-loss disclosure metadata is required")
         event_id = _identifier(disclosure["event_id"])
-        status = self.inspect_private_state(member_id, binding)
-        if status["healthy"]:
-            return {"reinitialized": False, "baseline": status["baseline"], "quarantined": False}
+        from reef._state_storage import replace_after_loss
+
         continuation_seed = {
             "state": "post_total_state_loss",
             "is_fresh_birth": False,
@@ -360,66 +356,14 @@ class LocalRuntime:
             "seed_sha256": _digest(continuation_seed),
             "binding_sha256": _digest(binding),
         }
-        if not os.path.lexists(path.parent):
-            path.parent.mkdir(mode=0o700)
-            _sync_directory(self.root)
-        _directory(path.parent)
-        quarantined = False
-        sidecars = (path, path.with_name(path.name + "-journal"), path.with_name(path.name + "-wal"),
-                    path.with_name(path.name + "-shm"))
-        existing_corrupt = [item for item in sidecars if os.path.lexists(item)]
-        if existing_corrupt:
-            quarantine_root = path.parent / "preserved_corrupt"
-            if not os.path.lexists(quarantine_root):
-                quarantine_root.mkdir(mode=0o700)
-            _directory(quarantine_root)
-            target_dir = quarantine_root / event_id
-            if not os.path.lexists(target_dir):
-                target_dir.mkdir(mode=0o700)
-            _directory(target_dir)
-            for item in existing_corrupt:
-                item.rename(target_dir / item.name)
-            _sync_directory(target_dir)
-            _sync_directory(quarantine_root)
-            _sync_directory(path.parent)
-            quarantined = True
-        temporary = Path(tempfile.mkdtemp(prefix="." + member_id + "-", suffix=".continuing", dir=self.root))
-        temporary_path = temporary / DATABASE
-        try:
-            descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            os.close(descriptor)
-            with closing(_connect(temporary_path)) as db:
-                db.execute("PRAGMA journal_mode=DELETE")
-                db.execute("BEGIN IMMEDIATE")
-                db.execute("CREATE TABLE meta (member_id TEXT PRIMARY KEY, version INTEGER NOT NULL, seed TEXT NOT NULL, "
-                           "seed_sha256 TEXT NOT NULL, binding TEXT NOT NULL, binding_sha256 TEXT NOT NULL)")
-                db.execute("CREATE TABLE activation (activation_id TEXT PRIMARY KEY, expires_ns INTEGER NOT NULL, "
-                           "host_boot TEXT NOT NULL, reserved_ns INTEGER NOT NULL, launcher_pid INTEGER NOT NULL, "
-                           "launcher_start TEXT NOT NULL, worker_delay REAL NOT NULL, state TEXT NOT NULL, "
-                           "pid INTEGER, process_start TEXT, started_ns INTEGER, completion TEXT)")
-                db.execute("CREATE TABLE observations (activation_id TEXT PRIMARY KEY, value TEXT NOT NULL)")
-                db.execute("INSERT INTO meta VALUES (?,1,?,?,?,?)",
-                           (member_id, seed_text, expected["seed_sha256"], bound_text, expected["binding_sha256"]))
-                db.execute("COMMIT")
-            _sync_directory(temporary)
-            if os.path.lexists(path):
-                raise FileExistsError(path)
-            temporary_path.rename(path)
-            _sync_directory(path.parent)
-            return {
-                "reinitialized": True,
-                "baseline": "post_total_state_loss",
-                "quarantined": quarantined,
-                "receipt": expected,
-            }
-        finally:
-            if temporary.exists():
-                if temporary_path.exists():
-                    temporary_path.unlink()
-                journal = temporary_path.with_name(DATABASE + "-journal")
-                if journal.exists():
-                    journal.unlink()
-                temporary.rmdir()
+        result = replace_after_loss(
+            path, event_id, recovery, lambda candidate: self._inspect_database(candidate, member_id, binding),
+            lambda stage: _initialize(path=stage, member_id=member_id, seed=seed_text,
+                                      bound=bound_text, expected=expected),
+        )
+        if result["reinitialized"]:
+            return {**result, "baseline": "post_total_state_loss", "receipt": expected}
+        return {**result, "baseline": self.inspect_private_state(member_id, binding)["baseline"]}
 
     def start(self, member_id, activation_id, *, expires_ns, authorize=None):
         """Reserve once and recheck the trusted caller's authority before dispatch.
@@ -477,7 +421,7 @@ class LocalRuntime:
         result = {"member_id": member_id, "activation_id": activation_id, "state": "unknown"}
         _reap()
         try:
-            with closing(_connect(self._path(member_id))) as db:
+            with closing(_connect(self._path(member_id), readonly=True)) as db:
                 db.execute("BEGIN")
                 meta = _metadata(db, member_id)
                 rows = db.execute("SELECT * FROM activation").fetchall()

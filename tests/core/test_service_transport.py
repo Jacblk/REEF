@@ -199,15 +199,29 @@ class CoreServiceTransportTests(unittest.TestCase):
                 worker.join(5)
 
     def test_desktop_bridge_round_trip_changes_the_selected_core_without_echoing_secrets(self):
-        member = self.member(start=False, bind_account=False)
         script = Path(__file__).resolve().parents[2] / "tools" / "reef_desktop_bridge.py"
         args = [sys.executable, "-I", "-B", str(script), "--root", str(self.root)]
         key, password, path = "offline-fixture-key", "offline-fixture-password", "private-fixture-path"
         sender, recipient = "team@example.invalid", "human@example.invalid"
+        start, busy, release, idle = (threading.Event() for _ in range(4))
+        evaluate = self.core.evaluate_birth_reminders
+
+        def poll_once(service):
+            if start.wait(15):
+                service.poll_reminders()
+                idle.set()
+
+        def pause_evaluation():
+            busy.set()
+            release.wait(15)
+            return evaluate()
+
         with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")), \
+                patch.object(CoreService, "_reminder_loop", poll_once), \
+                patch.object(self.core, "evaluate_birth_reminders", pause_evaluation), \
                 self.serving(), subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                  stderr=subprocess.PIPE, text=True) as child:
-            def request(action, **arguments):
+            def exchange(action, **arguments):
                 req_id = uuid4().hex
                 child.stdin.write(json.dumps({"id": req_id, "action": action, "arguments": arguments}) + "\n")
                 child.stdin.flush()
@@ -217,10 +231,15 @@ class CoreServiceTransportTests(unittest.TestCase):
                     self.assertNotIn(private, line)
                 frame = json.loads(line)
                 self.assertEqual(frame["id"], req_id)
-                self.assertEqual(frame["reply"]["status"], "known", frame["reply"].get("reason"))
-                return frame["reply"]["result"]
+                return frame["reply"]
+
+            def request(action, **arguments):
+                reply = exchange(action, **arguments)
+                self.assertEqual(reply["status"], "known", reply.get("reason"))
+                return reply["result"]
 
             try:
+                member = self.member(start=False, bind_account=False)
                 before = request("snapshot_bundle")
                 params = dict(connection_id="fixture")
                 request("connection_register", provider="Custom", auth_method="api_credentials", model="fixture",
@@ -243,12 +262,21 @@ class CoreServiceTransportTests(unittest.TestCase):
                 self.assertTrue(after["births"]["mailbox_configured"])
                 self.assertTrue(next(c for c in after["connections"] if c["connection_id"] == "fixture")
                                 ["credential"]["saved"])
+                start.set()
+                self.assertTrue(busy.wait(5))
+                denied = exchange("mailbox_disable", expected_revision=settings["revision"])
+                self.assertEqual((denied["status"], denied["reason"]), ("rejected", "mailbox_busy"))
+                self.assertEqual(request("mailbox_status")["revision"], settings["revision"])
+                release.set()
+                self.assertTrue(idle.wait(5))
                 request("mailbox_disable", expected_revision=settings["revision"])
                 request("connection_remove_key", **params)
                 self.assertFalse(request("mailbox_status")["configured"])
                 self.assertFalse(self.model_requests)
                 self.assertFalse(self.credential_binds)
             finally:
+                start.set()
+                release.set()
                 child.stdin.close()
                 if child.poll() is None:
                     try:

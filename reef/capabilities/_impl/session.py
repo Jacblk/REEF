@@ -4,7 +4,8 @@ from dataclasses import dataclass
 import re
 from uuid import UUID
 
-from reef.capabilities.contracts import CommandSpec, Field, Outcome, fields_schema, json_copy, response, validate_fields
+from reef.capabilities.contracts import (COMMAND_BYTES, CommandSpec, Field, Outcome, fields_schema,
+                                         json_copy, response, validate_fields)
 
 
 NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
@@ -126,7 +127,7 @@ class Session:
         if type(capability) is not str or (adapter := self._resolve(capability)) is None:
             return response("rejected", "capability_unavailable")
         try:
-            command = json_copy(command, 16384)
+            command = json_copy(command, COMMAND_BYTES)
             if (type(command) is not dict or not {"version", "action", "arguments"} <= set(command)
                     or set(command) - {"version", "action", "arguments", "operation_id"}
                     or type(command["version"]) is not int or command["version"] != adapter.version

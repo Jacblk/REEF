@@ -19,10 +19,10 @@ from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
-    _Denied, _check_direct_status, _exchange, _json_object, _invalid_number, _payload_guard, _refusal_error)
+    _Denied, _check_direct_status, _exchange, _json_object, _invalid_number, _payload_guard)
 from reef.brains._impl.responses_model import _context_metadata
 from reef.brains._impl.responses_stream import (
-    StreamTerminalFailure, StreamUnconfirmed, _StreamTerminal, parse_responses_sse)
+    _StreamTerminal, _contains_secret, direct_result, parse_responses_sse)
 from reef.brains.contracts import ModelStepError, valid_model_name
 from reef.capabilities.contracts import json_copy
 
@@ -31,21 +31,7 @@ from reef.capabilities.contracts import json_copy
 def _require_model_name(model):
     """Reject a malformed id before any credential or provider request."""
     if not valid_model_name(model):
-        raise ModelStepError("model_request_invalid")
-
-
-def _contains_secret(value, secret):
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if type(item) is str and secret in item:
-            return True
-        if type(item) is dict:
-            pending.extend(item.keys())
-            pending.extend(item.values())
-        elif type(item) is list:
-            pending.extend(item)
-    return False
+        raise ModelStepError("model_request_invalid", delivery="local")
 
 
 class DeepSeekResponsesModel:
@@ -57,6 +43,7 @@ class DeepSeekResponsesModel:
 
     endpoint = "https://api.deepseek.com/responses"
 
+    catalog_suffix = "/responses"
     supports_request_policy = True
 
     def __init__(self, broker, *, credential_ref="reef-core-deepseek-api-key",
@@ -110,7 +97,7 @@ class DeepSeekResponsesModel:
             raise ModelStepError("model_catalog_unavailable") from None
 
     def catalog(self):
-        return catalog(self, "/responses")
+        return catalog(self)
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
              timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,
@@ -123,7 +110,7 @@ class DeepSeekResponsesModel:
                 or not callable(guard) or not callable(interrupted)
                 or max_output_tokens is not None and (type(max_output_tokens) is not int
                     or not 1 <= max_output_tokens <= 393216)):
-            raise ModelStepError("model_request_invalid")
+            raise ModelStepError("model_request_invalid", delivery="local")
         try:
             items = json_copy(input_items, inference.request_limit(attempt))
             catalog = json_copy(tools, inference.request_limit(attempt))
@@ -149,19 +136,19 @@ class DeepSeekResponsesModel:
             if len(body) > inference.request_limit(attempt):
                 raise ValueError()
         except (ValueError, TypeError, RecursionError):
-            raise ModelStepError("model_request_invalid") from None
+            raise ModelStepError("model_request_invalid", delivery="local") from None
         if interrupted():
-            raise ModelStepError("model_interrupted")
+            raise ModelStepError("model_interrupted", delivery="local")
         guard = _payload_guard(guard, model=model, endpoint=self.endpoint,
                                input_items=payload["input"], tools=payload.get("tools", []),
                                max_bytes=inference.request_limit(attempt), request_bytes=len(body), max_output_tokens=payload["max_output_tokens"])
         try:
             if guard("model_request", {"model": model}) is not True:
-                raise ModelStepError("model_permission_revoked")
+                raise ModelStepError("model_permission_revoked", delivery="local")
         except ModelStepError:
             raise
         except Exception:
-            raise ModelStepError("model_permission_revoked") from None
+            raise ModelStepError("model_permission_revoked", delivery="local") from None
         lease = self.broker.acquire(self.credential_ref, "api_credentials")
         headers = {"Authorization": "Bearer " + lease.access_token,
                    "Content-Type": "application/json", "Accept": "text/event-stream"}
@@ -171,23 +158,13 @@ class DeepSeekResponsesModel:
                 guard, {"model": model}, interrupted=interrupted, read_error_body=True,
                 stop_body=_StreamTerminal())
             if interrupted():
-                raise ModelStepError("model_interrupted", uncertain=True)
+                raise ModelStepError("model_interrupted", uncertain=True, delivery="response_received")
             _check_direct_status(status, data)
-            try:
-                result = parse_responses_sse(data)
-            except StreamTerminalFailure as failure:
-                raise _refusal_error(failure.reason) from None
-            except StreamUnconfirmed:
-                raise ModelStepError("model_stream_unconfirmed", uncertain=True)
-            except (ValueError, UnicodeError, TypeError, RecursionError):
-                raise ModelStepError("model_stream_invalid", uncertain=True) from None
-            if lease.access_token.encode("ascii") in data or _contains_secret(result, lease.access_token):
-                raise ModelStepError("model_response_credential_rejected", uncertain=True)
-            return result
+            return direct_result(parse_responses_sse, data, lease.access_token)
         except (AuthRequired, ModelStepError):
             raise
         except _Denied:
-            raise ModelStepError("model_permission_revoked") from None
+            raise ModelStepError("model_permission_revoked", delivery="local") from None
         except Exception:
             reason = "model_interrupted" if interrupted() else "model_stream_unconfirmed"
             raise ModelStepError(reason, uncertain=True) from None

@@ -7,25 +7,11 @@ from urllib.parse import urlsplit
 from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.model import (
-    _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard, _refusal_error)
+    _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard)
 from reef.brains._impl.responses_stream import (
-    StreamTerminalFailure, StreamUnconfirmed, _StreamTerminal, parse_responses_sse)
-from reef.brains.contracts import ModelStepError as ModelError, valid_model_name
+    _StreamTerminal, _contains_secret, direct_result, parse_responses_sse)
+from reef.brains.contracts import ModelStepError as ModelError, valid_api_endpoint, valid_model_name
 from reef.capabilities.contracts import json_copy
-
-
-def _contains_secret(value, secret):
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if type(item) is str and secret in item:
-            return True
-        if type(item) is dict:
-            pending.extend(item.keys())
-            pending.extend(item.values())
-        elif type(item) is list:
-            pending.extend(item)
-    return False
 
 
 def _context_metadata(model):
@@ -61,6 +47,7 @@ class OpenAIResponsesModel:
     endpoint = "https://api.openai.com/v1/responses"
     default_credential_ref = "reef-core-openai-api-key"
 
+    catalog_suffix = "/responses"
     supports_request_policy = True
 
     def __init__(self, broker, *, reasoning_effort=None, transport=_exchange,
@@ -91,9 +78,9 @@ class OpenAIResponsesModel:
 
     def _models_endpoint(self):
         endpoint = urlsplit(self.endpoint)
-        if not endpoint.path.endswith("/responses") or endpoint.query or endpoint.fragment:
-            raise ModelError("model_context_metadata_unavailable")
-        return endpoint._replace(path=endpoint.path.removesuffix("/responses") + "/models")
+        if not valid_api_endpoint(self.endpoint, https_only=True) or not endpoint.path.endswith(self.catalog_suffix):
+            raise ModelError("model_catalog_unsupported")
+        return endpoint._replace(path=endpoint.path.removesuffix(self.catalog_suffix) + "/models")
 
     def catalog(self, credential_ref=None):
         """Return current account choices; this does not establish inference access."""
@@ -143,7 +130,7 @@ class OpenAIResponsesModel:
     def context_limits(self, model, *, credential_ref=None):
         """Explicit account-metadata request; never infer limits from a model name."""
         if not valid_model_name(model, allow_slash=True):
-            raise ModelError("model_request_invalid")
+            raise ModelError("model_request_invalid", delivery="local")
         selected = next((item for item in self.catalog(credential_ref) if item["slug"] == model), None)
         if selected is None or type(selected.get("context_window")) is not int:
             raise ModelError("model_context_metadata_unavailable")
@@ -161,12 +148,12 @@ class OpenAIResponsesModel:
     def step(self, *, model, input_items, tools, credential_ref, guard,
              timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,
              max_output_tokens=None, attempt=None):
-        if (not valid_model_name(model, allow_slash=True)
+        if (not valid_api_endpoint(self.endpoint, https_only=True) or not valid_model_name(model, allow_slash=True)
                 or type(input_items) is not list or type(tools) is not list
                 or not inference.valid(timeout_seconds, max_response_bytes, attempt)
                 or max_output_tokens is not None and (type(max_output_tokens) is not int
                     or not 1 <= max_output_tokens <= 100000000)):
-            raise ModelError("model_request_invalid")
+            raise ModelError("model_request_invalid", delivery="local")
         try:
             items = json_copy(input_items, inference.request_limit(attempt))
             catalog = json_copy(tools, inference.request_limit(attempt))
@@ -192,19 +179,19 @@ class OpenAIResponsesModel:
             if len(body) > inference.request_limit(attempt):
                 raise ValueError()
         except (ValueError, TypeError, RecursionError):
-            raise ModelError("model_request_invalid") from None
+            raise ModelError("model_request_invalid", delivery="local") from None
         if interrupted():
-            raise ModelError("model_interrupted")
+            raise ModelError("model_interrupted", delivery="local")
         guard = _payload_guard(guard, model=model, endpoint=self.endpoint,
                                input_items=payload["input"], tools=payload.get("tools", []),
                                max_bytes=inference.request_limit(attempt), request_bytes=len(body), max_output_tokens=payload.get("max_output_tokens"))
         try:
             if guard("model_request", {"model": model}) is not True:
-                raise ModelError("model_permission_revoked")
+                raise ModelError("model_permission_revoked", delivery="local")
         except ModelError:
             raise
         except Exception:
-            raise ModelError("model_permission_revoked") from None
+            raise ModelError("model_permission_revoked", delivery="local") from None
         headers = self._headers(credential_ref)
         try:
             status, stream = self.transport(urlsplit(self.endpoint), body,
@@ -212,24 +199,13 @@ class OpenAIResponsesModel:
                 guard, {"model": model}, interrupted=interrupted, read_error_body=True,
                 stop_body=_StreamTerminal())
             if interrupted():
-                raise ModelError("model_interrupted", uncertain=True)
+                raise ModelError("model_interrupted", uncertain=True, delivery="response_received")
             _check_direct_status(status, stream)
-            return self._completed(stream)
+            return direct_result(parse_responses_sse, stream, headers["Authorization"][7:])
         except (AuthRequired, RefreshUnknown, ModelError):
             raise
         except _Denied:
-            raise ModelError("model_permission_revoked") from None
+            raise ModelError("model_permission_revoked", delivery="local") from None
         except Exception:
             reason = "model_interrupted" if interrupted() else "model_stream_unconfirmed"
             raise ModelError(reason, uncertain=True) from None
-
-    @staticmethod
-    def _completed(stream):
-        try:
-            return parse_responses_sse(stream)
-        except StreamTerminalFailure as failure:
-            raise _refusal_error(failure.reason) from None
-        except StreamUnconfirmed:
-            raise ModelError("model_stream_unconfirmed", uncertain=True)
-        except (ValueError, UnicodeError, TypeError, RecursionError):
-            raise ModelError("model_stream_invalid", uncertain=True) from None

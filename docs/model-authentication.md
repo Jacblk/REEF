@@ -58,7 +58,20 @@ optional on presets; presets without one (such as `openai`, `ollama`, and
 - **DeepSeek**: `deepseek` (`deepseek-responses`) and `deepseek-chat` (`openai-chat`, `DEEPSEEK_API_KEY`)
 - **OpenAI-compatible HTTPS presets**: `openrouter`, `gemini`, `kimi`, `kimi-cn`, `qwen`, `qwen-cn`, `zai`, `zhipu`, `minimax`, `minimax-cn`, `xai`, `groq`, `mistral`
 - **Local loopback (`auth_method="none"`)**: `ollama` (`http://localhost:11434/v1/chat/completions`), `lmstudio` (`http://localhost:1234/v1/chat/completions`)
-- **Custom compatible service**: `custom` with explicit `--protocol` (`openai-chat`, `anthropic`, or `openai-responses`), `--endpoint` (HTTPS or loopback; loopback-only when `--auth-method none`), and `--model`
+- **Custom compatible service** accepts a full inference URL and an explicit model. Chat is the default protocol. Namespaced model IDs such as `org/toy` are accepted on all three Custom protocols.
+
+| Custom protocol | API key | No authentication | Catalog path suffix required on the inference URL |
+| --- | --- | --- | --- |
+| `openai-chat` | HTTPS or loopback HTTP | Loopback only | `/chat/completions` |
+| `openai-responses` | HTTPS only | Unsupported | `/responses` |
+| `anthropic` | HTTPS or loopback HTTP | Unsupported | `/messages` |
+
+The permanent administrator alone can register loopback routes. Connections
+list `catalog_supported` for direct discovery. A supported adapter replaces
+the indicated suffix with `/models` on the same origin. A gateway can still
+decline the GET. For another inference path, `models` returns
+`model_catalog_unsupported` before credential access. Retired or invalid
+routes are listed separately in `unavailable_connections` and cannot be used.
 
 ## Unified CLI commands
 
@@ -89,6 +102,12 @@ python -B -m reef.core --root "$CORE_ROOT" connections
 python -B -m reef.core --root "$CORE_ROOT" logout --connection anthropic
 python -B -m reef.core --root "$CORE_ROOT" logout --account "$ACCOUNT_ID"
 ```
+
+Repeating `login` reuses the saved route. Omitted options keep their saved
+values. An explicit conflict returns `connection_configuration_conflict`
+and the saved settings before reading a key. Choose a new `--connection`
+ID to change the route. Use `set-api-key` or explicit `login --stdin` to
+replace a key on an already ready connection.
 
 By default, API-key connections read only Core's private `api-key.json`. Pass
 `--allow-env` at registration time to opt a specific connection into reading its
@@ -133,6 +152,18 @@ a new member. If registration succeeds and binding is interrupted, repeat
 identity keeps the original model even after a default change. A newly
 generated ID would represent another creation.
 
+A full enrollment policy leaves no new binding slot. The v2 connection
+database keeps a separate `creation_refusals` index keyed by original
+operation ID, with the argument digest, original connection, owner and a
+profile-bound checksum. It contains no note text. The same request can
+retry after expansion. Changing the arguments or connection conflicts.
+Keep the database with its bootstrap when backing up. Existing intents
+and binding reservations migrate unchanged, including those for which
+registration has no final receipt. Older versions cannot check the new
+index or read every larger private seed. To downgrade, stop writers and
+restore a consistent pre-upgrade backup of the whole profile. Reconcile
+later operations before allowing new writes.
+
 ## Inference timeouts and retry
 
 Use the offline operator CLI on one registered connection. Local servers,
@@ -170,23 +201,17 @@ journal space. They cannot enlarge a provider's window or output allowance.
 Laya has its own request budgets. Catalog queries, authentication operations
 and standalone adapters do not acquire this inference retry policy.
 
-**A second attempt can be billed again.** Closing the local socket does
-not confirm cancellation at the service. Only a live, pure inference can
-retry without cancellation confirmation and only while no output has
-arrived. This applies to both a member step and a compaction summary.
-Any content, partial frame or tool-call fragment stops automatic resends.
-SSE comment lines and blank separators do not constitute output.
+**Automatic retries require proof that no member input was sent.** Both
+member steps and compaction summaries follow this rule. The direct transport
+can retry temporary DNS and connection failures before HTTP handoff. Each
+retry rechecks authorization, disclosure, interruption and resource admission.
+A permanent resolution failure ends the step without charging model work.
 
-After closing the attempt, Core checks for a temporary condition and
-rechecks authorization, disclosure, interruption and resource admission
-before resending on the same connection. Examples include a transient
-resolver failure, a refused connection, a first-response timeout and
-empty HTTP 408 or 504 replies. An empty 503 needs an explicit short
-`Retry-After`. Honor a numeric delay of up to 60 seconds and decline
-automatic retry if the header is too long or cannot be interpreted. A
-gateway timeout can still be billable. A generic 429 follows the access
-hold path. Human interruption, quota or subscription denial, invalid
-input, a byte-limit failure and uncertain partial output do not retry.
+Once the HTTP request starts, even a timeout before the first response byte
+can represent billable work. Core never resends that POST automatically.
+An empty 408, 503 or 504, a `Retry-After` header, an SSE heartbeat or a closed
+socket cannot authorize a replacement request. A generic 429 follows the access
+hold path. Quota and subscription denials retain their own reasons.
 
 For Codex CLI, Grok Build, Kimi Code and GitHub Copilot, a temporary
 connection loss or timeout during client startup or preflight can restart
@@ -196,8 +221,7 @@ permission and model checks for that route before sending anything. Losing
 a client after handoff remains uncertain even if no output reached Core.
 An expired login, explicit refusal or changed account cannot authorize retry.
 
-The harness records retry intent, the safe reason and possible duplicate
-billing under the original dispatch. It does not estimate unreported usage.
+The harness records retry intent and the safe reason under the original dispatch. It does not estimate unreported usage.
 Tool effects are never repeated by this loop. If every attempt stopped
 before handoff, Core records a resumable pause for temporary connection
 failures and eligible client checks. The service can [continue that step

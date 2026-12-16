@@ -260,9 +260,19 @@ class ConversationController:
             self.connected = connected
             self.next_poll = 0.0
             self.want_list = True
+            if connected and self.actions is not None:
+                self.notice = ("Checking the original chat operation." if self.pending else
+                               "Choose a conversation or open a private chat.")
         if not connected:
-            self.messages = []
-            self.group = None
+            # Keep uncertain operations for lookup by their original IDs only.
+            self.messages, self.usage = [], {}
+            self.conversations, self.invitations = [], []
+            self.list_cursor = self.next_list_cursor = ""
+            self.invitation_cursor = self.next_invitation_cursor = ""
+            self.selected = self.selected_member = self.human_id = None
+            self.selected_kind = "private"
+            self.group = self.membership = None
+            self.before = self.next_cursor = 0
             self.reset_draft = True
 
     def refresh(self):
@@ -272,7 +282,7 @@ class ConversationController:
         self.next_invitation_poll = 0.0
 
     def select(self, conversation_id):
-        if self.pending or self.closed:
+        if self.pending or self.closed or not self.connected:
             return False
         if type(conversation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", conversation_id) is None:
             return False
@@ -432,6 +442,9 @@ class ConversationController:
                 self.notice = ("Draft upload interrupted. This upload did not request publication. "
                                "Review the draft before sending again. " + label(reply.get("reason")))
                 self.pending = None
+            elif action == "conversation_lookup" and reply.get("reason") == "conversations_database_malformed":
+                self.notice = "Chat unavailable. Keep the original operation ID for recovery."
+                return
             elif reply.get("status") == "rejected":
                 self.notice = "Chat action refused: " + label(reply.get("reason"))
                 self.pending = None
@@ -510,6 +523,9 @@ class ConversationController:
                 self.notice = "Chat action result unknown. Checking the original operation; no replacement will be sent."
             if self.pending is None:
                 self.next_poll = 0.0
+            return
+        # Resolve original receipts even while offline, but never restore stale views.
+        if not self.connected:
             return
         if action == "conversations":
             if reply.get("status") == "known" and type(result) is dict and type(result.get("conversations")) is list:
@@ -1208,6 +1224,56 @@ def _window_view(result, members):
                             "supported": bool(version)}}
 
 
+_MEMBER_GUIDANCE = {
+    "expiring": "Ask the creator to review the term before expiry. This registry has no automatic or "
+                "in-place renewal. For permanent exit, confirm the Habitat is stopped and use member_remove.",
+    "expired": "The activity term has ended. Only the creator may request permanent exit with member_remove "
+               "after confirming the member ID and verifying the Habitat is stopped.",
+    "preparing": "Registration is incomplete. Check the original operation ID before retrying.",
+    "removed": "Removal is permanent. Review the original exit receipt. This identity cannot be restored.",
+    "sealed": "Termination is permanent. Review the verification record and retained storage.",
+    "unavailable": "Member status could not be verified. Refresh lifecycle and check Core diagnostics.",
+}
+
+
+def _availability(member, now):
+    identity = member.get("identity_state", "registered")
+    if identity in ("removed", "preparing"):
+        return identity
+    if identity != "registered":
+        return "unavailable"
+    if (member.get("lifecycle") or {}).get("termination_stage") == "sealed":
+        return "sealed"
+    deadline = member.get("retention_until_ns")
+    if deadline is not None:
+        if _timestamp(deadline) is None:
+            return "unavailable"
+        if now >= deadline:
+            return "expired"
+    state = member.get("availability", "available")
+    return state if type(state) is str and (state == "available" or state in _MEMBER_GUIDANCE) else "unavailable"
+
+
+def _can_use_member(member):
+    if not member or member.get("identity_state") != "registered":
+        return False
+    lifecycle = member.get("lifecycle") or {}
+    return (_availability(member, time.time_ns()) in {"available", "expiring"}
+            and "lifecycle" not in member.get("unavailable", ())
+            and not lifecycle.get("admissions_closed") and not lifecycle.get("b55_suspended")
+            and lifecycle.get("termination_stage") not in {"stage_a", "sealed"})
+
+
+def _chat_problem(snapshot):
+    if snapshot.get("conversations_available", True):
+        return ""
+    fault = snapshot.get("conversations_store") or {}
+    if fault.get("reason") == "conversations_database_malformed" and fault.get("preserved") is True:
+        return ("Chat unavailable. Core preserved the damaged database and its recovery files. "
+                "Stop Core, keep the files together and have an operator verify recovery before restarting.")
+    return "Chat unavailable. Check Core diagnostics. Other controls remain connected."
+
+
 def snapshot_view(response):
     """Keep only the public fields this desktop renders, never credential or note data."""
     if not isinstance(response, dict) or response.get("status") != "known":
@@ -1218,6 +1284,7 @@ def snapshot_view(response):
             or not isinstance(result.get("operations", []), list)):
         raise ValueError("snapshot_invalid")
     members = []
+    now = time.time_ns()
     for member in result["members"]:
         if not isinstance(member, dict) or not isinstance(member.get("member_id"), str):
             raise ValueError("snapshot_invalid")
@@ -1225,9 +1292,11 @@ def snapshot_view(response):
             "member_id", "display_name", "identity_state", "brain_state", "habitat_state")},
             "autonomy": autonomy_view(member.get("autonomy")),
             "lifecycle": _member_lifecycle_summary(member.get("lifecycle"))}
+        viewed["availability"] = _availability({**member, "lifecycle": viewed["lifecycle"]}, now)
+        viewed["retention_until_ns"] = _timestamp(member.get("retention_until_ns"))
         if member.get("unavailable"):
             viewed["unavailable"] = [key for key in member["unavailable"] if type(key) is str
-                                     and key in _STATUS_SECTIONS | {"brain", "habitat", "autonomy"}]
+                                     and key in _STATUS_SECTIONS | {"brain", "habitat", "autonomy", "activity_recovery"}]
         connection = member_connection_view(member.get("connection"))
         recovery = _restart_view(member.get("restart_recovery"))
         if recovery:
@@ -1270,6 +1339,8 @@ def snapshot_view(response):
         if projected is not None:
             connections.append(projected)
     default_conn = result.get("default_connection")
+    fault = result.get("conversations_store")
+    malformed = type(fault) is dict and fault.get("reason") == "conversations_database_malformed"
     if type(default_conn) is not str or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", default_conn):
         default_conn = None
     return {
@@ -1279,6 +1350,10 @@ def snapshot_view(response):
                        for key in ("chat_storage", "control_storage") if type(service.get(key)) is dict},
                     "pid": str(service["pid"]) if type(service.get("pid")) is int else "Unknown"},
         "members": members,
+        "expiring_members": _nonneg_int(result.get("expiring_members")),
+        "conversations_available": result.get("conversations_available", True) is True and not malformed,
+        "conversations_store": ({"reason": "conversations_database_malformed",
+                                 "preserved": fault.get("preserved") is True} if malformed else None),
         "accounts": accounts, "account_bindings": bindings, "login_attempts": attempts,
         "connections": connections,
         "default_connection": default_conn,
@@ -1568,6 +1643,11 @@ def member_lifecycle_view(member, lifecycle_status=None, disclosures=None, *, no
                            fallback="registered", limit=40)
 
     now = time.time_ns() if now_ns is None else now_ns
+    availability = _availability(member_dict, now)
+    deadline = _timestamp(member_dict.get("retention_until_ns"))
+    advice = _MEMBER_GUIDANCE.get(availability, "")
+    if deadline is not None:
+        advice = f"Activity deadline {chat_time_label(deadline)}. " + advice
     active_controls = []
     if isinstance(status_data.get("controls"), list):
         for ctrl in status_data["controls"]:
@@ -1740,6 +1820,8 @@ def member_lifecycle_view(member, lifecycle_status=None, disclosures=None, *, no
     continuation_permitted = (
         not b17_sealed
         and identity_state == "registered"
+        and availability in {"available", "expiring"}
+        and "lifecycle" not in member_dict.get("unavailable", ())
         and bool(insp_data.get("continuation_permitted", True))
     )
     has_loss_alert = loss_detected_now or disclosure_count > 0 or continued_after_loss
@@ -1794,6 +1876,8 @@ def member_lifecycle_view(member, lifecycle_status=None, disclosures=None, *, no
         severity = "warn"
     elif "lifecycle" in member_dict.get("unavailable", ()) and not status_data:
         badge, badge_label, severity = "unavailable", "Lifecycle status unavailable", "warn"
+    elif availability != "available":
+        badge, badge_label, severity = availability, availability.capitalize(), "warn"
     else:
         badge = "normal"
         badge_label = "Normal"
@@ -1802,8 +1886,10 @@ def member_lifecycle_view(member, lifecycle_status=None, disclosures=None, *, no
     admissions_closed = None if badge == "unavailable" else bool(
         status_data.get("admissions_closed")
         if "admissions_closed" in status_data
-        else snap_lc["admissions_closed"] or badge != "normal"
+        else snap_lc["admissions_closed"] or badge not in {"normal", "expiring"}
     )
+    if b17_sealed or availability in {"expired", "preparing", "removed", "sealed"}:
+        admissions_closed = True
 
     return {
         "member_id": member_id,
@@ -1812,6 +1898,7 @@ def member_lifecycle_view(member, lifecycle_status=None, disclosures=None, *, no
         "admissions_closed": admissions_closed,
         "badge": badge,
         "badge_label": badge_label,
+        "advice": advice,
         "severity": severity,
         "active_controls": active_controls,
         "active_control_count": active_control_count,
@@ -1852,6 +1939,15 @@ def system_alerts_view(snapshot):
     }
 
     alerts = []
+    problem = _chat_problem(snap)
+    if problem:
+        alerts.append({"code": "chat_unavailable", "severity": "warn",
+                       "title": "Chat unavailable", "detail": problem})
+    expiring = _nonneg_int(snap.get("expiring_members"))
+    if expiring:
+        alerts.append({"code": "retention_expiring", "severity": "warn",
+                       "title": f"Member terms expiring within 7 days: {expiring}",
+                       "detail": _MEMBER_GUIDANCE["expiring"]})
     service = snap.get("service")
     storage = service.get("control_storage") if type(service) is dict else None
     chat = service.get("chat_storage") if type(service) is dict else None
@@ -2898,6 +2994,7 @@ class ReefDesktop:
         self.pending_lookup = None
         self.next_login_poll = 0.0
         self.member_choices = {}
+        self._chat_limits = {}
         self.activity_target = self.pending_stop = None
         self.closed = False
         self.after_id = None
@@ -3092,8 +3189,9 @@ class ReefDesktop:
         tk.Frame(conversation_list, background=t["ink"], height=1).pack(fill="x")
         list_controls = tk.Frame(conversation_list, background=t["sand_bg"], padx=8, pady=7)
         list_controls.pack(fill="x")
-        ttk.Button(list_controls, text="First page", style="Ghost.TButton",
-                   command=self.first_chats).pack(side="left")
+        self.chat_first_button = ttk.Button(list_controls, text="First page", style="Ghost.TButton",
+                                            command=self.first_chats)
+        self.chat_first_button.pack(side="left")
         self.chat_more_button = ttk.Button(list_controls, text="More", style="Ghost.TButton",
                                            command=self.chat.more_conversations)
         self.chat_more_button.pack(side="right")
@@ -3111,8 +3209,9 @@ class ReefDesktop:
         self.chat_title = tk.StringVar(value="Choose a member to begin")
         tk.Label(header_top, textvariable=self.chat_title, background=t["surface"], foreground=t["ink"],
                  font=(self._font, 15, "bold"), anchor="w").pack(side="left", fill="x", expand=True)
-        ttk.Button(header_top, text="View member activity", style="Ghost.TButton",
-                   command=self.chat_activity).pack(side="right")
+        self.chat_activity_button = ttk.Button(header_top, text="View member activity", style="Ghost.TButton",
+                                               command=self.chat_activity)
+        self.chat_activity_button.pack(side="right")
         self.chat_group_button = ttk.Button(header_top, text="Group details", style="Ghost.TButton",
                                             command=self.show_group)
         self.chat_group_button.pack(side="right", padx=(0, 6))
@@ -3156,8 +3255,9 @@ class ReefDesktop:
         self.chat_older_button = ttk.Button(history_controls, text="Older", style="Ghost.TButton",
                                             command=self.chat.older)
         self.chat_older_button.pack(side="left")
-        ttk.Button(history_controls, text="Latest", style="Ghost.TButton",
-                   command=self.chat.latest).pack(side="left", padx=(6, 0))
+        self.chat_latest_button = ttk.Button(history_controls, text="Latest", style="Ghost.TButton",
+                                             command=self.chat.latest)
+        self.chat_latest_button.pack(side="left", padx=(6, 0))
         self.conversation_message = tk.StringVar(value=self.chat.notice)
         notice_label = tk.Label(composer_area, textvariable=self.conversation_message,
                                 background=t["surface_subtle"], foreground=t["text_secondary"],
@@ -3500,8 +3600,9 @@ class ReefDesktop:
         self.stop_button = ttk.Button(activity_actions, text="Stop current activity",
                                       style="Danger.TButton", command=self.stop_activity, state="disabled")
         self.stop_button.pack(side="right", padx=(8, 0))
-        ttk.Button(activity_actions, text="Open chat", style="Primary.TButton",
-                   command=self.open_selected_member_chat).pack(side="right")
+        self.member_chat_button = ttk.Button(activity_actions, text="Open chat", style="Primary.TButton",
+                                             command=self.open_selected_member_chat, state="disabled")
+        self.member_chat_button.pack(side="right")
 
         # Tab 2: Lifecycle controls, two-stage termination, deletion & B46 state loss (scrollable)
         lifecycle_tab = tk.Frame(self.member_tabs, background=t["canvas_bg"])
@@ -4052,15 +4153,15 @@ class ReefDesktop:
 
     def open_chat(self):
         member_id = self.member_choices.get(self.chat_member.get())
-        if member_id:
+        if member_id and _can_use_member(self._member_by_id(member_id)):
             self.chat.open_member(member_id)
             self.render_chat()
 
     def open_selected_member_chat(self):
-        selection = self.member_table.selection()
-        if selection:
+        member = self._selected_member_dict()
+        if self.chat.connected and _can_use_member(member):
             self.show_page("Conversations")
-            self.chat.open_member(selection[0])
+            self.chat.open_member(member["member_id"])
             self.render_chat()
 
     def first_chats(self):
@@ -4076,12 +4177,21 @@ class ReefDesktop:
                 self.render_chat()
 
     def send_chat(self):
+        if not self.chat.connected or self._chat_target_blocked():
+            self.render_chat()
+            return "break"
         if self.chat.send(self.chat_composer.get("1.0", "end-1c"), self.selected_mentions()):
             self.hide_mentions()
             self.render_chat()
         else:
             self.conversation_message.set(self.chat.notice)
         return "break"
+
+    def _chat_target_blocked(self):
+        # Paging away must not reopen a known restriction. A chat peer
+        # may also be a human or an ID outside the authorized directory.
+        limit = self._chat_limits.get(self.chat.selected_member)
+        return limit is not None and time.time_ns() >= limit
 
     def member_names(self):
         return {item["member_id"]: item["display_name"] for item in (self.last_snapshot or {}).get("members", [])}
@@ -4369,7 +4479,7 @@ class ReefDesktop:
             arguments["member_id"] = selection[0]
         elif command == "invite":
             member_id = self.group_invitee_choices.get(self.group_invitee.get())
-            if member_id is None:
+            if not _can_use_member(self._member_by_id(member_id)):
                 return
             arguments["member_id"] = member_id
         elif command == "revoke":
@@ -4395,7 +4505,7 @@ class ReefDesktop:
         if self.group_window is None or not self.group_window.winfo_exists():
             return
         group = self.chat.group
-        value = repr((group, self.member_names()))
+        value = repr((group, self.member_names(), self.member_choices))
         if value != self.group_rendered:
             self.group_rendered = value
             current = next((member for member in (group or {}).get("members", [])
@@ -4413,7 +4523,8 @@ class ReefDesktop:
                 self.group_pending.insert("", "end", iid=invitation["invitation_id"],
                                           text="Pending: " + self.member_caption(invitation["recipient_id"]))
             current = {member["member_id"] for member in (group or {}).get("members", [])}
-            self.group_invitee_choices = {self.member_caption(member): member for member in self.member_names() if member not in current}
+            self.group_invitee_choices = {self.member_caption(member): member
+                                          for member in self.member_choices.values() if member not in current}
             self.group_invitee_picker.configure(values=list(self.group_invitee_choices))
             if self.group_invitee.get() not in self.group_invitee_choices:
                 self.group_invitee.set(next(iter(self.group_invitee_choices), ""))
@@ -4466,8 +4577,9 @@ class ReefDesktop:
         self.invitation_table.bind("<<TreeviewSelect>>", lambda event: self.render_invitations())
         row = tk.Frame(frame, background=t["canvas_bg"])
         row.pack(fill="x", pady=(12, 0))
-        ttk.Button(row, text="First page / Refresh", style="Ghost.TButton",
-                   command=lambda: self.chat.invitation_page(first=True)).pack(side="left")
+        self.invitation_first = ttk.Button(row, text="First page / Refresh", style="Ghost.TButton",
+                                           command=lambda: self.chat.invitation_page(first=True))
+        self.invitation_first.pack(side="left")
         self.invitation_more = ttk.Button(row, text="More", style="Ghost.TButton",
                                           command=self.chat.invitation_page)
         self.invitation_more.pack(side="left", padx=(6, 0))
@@ -4499,6 +4611,7 @@ class ReefDesktop:
                 self.invitation_table.insert("", "end", iid=item["invitation_id"],
                     text=item["title"] + " · from " + self.member_caption(item["inviter_id"]))
         enabled = self.chat.connected and not self.chat.pending
+        self.invitation_first.configure(state="normal" if enabled else "disabled")
         self.invitation_more.configure(state="normal" if enabled and self.chat.next_invitation_cursor else "disabled")
         for button in self.invitation_buttons.values():
             button.configure(state="normal" if enabled and self.invitation_table.selection() else "disabled")
@@ -4517,7 +4630,10 @@ class ReefDesktop:
             self.clear_chat_draft()
             chat.reset_draft = chat.clear_draft = False
         self.selected_mentions()
-        self.conversation_message.set(chat.notice)
+        problem = _chat_problem(self.last_snapshot or {}) if self.connected else ""
+        blocked = self._chat_target_blocked()
+        self.conversation_message.set(problem or ("Member unavailable. Review the member's lifecycle."
+                                                  if blocked else chat.notice))
         names = self.member_names()
         entries = [(item["conversation_id"], ("[Group] " + item["title"] +
                     (" (closed)" if item["state"] == "closed" else "") if item["kind"] == "group" else
@@ -4541,12 +4657,14 @@ class ReefDesktop:
         self.chat_usage.set((f"Your history: {used / 1048576:.2f} MiB / 1 GiB · up to 7 days"
                              if used is not None else "History lasts up to 7 days, within your 1 GiB allowance.") +
                             " · across all conversations")
-        view = (chat.selected, chat.connected, chat.human_id, repr(chat.messages), chat.before)
+        view = (chat.selected, chat.connected, chat.human_id, repr(chat.messages), chat.before, problem)
         if self.chat_rendered != view:
             self.chat_rendered = view
             self.chat_transcript.configure(state="normal")
             self.chat_transcript.delete("1.0", "end")
-            if not chat.connected:
+            if problem:
+                self.chat_transcript.insert("end", problem, "empty")
+            elif not chat.connected:
                 self.chat_transcript.insert("end", "Reconnect to read your available conversation history.", "empty")
             elif not chat.selected:
                 self.chat_transcript.insert("end", "Open a private chat, create a group, or accept an invitation.", "empty")
@@ -4569,12 +4687,18 @@ class ReefDesktop:
             self.chat_transcript.configure(state="disabled")
             self.chat_transcript.see("end")
         enabled = chat.connected and chat.actions is not None and not chat.pending
-        can_send = enabled and chat.selected and not chat.read_only and (chat.selected_kind != "group" or
+        can_send = enabled and chat.selected and not blocked and not chat.read_only and (chat.selected_kind != "group" or
                     (chat.group is not None and chat.group["state"] == "open"))
-        self.chat_open_button.configure(state="normal" if enabled and self.member_choices else "disabled")
+        self._update_member_chat_button()
+        target = self._member_by_id(self.member_choices.get(self.chat_member.get()))
+        self.chat_member_picker.configure(state="readonly" if enabled and self.member_choices else "disabled")
+        self.chat_open_button.configure(state="normal" if enabled and _can_use_member(target) else "disabled")
+        self.chat_first_button.configure(state="normal" if enabled else "disabled")
+        self.chat_latest_button.configure(state="normal" if enabled and chat.selected else "disabled")
+        self.chat_activity_button.configure(state="normal" if chat.connected and chat.selected_member in names else "disabled")
         self.chat_create_button.configure(state="normal" if enabled else "disabled")
         self.chat_invitations_button.configure(state="normal" if enabled else "disabled")
-        self.chat_group_button.configure(state="normal" if chat.selected_kind == "group" else "disabled")
+        self.chat_group_button.configure(state="normal" if enabled and chat.selected_kind == "group" else "disabled")
         self.chat_send_button.configure(state="normal" if can_send else "disabled")
         self.chat_older_button.configure(state="normal" if enabled and chat.next_cursor else "disabled")
         self.chat_more_button.configure(state="normal" if enabled and chat.next_list_cursor else "disabled")
@@ -4611,8 +4735,9 @@ class ReefDesktop:
         snapshot = update["snapshot"]
         self.connected = True
         self._set_connection_style(True)
-        self.chat.set_connected(True)
+        self.chat.set_connected(snapshot.get("conversations_available", True))
         self.lifecycle.set_connected(True)
+        self._refresh_member_access(snapshot)
         self.last_snapshot = snapshot
         unavailable = ", ".join(snapshot.get("snapshot_unavailable", ()))
         self.connection.set("Connected - unavailable: " + unavailable if unavailable else
@@ -4660,6 +4785,9 @@ class ReefDesktop:
                 "stage_a": "Stage A",
                 "b55_suspended": "B55 Suspended",
                 "unavailable": "Unavailable",
+                "expired": "Expired",
+                "expiring": "Expiring soon",
+                "preparing": "Preparing",
                 "sealed": "Sealed",
             }.get(lc["badge"], lc["badge"])
             if lc["state_loss"]["has_alert"]:
@@ -4692,6 +4820,7 @@ class ReefDesktop:
         self.core_status.set(
             f"Service state: {service['state']}\nProcess ID: {service['pid']}\n"
             f"Service instance: {service['instance_id']}\n\n"
+            f"{_chat_problem(snapshot) or 'Chat available'}\n\n"
             f"{snapshot.get('host_pressure', 'Host pressure data unavailable')}\n\n"
             f"Registered members: {registered} · Visible: {total} · Shown: {shown}\n"
             f"Observed operations: {snapshot['operation_count'] if snapshot['operation_count'] is not None else 'unknown'} · Shown: {snapshot.get('operation_window', 0)}\n"
@@ -4718,14 +4847,15 @@ class ReefDesktop:
             self.account_table.selection_set(selected)
         elif snapshot["accounts"]:
             self.account_table.selection_set(snapshot["accounts"][0]["account_id"])
+        previous_choices = self.member_choices
         self.member_choices = {f"{member['display_name']} ({member['member_id'][:8]})": member["member_id"]
-                               for member in members if member["identity_state"] == "registered"}
-        self.member_picker.configure(values=list(self.member_choices))
-        if self.binding_member.get() not in self.member_choices:
-            self.binding_member.set(next(iter(self.member_choices), ""))
-        self.chat_member_picker.configure(values=list(self.member_choices))
-        if self.chat_member.get() not in self.member_choices:
-            self.chat_member.set(next(iter(self.member_choices), ""))
+                               for member in members if _can_use_member(member)}
+        for picker, selection in ((self.member_picker, self.binding_member), (self.chat_member_picker, self.chat_member)):
+            picker.configure(values=list(self.member_choices))
+            # Never redirect a pending choice to a different member on refresh.
+            prior = previous_choices.get(selection.get())
+            selected_label = next((key for key, value in self.member_choices.items() if value == prior), "")
+            selection.set(selected_label if previous_choices else next(iter(self.member_choices), ""))
         self.render_chat()
         self.show_binding()
         self.select_account()
@@ -4861,6 +4991,7 @@ class ReefDesktop:
         if self.connected and member.get("model_hold_reason"):
             lines.append("Model paused · " + member["model_hold_reason"].replace("_", " "))
         self.autonomy_notice.set("\n".join(lines))
+        self.render_member_lifecycle()
         if self.pending_stop:
             self.stop_button.configure(state="disabled")
             return
@@ -4879,7 +5010,6 @@ class ReefDesktop:
         enabled = (self.connected and self.actions is not None and self.pending_lookup is None
                    and self.activity_target is not None and self.activity_target["stop_state"] == "none")
         self.stop_button.configure(state="normal" if enabled else "disabled")
-        self.render_member_lifecycle()
 
     # --- Top non-private system alerts ---
 
@@ -5038,7 +5168,7 @@ class ReefDesktop:
         in_progress = state in {"submitted", "queued"}
         terminal = state in {"committed", "withdrawn", "rejected"}
         states = {
-            "hardware": self.connected and state == "committed" and item["member_id"] is not None,
+            "hardware": self.connected and state == "committed" and _can_use_member(self._member_by_id(item["member_id"])),
             "precheck": can_act and state == "submitted",
             "approve": can_act and state == "queued",
             "reorder": can_act and state == "queued" and queue_len >= 2,
@@ -5228,12 +5358,41 @@ class ReefDesktop:
 
     # --- Member lifecycle controls & B46 state-loss panel ---
 
+    def _refresh_member_access(self, snapshot):
+        current = {row["member_id"]: row for row in snapshot["members"]}
+        for previous in (self.last_snapshot or {}).get("members", []):
+            member_id = previous["member_id"]
+            row = current.get(member_id, {})
+            if any(previous.get(key) != row.get(key)
+                   for key in ("identity_state", "availability", "lifecycle", "unavailable")):
+                self.lifecycle.member_lifecycle_by_id.pop(member_id, None)
+                self.lifecycle.member_inspection_by_id.pop(member_id, None)
+                self.lifecycle.member_disclosures_by_id.pop(member_id, None)
+        for member_id, member in current.items():
+            if not _can_use_member(member):
+                self._chat_limits[member_id] = 0
+            elif member.get("retention_until_ns") is not None:
+                self._chat_limits[member_id] = member["retention_until_ns"]
+            else:
+                self._chat_limits.pop(member_id, None)
+        for member_id, console in list(self.hardware_consoles.items()):
+            if member_id in current and not _can_use_member(current[member_id]) and not console.pending:
+                if console.window.winfo_exists():
+                    console.close()
+                del self.hardware_consoles[member_id]
+
     def _selected_member_dict(self):
         selection = self.member_table.selection()
-        if not selection:
-            return None
+        return self._member_by_id(selection[0]) if selection else None
+
+    def _member_by_id(self, member_id):
         return next((item for item in (self.last_snapshot or {}).get("members", [])
-                     if item["member_id"] == selection[0]), None)
+                     if item["member_id"] == member_id), None)
+
+    def _update_member_chat_button(self):
+        enabled = (self.chat.connected and self.chat.actions is not None and not self.chat.pending
+                   and _can_use_member(self._selected_member_dict()))
+        self.member_chat_button.configure(state="normal" if enabled else "disabled")
 
     def open_maintenance(self):
         """A service started by the operator must outlive the read-only desktop."""
@@ -5254,6 +5413,9 @@ class ReefDesktop:
         member_id = (selected or {}).get("member_id")
         if not self.connected or not member_id:
             return
+        current = self._member_by_id(member_id)
+        if not _can_use_member(current):
+            return
         console = self.hardware_consoles.get(member_id)
         if console is not None and console.window.winfo_exists():
             console.window.lift()
@@ -5267,7 +5429,8 @@ class ReefDesktop:
         self._displayed_stage_a = None
         self.lifecycle_notice_var.set(self.lifecycle.lifecycle_notice)
         member = self._selected_member_dict()
-        self.hardware_button.configure(state="normal" if self.connected and member else "disabled")
+        self._update_member_chat_button()
+        self.hardware_button.configure(state="normal" if self.connected and _can_use_member(member) else "disabled")
         can_act = self.connected and self.lifecycle.actions is not None and not self.lifecycle.inflight
         if member is None:
             self.member_lifecycle_badge.set("Lifecycle: Select a member to inspect controls and B46 disclosures.")
@@ -5311,6 +5474,10 @@ class ReefDesktop:
             f"Badge: {view['badge_label']}   ·   Admissions closed: "
             f"{'Unknown' if view['admissions_closed'] is None else 'Yes' if view['admissions_closed'] else 'No'}",
         ]
+        if view["advice"]:
+            ctrl_lines.append(view["advice"])
+        if member.get("unavailable"):
+            ctrl_lines.append("Missing details: " + ", ".join(member["unavailable"]))
         if view["suspension"] is not None:
             ctrl_lines.append(view["suspension"]["summary"])
         if view["active_controls"]:
@@ -5325,7 +5492,7 @@ class ReefDesktop:
                 f"{view['active_control_count']} active timed B43/B49 control(s) reported in snapshot "
                 "(select Refresh lifecycle for full reason/scope/expiry)."
             )
-        else:
+        elif "lifecycle" not in member.get("unavailable", ()):
             ctrl_lines.append("No active timed B43/B49 containment controls.")
         self.lifecycle_status_detail.set("\n".join(ctrl_lines))
 
@@ -5347,6 +5514,8 @@ class ReefDesktop:
             term_lines.append("Previous Stage A was withdrawn (" + (term["withdrawal_reason"] or "manual") + ").")
         elif stage == "sealed":
             term_lines.append("Member is permanently sealed (B17 irreversible; default indefinite seal B50).")
+        elif "lifecycle" in member.get("unavailable", ()):
+            term_lines = ["Termination status unavailable. Refresh lifecycle before continuing."]
         else:
             term_lines.append("No termination in progress. Stage A immediately freezes new wakes and authorizations.")
         self.termination_detail_var.set("\n".join(term_lines))
@@ -5397,11 +5566,13 @@ class ReefDesktop:
 
         is_sealed = sl["b17_sealed"]
         self.lifecycle_refresh_button.configure(state="normal" if can_act else "disabled")
+        registered = member["identity_state"] == "registered" and not is_sealed
         self.apply_control_button.configure(
-            state="normal" if self.lifecycle.can_issue_control and not is_sealed else "disabled")
-        self.stage_a_button.configure(state="normal" if can_act and stage not in {"stage_a", "sealed"} else "disabled")
+            state="normal" if self.lifecycle.can_issue_control and registered else "disabled")
+        self.stage_a_button.configure(state="normal" if can_act and registered and stage != "stage_a"
+                                      and view["admissions_closed"] is not None else "disabled")
         for button in (self.stage_b_button, self.term_withdraw_button, self.term_clock_stop_button):
-            button.configure(state="normal" if can_act and self._displayed_stage_a else "disabled")
+            button.configure(state="normal" if can_act and registered and self._displayed_stage_a else "disabled")
         self.deletion_authorize_button.configure(state="normal" if can_act and stage == "sealed" else "disabled")
         self.deletion_schedule_button.configure(state="normal" if can_act and stage == "sealed" else "disabled")
         self.inspect_state_button.configure(state="normal" if can_act else "disabled")
@@ -5412,7 +5583,7 @@ class ReefDesktop:
             if not self.continue_state_loss_button.winfo_manager():
                 self.continue_state_loss_button.pack(side="left")
             self.continue_state_loss_button.configure(
-                state="normal" if can_act and sl["continuation_permitted"] else "disabled"
+                state="normal" if can_act and _can_use_member(member) and sl["continuation_permitted"] else "disabled"
             )
 
     def refresh_selected_lifecycle(self):
@@ -5648,7 +5819,7 @@ class ReefDesktop:
         for button, enabled in ((self.register_button, can_mutate),
                                 (self.verify_account_button, active and current.get("provider", "OpenAI") == "OpenAI"),
                                 (self.refresh_account_button, active),
-                                (self.bind_button, active and bool(self.member_choices) and check.get("eligible", True))):
+                (self.bind_button, active and self.binding_member.get() in self.member_choices and check.get("eligible", True))):
             button.configure(state="normal" if enabled else "disabled")
 
     def submit_account(self, action, **arguments):
@@ -5683,7 +5854,7 @@ class ReefDesktop:
             return
         account = self.selected_account()
         member = self.member_choices.get(self.binding_member.get())
-        if not account or not member or self.last_snapshot is None:
+        if not account or not _can_use_member(self._member_by_id(member)):
             self.account_notice.set("Select an account and a member first.")
             return
         binding = next((item for item in self.last_snapshot["account_bindings"]
@@ -5693,6 +5864,7 @@ class ReefDesktop:
             self.account_notice.set("Requesting account binding...")
 
     def show_binding(self):
+        self.update_account_controls()
         member = self.member_choices.get(self.binding_member.get())
         if not self.last_snapshot or not member:
             self.binding_summary.set("Select a member to inspect its current account binding.")

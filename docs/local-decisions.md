@@ -268,8 +268,8 @@ first-version stable-operation rules below.
   resource management.
 - **Total private-state loss continuation (`B46`):** When a registered,
   non-terminated member's private runtime store (`members/private/<member_id>/private.sqlite`)
-  or configured private memory store (`memories/memories.sqlite`) is missing,
-  empty, or unreadable/corrupt, `Core.continue_after_private_state_loss`
+  or configured private memory store (`memories/memories.sqlite`) is confirmed
+  missing, empty, or corrupt, `Core.continue_after_private_state_loss`
   (and automatic continuation on unblocked member execution paths) keeps the
   exact same `member_id` running without triggering termination or forging a new
   birth. Core persists non-private disclosure records (`what_lost`,
@@ -279,10 +279,33 @@ first-version stable-operation rules below.
   injects explicit non-private disclosure items into continuing memory-backed
   turns. Reinitialized private storage marks `post_total_state_loss` with
   `is_fresh_birth: false` and `reconstructed_private_state: false`, preserving
-  any unreadable bytes in an owner-private sibling directory rather than
-  deleting them. Formal Stage-B `sealed` or registry `removed` identities are
+  the original bytes in an owner-private `preserved_corrupt/<event_id>/`
+  directory. Formal Stage-B `sealed` or registry `removed` identities are
   strictly refused (`B17`) and can never be revived through this path, nor does
   continuation lift active containment, Stage-A holds, or `B55` suspension.
+
+### Inspecting and resuming a continuation
+
+`busy`, `unavailable`, `permission_denied` and `incompatible` leave files in
+place and block continuation. This includes unresolved SQLite sidecars,
+unsupported versions and mismatched bindings. Resolve access or custody and
+inspect again. Keep the database and its journals together. A pending first
+ordinary memory setup uses its own Core profile intent. Core retries that
+setup on open and verifies custody before clearing the intent.
+
+Core commits `state_loss_intent` in the lifecycle database before moving any
+files. It binds the event IDs, detection time, original file identities,
+profile, registry and affected member bindings. Each replacement carries an
+independent `loss_baseline` token. A healthy original found on recheck receives
+no loss disclosure. Startup and explicit continuation can finish a pending
+event under the same authority. Core commits the disclosures, lifecycle
+events, operation receipt and intent removal in one transaction. Only members
+in the original affected set who remain registered and unsealed qualify.
+
+`Core.inspect_private_state` reports `recovery_pending` while settlement is
+outstanding. If the original files or bindings have changed unexpectedly,
+preserve all copies for operator review. Do not downgrade or migrate during
+an unfinished continuation.
 
 ## Operator interface
 

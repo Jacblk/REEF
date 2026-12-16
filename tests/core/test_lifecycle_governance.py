@@ -812,6 +812,8 @@ class LifecycleGovernanceTests(unittest.TestCase):
         measurement = {"source": "fixture", "observed_at_ns": self.now, "safe_headroom": True}
         ledger.restore_admissions(measurement, "0" * 31 + "8")
         self.assertEqual(ledger.admit("0" * 31 + "6", account, "0" * 31 + "7",
+                                      binding_version=0)["reason"], "host_exhaustion_admission_frozen")
+        self.assertEqual(ledger.admit("0" * 31 + "6", account, "0" * 31 + "a",
                                       binding_version=0)["reason"], "account_busy")
         self.assertEqual(ledger.snapshot()["occupancy"]["account_owners"], 1)
         self.assertEqual(ledger.snapshot()["occupancy"]["workers"], 0)

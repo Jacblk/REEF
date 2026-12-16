@@ -192,6 +192,63 @@ python -m reef.core --root "$CORE_ROOT" release-ports --member "$MEMBER_ID" \
   --expected-first "$CURRENT_FIRST" --operation-id "$RELEASE_OP"
 ```
 
+## Check a launch or restart
+
+A start requires a private, canonical member directory, intact writable
+disks, the original member binding, both socket names free, current
+authority and an available port assignment. The driver and the host
+resource gate also check the candidate before the start is reserved.
+
+The socket limit applies to bytes in the filesystem encoding, excluding
+the terminating NUL. Both full paths count. Linux allows 107 bytes.
+For long directories, direct QEMU and managed user units can bind
+relative to the same private member directory. Core keeps the original
+full paths and uses a pinned directory descriptor to reach long addresses.
+A driver that requires full addresses can declare a smaller
+`socket_path_limit`. On `runtime_socket_path_too_long`, compare
+`result.socket_path_bytes.control` and `result.socket_path_bytes.qmp`
+with `result.limit_bytes`. Choose a shorter private root before provisioning
+or use a driver that supports the existing directory. Moving a live
+profile or redirecting it with a symlink can break its identity bindings.
+A refusal before reservation leaves the original disk and runtime unchanged.
+After correcting the prerequisite, retry the identical request.
+
+Use the original operation ID to inspect an interrupted start.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" lookup --capability habitats --operation-id "$START_OP"
+```
+
+Trusted callers can list their pending operations with
+`QemuManager.pending_allocations(context)` and `QemuManager.pending_starts(context)`.
+Each returns member and operation ID pairs. The manager exposes
+`reconcile_start(context, member_id, operation_id)` for explicit reconciliation
+under current authority. It never launches a guest.
+
+On restart, CoreService also reconciles an interrupted service `start`
+when its original request digest matches. A confirmed instance or a
+durable no-dispatch receipt closes that service request. Missing identity,
+an inconsistent request or an ambiguous launch keeps the original request
+unresolved. Inspect that ID before attempting further work.
+
+| Evidence | Safe next action |
+| --- | --- |
+| A live worker holds the disk lock | Wait for the original operation. |
+| Only a start reservation survived | Reconcile that ID. A terminal failed receipt with `dispatched=false` permits a fresh authorized start. A failed restart retains the earlier stopped identity. |
+| Dispatch was possible, including an older `starting` row | Verify the original process and QMP peer. Missing sockets or a missing PID alone cannot authorize a replacement, restore or deletion. |
+| The original runtime is verified running | Reconciliation pins its PID, process start time and host boot ID with the original receipt. Lookup remains observational. |
+| The recorded process is confirmed stopped | An explicit new start can reuse the disk. The stop does not prove what ran in the guest. |
+
+The version 1 journal uses two additional operation phases. `reserved`
+precedes publication of any instance. `not_dispatched` records a terminal
+failure with no instance. Publication atomically records the original
+`intent`, instance and active start before a process can be created.
+Older intents remain potentially dispatched. No schema conversion is
+required. Before rolling back, stop new admissions and reconcile pending
+operations. Older builds may block a guest with the new phases. Keep
+the matching implementation and journal together and never clear rows
+to force a retry.
+
 ## Reconcile an interrupted allocation
 
 A lookup or repeat request only observes the original outcome. The
@@ -211,6 +268,12 @@ evidence. It copies only missing steps. A committed result answers a lost
 reply. Unexpected files, missing published data or an unconfirmed origin
 leave the reservation and evidence in place for investigation. Completion
 neither boots the guest nor repeats work inside it.
+
+If the template was missing before admission, restore it and retry the
+original request. If copying failed before publishing the disk, use
+`resume-allocation` on the original reservation after correcting the cause.
+A partial disk or an older builder intent with no pinned installation
+profile remains unconfirmed. Preserve the original directory and journal.
 
 ## Preview and change deployment defaults
 

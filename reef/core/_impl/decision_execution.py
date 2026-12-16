@@ -7,7 +7,7 @@ verify every required fact and log fallback explicitly; member stop requests
 are never approved by fallback. No fallback creates, deletes, or copies.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 import re
@@ -18,9 +18,11 @@ import unicodedata
 from weakref import WeakValueDictionary
 
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._state_storage import sync_directory
 
 from .birth_requests import BirthRequestStore
 from . import reminder_retry
+from .reminder_mailbox import REMINDER_TIMEOUT_NS, ReminderDeliveryUncertain, awaiting_replies, deliver_reminder
 from .control_storage import headroom
 from .decision import EXCLUDED_DECISIONS, consult
 
@@ -48,7 +50,7 @@ _BIRTH_ACTIONS = frozenset({
 })
 TERMINATION_REMINDER_WAIT_NS = 3600 * 1_000_000_000
 TERMINATION_REMINDER_AFTER_STOP_NS = 24 * 3600 * 1_000_000_000
-TERMINATION_TIMEOUT_WAIT_NS = 7 * 86400 * 1_000_000_000
+TERMINATION_TIMEOUT_WAIT_NS = REMINDER_TIMEOUT_NS
 TERMINATION_REMINDER_TEMPLATE_ID = "reef-termination-reminder-v1"
 _PERFORMED = frozenset({
     *_BIRTH_ACTIONS,
@@ -159,12 +161,12 @@ class DecisionExecutor:
 
     def _sender_for(self, initiator_id):
         is_admin = initiator_id is None or initiator_id in (self._principal, self._admin_id)
+        if is_admin and self._reminder_sender is not None:
+            return self._reminder_sender
         if self._reminder_sender_for is not None:
             lookup_id = self._admin_id if is_admin else initiator_id
-            sender = self._reminder_sender_for(lookup_id)
-            if sender is not None:
-                return sender
-        return self._reminder_sender if is_admin else None
+            return self._reminder_sender_for(lookup_id)
+        return None
 
     @property
     def reminder_sender(self):
@@ -273,25 +275,87 @@ class DecisionExecutor:
                 return None
             return self._prior(db, operation_id, fingerprint)
 
+    def pending_state_loss(self):
+        try:
+            self.path.lstat()
+        except FileNotFoundError:
+            return None
+        with self._database() as db:
+            if not self._has_table(db, "state_loss_intent"):
+                return None
+            row = db.execute("SELECT record FROM state_loss_intent").fetchone()
+            return json.loads(row[0]) if row else None
+
+    def memory_accessible(self, member_id):
+        """Recheck existing sessions during a seal or interrupted continuation."""
+        try:
+            self.path.lstat()
+        except FileNotFoundError:
+            return True
+        with self._database() as db:
+            if self._has_table(db, "terminations") and db.execute(
+                    "SELECT 1 FROM terminations WHERE member_id=? AND stage='sealed'", (member_id,)).fetchone():
+                return False
+            if not self._has_table(db, "state_loss_intent"):
+                return True
+            row = db.execute("SELECT record FROM state_loss_intent").fetchone()
+            return row is None or member_id not in json.loads(row[0])["bindings"]
+
+    def begin_state_loss(self, intent):
+        """Reserve the operation and freeze the original affected set before any file change."""
+        self._ensure()
+        member_id, operation_id = intent["member_id"], intent["operation_id"]
+        with self._database(write=True) as db:
+            if operation_id is not None:
+                fingerprint = digest({"action": "continue_after_private_state_loss", "member_id": member_id})
+                prior = self._prior(db, operation_id, fingerprint)
+                if prior is not None:
+                    return prior
+            if db.execute("SELECT 1 FROM state_loss_intent").fetchone():
+                return _reply("unknown", reason="state_loss_pending")
+            for event in intent["events"].values():
+                if db.execute("SELECT 1 FROM state_loss_disclosures WHERE event_id=?", (event,)).fetchone():
+                    return _reply("rejected", reason="operation_conflict")
+            db.execute("INSERT INTO state_loss_intent VALUES (1,?)", (canonical(intent),))
+            if operation_id is not None:
+                db.execute("INSERT INTO operations VALUES (?,?,?)", (
+                    operation_id, fingerprint, canonical(_reply("unknown", reason="state_loss_pending"))))
+
+    @contextmanager
+    def state_loss_settlement(self, intent):
+        """Hold Stage B stable across publication and the final receipt transaction."""
+        self._ensure()
+        # The lifecycle database and its parent may be new on a Core with
+        # directly registered members and no previous lifecycle decisions.
+        sync_directory(self.root)
+        sync_directory(self.root.parent)
+        with self._database(write=True) as db:
+            row = db.execute("SELECT record FROM state_loss_intent").fetchone()
+            if row is None or row[0] != canonical(intent):
+                raise PermissionError("State-loss intent changed")
+            sealed = {row[0] for row in db.execute("SELECT member_id FROM terminations WHERE stage='sealed'")}
+            yield db, sealed
+
     def record_state_loss(self, member_id, response, *, disclosure=None, operation_id=None,
-                          extra_disclosures=()):
-        """Persist non-private state-loss disclosures while enforcing Stage-B finality."""
+                          extra_disclosures=(), settlement=None):
+        """Commit disclosures, lifecycle events, receipt and intent removal together."""
         member_id = self._identifier(member_id, "member")
         if operation_id is not None:
             operation_id = self._identifier(operation_id, "operation")
-        fingerprint = (digest({"action": "continue_after_private_state_loss", "member_id": member_id})
-                       if operation_id is not None else None)
-        with self._member_lock("member:" + member_id):
+        fingerprint = digest({"action": "continue_after_private_state_loss", "member_id": member_id})
+        with self.member_lock(member_id):
             self._ensure()
-            with self._database(write=True) as db:
+            with (self._database(write=True) if settlement is None else nullcontext(settlement)) as db:
                 if operation_id is not None:
                     prior = self._prior(db, operation_id, fingerprint)
-                    if prior is not None:
+                    if settlement is None and prior is not None:
                         return prior
+                    if settlement is not None and prior != _reply("unknown", reason="state_loss_pending"):
+                        raise PermissionError("State-loss reservation changed")
                 row = db.execute("SELECT stage FROM terminations WHERE member_id=?", (member_id,)).fetchone()
                 if row is not None and row["stage"] == "sealed":
-                    return _reply("rejected", {"member_id": member_id, "revived": False, "b17_enforced": True},
-                                  "termination_committed")
+                    response = _reply("rejected", {"member_id": member_id, "revived": False, "b17_enforced": True},
+                                      "termination_committed")
                 entries = []
                 if disclosure is not None:
                     entries.append((member_id, disclosure))
@@ -302,13 +366,19 @@ class DecisionExecutor:
                                              (target_id,)).fetchone()
                     if target_term is not None and target_term["stage"] == "sealed":
                         continue
-                    db.execute("""INSERT OR IGNORE INTO state_loss_disclosures (
+                    inserted = db.execute("""INSERT INTO state_loss_disclosures (
                         event_id, member_id, detected_at_ns, what_lost, continued_from, record
-                    ) VALUES (?,?,?,?,?,?)""", (
+                    ) VALUES (?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING""", (
                         item["event_id"], target_id, item["detected_at_ns"],
                         canonical(item["what_lost"]), canonical(item["continued_from"]),
                         canonical(item),
                     ))
+                    if not inserted.rowcount:
+                        stored = db.execute("SELECT record FROM state_loss_disclosures WHERE event_id=?",
+                                            (item["event_id"],)).fetchone()
+                        if stored[0] != canonical(item):
+                            raise ValueError("Conflicting disclosure event")
+                        continue
                     self._lifecycle_event(
                         db, target_id, operation_id if target_id == member_id else None,
                         "private_state_loss_continued", "continued",
@@ -317,14 +387,22 @@ class DecisionExecutor:
                         private_content=False,
                     )
                     self._bump_revision(db, target_id)
-                disclosures = self._state_loss_rows(db, member_id)
-                if type(response.get("result")) is dict:
+                if response["status"] == "known":
+                    disclosures = self._state_loss_rows(db, member_id)
                     response = {**response, "result": {**response["result"], "disclosures": disclosures}}
                 if operation_id is not None:
                     encoded = canonical(response)
-                    if len(encoded) > 32768:
-                        raise ValueError("Decision receipt exceeds its budget")
-                    db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, encoded))
+                    if response["status"] == "known" and len(encoded) > 32768:
+                        # The append-only history can outgrow a single receipt.
+                        encoded = canonical({"state_loss_count": len(disclosures),
+                                             "receipt": {**response, "result": {**response["result"],
+                                                                               "disclosures": []}}})
+                    if settlement is None:
+                        db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, encoded))
+                    else:
+                        db.execute("UPDATE operations SET response=? WHERE operation_id=?", (encoded, operation_id))
+                if settlement is not None:
+                    db.execute("DELETE FROM state_loss_intent")
                 return response
 
     def blocks_admission(self, member_id):
@@ -633,8 +711,9 @@ class DecisionExecutor:
             refusal = self._check_stage_a(db, member_id, stage_a_id)
             if refusal is not None:
                 return refusal
-            if self._expire_termination_if_due(db, row, self._clock()):
-                return _reply("rejected", reason="termination_timed_out")
+            blocked = self._expire_termination_if_due(db, row, self._clock())
+            if blocked:
+                return _reply("rejected", reason=blocked)
             revision = self._member_revision(db, member_id)
         snapshot = member_id, revision, self._resource_revision()
         judgment = self._ask("termination_recheck",
@@ -657,6 +736,8 @@ class DecisionExecutor:
             existing_init = current["initiator_human_id"] if (current is not None and "initiator_human_id" in current.keys()) else None
             matches = self._stage_a_id(db, member_id) == stage_a_id
             expired = matches and current is not None and self._expire_termination_if_due(db, current, self._clock())
+            if expired == "reminder_scan_pending":
+                return _reply("rejected", reason=expired)
             checks = {
                 "named_human": actor["kind"] == "human" and self._same_human(actor, existing_init),
                 "stage_a_complete": current is not None and current["stage"] == "stage_a",
@@ -726,23 +807,28 @@ class DecisionExecutor:
 
         return commit
 
-    def _expire_termination_if_due(self, db, row, now, *, email_reply=False):
-        """Withdraw only the Stage A checked in this write transaction."""
+    def _expire_termination_if_due(self, db, row, now, *, email_reply=False, scans=None):
+        """Return a refusal reason while due, even if withdrawal must wait."""
         sent_at = row["reminder_sent_at_ns"]
         if row["stage"] != "stage_a" or sent_at is None:
-            return False
+            return None
         elapsed = now - sent_at
         if elapsed < TERMINATION_TIMEOUT_WAIT_NS or (email_reply and elapsed == TERMINATION_TIMEOUT_WAIT_NS):
-            return False
+            return None
         member_id = row["member_id"]
+        initiator = row["initiator_human_id"] if "initiator_human_id" in row.keys() else None
+        stage_a_id = self._stage_a_id(db, member_id)
+        if awaiting_replies(self._sender_for(initiator), "termination", member_id, sent_at, stage_a_id,
+                            cache=scans):
+            return "reminder_scan_pending"
         db.execute("""UPDATE terminations SET stage='withdrawn',
             ready_since_ns=NULL, withdrawn_at_ns=?, withdrawal_reason='timeout'
             WHERE member_id=?""", (now, member_id))
         self._bump_revision(db, member_id)
         self._lifecycle_event(db, member_id, None, "termination_timeout",
             "withdrawn", reason="timeout", reminder_sent_at_ns=sent_at,
-            withdrawn_at_ns=now, stage_a_id=self._stage_a_id(db, member_id))
-        return True
+            withdrawn_at_ns=now, stage_a_id=stage_a_id)
+        return "termination_timed_out"
 
     def evaluate_termination_reminders(self):
         """Send due Stage-A reminders and withdraw only an active timeout clock."""
@@ -750,13 +836,14 @@ class DecisionExecutor:
             self._ensure()
             now = self._clock()
             ready, sent, timed_out = {}, [], []
+            scans = {}
             retries = reminder_retry.RetrySummary()
             any_mailbox = self._sender_for(self._admin_id) is not None
             with self._database(write=True) as db:
                 rows = db.execute("SELECT * FROM terminations WHERE stage='stage_a'").fetchall()
                 for row in rows:
                     if row["reminder_sent_at_ns"] is not None:
-                        if self._expire_termination_if_due(db, row, now):
+                        if self._expire_termination_if_due(db, row, now, scans=scans) == "termination_timed_out":
                             timed_out.append(row["member_id"])
                         continue
                     ready_since = row["ready_since_ns"]
@@ -788,7 +875,10 @@ class DecisionExecutor:
                     "sent_at_ns": now,
                 }
                 try:
-                    sender(payload)
+                    deliver_reminder(sender, payload)
+                except ReminderDeliveryUncertain:
+                    retries.uncertain += 1
+                    continue
                 except Exception:
                     with self._database(write=True) as db:
                         if (self._stage_a_id(db, member_id) != stage_a_id or not db.execute(
@@ -823,7 +913,8 @@ class DecisionExecutor:
                 **retries.view(),
             })
 
-    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel="in_reef", stage_a_id=None):
+    def stop_termination_clock(self, member_id, operation_id=None, *, actor, channel="in_reef",
+                               stage_a_id=None, scanned_sent_at=None):
         """Stop only the seven-day clock; Stage B still needs formal confirmation."""
         normalized = self._actor(actor)
         member_id = self._identifier(member_id, "member")
@@ -843,13 +934,14 @@ class DecisionExecutor:
                         prior = self._prior(db, operation_id, fingerprint)
                         if prior is not None:
                             return prior
-                    result = self._stop_clock(db, member_id, operation_id, normalized, channel, stage_a_id)
+                    result = self._stop_clock(db, member_id, operation_id, normalized, channel, stage_a_id,
+                                              scanned_sent_at)
                     if operation_id is not None:
                         db.execute("INSERT INTO operations VALUES (?,?,?)",
                                    (operation_id, fingerprint, canonical(result)))
                     return result
 
-    def _stop_clock(self, db, member_id, operation_id, actor, channel, stage_a_id):
+    def _stop_clock(self, db, member_id, operation_id, actor, channel, stage_a_id, scanned_sent_at):
         if actor["kind"] != "human":
             return _reply("rejected", reason="human_termination_required")
         if not self._can_act_on_member(actor, member_id):
@@ -866,8 +958,13 @@ class DecisionExecutor:
         if channel == "email_reply" and row["reminder_sent_at_ns"] is None:
             return _reply("rejected", reason="reminder_not_sent")
         now = self._clock()
-        if self._expire_termination_if_due(db, row, now, email_reply=channel == "email_reply"):
-            return _reply("rejected", reason="termination_timed_out")
+        if scanned_sent_at is not None:
+            if channel != "email_reply" or row["reminder_sent_at_ns"] != scanned_sent_at:
+                return _reply("rejected", reason="reminder_clock_changed")
+        else:
+            blocked = self._expire_termination_if_due(db, row, now, email_reply=channel == "email_reply")
+            if blocked:
+                return _reply("rejected", reason=blocked)
         db.execute("""UPDATE terminations SET reminder_sent_at_ns=NULL,
             reminder_template_id=NULL, clock_stopped_at_ns=?, clock_stop_channel=?,
             ready_since_ns=? WHERE member_id=?""", (now, channel, now, member_id))
@@ -1289,6 +1386,8 @@ class DecisionExecutor:
             db.execute("""CREATE TABLE IF NOT EXISTS governance_events (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL,
                 action TEXT NOT NULL, actor TEXT NOT NULL, at_ns INTEGER NOT NULL, value TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS state_loss_intent (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), record TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS state_loss_disclosures (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL,
                 member_id TEXT NOT NULL, detected_at_ns INTEGER NOT NULL,
@@ -1366,7 +1465,13 @@ class DecisionExecutor:
             return None
         if row["fingerprint"] != fingerprint:
             return _reply("rejected", reason="operation_conflict")
-        return json.loads(row["response"])
+        stored = json.loads(row["response"])
+        if "state_loss_count" in stored:
+            receipt = stored["receipt"]
+            member = receipt["result"]["member_id"]
+            receipt["result"]["disclosures"] = self._state_loss_rows(db, member)[:stored["state_loss_count"]]
+            return receipt
+        return stored
 
     def _blocked(self, db, member_id):
         if self._has_table(db, "terminations"):

@@ -245,13 +245,14 @@ class BrainManager:
         if action in {"read", "events"}:
             return self._read(action, arguments)
         key = self._key(context, operation_id)
-        with self._connect() as db:
+        with self._connect(write=action == "open") as db:
             original = self._operation(db, key)
             if original:
                 if original["action"] != action or original["arguments_hash"] != digest(arguments):
                     return Outcome("rejected", reason="operation_conflict")
                 if original["phase"] != "queued":
-                    return self._observe(db, original)
+                    if not self._recheck_local_open(db, original):
+                        return self._observe(db, original)
         if original is None:
             result = self._reserve(context, action, arguments, operation_id, key)
             if result is not None:
@@ -259,6 +260,29 @@ class BrainManager:
         self.checkpoint("reserved")
         self._schedule(context, action, arguments, operation_id, key)
         return self.lookup(context, operation_id)
+
+    def _recheck_local_open(self, db, original):
+        """An explicit same-ID open may repeat a purely local session check.
+
+        Never retry a dispatched intent, a remote open, or a turn. Only the
+        trusted embedding that owns the session factory can opt into this.
+        """
+        if (original["action"] != "open" or original["phase"] != "settled"
+                or original["state"] != "unknown" or not original["result"]):
+            return False
+        binding = self._binding(db, original["member_id"])
+        if (not binding or binding["active_key"] != original["operation_key"]
+                or binding["generation"] != original["generation"]
+                or binding["state"] != "unknown" or binding["reason"] != "backend_outcome_unavailable"
+                or binding["turn_id"] is not None or binding["session_id"] is not None):
+            return False
+        backend = self.protocols.resolve(self._profile(binding))
+        if getattr(backend, "local_open_check", False) is not True:
+            return False
+        db.execute("UPDATE operations SET phase='queued',state='queued',owner=NULL WHERE operation_key=?",
+                   (original["operation_key"],))
+        db.execute("UPDATE bindings SET state='queued',reason=NULL WHERE member_id=?", (original["member_id"],))
+        return True
 
     def _read(self, action, arguments):
         with self._connect() as db:

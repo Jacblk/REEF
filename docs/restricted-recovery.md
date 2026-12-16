@@ -333,6 +333,9 @@ restore targets stay unclaimed.
 
 ## Pre-deployment recovery drill
 
+For a disposable offline rehearsal, incident steps and outstanding acceptance
+checks, see the [restricted recovery runbook](restricted-recovery-runbook.md).
+
 This drill applies only to the optional off-host backup path. Rehearse on
 an isolated recovery host before claiming that coverage. Keep Core and all
 guests stopped there. Have the infrastructure operator isolate the former

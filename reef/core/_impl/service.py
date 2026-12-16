@@ -26,15 +26,17 @@ from uuid import uuid4
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, unix_socket_address
 from reef.brains import AuthRequired, RefreshUnknown
 from reef.habitats import HabitatsAdapter
+from reef.members import retention_allows_activity
 from .habitat_console import defaults as hardware_defaults
-from .activity import api_key_ready
-from .api_providers import ApiKeyRegistrationError
+from .activity import api_key_ready, failed_open, habitat_ready, release_unused, validate_submit
+from .human_recovery import recover as recover_human
+from .api_providers import ApiKeyRegistrationError, ConnectionConflict
 from .conversations import ConversationStoreMalformed
 from .host_pressure import HostPressure
 from .mailbox_settings import MailboxSettings
 from .subscription_evidence import SubscriptionEvidence
-from .control_storage import headroom, receipt_outcome
-from . import activity_recovery, collaboration, model_recovery, model_settings, status_pages
+from .control_storage import headroom, receipt_data, receipt_outcome
+from . import activity_recovery, collaboration, ledger_archive, model_recovery, model_settings, status_pages
 from .page_cursor import parse_cursor
 from .routes import (CODING_PROVIDERS, COPILOT, KIMI_CODE, SUBSCRIPTION_PROVIDERS, api_key_route,
                      direct_route, subscription_route)
@@ -48,10 +50,23 @@ _REASON = re.compile(r"[a-z0-9_]{1,100}\Z")
 _SCOPE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _HUMAN_ACTOR = {"kind": "human"}
 _RETENTION_NS = 30 * 86400 * 1_000_000_000
-_DETAILED = """state IN ('settled','refused') AND instr(outcome,'"details_expired":true')=0
-    AND instr(outcome,'"refused":')=0 AND instr(outcome,'"operation_state":"held"')=0
-    AND instr(outcome,'"operation_state":"waiting_permission"')=0
-    AND instr(outcome,'"operation_state":"auth_required"')=0"""
+_MEMBER_WARNING_NS = 7 * 86400 * 1_000_000_000
+_TERMINAL = """state IN ('refused','settled')
+    AND action NOT IN ('member_create','member_rename','member_remove','model_recovery_fence')
+    AND CASE WHEN json_valid(outcome) THEN
+      (state='refused' AND (json_type(outcome,'$.refused')='text' OR
+        (json_extract(outcome,'$.status')='rejected' AND json_type(outcome,'$.reason')='text')))
+      OR (state='settled' AND json_extract(outcome,'$.status') IN ('known','rejected')
+        AND coalesce(json_extract(outcome,'$.operation_state'),'') IN ('','completed','failed','cancelled','ended','not_started')
+        AND (action NOT IN ('run','resume') OR json_extract(outcome,'$.status')='rejected'
+             OR coalesce(json_extract(outcome,'$.operation_state'),'')!='')
+        AND coalesce(json_extract(outcome,'$.activity.state'),'ended')='ended'
+        AND json_type(outcome,'$.fenced_by') IS NULL
+        AND json_type(outcome,'$.pending_assignment') IS NULL
+        AND (action!='run' OR json_extract(outcome,'$.reason') IS NOT 'worker_unavailable'
+             OR json_extract(outcome,'$.operation_state')='not_started')
+        AND json_extract(outcome,'$.reason') IS NOT 'account_action_unavailable')
+    END"""
 # A damaged receipt can neither identify a resumed turn nor prevent the
 # service database from opening. Keep its bytes for recovery inspection.
 _RESUMED_TURN = """CAST(CASE WHEN json_valid(outcome) THEN
@@ -140,12 +155,16 @@ def _private(path, *, directory=False):
 
 
 def _receipt_data(row):
-    """Leave damaged bytes intact. They cannot authorize a transition for this activity."""
-    try:
-        data = json.loads(row["outcome"])
-    except (ValueError, TypeError, RecursionError):
+    """Project aged receipts for display without losing internal recovery evidence."""
+    data = receipt_data(row)
+    if data is None:
         return None
-    return data if isinstance(data, dict) else None
+    if ("archived" in row.keys() and row["archived"] and row["updated_ns"] < time.time_ns() - _RETENTION_NS):
+        data = receipt_outcome(data)
+        data = {key: data[key] for key in ("status", "reason", "operation_state", "target_operation_id",
+                                           "turn_id", "fenced_by", "generation", "automatic") if key in data}
+        data["details_expired"] = True
+    return data
 
 
 def _summary(outcome):
@@ -163,6 +182,26 @@ def _summary(outcome):
             "brain_state": brain.get("state"), "generation": brain.get("generation"),
             "turn_id": brain.get("turn_id"), "identity_state": member.get("identity_state"),
             "habitat_state": habitat.get("state")}
+
+
+def _member_availability(item, now, stage):
+    """Describe the registry's effective term without changing or granting authority."""
+    identity = item["identity_state"]
+    deadline = item.get("retention_until_ns")
+    if identity == "removed":
+        return "removed", "member_removed", "review_exit_record"
+    if stage == "sealed":
+        return "sealed", "termination_sealed", "review_termination_record"
+    if identity == "preparing":
+        return "preparing", "registration_pending", "check_original_registration"
+    if identity != "registered" or "retention_until_ns" not in item or (
+            deadline is not None and type(deadline) is not int):
+        return "unavailable", "member_metadata_unavailable", "check_member_status"
+    if not retention_allows_activity(item, now):
+        return "expired", "retention_expired", "review_authorized_exit"
+    if deadline is not None and deadline - now <= _MEMBER_WARNING_NS:
+        return "expiring", "retention_expiring", "review_authorized_renewal_or_exit"
+    return "available", None, None
 
 
 class CoreService:
@@ -221,6 +260,8 @@ class CoreService:
 
     def _report_conversations_fault(self, error):
         """Name the preserved store once. Later refusals stay on the snapshot."""
+        with self.core._conversation_lock:
+            self.core._conversations_fault = error.report()
         if self._conversations_fault_reported:
             return
         self._conversations_fault_reported = True
@@ -259,16 +300,16 @@ class CoreService:
             else:
                 os.close(descriptor)
             with self._database() as db:
+                db.execute("BEGIN IMMEDIATE")
                 db.execute("""CREATE TABLE IF NOT EXISTS receipts (
                     operation_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL,
                     action TEXT NOT NULL, member_id TEXT NOT NULL, state TEXT NOT NULL,
                     created_ns INTEGER NOT NULL, updated_ns INTEGER NOT NULL,
                     outcome TEXT NOT NULL)""")
-                db.execute("""CREATE TABLE IF NOT EXISTS receipt_owners (
-                    operation_id TEXT PRIMARY KEY, owner_human_id TEXT NOT NULL)""")
                 db.execute("""CREATE TABLE IF NOT EXISTS events (
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL,
                     member_id TEXT NOT NULL, state TEXT NOT NULL, at_ns INTEGER NOT NULL)""")
+                ledger_archive.install(db, service=True)
                 now = time.time_ns()
                 for row in db.execute("SELECT * FROM receipts WHERE state IN ('accepted','running')").fetchall():
                     prior = _receipt_data(row)
@@ -280,6 +321,15 @@ class CoreService:
                             expected.add("target_operation_id")
                             if not isinstance(prior.get("target_operation_id"), str) or not _ID.fullmatch(prior["target_operation_id"]):
                                 continue
+                        if "execution_id" in prior:
+                            expected.update({"generation", "execution_id"})
+                            if row["action"] == "run":
+                                expected.add("demand_hash")
+                            if (not isinstance(prior["execution_id"], str) or not _ID.fullmatch(prior["execution_id"])
+                                    or type(prior.get("generation")) is not int or prior["generation"] < 1
+                                    or row["action"] == "run" and not re.fullmatch(
+                                        "[0-9a-f]{64}", str(prior.get("demand_hash")))):
+                                continue
                         if set(prior) != expected or not isinstance(prior.get("account_binding", {}), dict):
                             continue
                     outcome = {"status": "unknown", "reason": "service_execution_interrupted"}
@@ -289,14 +339,21 @@ class CoreService:
                         outcome["account_binding"] = prior["account_binding"]
                     if isinstance(prior.get("target_operation_id"), str):
                         outcome["target_operation_id"] = prior["target_operation_id"]
+                    if row["action"] in {"run", "resume"}:
+                        outcome.update({k: prior[k] for k in ("generation", "execution_id", "demand_hash") if k in prior})
                     self._update(db, row["operation_id"], row["member_id"], "unknown",
                                  outcome, now)
                 self._reconcile_assignments(db)
-                if not headroom(self._path)["admission_closed"]:
-                    db.execute("CREATE INDEX IF NOT EXISTS detailed_receipts ON receipts(updated_ns) WHERE " + _DETAILED)
+                storage = self._receipt_storage(db)
+                ledger_archive.latch(db, storage)
+                if not storage["admission_closed"]:
+                    db.execute("DROP INDEX IF EXISTS detailed_receipts")
+                    db.execute("CREATE INDEX IF NOT EXISTS terminal_receipts ON receipts(updated_ns) WHERE " + _TERMINAL)
                     db.execute("CREATE INDEX IF NOT EXISTS open_receipts ON receipts(member_id) "
                                "WHERE state IN ('unknown','accepted','running')")
                     db.execute(f"CREATE INDEX IF NOT EXISTS resumed_turns ON receipts({_RESUMED_TURN},member_id) "
+                               "WHERE action='resume' AND state!='refused'")
+                    db.execute(f"CREATE INDEX IF NOT EXISTS archived_turns ON receipt_archive({_RESUMED_TURN},member_id) "
                                "WHERE action='resume' AND state!='refused'")
                     db.execute("CREATE INDEX IF NOT EXISTS event_age ON events(at_ns)")
                     self._compact_history(db)
@@ -305,18 +362,17 @@ class CoreService:
             self._sign_in = CoreSignIn(folder / "sign_in", access_for_account=self.core.account_access,
                                        on_success=self.core.verify_account,
                                        default_owner_id=self.core.humans.admin_id)
-            if (self.root / "conversations").exists():
-                from .chat import store
-                try:
-                    store(self.core).recover_wakes()
-                except ConversationStoreMalformed as error:
-                    # The image cannot support wake reconciliation. Leaving it
-                    # unread keeps the original bytes and does not invent a
-                    # replacement handoff. The rest of Core still has to start.
-                    self._report_conversations_fault(error)
             try:
+                if (self.root / "conversations").exists():
+                    from .chat import store
+                    cached = getattr(self.core, "_conversations", None)
+                    conversations = store(self.core)
+                    if conversations is cached:
+                        conversations.check_readable()
+                    conversations.recover_wakes()
                 self._retention = self.core.maintain_conversations()
             except ConversationStoreMalformed as error:
+                # Do not reconcile wakes or prune transcripts after a failed check.
                 self._report_conversations_fault(error)
                 self._retention = {"state": "unavailable", "reason": error.reason}
             self._pressure.start()
@@ -327,6 +383,12 @@ class CoreService:
             self._pauses = activity_recovery.PausedActivities(self)
             model_recovery.reconcile(self)
             self._recover_activity_workers()
+            if (self.root / "conversations").exists() and not getattr(self.core, "_conversations_fault", None):
+                from .chat import recover_wakes
+                try:
+                    recover_wakes(self)
+                except ConversationStoreMalformed as error:
+                    self._report_conversations_fault(error)
             self.core.recover_autonomy()
             self._opened = True
             self.core._chat_service = self
@@ -433,26 +495,94 @@ class CoreService:
                 if self._inflight == 0:
                     self._inflight_condition.notify_all()
 
+    def _receipt_storage(self, db=None):
+        if db is None:
+            with self._database() as connection:
+                connection.execute("BEGIN")
+                return ledger_archive.storage(connection, headroom(self._path), detailed=True)
+        return ledger_archive.storage(db, headroom(self._path))
+
+    def _receipts_closed(self, db):
+        storage = self._receipt_storage(db)
+        ledger_archive.latch(db, storage)
+        return storage["admission_closed"]
+
+    def _capacity_refusal(self, db, op, fingerprint, action, member, owner):
+        """Do not charge a stream of denied IDs against the completion reserve."""
+        reason = "service_receipt_capacity_unavailable"
+        if ledger_archive.manifest(db)["dirty"]:
+            return _reply("unknown", reason="service_archive_invalid")
+        now = time.time_ns()
+        before = db.execute("PRAGMA page_count").fetchone()[0]
+        db.execute("SAVEPOINT capacity_refusal")
+        db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
+                   (op, fingerprint, action, member, "refused", now, now,
+                    canonical({"status": "rejected", "reason": reason})))
+        row = db.execute("SELECT *,? AS owner_human_id,rowid FROM receipts WHERE operation_id=?",
+                         (owner, op)).fetchone()
+        ledger_archive.move(db, [row], service=True)
+        if db.execute("PRAGMA page_count").fetchone()[0] > before and headroom(self._path)["admission_closed"]:
+            db.execute("ROLLBACK TO capacity_refusal")
+            db.execute("RELEASE capacity_refusal")
+            return _reply("unknown", reason=reason)
+        db.execute("RELEASE capacity_refusal")
+        return _reply("rejected", self._view(row) if action in _MUTATIONS else None, reason)
+
     @staticmethod
-    def _compact_history(db):
-        """Bound each maintenance pass and keep every request hash and terminal identity."""
-        cutoff = time.time_ns() - _RETENTION_NS
-        rows = db.execute("SELECT operation_id,state,outcome FROM receipts WHERE " + _DETAILED +
-                          " AND updated_ns<? ORDER BY updated_ns LIMIT 128", (cutoff,)).fetchall()
-        for row in rows:
-            old = _receipt_data(row)
-            if old is None:
-                continue
-            minimal = {key: old[key] for key in ("status", "reason", "operation_state", "target_operation_id",
-                                                  "fenced_by", "generation", "automatic")
-                       if key in old}
-            minimal["details_expired"] = True
-            if row["state"] == "refused":
-                minimal = {"refused": old["reason"]}
-            db.execute("UPDATE receipts SET outcome=? WHERE operation_id=?",
-                       (canonical(minimal), row["operation_id"]))
-        db.execute("DELETE FROM events WHERE sequence IN "
-                   "(SELECT sequence FROM events WHERE at_ns<? LIMIT 512)", (cutoff,))
+    def _compact_history(db, *, recovery=False):
+        """Archive eligible receipts together with their visibility binding."""
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        cutoff = 2**63 - 1 if recovery else time.time_ns() - _RETENTION_NS
+        count = 0
+        while True:
+            rows = db.execute("""SELECT r.*,o.owner_human_id,r.rowid FROM receipts r
+                LEFT JOIN receipt_owners o USING(operation_id) WHERE """ + _TERMINAL +
+                " AND updated_ns<? ORDER BY updated_ns LIMIT 128", (cutoff,)).fetchall()
+            ledger_archive.move(db, rows, service=True)
+            count += len(rows)
+            if not recovery or len(rows) < 128:
+                break
+        # Transport cursors must see a contiguous tail. Only the event stream
+        # expires here. Original receipt evidence remains in the same database.
+        if recovery:
+            db.execute("DELETE FROM events WHERE sequence<=?", (CoreService._event_end(db) - 2048,))
+        else:
+            db.execute("DELETE FROM events WHERE sequence IN "
+                       "(SELECT sequence FROM events WHERE at_ns<? ORDER BY sequence LIMIT 512)", (cutoff,))
+        return count
+
+    @staticmethod
+    def _recover_receipt_capacity(root):
+        """Offline maintenance under the Core execution owner, without worker startup."""
+        folder = safe_directory(root / "service")
+        _private(folder, directory=True)
+        path = folder / "receipts.sqlite3"
+        _private(path)
+        check_sqlite_sidecars(path)
+        db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=10)
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            ledger_archive.install(db, service=True)
+            before = ledger_archive.storage(db, headroom(path), detailed=True)
+            if not before["archive_valid"]:
+                db.commit()
+                return _reply("rejected", reason="service_archive_invalid")
+            if not ledger_archive.maintenance_fits(before):
+                return _reply("rejected", reason="service_receipt_capacity_unavailable")
+            count = CoreService._compact_history(db, recovery=True)
+            if not ledger_archive.verify(db):
+                raise ledger_archive.ArchiveError("Service archive verification failed")
+            db.execute("UPDATE archive_manifest SET closed=0")
+            after = ledger_archive.storage(db, headroom(path), detailed=True)
+            if after["admission_closed"]:
+                return _reply("rejected", reason="service_receipt_capacity_unavailable")
+            db.commit()
+            return _reply("known", {"archived": count, "before": before, "after": after})
+        finally:
+            db.close()
 
     @staticmethod
     def _view(row):
@@ -479,11 +609,11 @@ class CoreService:
             # Insertion order survives clock corrections. Rejected controls
             # cannot replace the last observation of the actual turn.
             rows = db.execute(f"""
-                SELECT origin.operation_id AS original, latest.* FROM receipts origin
-                JOIN receipts latest ON latest.rowid=coalesce((
-                    SELECT rowid FROM receipts WHERE action='resume' AND state!='refused'
+                SELECT origin.operation_id AS original, latest.* FROM receipt_history origin
+                JOIN receipt_history latest ON latest.operation_id=coalesce((
+                    SELECT operation_id FROM receipt_history WHERE action='resume' AND state!='refused'
                       AND {_RESUMED_TURN}=origin.operation_id AND member_id=origin.member_id
-                    ORDER BY rowid DESC LIMIT 1), origin.rowid)
+                    ORDER BY receipt_order DESC LIMIT 1), origin.operation_id)
                 WHERE origin.action='run' AND origin.operation_id IN ({ids})""", tuple(originals))
             return {row["original"]: self._view(row) for row in rows}
 
@@ -728,9 +858,8 @@ class CoreService:
         if (action not in {"migrate_deployment", "rollback_deployment"} and "expected_version" in arguments
                 and (type(arguments["expected_version"]) is not int or arguments["expected_version"] < 0)):
             raise ValueError("Invalid binding version")
-        if action == "run" and (type(arguments["objective"]) is not str
-                                or not arguments["objective"].strip()):
-            raise ValueError("Objective is required")
+        if action == "run":
+            validate_submit(arguments["member_id"], arguments["operation_id"], arguments["objective"])
         if action == "events":
             cursor = arguments["cursor"]
             if (type(cursor) is not dict or set(cursor) != {"epoch", "after"}
@@ -790,9 +919,9 @@ class CoreService:
         if self.core.humans.is_admin(actor_human_id):
             return True
         owner_row = db.execute(
-            "SELECT owner_human_id FROM receipt_owners WHERE operation_id=?", (row["operation_id"],)
+            "SELECT owner_human_id FROM receipt_history WHERE operation_id=?", (row["operation_id"],)
         ).fetchone()
-        if owner_row is not None:
+        if owner_row is not None and owner_row[0] is not None:
             return owner_row["owner_human_id"] == actor_human_id
         member_id = row["member_id"]
         if member_id and _ID.fullmatch(member_id):
@@ -1022,6 +1151,12 @@ class CoreService:
                                 allow_env=arguments.get("allow_env", False),
                                 actor_human_id=actor_human_id,
                             )
+                    except ConnectionConflict as error:
+                        saved = {key: error.saved[key] for key in (
+                            "connection_id", "provider", "model", "protocol", "auth_method",
+                            "reasoning_effort", "allow_env") if key in error.saved}
+                        saved["resolution"] = "Use the saved settings or choose a new connection ID."
+                        return _reply("rejected", saved, error.reason)
                     except ApiKeyRegistrationError as error:
                         return _reply("rejected", reason=error.reason)
                     return _reply("known", {key: registered[key] for key in (
@@ -1066,14 +1201,14 @@ class CoreService:
                 if action == "lookup":
                     with self._database() as db:
                         self._reconcile_assignments(db, arguments["operation_id"])
-                        row = db.execute("SELECT * FROM receipts WHERE operation_id=?",
+                        row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?",
                                          (arguments["operation_id"],)).fetchone()
                         if row is not None and not self._receipt_visible(db, row, actor_human_id):
                             row = None
                     if row and row["action"] == "model_recovery_fence" and row["state"] == "unknown":
                         model_recovery.reconcile(self, row)
                         with self._database() as db:
-                            row = db.execute("SELECT * FROM receipts WHERE operation_id=?",
+                            row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?",
                                              (arguments["operation_id"],)).fetchone()
                             if row is not None and not self._receipt_visible(db, row, actor_human_id):
                                 row = None
@@ -1396,7 +1531,7 @@ class CoreService:
                 return _reply("rejected", reason="invalid_initial_note")
             self.core.connection(arguments["connection_id"], actor_human_id=actor)
         with self._database() as db:
-            row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+            row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
             if row:
                 if row["request_hash"] != fingerprint or not self._receipt_visible(db, row, actor):
                     return _reply("rejected", reason="operation_conflict")
@@ -1406,7 +1541,7 @@ class CoreService:
                     "SELECT 1 FROM receipts WHERE member_id=? AND state IN ('accepted','running','unknown') LIMIT 1",
                     (member,)).fetchone()):
                 return _reply("rejected", reason="member_busy")
-            if headroom(self._path)["admission_closed"]:
+            if self._receipts_closed(db):
                 return _reply("rejected", reason="service_receipt_capacity_unavailable")
             now = time.time_ns()
             db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
@@ -1453,13 +1588,17 @@ class CoreService:
         with self._database() as db:
             if pending:
                 self._reconcile_assignments(db, op)
-            row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+            row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
             if row:
                 if not self._receipt_visible(db, row, owner):
                     return _reply("rejected", reason="operation_conflict")
                 if row["request_hash"] != fingerprint:
                     return _reply("rejected", reason="operation_conflict")
-                prior = json.loads(row["outcome"])
+                prior = _receipt_data(row)
+                if prior is None:
+                    return _reply("unknown", reason="receipt_unavailable")
+                if row["state"] == "refused":
+                    return _reply("rejected", reason=receipt_outcome(prior)["reason"])
                 if action in _LOCAL_ACCOUNT_ACTIONS and (
                         row["state"] in {"unknown", "accepted"} or prior.get("reason") == "account_action_unavailable"
                         and self.core.account_lookup(op)["reason"] == "account_binding_unresolved"):
@@ -1487,8 +1626,8 @@ class CoreService:
                 if db.execute("SELECT 1 FROM receipts WHERE member_id=? AND state IN ('unknown','accepted','running') LIMIT 1",
                               (member,)).fetchone():
                     return _reply("rejected", reason="original_operation_unresolved")
-            if action != "login_cancel" and headroom(self._path)["admission_closed"]:
-                return _reply("rejected", reason="service_receipt_capacity_unavailable")
+            if action != "login_cancel" and self._receipts_closed(db):
+                return self._capacity_refusal(db, op, fingerprint, action, member, owner)
             now = time.time_ns()
             db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
                        (op, fingerprint, action, member, "accepted", now, now, canonical({})))
@@ -1506,7 +1645,7 @@ class CoreService:
                     self._update(db, op, "", "settled", _reply("rejected", reason="worker_unavailable"))
             with self._database() as db:
                 return _reply("known", self._view(db.execute(
-                    "SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()))
+                    "SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()))
         try:
             if action in _LOCAL_ACCOUNT_ACTIONS:
                 outcome = self._local_account(action, arguments, actor_human_id=owner)
@@ -1635,11 +1774,13 @@ class CoreService:
         member = item["member_id"]
         row = dict(item, brain_state="unavailable", habitat_state="unavailable", autonomy={"state": "unavailable"})
         unavailable = list(item.get("unavailable", ()))
+        if item["availability"] not in {"available", "expiring"}:
+            return row
         try:
             observed = self.core.brain(member, "read")
             brain = _summary(observed)
-            row["brain_state"] = brain["brain_state"] or brain["reason"] or "unavailable"
             if observed["status"] == "known":
+                row["brain_state"] = brain["brain_state"] or "unavailable"
                 row["brain_generation"] = brain["generation"]
                 route = self.core._route(member, (observed.get("result") or {}).get("brain") or {})
                 if isinstance(route, dict):
@@ -1659,11 +1800,16 @@ class CoreService:
                                     reason = self.core._codex.issue(subscriptions.get(binding["account_id"]), route)
                                 if reason:
                                     row["model_hold_reason"] = reason
+            else:
+                unavailable.append("brain")
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
             unavailable.append("brain")
         try:
             habitat = _summary(self.core.execute("habitats", "read", {"member_id": member}))
-            row["habitat_state"] = habitat["habitat_state"] or habitat["reason"] or "unavailable"
+            if habitat["status"] == "known":
+                row["habitat_state"] = habitat["habitat_state"] or "unavailable"
+            else:
+                unavailable.append("habitat")
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
             unavailable.append("habitat")
         try:
@@ -1672,28 +1818,33 @@ class CoreService:
             unavailable.append("autonomy")
         if unavailable:
             row["unavailable"] = unavailable
+            if set(unavailable).intersection({"brain", "habitat", "autonomy", "activity_recovery", "lifecycle"}):
+                row.update(availability="unavailable", availability_reason="member_status_unavailable",
+                           next_step="check_member_status")
         return row
 
     def _operation_window(self, *, start, limit, target, actor_human_id=None):
+        clauses, args = [], []
+        if target:
+            clauses.append("operation_id=?")
+            args.append(target)
+        if actor_human_id is not None and not self.core.humans.is_admin(actor_human_id):
+            # Match _receipt_visible. An explicit owner takes precedence over
+            # the creator fallback used for pre-login receipts. Filter before
+            # paging so opening a snapshot need not load every archived row.
+            owned = self.core.humans.members_for_creator(actor_human_id)
+            clauses.append("(owner_human_id=? OR (owner_human_id IS NULL "
+                           "AND member_id IN (SELECT value FROM json_each(?))))")
+            args.extend((actor_human_id, canonical(owned)))
+        scope = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self._database() as db:
             db.execute("BEGIN")
-            if actor_human_id is None or self.core.humans.is_admin(actor_human_id):
-                scope, args = (" WHERE operation_id=?", (target,)) if target else ("", ())
-                total = db.execute("SELECT count(*) FROM receipts" + scope, args).fetchone()[0]
-                rows = db.execute("SELECT operation_id,member_id,action,state,created_ns AS created_at_ns,"
-                                  "updated_ns AS updated_at_ns FROM receipts" + scope +
-                                  " ORDER BY state='unknown' DESC,state IN ('accepted','running') DESC,"
-                                  "updated_ns DESC,operation_id LIMIT ? OFFSET ?", (*args, limit, start))
-                return [dict(row) for row in rows], total, self._event_end(db)
-            scope, args = (" WHERE operation_id=?", (target,)) if target else ("", ())
-            all_rows = db.execute(
-                "SELECT operation_id,member_id,action,state,created_ns AS created_at_ns,"
-                "updated_ns AS updated_at_ns FROM receipts" + scope +
-                " ORDER BY state='unknown' DESC,state IN ('accepted','running') DESC,"
-                "updated_ns DESC,operation_id", args,
-            ).fetchall()
-            visible = [dict(row) for row in all_rows if self._receipt_visible(db, row, actor_human_id)]
-            return visible[start:start + limit], len(visible), self._event_end(db)
+            total = db.execute("SELECT count(*) FROM receipt_history" + scope, args).fetchone()[0]
+            rows = db.execute("SELECT operation_id,member_id,action,state,created_ns AS created_at_ns,"
+                              "updated_ns AS updated_at_ns FROM receipt_history" + scope +
+                              " ORDER BY state='unknown' DESC,state IN ('accepted','running') DESC,"
+                              "updated_ns DESC,operation_id LIMIT ? OFFSET ?", (*args, limit, start))
+            return [dict(row) for row in rows], total, self._event_end(db)
 
     def _operation_status(self, *, actor_human_id=None):
         rows, total, sequence = self._operation_window(start=0, limit=50, target=None, actor_human_id=actor_human_id)
@@ -1761,6 +1912,8 @@ class CoreService:
         visible_lifecycle_ids = [item["member_id"] for item in directory]
         decisions = sections.read("lifecycle", lambda: self.core._decisions.visible_status(
             visible_lifecycle_ids), {})
+        # Retention uses the registry wall clock, independent of the decision clock.
+        now = time.time_ns()
         for item in directory:
             member = item["member_id"]
             decision = decisions.get(member, {})
@@ -1797,12 +1950,19 @@ class CoreService:
             if disclosure_count:
                 state_loss_members.append(member)
                 total_state_loss_disclosures += disclosure_count
+            local = status_pages.Sections()
+            availability, reason, next_step = _member_availability(item, now, term_stage)
+            identity = item["identity_state"]
+            deadline = item.get("retention_until_ns")
             row = {"member_id": member, "display_name": item["name"],
-                "identity_state": item["identity_state"],
+                "identity_state": identity if identity in ("registered", "preparing", "removed") else "unknown",
+                "availability": availability, "availability_reason": reason, "next_step": next_step,
+                "retention_until_ns": deadline if type(deadline) is int else None,
                 "creator_human_id": item.get("creator_human_id"),
                 "creator_label": item.get("creator_label"),
                 "restart_recovery": dict(self._restart_recovery.get(member, {})) or None,
-                "activity_recovery": self._pauses.status(member) if is_admin or item.get("creator_human_id") == owner else None,
+                "activity_recovery": local.read("activity_recovery", lambda: self._pauses.status(member), None)
+                    if is_admin or item.get("creator_human_id") == owner else None,
                 "lifecycle": {
                     "admissions_closed": bool(decision.get("admissions_closed")),
                     "active_control_count": len(member_active_controls),
@@ -1819,7 +1979,10 @@ class CoreService:
                     },
                 }}
             if "lifecycle" in sections.unavailable:
-                row.update(lifecycle=None, unavailable=["lifecycle"])
+                row["lifecycle"] = None
+                local.unavailable.add("lifecycle")
+            if local.unavailable:
+                row["unavailable"] = sorted(local.unavailable)
             members.append(row)
         rows, operation_total, sequence, unresolved = sections.read(
             "operations", lambda: self._operation_status(actor_human_id=owner), ([], 0, None, set()))
@@ -1916,6 +2079,8 @@ class CoreService:
         keys = {item["connection_id"]: item["credential"]["ready"] for item in connections_overview["connections"]}
         visible_member_set = set(visible_lifecycle_ids)
         priority = unresolved | set(state_loss_members) | set(b55_members) | set(stage_a_members)
+        expiring = {row["member_id"] for row in members if row["availability"] == "expiring"}
+        priority.update(expiring)
         priority.update(row["member_id"] for row in active_controls)
         priority.update(row["member_id"] for row in resources["activities"]
                         if row["state"] != "ended" and (is_admin or row.get("member_id") in visible_member_set))
@@ -1972,13 +2137,15 @@ class CoreService:
                       "instance_id": self._epoch, "pid": os.getpid(), "retention": self._retention,
                       "autonomy": dict(self._autonomy_status),
                       "subscription_evidence": self._subscriptions.status(subscriptions.values()),
-                      "control_storage": headroom(self._path),
+                      "control_storage": sections.read("control_storage", self._receipt_storage,
+                          {"alert": True, "admission_closed": True, "reason": "receipt_storage_unavailable"}),
                       "chat_storage": {key: flag for key, flag in resources.get("history", {}).get("physical", {}).items()
                                        if key in {"alert", "admission_closed"}},
                       "reminders": dict(reminder_eval)},
                       "current_human": self.core.humans.get(owner),
                       "members": members, "conversations": [], "conversations_available": fault is None,
                       "registered_members": registered, "status_pages": 1, "member_version": member_version,
+                      "expiring_members": len(expiring) if registered is not None else None,
                       "section_versions": versions,
                       "totals": {"members": member_total, "operations": operation_total,
                                  "login_attempts": login_total},
@@ -2114,32 +2281,50 @@ class CoreService:
         with self._lock:
             if action in {"run", "resume", "interrupt", "activity_stop"}:
                 recorded = self.core._resources.lookup(op)
-                if recorded.get("reason") == "operation_retired":
-                    return recorded
+                retired = recorded.get("reason") == "operation_retired"
+            else:
+                retired = False
             with self._database() as db:
-                row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+                row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
                 if row:
                     if not self._receipt_visible(db, row, receipt_owner):
                         return _reply("rejected", reason="operation_conflict")
                     if row["request_hash"] == fingerprint and row["state"] == "refused":
                         view = self._view(row)
                         return _reply("rejected", view, view["outcome"]["reason"])
+                    if retired and row["state"] != "refused":
+                        return recorded
                     return (_reply("known", self._view(row)) if row["request_hash"] == fingerprint else
                             _reply("rejected", reason="operation_conflict"))
 
-                closed = headroom(self._path)["admission_closed"]
+                if retired:
+                    return recorded
+                closed = self._receipts_closed(db)
                 if closed and action not in _CONTROLS and action != "stop":
-                    return _reply("rejected", reason="service_receipt_capacity_unavailable")
+                    return self._capacity_refusal(db, op, fingerprint, action, member, receipt_owner)
 
                 def refuse(reason):
                     if closed:
-                        return _reply("rejected", reason="service_receipt_capacity_unavailable")
+                        if headroom(self._path)["admission_closed"]:
+                            return _reply("unknown", reason="service_receipt_capacity_unavailable")
+                        return self._capacity_refusal(db, op, fingerprint, action, member, receipt_owner)
                     now = time.time_ns()
-                    db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
+                    db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?,?,?,?,?,?)",
                         (op, fingerprint, action, member, "refused", now, now, canonical({})))
                     db.execute("INSERT OR IGNORE INTO receipt_owners VALUES (?,?)", (op, receipt_owner))
-                    self._update(db, op, member, "refused", {"status": "rejected", "reason": reason}, now)
-                    row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+                    outcome = {"status": "rejected", "reason": reason}
+                    if reason == "running_habitat_required":
+                        outcome["next_action"] = "allocate_or_start_habitat"
+                    elif reason in {"original_operation_unresolved", "original_activity_unresolved"}:
+                        blocker = db.execute("SELECT * FROM receipts WHERE member_id=? "
+                            "AND state IN ('unknown','accepted','running') ORDER BY created_ns LIMIT 1",
+                            (member,)).fetchone()
+                        if blocker is None or self._receipt_visible(db, blocker, receipt_owner):
+                            original = ((_receipt_data(blocker) or {}).get("target_operation_id")
+                                        or blocker["operation_id"]) if blocker else op
+                            outcome.update(original_operation_id=original, next_action="lookup_original_operation")
+                    self._update(db, op, member, "refused", outcome, now)
+                    row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
                     return _reply("rejected", self._view(row), reason)
 
                 if self._closing:
@@ -2170,6 +2355,10 @@ class CoreService:
                     if observed["status"] != "known":
                         return _reply(observed["status"], reason=observed.get("reason"))
                     brain = (observed.get("result") or {}).get("brain") or {}
+                    if not self.core._member_available(member):
+                        return refuse("member_unavailable")
+                    if action == "run":
+                        validate_submit(member, op, arguments["objective"], brain["generation"])
                     connection = self.core._route(member, brain)
                     if connection is None:
                         return refuse("model_not_configured")
@@ -2183,10 +2372,18 @@ class CoreService:
                     if (action == "run" and not startup and self._auto_isolate_models
                             and recorded.get("reason") == "operation_unknown"
                             and (brain.get("state") in model_recovery.RECOVERABLE_STATES or member in self._restart_recovery)):
+                        if owner_human_id is not None and not habitat_ready(self.core, member):
+                            return refuse("running_habitat_required")
                         owner = self.core._resources.owner(member)
                         if model_recovery.prepare_foreground(self.core, member, op, brain, owner):
                             self._restart_recovery.pop(member, None)
-                        elif brain.get("state") == "unknown":
+                            refreshed = self.core.brain(member, "read")
+                            if refreshed["status"] != "known":
+                                return refuse("original_operation_unresolved")
+                            brain = refreshed["result"]["brain"]
+                        elif brain.get("state") == "unknown" and not (
+                                owner is None and owner_human_id is not None
+                                and failed_open(self.core, member, brain["generation"])):
                             return refuse("original_operation_unresolved")
                     if action == "resume":
                         expected_target = arguments.get("target_operation_id", expected_target)
@@ -2203,21 +2400,64 @@ class CoreService:
                                 return refuse("original_turn_unavailable")
                         if not isinstance(target, str) or not _ID.fullmatch(target):
                             return refuse("original_activity_unavailable")
-                if action == "run":
-                    from .activity import reserve
-                    admitted, account = reserve(self.core, member, op, arguments["objective"],
-                                                request_kind="autonomous" if startup else "human")
-                    if admitted["status"] != "known":
-                        return refuse(admitted.get("reason") or "activity_admission_unavailable")
                 now = time.time_ns()
-                db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
-                    (op, fingerprint, action, member, "accepted", now, now, canonical({})))
-                db.execute("INSERT OR IGNORE INTO receipt_owners VALUES (?,?)", (op, receipt_owner))
                 accepted = {"account_binding": account} if account else {}
                 if target is not None:
                     accepted["target_operation_id"] = target
-                self._update(db, op, member, "accepted", accepted, now)
-                row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+                if action in {"run", "resume"}:
+                    accepted.update(generation=max(1, brain["generation"]), execution_id=self.core._activity_instance)
+                if action == "run":
+                    from .activity import reserve
+                    accepted["demand_hash"] = digest(arguments["objective"])
+                if action == "run" and not startup:
+                    existing = recorded.get("result") or {}
+                    if recorded["status"] == "known" and existing.get("request_kind") != "autonomous":
+                        if existing.get("member_id") != member or existing.get("demand_hash") != digest(arguments["objective"]):
+                            return refuse("operation_conflict")
+                        return refuse("original_activity_unresolved")
+                    if existing.get("request_kind") != "autonomous":
+                        previous = self.core.brain(member, "lookup", operation_id=op)
+                        if previous.get("reason") != "operation_not_found":
+                            return refuse("original_activity_unresolved")
+                    # Bind the request and its human owner together before crossing
+                    # databases. A crash here leaves an intent, never a runnable job.
+                    intent = {**accepted, "status": "unknown", "reason": "service_admission_interrupted",
+                              "next_action": "lookup_original_operation"}
+                    db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
+                               (op, fingerprint, action, member, "unknown", now, now, canonical(intent)))
+                    db.execute("INSERT INTO receipt_owners VALUES (?,?)", (op, receipt_owner))
+                    db.commit()
+                    try:
+                        admitted, account = reserve(self.core, member, op, arguments["objective"],
+                            request_kind="human", require_habitat=owner_human_id is not None)
+                        if admitted["status"] == "rejected":
+                            return refuse(admitted.get("reason") or "activity_admission_unavailable")
+                        if admitted["status"] != "known":
+                            return _reply("unknown", reason=admitted.get("reason"))
+                        if account:
+                            accepted["account_binding"] = account
+                        self._update(db, op, member, "accepted", accepted)
+                        db.commit()
+                    except (OSError, sqlite3.Error, ValueError):
+                        db.rollback()
+                        self._handoff_failed(db, action, arguments, accepted, "service_receipt_unavailable")
+                        db.commit()
+                        raise
+                else:
+                    if action == "run":
+                        # Autonomous startup already has a durable invitation and
+                        # reconciles unclaimed grants independently during startup.
+                        admitted, account = reserve(self.core, member, op, arguments["objective"],
+                                                    request_kind="autonomous")
+                        if admitted["status"] != "known":
+                            return refuse(admitted.get("reason") or "activity_admission_unavailable")
+                        if account:
+                            accepted["account_binding"] = account
+                    db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
+                        (op, fingerprint, action, member, "accepted", now, now, canonical({})))
+                    db.execute("INSERT INTO receipt_owners VALUES (?,?)", (op, receipt_owner))
+                    self._update(db, op, member, "accepted", accepted, now)
+                row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
             if action not in _CONTROLS:
                 self._active[member] = op
             else:
@@ -2229,48 +2469,80 @@ class CoreService:
                     self._restart_recovery[member] = {"operation_id": target,
                         "state": "blocked", "reason": "activity_stopped"}
             execution_arguments = {**arguments, "target_operation_id": target} if target is not None else arguments
-            worker = threading.Thread(target=self._perform, args=(action, execution_arguments, account),
-                                      kwargs={"recovery_attempt": recovery_attempt} if recovery_attempt else {},
-                                      name="reef-operation-" + op, daemon=False)
-            self._workers[op] = worker
             try:
+                worker = threading.Thread(target=self._run_worker,
+                                          args=(self._perform, action, execution_arguments, account),
+                                          kwargs={"recovery_attempt": recovery_attempt} if recovery_attempt else {},
+                                          name="reef-operation-" + op, daemon=False)
+                self._workers[op] = worker
                 worker.start()
                 if action in _CONTROLS or action == "resume":
                     self._pauses.forget(member, target)
-            except RuntimeError:
-                self._workers.pop(op, None)
-                if action == "run":
-                    self._release_unused_run(member, op, "worker_unavailable")
-                if self._active.get(member) == op:
-                    self._active.pop(member, None)
-                if action in _CONTROLS:
-                    self._controls.discard(member)
+            except (RuntimeError, OSError):
+                self._forget_worker(op, member, action)
                 with self._database() as db:
-                    self._update(db, op, member, "settled",
-                                 {"status": "rejected", "reason": "worker_unavailable"})
-                    row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+                    self._handoff_failed(db, action, arguments, accepted, "worker_unavailable")
+                    row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
             return _reply("known", self._view(row))
 
-    def _release_unused_run(self, member, op, reason):
-        """Reconcile a failed handoff only if neither journal has an execution."""
+    def _run_worker(self, perform, action, arguments, account, **options):
+        # start() can raise after launching the thread. Revocation under
+        # the submit lock must win before this worker acquires its permit.
+        with self._lock:
+            if self._workers.get(arguments["operation_id"]) is not threading.current_thread():
+                return
+        perform(action, arguments, account, **options)
+
+    def _forget_worker(self, op, member, action):
+        if self._active.get(member) == op:
+            self._active.pop(member, None)
+        if action in _CONTROLS:
+            self._controls.discard(member)
+        self._workers.pop(op, None)
+
+    def _handoff_failed(self, db, action, arguments, accepted, reason):
+        op, member = arguments["operation_id"], arguments["member_id"]
+        if action == "run" and not self._release_unused_run(member, op, accepted["demand_hash"], reason):
+            self._update(db, op, member, "unknown", {**accepted, "status": "unknown",
+                "reason": "service_admission_interrupted", "original_operation_id": op,
+                "next_action": "lookup_original_operation"})
+            return
+        self._update(db, op, member, "settled", {**accepted, "status": "rejected", "reason": reason,
+                                                "operation_state": "not_started"})
+
+    def _release_unused_run(self, member, op, demand_hash, reason):
         try:
             if self.core.brain(member, "lookup", operation_id=op).get("reason") != "operation_not_found":
                 return False
-            released = self.core._resources.finish(op, "ended", reason=reason, worker_quiescent=True,
-                                                   unused_for=member)
-            return (released.get("result") or {}).get("state") == "ended"
+            return release_unused(self.core, member, op, demand_hash, reason)
         except (OSError, ValueError, sqlite3.Error):
-            # Startup can review the reservation if storage was unavailable.
             return False
+
+    def _observe_chat_activity(self, member, original, phase, reason=None):
+        # A separate chat write cannot invalidate a durable service receipt
+        # or prevent a pause, resource reconciliation or model isolation.
+        if not self.core.conversations_enabled or getattr(self.core, "_conversations_fault", None):
+            return
+        from .chat import store
+        try:
+            store(self.core).observe_activity(member, original, phase, reason=reason)
+        except ConversationStoreMalformed as error:
+            self._report_conversations_fault(error)
+        except (OSError, sqlite3.Error):
+            # The wake remains pending for evidence-only recovery at startup.
+            pass
 
     def _perform(self, action, arguments, account=None, *, recovery_attempt=None):
         op, member = arguments["operation_id"], arguments["member_id"]
+        running, started = {}, False
         try:
             with self._lock, self._database() as db:
-                running = {"account_binding": account} if account else {}
-                if arguments.get("target_operation_id") is not None:
-                    running["target_operation_id"] = arguments["target_operation_id"]
+                row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
+                running = _receipt_data(row)
+                if running is None:
+                    raise ValueError("Receipt evidence unavailable")
                 self._update(db, op, member, "running", running)
+            started = True
             if action in {"run", "resume", "interrupt", "activity_stop"}:
                 outcome = self.core.brain(member, "interrupt" if action == "activity_stop" else action,
                     operation_id=op, objective=arguments.get("objective"), wait_seconds=None,
@@ -2303,10 +2575,28 @@ class CoreService:
         except BaseException:
             summary, state = {"status": "unknown", "reason": "service_execution_interrupted"}, "unknown"
         finally:
+            if not started:
+                summary = {"status": "rejected", "reason": "service_receipt_unavailable",
+                           "operation_state": "not_started"}
+                state = "settled"
             if action == "run" and not summary.get("turn_id") and (state == "unknown" or summary["status"] == "rejected"):
                 reason = "model_request_not_started" if state == "unknown" else summary.get("reason")
-                if self._release_unused_run(member, op, reason) and state == "unknown":
-                    summary, state = {"status": "known", "reason": reason, "operation_state": "failed"}, "settled"
+                if self._release_unused_run(member, op, digest(arguments["objective"]), reason):
+                    if state == "unknown":
+                        summary = {"status": "known", "reason": reason, "operation_state": "failed"}
+                    else:
+                        summary["operation_state"] = "not_started"
+                    state = "settled"
+                elif not started:
+                    summary.update(status="unknown", operation_state="unknown")
+                    state = "unknown"
+            if action in {"run", "resume"}:
+                for key in ("generation", "execution_id", "demand_hash"):
+                    if key in (running or {}) and summary.get(key) is None:
+                        summary[key] = running[key]
+                if state == "unknown":
+                    summary.update(original_operation_id=arguments.get("target_operation_id") or op,
+                                   next_action="reconcile_original_operation")
             if recovery_attempt:
                 summary.update(automatic=True, recovery_attempt=recovery_attempt)
             if account is not None:
@@ -2323,16 +2613,15 @@ class CoreService:
                     if action in _CONTROLS and (summary.get("activity") or {}).get("state") == "ended":
                         target = arguments["target_operation_id"]
                         self._settle_activity_receipts(member, target)
-                        if self.core.conversations_enabled and summary.get("operation_state") == "cancelled":
-                            from .chat import store
-                            store(self.core).observe_activity(member, target, "cancelled")
-                    if action in {"run", "resume"} and self.core.conversations_enabled:
-                        from .chat import store
+                        if summary.get("operation_state") == "cancelled":
+                            self._observe_chat_activity(member, target, "cancelled")
+                    if (action in {"run", "resume"}
+                            and not (action == "resume" and summary["status"] == "rejected")):
                         phase = summary.get("operation_state")
                         observed_state = phase if phase in {"completed", "failed", "cancelled", "held",
-                            "auth_required", "waiting_permission"} else "unknown"
-                        store(self.core).observe_activity(member, summary.get("turn_id") or op,
-                                                          observed_state, reason=summary.get("reason"))
+                            "auth_required", "waiting_permission", "not_started"} else "unknown"
+                        original = arguments.get("target_operation_id") or op
+                        self._observe_chat_activity(member, original, observed_state, summary.get("reason"))
                     if action in {"run", "resume"}:
                         original = arguments.get("target_operation_id") or summary.get("turn_id") or op
                         grant = (self.core._resources.lookup(original).get("result") or {})
@@ -2345,11 +2634,8 @@ class CoreService:
                 except (OSError, sqlite3.Error):
                     if action in {"run", "resume"} and state == "unknown":
                         self._recovery.lost_receipt(member, arguments.get("target_operation_id") or op, op, summary)
-                if self._active.get(member) == op:
-                    self._active.pop(member, None)
-                if action in _CONTROLS:
-                    self._controls.discard(member)
-                self._workers.pop(op, None)
+                finally:
+                    self._forget_worker(op, member, action)
                 if (action in {"run", "resume"} and state == "unknown") or action in _CONTROLS:
                     self._recovery.isolate_if_safe(member, arguments.get("target_operation_id") or op)
 
@@ -2386,7 +2672,7 @@ class CoreService:
                     if wake["state"] == "accepted":
                         # The handoff fence precedes submission. Never retry a
                         # missing, interrupted or otherwise unconfirmed receipt.
-                        receipt = db.execute("SELECT state,outcome FROM receipts WHERE operation_id=? "
+                        receipt = db.execute("SELECT state,outcome FROM receipt_history WHERE operation_id=? "
                                              "AND member_id=?", (wake["operation_id"], member)).fetchone()
                         outcome = json.loads(receipt["outcome"]) if receipt and receipt["state"] == "settled" else {}
                         wake.update(state=outcome.get("operation_state") or outcome.get("status") or "unknown",
@@ -2492,7 +2778,8 @@ class CoreService:
                     self._recovery.repair_next()
                 if not headroom(self._path)["admission_closed"]:
                     with self._lock, self._database() as db:
-                        self._compact_history(db)
+                        if not self._receipts_closed(db):
+                            self._compact_history(db)
                     self.core._autonomy.compact()
                     self._sign_in.compact()
             except (OSError, sqlite3.Error, ValueError):
@@ -2542,12 +2829,18 @@ class CoreService:
             return _reply("rejected", reason="mailbox_busy")
         try:
             with self._lock:
+                # A personal IMAP worker can outlive the global evaluation.
+                if owner in self._human_reminder_workers:
+                    return _reply("rejected", reason="mailbox_busy")
                 reason = settings.replace(**arguments)
                 if reason:
                     return _reply("rejected", reason=reason)
                 if is_admin:
                     self._apply_mailbox(settings.mailbox)
                 else:
+                    self._human_reminder_next_at.pop(owner, None)
+                    self._human_reminder_backoff.pop(owner, None)
+                    self._human_reminder_status.pop(owner, None)
                     self._next_reminder_at = 0.0
                 return _reply("known", settings.status())
         finally:
@@ -2570,7 +2863,9 @@ class CoreService:
         if type(state) is not str or _REASON.fullmatch(state) is None:
             state = "unavailable"
         summary = {"reply_poll_state": state}
-        for name in ("birth_clock_stopped_count", "termination_clock_stopped_count"):
+        summary["reply_scan_complete"] = state == "polled" and result.get("scan_complete", True) is True
+        for name in ("birth_clock_stopped_count", "termination_clock_stopped_count",
+                     "no_reply_count", "unconfirmed_reply_count"):
             value = result.get(name) if isinstance(result, dict) else 0
             summary[name] = value if type(value) is int and value >= 0 else 0
         return summary
@@ -2580,11 +2875,7 @@ class CoreService:
             summary = self._reply_poll_summary(poller.poll_replies(self.core))
             ok = summary["reply_poll_state"] != "unavailable"
         except Exception:
-            summary = {
-                "reply_poll_state": "unavailable",
-                "birth_clock_stopped_count": 0,
-                "termination_clock_stopped_count": 0,
-            }
+            summary = self._reply_poll_summary(None)
             ok = False
         now_mono = time.monotonic()
         with self._lock:
@@ -2664,11 +2955,7 @@ class CoreService:
             birth_result = None
             termination_result = None
             failed = False
-            reply_summary = {
-                "reply_poll_state": "not_configured",
-                "birth_clock_stopped_count": 0,
-                "termination_clock_stopped_count": 0,
-            }
+            reply_summary = self._reply_poll_summary({"state": "not_configured"})
             if self._reminder_reply_poller is not None:
                 try:
                     reply_summary = self._reply_poll_summary(
@@ -2716,7 +3003,7 @@ class CoreService:
                 "termination_sent_count": len((termination_result or {}).get("sent_member_ids", [])),
                 "termination_timed_out_count": len((termination_result or {}).get("timed_out_member_ids", [])),
                 **{key: birth_result.get(key, 0) + termination_result.get(key, 0)
-                   for key in ("retry_pending_count", "delivery_failure_count")},
+                   for key in ("retry_pending_count", "delivery_failure_count", "delivery_uncertain_count")},
                 **reply_summary,
             }
             with self._lock:
@@ -2731,7 +3018,7 @@ class CoreService:
         pending = set(self.core.habitats.pending_allocations(self.core.context))
         with self._database() as db:
             receipts = db.execute("SELECT * FROM receipts WHERE state='unknown' AND action IN "
-                                  "('allocate','habitat_apply_suggestion','migrate_ports','release_ports',"
+                                  "('allocate','start','habitat_apply_suggestion','migrate_ports','release_ports',"
                                   "'migrate_deployment','rollback_deployment')").fetchall()
         for receipt in receipts:
             member, operation = receipt["member_id"], receipt["operation_id"]
@@ -2739,11 +3026,26 @@ class CoreService:
                 pending.add((member, operation))
                 continue
             try:
-                result = self.core.habitats.lookup(self.core.context, operation)
-                if (result.status != "known" or result.result.get("action") != receipt["action"]
-                        or result.result.get("request_digest") != receipt["request_hash"]):
-                    continue
-                outcome = _summary(_reply("known", result.result))
+                if receipt["action"] == "start":
+                    # This path only verifies the original launch. A running
+                    # peer must match its instance, and closing a reservation
+                    # requires durable proof it never reached dispatch.
+                    request = {"member_id": member, "operation_id": operation}
+                    if receipt["request_hash"] != digest(["start", request]) or receipt_data(receipt) is None:
+                        continue
+                    result = self.core.habitats.reconcile_start(self.core.context, member, operation)
+                    saved = result.result or {}
+                    if (result.status != "known" or (saved.get("habitat") or {}).get("member_id") != member
+                            or saved.get("operation_state") not in {"completed", "failed"}
+                            or saved["operation_state"] == "failed" and saved.get("dispatched") is not False):
+                        continue
+                    outcome = _summary(_reply("known", saved, saved.get("reason")))
+                else:
+                    result = self.core.habitats.lookup(self.core.context, operation)
+                    if (result.status != "known" or result.result.get("action") != receipt["action"]
+                            or result.result.get("request_digest") != receipt["request_hash"]):
+                        continue
+                    outcome = _summary(_reply("known", result.result))
             except (OSError, ValueError, sqlite3.Error, TypeError, AttributeError, KeyError):
                 # Preserve an unverifiable request without blocking other guests.
                 continue
@@ -2783,7 +3085,7 @@ class CoreService:
             if member in self._active or member in self._controls:
                 return _reply("rejected", reason="member_busy")
             with self._database() as db:
-                receipt = db.execute("SELECT * FROM receipts WHERE operation_id=?", (operation,)).fetchone()
+                receipt = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (operation,)).fetchone()
             service_hash = None
             if receipt:
                 if receipt["member_id"] != member or receipt["state"] not in {"unknown", "settled"}:
@@ -2814,6 +3116,7 @@ class CoreService:
         can release an owner with an uncertain remote effect.
         """
         self._restart_recovery = {}
+        recover_human(self)
         pending_stops = set()
         unfinished_controls = {}
         originals = self.core._resources.unfinished_activities()
@@ -2866,7 +3169,9 @@ class CoreService:
                 and (brain.get("result") or {}).get("brain", {}).get("turn_id") == original
                 and (brain.get("result") or {}).get("operation_state") in {"completed", "failed", "cancelled"}
                 and all(item["state"] == "settled" for item in dispatches))
-            if unused or terminal:
+            # A human service receipt is reconstructed only from the exact
+            # command, binding and dispatches by recover_human above.
+            if (unused or terminal) and (grant["request_kind"] == "autonomous" or grant.get("foreground")):
                 self.core._resources.finish(original, "ended", worker_quiescent=True,
                     reason="unused_grant_reconciled" if unused else "original_completion_reconciled")
                 self._settle_activity_receipts(member, original)
@@ -2994,6 +3299,9 @@ class CoreService:
         if (observed["status"] != "known" or grant.get("request_kind") not in {"autonomous", "human"}
                 or grant.get("member_id") != member or grant.get("state") != "ended"):
             return
+        if grant["request_kind"] == "human" and not grant.get("fenced_by"):
+            recover_human(self, target=(member, original))
+            return
         with self._database() as db:
             rows = db.execute("SELECT * FROM receipts WHERE member_id=? "
                 "AND action IN ('run','resume','activity_stop','interrupt') "
@@ -3049,7 +3357,8 @@ class CoreService:
                     with self._database() as db:
                         unresolved = db.execute("SELECT 1 FROM receipts WHERE member_id=? "
                             "AND state IN ('unknown','accepted','running') LIMIT 1", (member,)).fetchone()
-                    yield allowed and unresolved is None and not headroom(self._path)["admission_closed"]
+                        closed = self._receipts_closed(db)
+                    yield allowed and unresolved is None and not closed
 
             # Laya can take time; neither the UI nor a stop command waits on the
             # service mutex while it ranks the already feasible arrangements.

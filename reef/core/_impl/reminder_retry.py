@@ -26,7 +26,7 @@ def failed(db, episode, now):
 
 class RetrySummary:
     def __init__(self):
-        self.pending = self.failures = 0
+        self.pending = self.failures = self.uncertain = 0
 
     def waiting(self, db, episode, now):
         row = previous(db, episode)
@@ -45,4 +45,5 @@ class RetrySummary:
         return count == 1
 
     def view(self):
-        return {"retry_pending_count": self.pending, "delivery_failure_count": self.failures}
+        return {"retry_pending_count": self.pending, "delivery_failure_count": self.failures,
+                "delivery_uncertain_count": self.uncertain}

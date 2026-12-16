@@ -273,10 +273,14 @@ class HabitatTests(HabitatFixture):
                  (valid, None), (valid, "invalid-boot-id"), (None, valid))
         for recorded, current in cases:
             with self.subTest(recorded=recorded, current=current):
-                self.driver.host_boot = recorded
+                # Simulate a persisted legacy identity. A current start
+                # rejects incomplete evidence before it can become a pin.
+                self.driver.host_boot = valid
                 member = self.create_member()
                 self.allocate(member)
                 self.start(member)
+                with self.manager._db(write=True) as db:
+                    db.execute("UPDATE instances SET host_boot=? WHERE member_id=?", (recorded, member))
                 with self.linux_proc(current):
                     observed = native.execute("habitats", self.command("read", member))
                     self.assertEqual(observed["result"]["habitat"]["state"], "unknown", observed)

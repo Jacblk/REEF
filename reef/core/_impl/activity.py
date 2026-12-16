@@ -1,6 +1,8 @@
 """Connect original brain operations to durable account and execution grants."""
 
-from reef.capabilities.contracts import CommandSpec, Field, Outcome
+import hashlib
+
+from reef.capabilities.contracts import COMMAND_BYTES, CommandSpec, Field, Outcome, json_copy
 from reef._foundation import digest
 from reef.brains import BrainsAdapter, ModelRequestPolicy, ModelStepError, RefreshUnknown
 
@@ -9,6 +11,48 @@ from .model_access import _MemberModel
 from .model_recovery import RECOVERABLE_STATES, prepare_foreground
 from .routes import (api_key_route, direct_route, local_no_auth_route, matches_grant,
                      matches_subscription, subscription_route)
+
+
+def validate_submit(member_id, operation_id, objective, generation=1):
+    """Apply the same fields and UTF-8 command envelope as Session.execute."""
+    arguments = {"member_id": member_id, "generation": max(1, generation), "prompt": objective}
+    BrainsAdapter.commands["submit"].validate(arguments)
+    if not objective.strip():
+        raise ValueError("Objective is required")
+    json_copy({"version": BrainsAdapter.version, "action": "submit",
+               "arguments": arguments, "operation_id": operation_id}, COMMAND_BYTES)
+
+
+def habitat_ready(core, member_id):
+    try:
+        allocation = core.habitats.allocation(core.context, member_id)
+        return allocation.state == "running" and core.habitats.verify(allocation)
+    except (PermissionError, OSError, ValueError):
+        return False
+
+
+def open_operation_id(core, member_id, generation):
+    name = "open" if generation == 1 else "open:" + str(generation)
+    return hashlib.sha256((core.profile["profile_id"] + member_id + name).encode()).hexdigest()[:32]
+
+
+def failed_open(core, member_id, generation):
+    """Positive evidence of a failed Reef session check before submit."""
+    if type(generation) is not int or generation < 1:
+        return False
+    op = open_operation_id(core, member_id, generation)
+    saved = core.brain(member_id, "lookup", operation_id=op)
+    result = saved.get("result") or {}
+    brain = result.get("brain") or {}
+    current = core.brain(member_id, "read")
+    return (saved["status"] == current["status"] == "known"
+            and (saved.get("operation") or {}).get("operation_id") == op
+            and result.get("operation_state") == brain.get("state") == "unknown"
+            and brain.get("member_id") == member_id and brain.get("generation") == generation
+            and (brain.get("connection") or {}).get("protocol") == "reef_agent"
+            and brain.get("session_id") is None and brain.get("turn_id") is None
+            and brain.get("reason") == "backend_outcome_unavailable"
+            and brain == current["result"]["brain"])
 
 
 def api_key_ready(core, connection):
@@ -39,16 +83,52 @@ def _unrecorded(receipt):
     return receipt["status"] == "unknown" and receipt.get("reason") == "operation_unknown"
 
 
-def _settle(core, original_id, outcome, *, worker_quiescent=False):
+def release_unused(core, member_id, operation_id, demand_hash, reason):
+    """Only the first, unclaimed reservation can be returned on handoff failure."""
+    prior = core._resources.lookup(operation_id)
+    grant = prior.get("result") or {}
+    if (prior["status"] != "known" or grant.get("member_id") != member_id
+            or grant.get("operation_id") != operation_id or grant.get("demand_hash") != demand_hash
+            or (grant.get("state") not in {"active", "ended"} and not (
+                grant.get("state") == "unknown" and grant.get("reason") == "operation_not_found"
+                and grant.get("stop_operation_id") and grant.get("stop_state") == "recovery_needed"))):
+        return False
+    result = core._resources.finish(operation_id, "ended", reason=reason, worker_quiescent=True,
+                                    expected=grant, unused_for=member_id)
+    return result["status"] == "known" and result["result"]["state"] == "ended"
+
+
+def _settle(core, original_id, outcome, *, worker_command=None):
+    """Controls and retries can observe a turn but cannot end it by failing."""
+    grant = core._resources.lookup(original_id).get("result") or {}
+    if grant.get("operation_id") != original_id or grant.get("state") == "ended":
+        return
+    worker_quiescent = worker_command is not None
+    if worker_quiescent and (grant.get("execution_id") != core._activity_instance
+                             or grant.get("execution_operation_id") != worker_command):
+        return reply("unknown", reason="execution_owner_unconfirmed")
     result = outcome.get("result") or {}
-    state = result.get("operation_state")
-    reason = outcome.get("reason") or (result.get("brain") or {}).get("reason")
-    if outcome["status"] == "unknown" or state == "unknown":
-        core._resources.finish(original_id, "unknown", reason=reason, worker_quiescent=worker_quiescent)
-    elif state in {"completed", "failed", "cancelled"} or outcome["status"] == "rejected":
-        core._resources.finish(original_id, "ended", reason=reason, worker_quiescent=worker_quiescent)
-    elif state in {"held", "auth_required", "waiting_permission"}:
-        core._resources.finish(original_id, "held", reason=reason, worker_quiescent=worker_quiescent)
+    phase = result.get("operation_state")
+    brain = result.get("brain") or {}
+    reason = outcome.get("reason") or brain.get("reason")
+    if not worker_quiescent and grant["worker"] and phase not in {"completed", "failed", "cancelled"}:
+        return
+    same_turn = (outcome["status"] == "known"
+                 and (outcome.get("operation") or {}).get("operation_id") == original_id
+                 and brain.get("member_id") == grant["member_id"] and brain.get("turn_id") == original_id
+                 and brain.get("generation") == grant.get("generation", brain.get("generation"))
+                 and grant.get("turn_id") in {None, original_id})
+    if same_turn and phase in {"completed", "failed", "cancelled"}:
+        state = "ended"
+    elif same_turn and phase in {"held", "auth_required", "waiting_permission"}:
+        state = "held"
+    elif (worker_quiescent and outcome["status"] == "rejected" and grant.get("turn_id") is None
+          and "recovering" not in grant and not core._resources.dispatches(original_id)):
+        state = "ended"
+    else:
+        state = "unknown"
+    return core._resources.finish(original_id, state, reason=reason, worker_quiescent=worker_quiescent,
+                                  expected=grant)
 
 
 def operate(core, member_id, action, **options):
@@ -68,14 +148,15 @@ def operate(core, member_id, action, **options):
     recorded = core._resources.lookup(operation_id)
     if recorded.get("reason") == "operation_retired":
         return recorded
-    if action == "run":
-        BrainsAdapter.commands["submit"].validate({"member_id": member_id, "generation": 1,
-                                                   "prompt": options.get("objective")})
+    if not core._member_available(member_id):
+        raise PermissionError("Member unavailable")
     observed = core._read_brain(member_id)
     if observed["status"] != "known":
         return observed
-    owner = core._resources.owner(member_id)
     brain = observed["result"]["brain"]
+    if action == "run":
+        validate_submit(member_id, operation_id, options["objective"], brain["generation"])
+    owner = core._resources.owner(member_id)
     if (action == "run" and _unrecorded(recorded)
             and (brain["state"] in RECOVERABLE_STATES or (owner or {}).get("foreground"))
             and prepare_foreground(core, member_id, operation_id, brain, owner)):
@@ -83,6 +164,8 @@ def operate(core, member_id, action, **options):
         if observed["status"] != "known":
             return observed
         owner = core._resources.owner(member_id)
+        brain = observed["result"]["brain"]
+        validate_submit(member_id, operation_id, options["objective"], brain["generation"])
     connection = _connection(core, member_id, observed)
     if connection is None:
         if action == "interrupt" and owner is None and observed["result"]["brain"]["state"] == "unbound":
@@ -136,6 +219,10 @@ def operate(core, member_id, action, **options):
             return stopped
         if stopped["result"]["state"] == "ended":
             return reply("known", {"activity": stopped["result"], "operation_state": "ended"})
+        if stopped["result"].get("execution_id") is None and stopped["result"].get("turn_id") is None:
+            # Stop won before begin. The recorded intent prevents a future
+            # claim. Only the worker or the next exclusive owner can return it.
+            return reply("known", {"activity": stopped["result"], "operation_state": "stopping"})
         options["target_operation_id"] = target
         result = core._operate_brain(member_id, action, **options)
         original = core._operate_brain(member_id, "lookup", operation_id=target)
@@ -156,7 +243,8 @@ def operate(core, member_id, action, **options):
                 core._resources.attach_turn(original_id, original_id)
         else:
             original_id = owner["operation_id"]
-            admitted = core._resources.resume(original_id, operation_id)
+            admitted = core._resources.resume(original_id, operation_id, generation=brain["generation"],
+                                               turn_id=brain.get("turn_id"))
     else:
         # Existing original receipts win over new admission, including a lost
         # completion acknowledgement. This path never submits a new turn.
@@ -183,10 +271,11 @@ def operate(core, member_id, action, **options):
         return reply("rejected", reason="original_activity_unresolved")
     foreground = owner is None or not managed
     claimed = core._resources.begin(original_id, core._activity_instance, foreground=foreground,
-                                    service_resume=operation_id if service_resume else None)
+                                    service_resume=operation_id if service_resume else None,
+                                    generation=max(1, brain["generation"]), command_id=operation_id)
     if claimed["status"] != "known":
-        if claimed["status"] == "rejected" and grant.get("turn_id") is None:
-            core._resources.finish(original_id, "ended", reason=claimed.get("reason"), worker_quiescent=True)
+        if claimed["status"] == "rejected" and action == "run":
+            release_unused(core, member_id, original_id, digest(options["objective"]), claimed.get("reason"))
         return claimed
     try:
         if action == "resume":
@@ -202,29 +291,38 @@ def operate(core, member_id, action, **options):
             core._operate_brain(member_id, "interrupt", operation_id=control_id,
                                 target_operation_id=original_id, wait_seconds=None)
             result = core._operate_brain(member_id, "lookup", operation_id=original_id)
+        observation = result
         if action == "resume":
-            # A rejected or failed control only describes the resume command.
-            # Require evidence from the original before relinquishing custody.
-            original = core._operate_brain(member_id, "lookup", operation_id=original_id)
-            phase = (original.get("result") or {}).get("operation_state")
-            if original["status"] != "known" or phase in {None, "queued", "running", "ready"}:
-                original = reply("unknown", reason="original_activity_unresolved")
-            _settle(core, original_id, original, worker_quiescent=True)
-        else:
-            _settle(core, original_id, result, worker_quiescent=True)
+            observation = core._operate_brain(member_id, "lookup", operation_id=original_id)
+        settled = _settle(core, original_id, observation, worker_command=operation_id)
+        if settled and (settled["status"] != "known" or settled["result"]["state"] == "unknown"):
+            if (result.get("result") or {}).get("operation_state") not in {"unknown", "running", "queued"}:
+                return reply("unknown", reason=settled.get("reason") or "original_turn_unconfirmed")
         return result
     except BaseException:
-        core._resources.finish(original_id, "unknown", reason="activity_execution_interrupted",
-                               worker_quiescent=True)
+        _settle(core, original_id, reply("unknown", reason="activity_execution_interrupted"),
+                worker_command=operation_id)
         raise
 
 
-def reserve(core, member_id, operation_id, objective, *, recovering_turn=False, request_kind="human"):
+def reserve(core, member_id, operation_id, objective, *, recovering_turn=False, request_kind="human",
+            require_habitat=False):
     """Order binding changes with the account grant's final admission."""
     with core._model_admission():
         core._current()
         observed = core._read_brain(member_id)
+        if observed["status"] != "known":
+            return observed, None
+        brain = observed["result"]["brain"]
+        if objective is not None:
+            validate_submit(member_id, operation_id, objective, brain["generation"])
         connection = _connection(core, member_id, observed)
+        if connection is None:
+            return reply("rejected", reason="model_not_configured"), None
+        if not subscription_route(connection) and not direct_route(connection):
+            return reply("rejected", reason="subscription_route_required"), None
+        if core._decisions.blocks_admission(member_id):
+            return reply("rejected", reason="member_execution_held"), None
         prior = core._resources.lookup(operation_id)
         if recovering_turn and (not _held_turn(observed, member_id, operation_id)
                 or not (_unrecorded(prior) or prior.get("reason") == "operation_retired")):
@@ -235,7 +333,11 @@ def reserve(core, member_id, operation_id, objective, *, recovering_turn=False, 
         binding = core.member_account(member_id)
         if binding["state"] == "pending":
             return reply("rejected", reason="account_binding_unresolved"), binding
+        if require_habitat and not habitat_ready(core, member_id):
+            return reply("rejected", reason="running_habitat_required"), None
         if direct_route(connection):
+            if not api_key_ready(core, connection):
+                return reply("rejected", reason="auth_required"), None
             result = core._resources.admit_api_key(member_id, operation_id,
                 connection_id=connection["connection_id"], demand_hash=demand_hash,
                 request_kind=request_kind, recovering_turn=recovering_turn)
@@ -283,7 +385,11 @@ def dispatch(core, call, kind, dispatch_id):
 
 
 def _admit_dispatch(core, call, original, grant, kind, dispatch_id):
-    if grant.get("operation_id") != original or grant.get("state") != "active":
+    if (grant.get("execution_id") != core._activity_instance or grant.get("state") != "active"
+            or grant.get("operation_id") != original
+            or grant.get("execution_operation_id", call.operation_id) != call.operation_id
+            or grant.get("generation", call.generation) != call.generation
+            or call.turn_id not in {None, original}):
         return False
     binding = core.member_account(call.member_id) if subscription_route(call.connection) else None
     if (call.context != core.context or grant["member_id"] != call.member_id

@@ -66,7 +66,7 @@ class DirectRecoveryTests(unittest.TestCase):
             self.assertEqual(result["operation_state"], "completed", result)
             self.assertEqual(len(sent), 1)
 
-    def test_an_http_response_then_a_connect_failure_is_not_a_proven_unsent_step(self):
+    def test_http_responses_cannot_trigger_automatic_resubmission(self):
         delivered = []
 
         class Refusal(BaseHTTPRequestHandler):
@@ -89,7 +89,7 @@ class DirectRecoveryTests(unittest.TestCase):
                     server.timeout = 5
                     threading.Thread(target=server.handle_request, daemon=True).start()
                     connection = f"local-{status}"
-                    member = self.member(name=f"User {status}", start=False, bind_account=False)
+                    member = self.member(name=f"User {status}", bind_account=False)
                     self.core.register_api_key(connection, "Custom", model="offline", auth_method="none",
                         endpoint=f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
                     self.core.configure_request(connection, max_retries=1, backoff_seconds=.05)
@@ -97,8 +97,9 @@ class DirectRecoveryTests(unittest.TestCase):
                     original = uuid4().hex
                     service.request("run", member_id=member, operation_id=original, objective="Respond once.")
                     outcome = self.completed(service, original)["result"]["outcome"]
-                    self.assertEqual(outcome["reason"], "model_connection_unavailable")
-                    self.assertEqual(outcome["operation_state"], "failed")
+                    self.assertEqual(outcome["operation_state"], "failed" if status == 408 else "unknown")
+                    if status == 408:
+                        self.assertEqual(outcome["reason"], "model_http_408")
                     snapshot = service.request("snapshot")["result"]["members"]
                     self.assertIsNone(next(m["activity_recovery"] for m in snapshot if m["member_id"] == member))
         self.assertEqual(delivered, [408, 503])
@@ -130,6 +131,10 @@ class DirectRecoveryTests(unittest.TestCase):
             call = partial(service.request_as, creator)
             humans._configure_human_mailbox(self, service, creator, "alice@example.com")
             _, member = humans._birth_member(self, service, creator, "Personal")
+            for action in ("allocate", "start"):
+                operation = uuid4().hex
+                self.assertEqual(call(action, member_id=member, operation_id=operation)["status"], "known")
+                self.assertEqual(self.completed(service, operation)["result"]["state"], "settled")
             self.assertEqual(call("connection_register", connection_id="personal", provider="Custom",
                 protocol="openai-chat", endpoint="https://offline.invalid/v1/chat/completions",
                 model="offline", auth_method="api_credentials")["status"], "known")
@@ -185,7 +190,7 @@ class DirectRecoveryTests(unittest.TestCase):
 
         self.factories["api_model_access_factory"] = access
         self.core = self.reopen()
-        member = self.member(bind_account=False, start=False)
+        member = self.member(bind_account=False)
         routes = [(preset.service_id, preset.provider, {
             "auth_method": preset.auth_method, "model": "offline-test"}) for preset in API_KEY_PROVIDERS]
         routes.extend(("custom-" + protocol, "Custom", {"model": "custom-test", "protocol": protocol,
@@ -619,7 +624,11 @@ class DeepSeekRecoveryTests(unittest.TestCase):
 
         # The unrelated member must not have an independent startup wake.
         service = self.enterContext(CoreService(self.core))
-        other = self.member("Second", start=False)
+        # Two running guest fixtures and two workers need additional host CPU slots.
+        from reef.core._impl import measurements
+        _, source, memory = measurements._cpu_memory()
+        self.enterContext(patch.object(measurements, "_cpu_memory", return_value=(8, source, memory)))
+        other = self.member("Second")
         self.steps.append(fixtures.CoreRuntimeTests.final("Independent result"))
         both_reserved = threading.Barrier(2)
         reserve = activity.reserve
@@ -650,7 +659,11 @@ class DeepSeekRecoveryTests(unittest.TestCase):
         from reef.core._impl import activity
 
         service = self.enterContext(CoreService(self.core))
-        other = self.member("First use", start=False)
+        # Two running guest fixtures and two workers need additional host CPU slots.
+        from reef.core._impl import measurements
+        _, source, memory = measurements._cpu_memory()
+        self.enterContext(patch.object(measurements, "_cpu_memory", return_value=(8, source, memory)))
+        other = self.member("First use")
         self.steps.append(fixtures.CoreRuntimeTests.final("Independent result"))
         binding, waiting, release = threading.Event(), threading.Event(), threading.Event()
         admit_memory = self.core._memory_binding_admission

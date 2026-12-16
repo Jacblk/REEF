@@ -5,6 +5,8 @@ import secrets
 
 from reef._foundation import canonical
 
+from . import ledger_archive
+
 
 def unused_range(db):
     """Reserve an unused range of 48-bit prefixes once, before the first rotation.
@@ -13,7 +15,7 @@ def unused_range(db):
     Leave 80 random bits per ID and start at an unpredictable point in the gap.
     """
     start, size, lower = 0, 0, 0
-    for row in db.execute("""SELECT operation_id FROM receipts
+    for row in db.execute("""SELECT operation_id FROM receipt_history
             UNION ALL SELECT operation_id FROM joint_plans ORDER BY operation_id"""):
         value = int(row[0][:12], 16)
         if value - lower > size:
@@ -78,56 +80,120 @@ def pending_dispatches(db):
     return pending
 
 
+_RECOVERY_FIELDS = ("account_ref", "route_id", "binding_version", "admission", "connection_id", "execution_id",
+                    "execution_operation_id", "generation", "recovering", "stop_operation_id")
+
+
+def recovery_evidence(proof, recovery):
+    """Read the private, sealed execution binding separately from the public receipt."""
+    if not isinstance(recovery, dict) or "execution_id" not in recovery:
+        return None
+    binding = {key: recovery[key] for key in _RECOVERY_FIELDS if key in recovery}
+    dispatches = [{"dispatch_id": effect, "kind": kind, "state": state}
+                  for effect, kind, state in recovery["dispatches"]]
+    return {**proof, **binding}, dispatches
+
+
 def compact_one(db, operation_id, pending):
     if pending is None or operation_id in pending:
         return False
     grant = settled(db, operation_id)
-    if grant is None:
+    if grant is None or grant.get("fenced_by"):
+        return False
+    # A damaged or ambiguous original receipt cannot be turned into proof of success.
+    original = db.execute("SELECT response FROM receipts WHERE operation_id=?", (operation_id,)).fetchone()
+    if original is None:
+        return False
+    recorded = json.loads(original[0])
+    if (recorded.get("status") != "known" or (recorded.get("result") or {}).get("operation_id") != operation_id):
         return False
     # Keep the attribution and demand binding needed by original lookup,
     # autonomous recovery and the service's lost-acknowledgement path.
     proof = {key: grant[key] for key in ("operation_id", "member_id", "request_kind",
              "turn_id", "state", "reason", "worker", "stop_state", "demand_hash")}
     response = {"status": "known", "result": proof, "reason": None}
+    # A terminal grant can precede the final service or chat acknowledgement.
+    # Preserve the exact claimed worker, binding and effects in the sealed row.
+    # Neither requests nor outputs belong in this record.
+    if grant["request_kind"] == "human":
+        recovery = {key: grant[key] for key in _RECOVERY_FIELDS if key in grant}
+        recovery["dispatches"] = [list(row) for row in db.execute(
+            "SELECT dispatch_id,kind,state FROM dispatches WHERE operation_id=? ORDER BY rowid",
+            (operation_id,))]
+        response["recovery"] = recovery
     if not db.execute("UPDATE receipts SET response=? WHERE operation_id=?",
                       (canonical(response), operation_id)).rowcount:
         return False
     for row in db.execute("SELECT operation_id,response FROM receipts WHERE activity_id=?", (operation_id,)):
         prior = json.loads(row["response"])
+        if prior.get("status") != "known":
+            continue
         result = prior["result"]
         if "grant" in result:
             result.update(state="ended", grant={"member_id": grant["member_id"],
                           "operation_id": operation_id, "state": "ended", "worker": False})
             result.pop("decision", None)
         else:
-            prior["result"] = {"operation_id": operation_id, "state": "ended", "worker": False,
-                               "stop_state": grant["stop_state"]}
+            prior["result"] = {key: result[key] for key in
+                               ("operation_id", "member_id", "turn_id", "stop_operation_id") if key in result}
+            prior["result"].update(state="ended", worker=False, stop_state=grant["stop_state"])
         db.execute("UPDATE receipts SET response=? WHERE operation_id=?",
                    (canonical(prior), row["operation_id"]))
+    rows = db.execute("SELECT * FROM receipts WHERE operation_id=? OR activity_id=?",
+                      (operation_id, operation_id)).fetchall()
+    ledger_archive.move(db, rows)
     db.execute("DELETE FROM dispatches WHERE operation_id=?", (operation_id,))
     db.execute("DELETE FROM grants WHERE operation_id=?", (operation_id,))
     return True
+
+
+def archive_terminal(db, pending):
+    """Migrate old proofs, independent final control responses and durable denials."""
+    if pending is None:
+        return
+    cursor = ""
+    while True:
+        rows = db.execute("""SELECT r.* FROM receipts r WHERE operation_id>?
+            AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.operation_id=coalesce(r.activity_id,r.operation_id))
+            AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.operation_id=coalesce(r.activity_id,r.operation_id))
+            ORDER BY operation_id LIMIT 128""", (cursor,)).fetchall()
+        if not rows:
+            return
+        eligible = []
+        for row in rows:
+            cursor = row["operation_id"]
+            if cursor in pending or row["activity_id"] in pending:
+                continue
+            response = json.loads(row["response"])
+            result = response.get("result") or {}
+            if response["status"] == "rejected" or (response["status"] == "known"
+                    and result.get("state") in {None, "ended", "deferred"}):
+                eligible.append(row)
+        ledger_archive.move(db, eligible)
 
 
 def deletion_scope(db, activities):
     """Collect the precise records covered by a human's activity selection."""
     commands, owners = set(activities), {}
     for operation in activities:
-        receipt = db.execute("SELECT * FROM receipts WHERE operation_id=?", (operation,)).fetchone()
+        receipt = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (operation,)).fetchone()
         if receipt is None or receipt["activity_id"] is not None:
             return None
         result = json.loads(receipt["response"]).get("result") or {}
         if result.get("operation_id") != operation or "request_kind" not in result:
             return None
         owners[operation] = result["member_id"]
-        if settled(db, operation) is None:
+        grant = settled(db, operation)
+        if grant and grant.get("fenced_by"):
+            return None
+        if grant is None:
             # A previously compacted terminal proof has neither grant nor effects.
             if (result.get("state") != "ended" or result.get("worker") is not False
                     or db.execute("SELECT 1 FROM grants WHERE operation_id=?", (operation,)).fetchone()
                     or db.execute("SELECT 1 FROM dispatches WHERE operation_id=?", (operation,)).fetchone()):
                 return None
         commands.update(row[0] for row in db.execute(
-            "SELECT operation_id FROM receipts WHERE activity_id=?", (operation,)))
+            "SELECT operation_id FROM receipt_history WHERE activity_id=?", (operation,)))
 
     # A shared plan is separate custody. Never erase a sibling's evidence.
     plans = []
@@ -154,6 +220,7 @@ def delete(db, activities, commands, plans):
     for operation in activities:
         db.execute("DELETE FROM dispatches WHERE operation_id=?", (operation,))
         db.execute("DELETE FROM grants WHERE operation_id=?", (operation,))
+    ledger_archive.purge(db, commands)
     db.executemany("DELETE FROM receipts WHERE operation_id=?", ((op,) for op in commands))
     for operation, remaining in plans:
         if remaining is None:
