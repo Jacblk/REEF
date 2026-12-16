@@ -1,53 +1,209 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReefDesktopAPI } from "../../electron/preload";
 import type { BridgeStateEvent } from "../../electron/shared";
+import {
+  awaken,
+  beginOperation,
+  checkNow,
+  emptyLedger,
+  observeReply,
+  queriesDue,
+  rememberOperation,
+  sanitizeLedger,
+  stopTracking,
+  visibleOperations,
+  type OperationDraft,
+  type OperationLedger,
+  type OperationReply,
+  type OperationScope,
+  type TrackedOperation,
+} from "../../electron/operationLedger";
 import type { PendingOperation } from "./AppContext";
 
-type Session = { owner?: string; requests: PendingOperation[] };
+type SessionDraft = PendingOperation;
 
-// Bind pending IDs only after Core has identified the authenticated peer.
-// Nothing is written to the profile or to web storage. An old request's
-// completion belongs to its original session, even after a different login.
-export function usePendingOperations(connection: BridgeStateEvent) {
-  const { profileId, connected, sessionId } = connection;
-  const saved = useRef(new Map<string, PendingOperation[]>());
-  const current = useRef<Session | null>(null);
-  const session = useMemo<Session>(() => ({ requests: [] }), [profileId, connected, sessionId]);
+function draftOf(op: PendingOperation): OperationDraft {
+  return {
+    operationId: op.operationId,
+    kind: op.kind,
+    targetId: op.targetId,
+    ...(op.action ? { action: op.action } : {}),
+    ...(op.maintenance ? { maintenance: op.maintenance } : {}),
+    ...(op.assignment ? { assignment: op.assignment } : {}),
+    ...(op.recoveryTarget ? { recoveryTarget: op.recoveryTarget } : {}),
+  };
+}
+
+function project(op: TrackedOperation, retry: PendingOperation["retry"]): PendingOperation {
+  return {
+    operationId: op.operationId,
+    profileId: op.profileId,
+    kind: op.kind as PendingOperation["kind"],
+    targetId: op.targetId,
+    ...(op.action ? { action: op.action } : {}),
+    ...(op.maintenance ? { maintenance: op.maintenance } : {}),
+    ...(op.assignment ? { assignment: op.assignment } : {}),
+    ...(op.recoveryTarget ? { recoveryTarget: op.recoveryTarget } : {}),
+    ...(retry ? { retry } : {}),
+    phase: op.phase,
+    reason: op.reason,
+    ...(op.receipt ? { receipt: op.receipt } : {}),
+  };
+}
+
+// Operation IDs are stored for one host, profile, and person. A lost reply is
+// looked up again. Nothing here resubmits the original mutation.
+export function usePendingOperations(connection: BridgeStateEvent, client: ReefDesktopAPI, hostKey: string) {
+  const ledgerRef = useRef<OperationLedger>(emptyLedger());
+  const humanRef = useRef<string | undefined>(undefined);
+  const unboundRef = useRef<SessionDraft[]>([]);
+  const retries = useRef(new Map<string, PendingOperation["retry"]>());
+  const connectionRef = useRef(connection);
+  const hostKeyRef = useRef(hostKey);
+  connectionRef.current = connection;
+  hostKeyRef.current = hostKey;
   const [uncertainOps, setVisible] = useState<PendingOperation[]>([]);
+  const [checkGeneration, setCheckGeneration] = useState(0);
+
+  const scope = useCallback((): OperationScope | null => {
+    const profileId = connectionRef.current.profileId;
+    const humanId = humanRef.current;
+    if (!profileId || !humanId) return null;
+    return { hostKey: hostKeyRef.current, profileId, humanId };
+  }, []);
+
+  const persist = useCallback(async () => {
+    if (!client.saveOperations) return;
+    try {
+      ledgerRef.current = sanitizeLedger(await client.saveOperations(ledgerRef.current));
+    } catch {
+      // The in-memory ledger still tracks this session when the disk write fails.
+    }
+  }, [client]);
+
+  const publish = useCallback(() => {
+    const profileId = connectionRef.current.profileId;
+    const humanId = humanRef.current;
+    if (!profileId) {
+      setVisible([]);
+      return;
+    }
+    const current = scope();
+    const saved = current ? visibleOperations(ledgerRef.current, current, Date.now()) : [];
+    const seen = new Set(saved.map((op) => op.operationId));
+    const drafts = humanId ? [] : unboundRef.current.filter((op) => !op.profileId || op.profileId === profileId);
+    setVisible([
+      ...saved.map((op) => project(op, retries.current.get(op.operationId))),
+      ...drafts.filter((op) => !seen.has(op.operationId)).map((op) => ({ ...op, phase: op.phase ?? "submitting" as const })),
+    ]);
+  }, [scope]);
+
+  useEffect(() => {
+    let cancel = false;
+    void (async () => {
+      if (!client.loadOperations) return;
+      try {
+        const loaded = awaken(sanitizeLedger(await client.loadOperations()), Date.now());
+        if (cancel) return;
+        const local = ledgerRef.current.operations;
+        const merged = sanitizeLedger({
+          version: 1,
+          operations: [...loaded.operations.filter((op) => !local.some((row) => row.operationId === op.operationId)), ...local],
+        });
+        ledgerRef.current = merged;
+        publish();
+      } catch {
+        // Keep operations recorded in this process.
+      }
+    })();
+    return () => { cancel = true; };
+  }, [client, publish]);
+
+  useEffect(() => { publish(); }, [connection.profileId, connection.connected, connection.sessionId, hostKey, publish]);
+
+  const identify = useCallback((humanId?: string) => {
+    const profileId = connectionRef.current.profileId;
+    if (!connectionRef.current.connected || !profileId || !humanId) return;
+    const previous = humanRef.current;
+    humanRef.current = humanId;
+    if (previous && previous !== humanId) unboundRef.current = [];
+    const current = { hostKey: hostKeyRef.current, profileId, humanId };
+    if (unboundRef.current.length) {
+      let ledger = ledgerRef.current;
+      for (const op of unboundRef.current) {
+        ledger = beginOperation(ledger, current, draftOf(op), Date.now());
+        if (op.retry) retries.current.set(op.operationId, op.retry);
+      }
+      unboundRef.current = [];
+      ledgerRef.current = ledger;
+      void persist();
+    }
+    publish();
+  }, [persist, publish]);
 
   const resetPending = useCallback(() => {
-    current.current = null;
     setVisible([]);
   }, []);
 
-  const identify = useCallback((humanId?: string) => {
-    if (!connected) return;
-    current.current = session;
-    if (!profileId || !humanId || session.owner) return;
-    session.owner = JSON.stringify([profileId, humanId]);
-    const previous = saved.current.get(session.owner);
-    if (previous) session.requests = [...previous, ...session.requests];
-    if (session.requests.length) saved.current.set(session.owner, session.requests);
-    setVisible(session.requests);
-  }, [connected, profileId, session]);
-
-  const update = useCallback((change: (ops: PendingOperation[]) => PendingOperation[]) => {
-    if (!connected) return;
-    const owner = session.owner;
-    const next = change(owner ? saved.current.get(owner) ?? [] : session.requests);
-    if (owner) {
-      if (next.length) saved.current.set(owner, next);
-      else saved.current.delete(owner);
+  const boundHuman = humanRef.current;
+  const beginUncertainOp = useCallback(async (op: PendingOperation) => {
+    const profileId = connectionRef.current.profileId;
+    if (!profileId || (op.profileId && op.profileId !== profileId)) return;
+    const humanId = boundHuman;
+    if (!humanId) {
+      unboundRef.current = [...unboundRef.current.filter((row) => row.operationId !== op.operationId), op];
+      publish();
+      return;
     }
-    session.requests = next;
-    if (current.current === session || (owner && current.current?.owner === owner)) setVisible(next);
-  }, [session, connected]);
+    ledgerRef.current = beginOperation(ledgerRef.current, { hostKey: hostKeyRef.current, profileId, humanId }, draftOf(op), Date.now());
+    publish();
+    await persist();
+  }, [boundHuman, persist, publish]);
 
   const recordUncertainOp = useCallback((op: PendingOperation) => {
-    if (profileId === op.profileId) update(prev => prev.some(p => p.operationId === op.operationId) ? prev : [op, ...prev]);
-  }, [profileId, update]);
-  const clearUncertainOp = useCallback((id: string) => {
-    if (current.current === session) update(prev => prev.filter(p => p.operationId !== id));
-  }, [session, update]);
+    if (op.retry) retries.current.set(op.operationId, op.retry);
+    const profileId = connectionRef.current.profileId ?? op.profileId;
+    if (!profileId) return;
+    const humanId = boundHuman;
+    if (!humanId) {
+      unboundRef.current = [...unboundRef.current.filter((row) => row.operationId !== op.operationId), op];
+      publish();
+      return;
+    }
+    ledgerRef.current = rememberOperation(
+      ledgerRef.current, { hostKey: hostKeyRef.current, profileId, humanId }, draftOf(op), Date.now());
+    publish();
+    void persist();
+  }, [boundHuman, persist, publish]);
 
-  return { uncertainOps, identify, resetPending, recordUncertainOp, clearUncertainOp };
+  const clearUncertainOp = useCallback((operationId: string) => {
+    retries.current.delete(operationId);
+    unboundRef.current = unboundRef.current.filter((op) => op.operationId !== operationId);
+    ledgerRef.current = stopTracking(ledgerRef.current, operationId);
+    publish();
+    void persist();
+  }, [persist, publish]);
+
+  const requestCheck = useCallback((operationId: string) => {
+    ledgerRef.current = checkNow(ledgerRef.current, operationId, Date.now());
+    publish();
+    void persist();
+    setCheckGeneration((value) => value + 1);
+  }, [persist, publish]);
+
+  const dueOperations = useCallback(() => {
+    const current = scope();
+    return current ? queriesDue(ledgerRef.current, current, Date.now()) : [];
+  }, [scope]);
+
+  const noteLookup = useCallback((operationId: string, reply: OperationReply) => {
+    ledgerRef.current = observeReply(ledgerRef.current, operationId, reply, Date.now(), Math.random());
+    publish();
+    void persist();
+  }, [persist, publish]);
+
+  return {
+    uncertainOps, identify, resetPending, beginUncertainOp, recordUncertainOp, clearUncertainOp,
+    requestCheck, dueOperations, noteLookup, checkGeneration,
+  };
 }

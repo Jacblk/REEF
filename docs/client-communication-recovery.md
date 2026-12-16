@@ -5,14 +5,14 @@ desktop or CLI call waits for Core, and what remains when that wait ends.
 No timeout, receipt, or desktop behavior was changed for this note.
 
 **Core can accept an operation, store its receipt, and keep working after the
-client has stopped waiting. The desktop keeps the IDs of those unanswered
-calls in memory, checks only some of them, and drops the list when the
-process exits.**
+client has stopped waiting. The Electron desktop now records each operation
+ID before the call returns, checks that same ID after a lost reply, and
+loads the record again when the application starts.**
 
-Raising the 3 second default, or removing socket deadlines, leaves that gap.
-A deadline only ends one wait. The operation ID still has to be retained,
-queried, and shown again after the wait, after a disconnect, and after the
-application starts again.
+Raising the 3 second default, or removing socket deadlines, does not replace
+that record. A deadline only ends one wait. The desktop keeps the operation
+ID, queries it, and shows the last known status again after the wait, after
+a disconnect, and after the application starts again.
 
 ## Socket deadlines
 
@@ -96,44 +96,41 @@ can start a second operation.
 
 ## What the desktop keeps
 
-`usePendingOperations` (`desktop/src/state/usePendingOperations.ts`) holds
-unanswered operation IDs in a React ref and component state. Its comment
-says nothing is written to the profile or to web storage. After a snapshot
-names `current_human`, the list is keyed by profile ID and human ID.
-Disconnect hides it. A later connection in the same process, for the same
-profile and person, shows it again. Another profile or another person does
-not. `desktop/src/state/session.test.tsx` covers that restore and expects
-the original `run` to have been sent once.
+`usePendingOperations` records an operation before `trackRequest` returns
+the reply. The record is stored in `reef-desktop-operations.json` under the
+desktop user's data directory, mode `0o600`, separate from the profile
+file. The key is the connection host (local root or SSH destination), the
+profile ID, and the person named by the snapshot. Another profile, host, or
+person does not see the record. `desktop/src/state/session.test.tsx` covers
+that split and expects the original `run` to have been sent once.
 
-Member jobs (`desktop/src/features/members/MemberOperations.tsx`) schedule
-the next `lookup` about 1.5 seconds later only while the last known receipt
-state is `accepted` or `running`. The first submit records an uncertain
-operation when the receipt is not final. A timeout leaves a reply with no
-`accepted` or `running` state, so the timer does not start. A later lookup
-that itself returns `unknown` replaces the job and also stops the timer.
-The "Check original receipt" button remains and calls `lookup` once per
-click.
+A lost reply, including one that arrives before any `accepted` or `running`
+receipt, stays on a query schedule. The first delay is 1.5 seconds. Further
+lost queries wait longer, up to 60 seconds, with a small random increase.
+After six lost queries the desktop stops asking and shows a decision: check
+again, or stop tracking. Stopping tracking removes only the desktop record.
+It does not cancel Core. Accepted and running receipts keep the 1.5 second
+interval. The desktop does not send the original mutation again.
 
-Chat (`desktop/src/features/chat/ChatView.tsx`) records an uncertain send
-unless the reply is a known receipt for that operation and conversation.
-While that ID is present, sending is disabled. Checking it calls
-`conversation_lookup` once. There is no timer. The copy tells the person to
-check the original receipt before sending again.
+Chat still pauses only the conversation whose send is unconfirmed. Other
+conversations stay usable. Member actions keep their existing check buttons
+and call the original lookup with the same operation ID. An unexpected
+bridge loss schedules a reconnect, up to eight attempts, without replaying
+mutations. A password SSH session is left for the person to reconnect. The
+connection line and the task line stay separate: while the bridge is down,
+the last known task status remains and is marked unconfirmed.
 
-Other screens record their own uncertain IDs and their own follow-up:
-group changes, collaboration, account and registration actions, member
-identity, hardware, model recovery, people, administration, and decisions.
-Service history (`desktop/src/features/settings/ServiceHistory.tsx`) can
-look up an ID that is still on screen, or an ID someone types. It does not
-rebuild the list from Core.
+Service history can still look up an ID, and it can ask the tracker to
+check again or to stop tracking.
 
 ## After the application exits
 
-The in-memory list ends with the process. Core's receipt database does not.
-On the next launch the desktop has no local ID for a call whose reply was
-lost.
+The operation file remains. The next launch loads it and, once the snapshot
+names the same person, resumes the query schedule. A submit that was still
+in flight is treated as unconfirmed and checked. Records older than 30 days
+are dropped. Core's receipt database is unchanged.
 
-A member activity can still appear in the snapshot through
+A member activity can also appear in the snapshot through
 `active_operation_id`, `activity_state`, and `activity_recovery`. The
 recovery notice on the member screen reads that snapshot. Core's own
 scheduler, service restart reconciliation, and departure resume do not
@@ -141,13 +138,6 @@ depend on the desktop list. See
 [interrupted activities](autonomous-activity.md#interrupted-activities-at-startup)
 and the departure restart covered by
 `tests/core/test_multi_human_service.py`.
-
-A chat send is different. The block on the composer is the in-memory ID.
-After a restart that block is gone, and the next send calls
-`generateOperationId` again. If the first publish was committed, history can
-show the message when it is loaded. If the first publish was only possibly
-committed, the new ID is a second operation. The desktop no longer has the
-guard that kept the person from sending it.
 
 ## Where the 3 second default came from
 
@@ -175,9 +165,10 @@ default timeout while startup budget remains.
 
 ## Recommended direction
 
-The behavior above supports the following direction. It is a recommendation
-from this reading. It is not an implemented design, an ADR, or a change to
-the current clients.
+The desktop behavior above follows this direction. Socket deadlines are
+unchanged. The desktop does not invent a new operation ID after a timeout,
+and it does not automatically send a mutation again. Cancel, pause, and
+run-again remain the existing Core actions, separate from stop-tracking.
 
 1. Keep a socket deadline. Choose it from observed delay and from the kind
    of call. Keep that deadline separate from how long accepted work may run

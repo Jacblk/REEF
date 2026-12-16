@@ -55,3 +55,35 @@ it.each([true, false])("keeps an unresolved ID only for the same profile and per
   expect(await screen.findByText("b".repeat(32))).toBeInTheDocument();
   expect(request.mock.calls.filter(c => c[0] === "run")).toHaveLength(1);
 });
+
+it("shows a saved operation again after the desktop view is opened for the same person", async () => {
+  const human = "a".repeat(32);
+  const operationId = "b".repeat(32);
+  const ledger = {
+    version: 1 as const,
+    operations: [{
+      operationId, hostKey: "profile\nshared", profileId: "shared", humanId: human, kind: "execution",
+      action: "run", targetId: "e".repeat(32), phase: "unconfirmed" as const, reason: "service_reply_unknown",
+      attempts: 1, nextCheckAt: Date.now() + 60_000, recordedAt: Date.now(), receipt: null,
+    }],
+  };
+  const actions: string[] = [];
+  const request = vi.fn(async (action: string) => {
+    actions.push(action);
+    return { status: "known", reason: null, result: {
+      current_human: { human_id: human, role: "member", display_name: "Alice" },
+    } };
+  });
+  const client = {
+    ...createBrowserClient(),
+    request: request as ReturnType<typeof createBrowserClient>["request"],
+    getConnectionState: async () => ({ connected: true, mode: "ssh" as const, profileId: "shared", sessionId: "one", detail: null }),
+    onConnectionState: () => () => {},
+    loadOperations: async () => ledger,
+    saveOperations: async () => ledger,
+  };
+  render(<AppProvider clientOverride={client}><SessionProbe/></AppProvider>);
+  expect(await screen.findByText("Alice")).toBeInTheDocument();
+  expect(await screen.findByText(operationId)).toBeInTheDocument();
+  expect(actions).not.toContain("run");
+});

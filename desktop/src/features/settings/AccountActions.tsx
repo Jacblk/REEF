@@ -14,7 +14,7 @@ type Check = "account_status" | "subscription_check";
 
 export function AccountActions({ account }: { account: AccountRegistration }) {
   const { t, lang, client, connection, snapshot, request, refreshSnapshot, copyText, pushToast,
-    uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
+    uncertainOps, clearUncertainOp, trackRequest } = useApp();
   const zh = lang === "zh";
   const id = account.account_id;
   const pages = deviceLoginPages(account.provider);
@@ -160,12 +160,12 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
     try {
       if (action === "login_start") {
         if (!device) return;
-        recordUncertainOp({ kind: "login", operationId: operation_id, profileId: connection.profileId, targetId: id });
-        const start = await request(action, { account_id, operation_id, allow_plaintext: true });
+        const start = await trackRequest({ kind: "login", profileId: connection.profileId, targetId: id },
+          action, { account_id, operation_id, allow_plaintext: true });
         if (start.status === "rejected") {
           clearUncertainOp(operation_id);
           setMessage(translateReason(start.reason, lang));
-        } else setAttempt({ id: operation_id, state: "starting" });
+        } else setAttempt({ id: operation_id, state: start.status === "unknown" ? "unknown" : "starting" });
       } else if (action === "login_cancel" || action === "preview_login_approve") {
         if (!attempt) return;
         setAttempt(null);
@@ -197,9 +197,8 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
         }
       } else {
         setAttempt(null);
-        recordUncertainOp({ kind: "account", operationId: operation_id, maintenance: action,
-          profileId: connection.profileId, targetId: id });
-        const reply = await request(action, { account_id, operation_id });
+        const reply = await trackRequest({ kind: "account", maintenance: action, profileId: connection.profileId, targetId: id },
+          action, { account_id, operation_id });
         if (reply.status === "rejected") {
           clearUncertainOp(operation_id);
           setMessage(translateReason(reply.reason, lang));

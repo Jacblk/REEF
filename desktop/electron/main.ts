@@ -6,10 +6,13 @@ import { linuxDesktop } from "./linuxDesktop";
 import { systemChineseSupport } from "./chineseSupport";
 import { isDeepStrictEqual } from "node:util";
 import type { LoginCredentials } from "./shared";
+import type { OperationLedger } from "./operationLedger";
 import { passwordTransport, verifyHostKey } from "./passwordSsh";
 import { BridgeManager } from "./bridge";
 import { localSetup } from "./local";
 import { ProfileStore } from "./profiles";
+import { OperationStore } from "./operationStore";
+import { reconnectDelayMs, shouldReconnect } from "./reconnect";
 import {
   BridgeStateEvent,
   openDevicePage,
@@ -46,6 +49,51 @@ const bridge = new BridgeManager(localRepoRoot, undefined, passwordTransport(
   })
 ));
 let profileStore: ProfileStore;
+let operationStore: OperationStore;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let reconnectAttempt = 0;
+let reconnecting = false;
+let liveSession = false;
+let suppressReconnect = false;
+
+function clearReconnect(): void {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
+}
+
+function stopBridge(): BridgeStateEvent {
+  suppressReconnect = true;
+  liveSession = false;
+  reconnecting = false;
+  reconnectAttempt = 0;
+  clearReconnect();
+  bridge.disconnect();
+  suppressReconnect = false;
+  return bridge.getState();
+}
+
+function scheduleReconnect(profileId: string): void {
+  clearReconnect();
+  const delay = reconnectDelayMs(reconnectAttempt);
+  if (delay === null) {
+    reconnecting = false;
+    return;
+  }
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
+    if (suppressReconnect) return;
+    const state = bridge.getState();
+    if (state.connected || state.profileId !== profileId) return;
+    const profile = profileStore.load().profiles.find((item) => item.id === profileId);
+    if (!profile || profile.sshAuth === "password") {
+      reconnecting = false;
+      return;
+    }
+    if (profile.id === LOCAL_REEF_ID) void connectLocal(false);
+    else void bridge.connect(profile);
+  }, delay);
+}
 
 function parseCliRoot(argv: string[]): string | null {
   const idx = argv.indexOf("--root");
@@ -110,7 +158,7 @@ function createWindow(): void {
   mainWindow.on("closed", () => {
     // A disconnect emits a final state event after the WebContents is gone.
     mainWindow = null;
-    bridge.disconnect();
+    stopBridge();
   });
 }
 
@@ -166,6 +214,17 @@ function registerDesktopSetup(): void {
 function registerIpc(): void {
   if (packagedLinux) registerDesktopSetup();
   bridge.onStateChange((event: BridgeStateEvent) => {
+    if (event.connected) {
+      liveSession = true;
+      reconnecting = false;
+      reconnectAttempt = 0;
+      clearReconnect();
+    } else if (!suppressReconnect && event.profileId &&
+        shouldReconnect(event.detail, event.profileId, liveSession || reconnecting)) {
+      liveSession = false;
+      reconnecting = true;
+      scheduleReconnect(event.profileId);
+    }
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send("reef:bridge:state-changed", event);
     }
@@ -183,7 +242,7 @@ function registerIpc(): void {
     const saved = profileStore.save(data);
     const current = saved.profiles.find((p) => p.id === profileId);
     if (profileId && (saved.activeProfileId !== profileId || !isDeepStrictEqual(current, original))) {
-      bridge.disconnect();
+      stopBridge();
     }
     return saved;
   });
@@ -194,26 +253,32 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("reef:bridge:connect", async (_event, profileId: string, credentials?: LoginCredentials) => {
-    const current = profileStore.load();
-    const target = current.profiles.find((p) => p.id === profileId);
-    if (!target || (remoteOnly && (target.mode === "local" || target.id === LOCAL_REEF_ID))) {
-      bridge.disconnect();
-      return {
-        connected: false,
-        profileId: null,
-        mode: null,
-        detail: "profile_not_found",
-      } satisfies BridgeStateEvent;
+    suppressReconnect = true;
+    clearReconnect();
+    liveSession = false;
+    reconnecting = false;
+    reconnectAttempt = 0;
+    try {
+      const current = profileStore.load();
+      const target = current.profiles.find((p) => p.id === profileId);
+      if (!target || (remoteOnly && (target.mode === "local" || target.id === LOCAL_REEF_ID))) {
+        bridge.disconnect();
+        return {
+          connected: false,
+          profileId: null,
+          mode: null,
+          detail: "profile_not_found",
+        } satisfies BridgeStateEvent;
+      }
+      if (target.id === LOCAL_REEF_ID) return await connectLocal(false);
+      profileStore.save({ ...current, activeProfileId: target.id });
+      return await bridge.connect(target, undefined, credentials);
+    } finally {
+      suppressReconnect = false;
     }
-    if (target.id === LOCAL_REEF_ID) return connectLocal(false);
-    profileStore.save({ ...current, activeProfileId: target.id });
-    return bridge.connect(target, undefined, credentials);
   });
 
-  ipcMain.handle("reef:bridge:disconnect", () => {
-    bridge.disconnect();
-    return bridge.getState();
-  });
+  ipcMain.handle("reef:bridge:disconnect", () => stopBridge());
 
   ipcMain.handle("reef:bridge:test", (_event, profile: ConnectionProfile) =>
     remoteOnly && profile.mode === "local" ? { status: "rejected", reason: "unsupported_host" } : bridge.testConnection(profile)
@@ -238,6 +303,9 @@ function registerIpc(): void {
     return openDevicePage(url, profile, (target) => shell.openExternal(target));
   });
 
+  ipcMain.handle("reef:operations:load", () => operationStore.load());
+  ipcMain.handle("reef:operations:save", (_event, data: OperationLedger) => operationStore.save(data));
+
   ipcMain.handle("reef:clipboard:write", (_event, text: string) => {
     if (typeof text === "string" && text.length <= 4096) {
       clipboard.writeText(text);
@@ -247,6 +315,7 @@ function registerIpc(): void {
 
 app.whenReady().then(async () => {
   profileStore = new ProfileStore(app.getPath("userData"));
+  operationStore = new OperationStore(app.getPath("userData"));
   const stored = profileStore.load();
   const root = remoteOnly ? null : parseCliRoot(process.argv);
   const initial = root ? profileStore.save(ensureCliProfile(stored, root)) : stored;
@@ -269,7 +338,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-  bridge.disconnect();
+  stopBridge();
   if (process.platform !== "darwin") {
     app.quit();
   }

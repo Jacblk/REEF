@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { lookupAction } from "../../../electron/operationLedger";
 import { Play, Square, Terminal } from "lucide-react";
 import { translateReason } from "../../i18n/translations";
 import { useApp } from "../../state/AppContext";
@@ -22,7 +23,7 @@ function usePendingJob(memberId: string, kind: JobKind) {
 
 // A service receipt can acknowledge a worker long before the work settles.
 function useMemberJob(memberId: string, kind: JobKind, reload?: () => Promise<void>) {
-  const { lang, t, request, snapshot, refreshSnapshot, recordUncertainOp, clearUncertainOp, connection } = useApp();
+  const { lang, t, request, snapshot, refreshSnapshot, recordUncertainOp, clearUncertainOp, connection, trackRequest, noteLookup } = useApp();
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<Job>();
   const pending = usePendingJob(memberId, kind);
@@ -44,39 +45,38 @@ function useMemberJob(memberId: string, kind: JobKind, reload?: () => Promise<vo
     await refreshSnapshot();
   }, [memberId, kind, reload, connection.profileId, recordUncertainOp, clearUncertainOp, refreshSnapshot]);
 
-  const check = useCallback(async () => {
-    if (!pending?.action) return;
-    const reply = await request("lookup", { operation_id: pending.operationId }, "priority");
-    if (reply.status !== "known") {
-      setJob({ action: pending.action as Work, operationId: pending.operationId, reply });
-      return;
-    }
-    await update(pending.action as Work, pending.operationId, reply);
-  }, [pending, request, update]);
-
   useEffect(() => {
-    if (!pending || busy || !["accepted", "running"].includes(String(job?.reply.result?.state))) return;
-    const timer = setTimeout(() => void check(), 1500);
-    return () => clearTimeout(timer);
-  }, [busy, pending, check, job]);
+    if (!pending?.action || !pending.receipt) return;
+    setJob({ action: pending.action as Work, operationId: pending.operationId, reply: pending.receipt });
+  }, [pending]);
 
   const submit = async (action: Work, args: Record<string, unknown> = {}) => {
     if (pending || busy) return;
     const prefix = kind === "power" ? "" : snapshot?.resources?.operation_prefix ?? "";
     const operationId = prefix + generateOperationId().slice(prefix.length);
     setBusy(true);
-    if (kind === "stop") {
-      recordUncertainOp({ kind, operationId, targetId: memberId, profileId: connection.profileId, action });
-    }
     try {
-      const reply = await request(action, { ...args, member_id: memberId, operation_id: operationId },
+      const reply = await trackRequest(
+        { kind, action, targetId: memberId, profileId: connection.profileId },
+        action, { ...args, member_id: memberId, operation_id: operationId },
         action === "interrupt" || action === "stop" || action === "activity_stop" ? "priority" : "normal");
       await update(action, operationId, reply);
     } finally { setBusy(false); }
   };
-  const lookup = pending && <Button size="sm" disabled={busy} onClick={() => void check()}>
-    {kind === "stop" ? t.settings.lookupAction : `${lang === "zh" ? "查询原回执" : "Check original receipt"} · ${pending.operationId.slice(-8)}`}
-  </Button>;
+  const lookup = pending && <>
+    <span className="text-xs text-[var(--text-muted)]">
+      {!connection.connected ? t.app.offlineUnconfirmed : pending.phase === "needs_decision" ? t.app.needsDecision
+        : pending.phase === "submitting" ? t.app.submitting : t.app.checkingOriginal}
+    </span>
+    <Button size="sm" disabled={busy} onClick={() => void (async () => {
+      const reply = await request(lookupAction(kind), { operation_id: pending.operationId }, "priority");
+      noteLookup(pending.operationId, reply);
+    })()}>
+      {kind === "stop" ? t.settings.lookupAction : t.chat.checkReceipt}
+    </Button>
+    {pending.phase === "needs_decision" && <Button size="sm" variant="ghost" disabled={busy}
+      onClick={() => clearUncertainOp(pending.operationId)}>{t.app.stopTracking}</Button>}
+  </>;
   const outcome = job?.reply.result?.outcome as Record<string, unknown> | undefined;
   const reason = job?.reply.reason || (outcome?.status === "rejected" && String(outcome.reason));
   const compact = <>{lookup}{reason && <span className="text-xs">{translateReason(reason, lang)}</span>}</>;

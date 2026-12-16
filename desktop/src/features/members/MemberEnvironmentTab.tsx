@@ -9,7 +9,7 @@ import { Button, Card, ConfirmDialog, StatusPill, TechnicalDetails } from "../..
 export const MemberEnvironmentTab: React.FC<{ memberId: string; canManage?: boolean }> = ({ memberId, canManage = true }) => {
   const {
     t, lang, request, pushToast, copyText, refreshSnapshot, connection,
-    uncertainOps, recordUncertainOp, clearUncertainOp,
+    uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest,
   } = useApp();
   const [habitat, setHabitat] = useState<HabitatDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -148,11 +148,9 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string; canManage?: bool
     const opId = generateOperationId();
     const action = habitat.initial ? "allocate" : "habitat_configure";
     try {
-      const reply = await request(action, {
-        member_id: memberId,
-        operation_id: opId,
-        ...changes,
-      });
+      const reply = await trackRequest(
+        { kind: "hardware", targetId: memberId, profileId: connection.profileId },
+        action, { member_id: memberId, operation_id: opId, ...changes });
       setConfirmOpen(false);
       if (reply.status === "rejected") {
         pushToast("warning", translateReason(reply.reason, lang));

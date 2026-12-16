@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { OperationLedger } from "./operationLedger";
 import type {
   BridgeStateEvent,
   ConnectionProfile,
@@ -32,6 +33,8 @@ export interface ReefDesktopAPI {
   openDevicePage: (url: string) => Promise<boolean>;
   copyToClipboard: (text: string) => Promise<void>;
   onConnectionState: (listener: (event: BridgeStateEvent) => void) => () => void;
+  loadOperations?: () => Promise<OperationLedger>;
+  saveOperations?: (ledger: OperationLedger) => Promise<OperationLedger>;
 }
 
 const api: ReefDesktopAPI = {
@@ -60,6 +63,8 @@ const api: ReefDesktopAPI = {
     ipcRenderer.invoke("reef:bridge:request", { action, args, lane, sessionId }),
   openDevicePage: (url) => ipcRenderer.invoke("reef:device:open", url),
   copyToClipboard: (text) => ipcRenderer.invoke("reef:clipboard:write", text),
+  loadOperations: () => ipcRenderer.invoke("reef:operations:load"),
+  saveOperations: (ledger) => ipcRenderer.invoke("reef:operations:save", ledger),
   onConnectionState: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: BridgeStateEvent) => listener(payload);
     ipcRenderer.on("reef:bridge:state-changed", wrapped);

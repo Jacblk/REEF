@@ -20,7 +20,7 @@ const localTime = (days: number) => {
 };
 
 export function Collaboration({ contacts }: { contacts: Contact[] }) {
-  const { lang, t, request, pushToast, snapshot, copyText, connection, uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
+  const { lang, t, request, pushToast, snapshot, copyText, connection, uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest } = useApp();
   const zh = lang === "zh";
   const me = snapshot?.current_human?.human_id;
   const [inbox, setInbox] = useState<Offer[]>([]);
@@ -75,7 +75,8 @@ export function Collaboration({ contacts }: { contacts: Contact[] }) {
     const operation_id = generateOperationId();
     setOperationId(operation_id);
     try {
-      const reply = await request(action, { operation_id, ...args });
+      const reply = await trackRequest({ kind: "collaboration", action, profileId: connection.profileId,
+        targetId: String(args.invitation_id || args.member_id || me) }, action, { operation_id, ...args });
       setResponse(reply);
       if (reply.status === "unknown") recordUncertainOp({ kind: "collaboration", operationId: operation_id,
         action, profileId: connection.profileId, targetId: String(args.invitation_id || args.member_id || me) });

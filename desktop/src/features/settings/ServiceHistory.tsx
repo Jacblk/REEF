@@ -10,7 +10,7 @@ import { Field, Label, control } from "../../components/ui/Field";
 type Source = "lookup" | "conversation_lookup" | "collaboration_lookup" | "recovery_lookup";
 
 export function ReceiptLookup() {
-  const { t, lang, request, snapshot, uncertainOps, clearUncertainOp, connection } = useApp();
+  const { t, lang, request, snapshot, uncertainOps, clearUncertainOp, connection, requestCheck } = useApp();
   const [source, setSource] = useState<Source>("lookup");
   const [id, setId] = useState("");
   const [reply, setReply] = useState<ServiceReply>();
@@ -32,9 +32,14 @@ export function ReceiptLookup() {
   return <Card className="space-y-3 p-5">
     <h3 className="text-sm font-semibold">{t.settings.receiptLookupTitle}</h3>
     {uncertainOps.filter(op => op.profileId === connection.profileId && !["decision", "people", "admin"].includes(op.kind)).map(op =>
-      <Button key={op.operationId} size="sm" disabled={busy} onClick={() => {
-        setId(op.operationId); setSource(op.kind === "collaboration" ? "collaboration_lookup" : ["message", "group"].includes(op.kind) ? "conversation_lookup" : "lookup"); setReply(undefined);
-      }}>{op.kind} · {op.operationId.slice(-10)}</Button>)}
+      <div key={op.operationId} className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={busy} onClick={() => {
+          setId(op.operationId); setSource(op.kind === "collaboration" ? "collaboration_lookup" : ["message", "group"].includes(op.kind) ? "conversation_lookup" : "lookup"); setReply(undefined);
+          requestCheck(op.operationId);
+        }}>{op.kind}{op.phase === "needs_decision" ? ` · ${t.app.needsDecision}` : ""}</Button>
+        {op.phase === "needs_decision" && <Button size="sm" variant="ghost" disabled={busy}
+          onClick={() => clearUncertainOp(op.operationId)}>{t.app.stopTracking}</Button>}
+      </div>)}
     <Label title={zh ? "回执来源" : "Receipt source"}>
       <select className={control} disabled={busy} value={source}
         onChange={event => { setSource(event.target.value as Source); setReply(undefined); }}>

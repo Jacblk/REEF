@@ -38,6 +38,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     dismissToast,
     quickJumpOpen,
     setQuickJumpOpen,
+    uncertainOps,
     openMemberWorkspace,
     openPrivateChat,
   } = useApp();
@@ -310,6 +311,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <RefreshCw className="h-3 w-3" />
             </button>
           </div>
+          {uncertainOps.length > 0 && <p className="px-1 text-[11px] leading-snug text-[var(--text-muted)]">
+            {!connection.connected ? t.app.offlineUnconfirmed
+              : uncertainOps.some((op) => op.phase === "needs_decision") ? t.app.needsDecision
+              : t.app.checkingOriginal}
+          </p>}
           {connection.connected && (snapshot?.current_human || connection.mode === "ssh") && (
             <div className="flex items-center justify-between gap-1">
               <button type="button" className="min-w-0 cursor-pointer truncate rounded-lg px-1.5 py-1.5 text-left text-xs font-medium hover:bg-[var(--bg-hover)]"
