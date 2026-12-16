@@ -26,7 +26,7 @@ class CoreServiceRecoveryTests(unittest.TestCase):
     final = staticmethod(fixtures.CoreRuntimeTests.final)
 
     def test_first_conversation_does_not_wait_for_an_unrelated_running_model(self):
-        first, other = self.member(start=False), self.member("Moss", start=False)
+        first, other = self.member(), self.member("Moss", start=False)
         entered, release = threading.Event(), threading.Event()
         original, opening = uuid4().hex, uuid4().hex
 
@@ -55,10 +55,10 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             self.assertEqual(again["result"]["conversation_id"], opened["result"]["conversation_id"])
             self.assertFalse(again["result"]["created"])
         self.assertEqual(len(self.model_requests), 1)
-        self.assertFalse(self.driver.launches)
+        self.assertEqual(len(self.driver.launches), 1)
 
     def test_first_chat_group_and_contact_do_not_resolve_a_different_members_unknown_call(self):
-        first, other = self.member(start=False), self.member("Moss", start=False)
+        first, other = self.member(), self.member("Moss", start=False)
         original = uuid4().hex
 
         def lost(request):
@@ -79,7 +79,7 @@ class CoreServiceRecoveryTests(unittest.TestCase):
                     self.assertEqual(opened["status"], "known", opened)
             self.assertEqual(service.request("lookup", operation_id=original)["result"], before)
         self.assertEqual(len(self.model_requests), 1)
-        self.assertFalse(self.driver.launches)
+        self.assertEqual(len(self.driver.launches), 1)
 
     def test_history_compacts_but_cannot_reissue_settled_or_refused_operations(self):
         member, original = self.member(), uuid4().hex

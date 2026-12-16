@@ -60,9 +60,12 @@ GROUPS = {
         "resources": "资源概览", "check-resources": "检查资源", "measure-resources": "测量资源",
         "observe-resources": "导入观测证据", "resource-operation-id": "生成资源操作编号",
         "resource-history": "浏览历史", "compact-resources": "压缩历史",
+        "recover-ledger-capacity": "校验归档并恢复账本容量",
         "preview-resource-deletion": "预览历史删除", "delete-resource-history": "永久删除指定历史",
     },
     "Recovery · 恢复": {
+        "profile-doctor": "离线检查配置", "profile-migrate": "迁移旧模型配置",
+        "profile-repair": "清除损坏的压缩配置", "profile-rollback": "还原原始配置",
         "recovery-status": "查看备份状态", "recovery-export-metadata": "导出控制元数据",
         "recovery-lookup": "导出回执", "recovery-stage": "验证并暂存只读归档",
         "recovery-view": "检查只读归档",
@@ -81,13 +84,14 @@ GROUPS = {
 READS = frozenset("""
     status read events lookup-brain lookup connections key-status request-status compaction-status
     habitat habitat-capacity preview-deployment resources check-resources resource-operation-id
-    resource-history preview-resource-deletion recovery-status recovery-lookup recovery-view
+    resource-history preview-resource-deletion recovery-status recovery-lookup recovery-view profile-doctor
     registry.read registry.lookup agent.status agent.events agent.read
 """.split())
 DANGEROUS = frozenset("""
     remove restore snapshot logout remove-api-key delete-resource-history release-ports rotate-model
-    migrate-deployment rollback-deployment compact-resources agent.logout
+    migrate-deployment rollback-deployment compact-resources recover-ledger-capacity agent.logout
 """.split())
+PROFILE_CHANGES = {"profile-migrate", "profile-repair", "profile-rollback"}
 ORIGINAL_ID = {"registry.lookup", "lookup", "lookup-brain", "recovery-lookup", "resume-allocation"}
 SHARED = {"socket": "/run/reef-access/core/control.sock", "socket_mode": "0660",
           "account_socket": "/run/reef-access/accounts.sock"}
@@ -142,6 +146,8 @@ def build_arguments(profile, action, values, secret):
     for field in fields:
         value = values.get(field.dest, "")
         if field.nargs == 0:
+            if field.required and not value:
+                raise ValueError(f"Required · 必填 — {field.dest}")
             if value:
                 args.append(field.option_strings[0])
             continue
@@ -420,12 +426,13 @@ class Maintenance:
         review = "\n".join(a for a in args if not a.startswith(("--objective=", "--note=", "--stdin")))
         if action in {"agent.probe", "agent.run", "agent.resume", "run", "resume"}:
             review += "\nMay send requests to the configured model and incur charges.\n可能调用模型并产生费用。"
-        if action in DANGEROUS:
+        preview = action in PROFILE_CHANGES and "--apply" not in args
+        if action in DANGEROUS or action in PROFILE_CHANGES and not preview:
             confirm = simpledialog.askstring(title, f"{review}\n\nThis can discard data or access.\n"
                 f"可能造成数据或访问权限丢失。\nType · 输入  {action}", parent=self.window)
             if confirm != action:
                 return
-        elif action not in READS and not messagebox.askokcancel(
+        elif not preview and action not in READS and not messagebox.askokcancel(
                 title, f"{review}\n\nProceed on this Linux host? · 在此主机上执行？", parent=self.window):
             return
         self.running = action

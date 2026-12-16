@@ -62,6 +62,8 @@ class ResourceHistoryTests(unittest.TestCase):
             db.execute("INSERT INTO settings VALUES ('admission_closed', 'true')")
             db.commit()
         self.ledger = CoreResources(self.root)
+        self.assertTrue(self.ledger.snapshot()["ledger_storage"]["admission_closed"])
+        self.assertEqual(self.ledger.recover_capacity()["status"], "known")
         self.assertFalse(self.ledger.snapshot()["ledger_storage"]["admission_closed"])
         self.assertEqual(self.admit(2)["reason"], "operation_retired")
         self.assertEqual(self.ledger.lookup(identity(1))["result"]["state"], "active")
@@ -105,6 +107,21 @@ class ResourceHistoryTests(unittest.TestCase):
         fresh = self.ledger.fresh_id()
         self.assertEqual(self.ledger.admit_api_key(identity(101), fresh, connection_id="local")["status"], "known")
         self.assertEqual(self.ledger.stop(self.ledger.fresh_id(), identity(3), identity(103))["status"], "known")
+
+    def test_ended_admission_and_resume_cannot_return_an_active_permit_before_rotation(self):
+        self.effect(1, "settled")
+        self.ledger.finish(identity(1), "held", worker_quiescent=True)
+        self.ledger.resume(identity(1), identity(51))
+        self.ledger.finish(identity(1), "ended", worker_quiescent=True)
+        for stage in ("live", "archived"):
+            if stage == "archived":
+                self.ledger.compact()
+            with self.subTest(stage=stage):
+                self.assertEqual(self.admit(1)["reason"], "original_activity_ended")
+                self.assertEqual(self.ledger.resume(identity(1), identity(51))["reason"], "original_activity_ended")
+                self.assertEqual(self.admit(1, connection="other")["reason"], "operation_conflict")
+                self.assertEqual(self.ledger.lookup(identity(1))["result"]["state"], "ended")
+                self.assertFalse(any(self.ledger.snapshot()["occupancy"].values()))
 
     def test_event_rotation_compacts_only_settled_detail(self):
         with patch("reef.core._impl.resources._EVENTS", 3):

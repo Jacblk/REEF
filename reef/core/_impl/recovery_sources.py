@@ -237,6 +237,16 @@ def _resource_result(value):
     return result
 
 
+def _receipt_source(db):
+    # Old service stores may not have been opened by the upgraded owner yet.
+    if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+        return "receipts"
+    from . import ledger_archive
+    if not ledger_archive.verify(db):
+        raise ValueError("Unverified receipt archive")
+    return "receipt_history"
+
+
 def _resources(db, projection):
     settings = {}
     for row in db.execute("SELECT key,value FROM settings WHERE key IN "
@@ -259,7 +269,7 @@ def _resources(db, projection):
         "dispatches": projection.rows("dispatches", db, "SELECT d.operation_id,d.dispatch_id,d.kind,d.state,g.member_id "
             "FROM dispatches d LEFT JOIN grants g ON g.operation_id=d.operation_id "
             "ORDER BY d.operation_id,d.dispatch_id", dispatch),
-        "operations": projection.rows("operations", db, "SELECT operation_id,fingerprint,response FROM receipts "
+        "operations": projection.rows("operations", db, f"SELECT operation_id,fingerprint,response FROM {_receipt_source(db)} "
                                   "ORDER BY operation_id", operation),
         "rotation": projection.rows("rotation", db, "SELECT * FROM rotation ORDER BY member_id",
             lambda row: _pick(row, ("member_id", "last_granted", "bypasses", "waiting_since",
@@ -279,7 +289,7 @@ def _service(db, projection):
                              "created_ns", "updated_ns")), "outcome": outcome}
     return {"state": "captured", "operations": projection.rows("operations", db,
         "SELECT operation_id,request_hash,action,member_id,state,created_ns,updated_ns,outcome "
-        "FROM receipts ORDER BY operation_id", operation)}
+        f"FROM {_receipt_source(db)} ORDER BY operation_id", operation)}
 
 
 @contextmanager

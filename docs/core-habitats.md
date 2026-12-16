@@ -348,6 +348,15 @@ python -m reef.core --root "$CORE_ROOT" events --member "$MEMBER_ID"
 python -m reef.core --root "$CORE_ROOT" stop --member "$MEMBER_ID" --operation-id "$STOP_OP"
 ```
 
+A new explicit operator `run` or service `run` requires the member's
+verified running Habitat. If the service reports `running_habitat_required`,
+finish allocation and startup, then use a fresh operation ID for new work.
+The original service refusal remains visible. Lookup and reconciliation
+preserve the original ID even after the guest stops. Core-local member
+activity, directed chat, startup notices and direct library calls to
+`Core.brain` retain their existing access to non-guest tools. They cannot
+access the workspace without a verified guest.
+
 To choose hardware at birth, use the following `allocate` form in place of
 the default allocation above. This example assumes a 20 GiB template.
 Use `configure-habitat` on an allocated, offline guest. Its options are
@@ -496,11 +505,105 @@ not an unlimited token budget. Reef still enforces its per-turn budgets and
 requires a completed response before executing model-selected tools. Unknown
 responses and tool effects are not automatically repeated.
 
+## Inspect and recover a Core profile offline
+
+Run as the non-root Linux owner of the original private directory. The following
+commands inspect local metadata without starting Core, opening credentials,
+constructing a Habitat or contacting a provider.
+
+```sh
+python -B -m reef.core --root "$CORE_ROOT" profile-doctor
+python -B -m reef.core --root "$CORE_ROOT" recovery-status
+python -B -m reef.core --root "$CORE_ROOT" recovery-lookup --operation-id "$OPERATION_ID"
+```
+
+`profile-doctor` reports the configuration state and, when possible, a separate
+image or legacy kernel file check. A valid configuration does not establish that a guest will
+boot or that an account is ready. The receipt commands check the private file,
+supported format, enabled flag, operator and profile ID even when optional
+policies are damaged or the boot asset is missing. They only report existing local
+staging evidence. They cannot complete an uncertain export.
+
+The two original layouts use `reef-core-v1`. A model-free profile from `4c0148b` needs no
+conversion. A top-level `model` identifies the old built-in selection. Normal
+startup refuses it. For a `legacy_model` diagnosis, preview its conversion.
+
+```sh
+python -B -m reef.core --root "$CORE_ROOT" profile-migrate
+```
+
+Review the exact model, the `reef-core` connection, OpenAI OAuth and the
+fallback in the preview. The conversion preserves an explicit fallback.
+Otherwise it records the original implicit `reef-core` fallback. The
+`legacy_builtin` flag preserves the absence of an explicit reasoning effort
+in the original brain fingerprint. A conflicting ID blocks conversion.
+Account bindings and credentials are untouched. Members that previously relied
+on implicit OAuth access require an explicit account binding. Resolve pending
+bindings or explicit bindings to the old all-zero host account in the old
+version before converting. The new account directory layout cannot safely
+reinterpret that account.
+
+If a legacy preview also lists `remove`, the saved compaction settings are
+invalid or ambiguous. Review that loss and add `--clear-compaction` to the
+migration apply command to accept it. Without this flag the combined change
+is refused.
+
+For `invalid_compaction`, preview removal of the listed legacy fields.
+An ambiguous model-name policy remains inactive until explicitly resolved.
+Choose per-connection windows to retain those settings when possible.
+This operation leaves all model selections, intents and custody settings intact.
+
+```sh
+python -B -m reef.core --root "$CORE_ROOT" profile-repair --clear-compaction
+```
+
+Stop other writers before applying a change. Save the preview's `backup` name
+and use the `confirmation` digest from that same preview as `CONFIRMATION`.
+Run only the matching command.
+
+```sh
+python -B -m reef.core --root "$CORE_ROOT" profile-migrate --apply --confirm "$CONFIRMATION"
+python -B -m reef.core --root "$CORE_ROOT" profile-repair --clear-compaction --apply --confirm "$CONFIRMATION"
+```
+
+Core rechecks the plan under both locks, retains the original bytes in a
+private `core.json.<sha256>.bak` alongside the profile, validates the candidate
+with the startup configuration loader and verifies publication. The bootstrap
+limit remains 65,536 bytes. A `reef-core-v2` bootstrap identifies a private
+connection store. Diagnosis reads its identity and checksum without journal
+recovery. This command never discards records in that store. Preserve the
+whole profile for separate recovery if the store is damaged or unavailable. Unknown formats, future policy versions, malformed
+JSON and unrelated damage require independent recovery. Avoid editing the
+original or copying a configuration from a different profile.
+
+After interruption, run `profile-doctor` again. If the original remains,
+repeat the preview before applying. If the converted profile is present, check
+its settings before resuming work. To undo an applied conversion or repair, set
+`BACKUP` to the saved filename, preview rollback, then use the *new* digest.
+
+```sh
+python -B -m reef.core --root "$CORE_ROOT" profile-rollback --backup "$BACKUP"
+python -B -m reef.core --root "$CORE_ROOT" profile-rollback --backup "$BACKUP" --apply --confirm "$ROLLBACK_CONFIRMATION"
+```
+
+Rollback accepts only a private original whose conversion yields the exact
+current bytes. Later profile changes block it, including the first
+ordinary-memory setup on some older profiles and the first publication of
+the split connection store. Take a consistent offline copy before startup.
+Rollback of a converted bootstrap is separate from restoring that copy. It restores the previous configuration,
+including its incompatibility or damage, and leaves all journals in place.
+Keep the original backup private. If rollback is unconfirmed, preserve both
+files and inspect them before any further writes.
+
 ## Configure context compaction
 
 Compaction is optional. New Core profiles start with it disabled. Each
 connection keeps its own window, override and source metadata. Registering
 the same model name at two endpoints does not join the two policies.
+The Python argument `connection_window_overrides` maps IDs to windows or
+`None` to clear them. Use this or `context_window_overrides` in one call.
+Single-file model-name policies and ID-bound version 3 entries are read
+into the current per-connection store. An ID cannot change its model.
 Changing a policy does not change the connection fingerprint, reasoning
 effort, member identity, credentials or QEMU allocation.
 

@@ -8,12 +8,12 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-import stat
 import tempfile
 import threading
 import time
 
 from reef._foundation import canonical, digest, safe_directory
+from reef._state_storage import database_files, inspect_database, publish, replace_after_loss, sync_directory
 from reef.capabilities import Context
 from reef.capabilities.contracts import Outcome, json_copy
 from reef.memories.contracts import OrdinaryMemoryProfile, SyntheticMemoryProfile
@@ -28,13 +28,23 @@ HASH = re.compile(r"[0-9a-f]{64}")
 _ADMISSIONS = threading.local()
 
 
-def _sync_directory(path):
-    if os.name == "posix":
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+def _check_schema(db, version):
+    if version not in (1, 2, 3, 4):
+        raise ValueError("Unknown memory store version")
+    # Verify the columns used by this generation before admitting any writes.
+    db.execute("SELECT member_id, head, current_ref, initial_refs FROM collections LIMIT 0")
+    db.execute("SELECT member_id, record_id, revision, envelope FROM records LIMIT 0")
+    db.execute("SELECT member_id, operation_id, arguments_hash, receipt FROM operations LIMIT 0")
+    if version >= 2:
+        db.execute("SELECT withdrawn FROM records LIMIT 0")
+    if version >= 3:
+        db.execute("SELECT member_id, epoch FROM source_epochs LIMIT 0")
+        db.execute("SELECT member_id, source_id, observation FROM sources LIMIT 0")
+    if version >= 4:
+        db.execute("SELECT key_bytes FROM records LIMIT 0")
+        db.execute("SELECT member_id, used, records, operations, emergency, extra FROM memory_usage LIMIT 0")
+        db.execute("SELECT owner, baseline_ns, baseline_bytes, latest_ns, latest_bytes FROM growth LIMIT 0")
+        db.execute("SELECT member_id, term, record_id, revision FROM memory_terms LIMIT 0")
 
 
 def _initialize_database(path, *, profile, scope):
@@ -64,18 +74,41 @@ def _initialize_database(path, *, profile, scope):
 
 class MemoryStore:
     @classmethod
-    def provision(cls, root, *, profile, scope):
+    def provision(cls, root, *, profile, scope, pending=False):
         if type(profile) not in (SyntheticMemoryProfile, OrdinaryMemoryProfile):
             raise ValueError("An explicit memory custody profile is required")
         Context("profile-validation", scope, "00000000-0000-0000-0000-000000000000")
         root = Path(root).absolute()
         safe_directory(root.parent)
-        root.mkdir(mode=0o700)
         path = root / "memories.sqlite"
-        with path.open("xb"):
-            pass
-        path.chmod(0o600)
-        _initialize_database(path, profile=profile, scope=scope)
+        with tempfile.TemporaryDirectory(prefix=".memories-", dir=root.parent) as folder:
+            stage = Path(folder) / path.name
+            os.close(os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            _initialize_database(stage, profile=profile, scope=scope)
+            if not cls.inspect_store(folder, profile=profile, scope=scope)["healthy"]:
+                raise OSError("Memory initialization could not be verified")
+            sync_directory(folder)
+            try:
+                root.mkdir(mode=0o700)
+            except FileExistsError:
+                # Older first opens could leave just a directory or an empty
+                # file. A pending profile never authorizes replacing other data.
+                if not pending:
+                    raise
+                status = cls.inspect_store(root, profile=profile, scope=scope)
+                if status["state"] not in ("missing", "empty") or set(root.iterdir()) - {path}:
+                    raise
+                if status["state"] == "empty":
+                    saved = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=root.parent))
+                    if database_files(path) != (status["original"], False):
+                        raise
+                    publish(path, saved / path.name)
+                    sync_directory(saved)
+            if database_files(path) != (None, False):
+                raise FileExistsError(path)
+            publish(stage, path)
+            sync_directory(root)
+            sync_directory(root.parent)
         return root
 
     @classmethod
@@ -85,53 +118,28 @@ class MemoryStore:
             raise ValueError("An explicit memory custody profile is required")
         expected_format = ORDINARY_FORMAT if type(profile) is OrdinaryMemoryProfile else FORMAT
         root = Path(root).absolute()
-        safe_directory(root.parent)
-        if not os.path.lexists(root):
-            return {"state": "missing", "healthy": False, "reason": "memory_store_missing"}
-        safe_directory(root)
-        path = root / "memories.sqlite"
-        for candidate in (path, path.with_name(path.name + "-journal"), path.with_name(path.name + "-wal"),
-                          path.with_name(path.name + "-shm")):
-            if not os.path.lexists(candidate):
-                continue
-            info = candidate.lstat()
-            if (candidate.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or candidate.resolve(strict=True) != candidate):
-                raise ValueError("Memory store is unavailable or redirected")
-            if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
-                raise ValueError("Memory store permissions differ")
-        if not os.path.lexists(path):
-            return {"state": "missing", "healthy": False, "reason": "memory_store_missing"}
-        if path.lstat().st_size == 0:
-            return {"state": "empty", "healthy": False, "reason": "memory_store_empty"}
-        try:
-            with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True,
-                                         timeout=5, isolation_level=None)) as db:
-                db.execute("PRAGMA trusted_schema=OFF")
-                version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (1, 2, 3, 4):
-                    return {"state": "corrupt", "healthy": False, "reason": "memory_store_unreadable"}
-                row = db.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()
-                if row is None:
-                    return {"state": "corrupt", "healthy": False, "reason": "memory_store_unreadable"}
-                config = json.loads(row[0])
-                if type(config) is not dict:
-                    return {"state": "corrupt", "healthy": False, "reason": "memory_store_unreadable"}
-                db.execute("SELECT COUNT(*) FROM collections").fetchone()
-                db.execute("SELECT COUNT(*) FROM records").fetchone()
-                db.execute("SELECT COUNT(*) FROM operations").fetchone()
-        except (OSError, sqlite3.Error, json.JSONDecodeError, TypeError, KeyError):
-            return {"state": "corrupt", "healthy": False, "reason": "memory_store_unreadable"}
-        stored_profile = config.get("profile")
-        if type(profile) is OrdinaryMemoryProfile and type(stored_profile) is dict:
-            stored_profile = asdict(OrdinaryMemoryProfile.from_config(stored_profile))
-        if (config.get("format") != expected_format or config.get("scope") != scope
-                or stored_profile != asdict(profile)):
-            raise ValueError("Memory store differs from its original custody")
-        return {"state": "ok", "healthy": True, "reason": None}
+
+        def read(db, version):
+            _check_schema(db, version)
+            row = db.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()
+            config = json.loads(row[0])
+            if type(config) is not dict:
+                raise ValueError("Invalid memory configuration")
+            stored_profile = config.get("profile")
+            if type(profile) is OrdinaryMemoryProfile and type(stored_profile) is dict:
+                stored_profile = asdict(OrdinaryMemoryProfile.from_config(stored_profile))
+            if (config.get("format") != expected_format or config.get("scope") != scope
+                    or stored_profile != asdict(profile)):
+                raise ValueError("Memory store differs from its original custody")
+            db.execute("SELECT COUNT(*) FROM collections").fetchone()
+            db.execute("SELECT COUNT(*) FROM records").fetchone()
+            db.execute("SELECT COUNT(*) FROM operations").fetchone()
+            return {}
+
+        return inspect_database(root / "memories.sqlite", "memory", read)
 
     @classmethod
-    def reinitialize_after_loss(cls, root, *, profile, scope, event_id):
+    def reinitialize_after_loss(cls, root, *, profile, scope, event_id, recovery=None):
         """Reinitialize a missing, empty, or corrupt store to a verified empty baseline.
 
         Never overwrites a healthy store and never deletes pre-existing corrupt bytes
@@ -139,55 +147,11 @@ class MemoryStore:
         """
         if type(event_id) is not str or ID.fullmatch(event_id) is None:
             raise ValueError("A stable state-loss event identifier is required")
-        status = cls.inspect_store(root, profile=profile, scope=scope)
-        if status["healthy"]:
-            return {"reinitialized": False, "quarantined": False}
-        root = Path(root).absolute()
-        safe_directory(root.parent)
-        if not os.path.lexists(root):
-            root.mkdir(mode=0o700)
-            _sync_directory(root.parent)
-        safe_directory(root)
-        path = root / "memories.sqlite"
-        quarantined = False
-        sidecars = (path, path.with_name(path.name + "-journal"), path.with_name(path.name + "-wal"),
-                    path.with_name(path.name + "-shm"))
-        existing_corrupt = [item for item in sidecars if os.path.lexists(item)]
-        if existing_corrupt:
-            quarantine_root = root / "preserved_corrupt"
-            if not os.path.lexists(quarantine_root):
-                quarantine_root.mkdir(mode=0o700)
-            safe_directory(quarantine_root)
-            target_dir = quarantine_root / event_id
-            if not os.path.lexists(target_dir):
-                target_dir.mkdir(mode=0o700)
-            safe_directory(target_dir)
-            for item in existing_corrupt:
-                item.rename(target_dir / item.name)
-            _sync_directory(target_dir)
-            _sync_directory(quarantine_root)
-            _sync_directory(root)
-            quarantined = True
-        temporary = Path(tempfile.mkdtemp(prefix=".memories-", suffix=".continuing", dir=root))
-        temporary_path = temporary / "memories.sqlite"
-        try:
-            descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            os.close(descriptor)
-            _initialize_database(temporary_path, profile=profile, scope=scope)
-            _sync_directory(temporary)
-            if os.path.lexists(path):
-                raise FileExistsError(path)
-            temporary_path.rename(path)
-            _sync_directory(root)
-            return {"reinitialized": True, "quarantined": quarantined}
-        finally:
-            if temporary.exists():
-                if temporary_path.exists():
-                    temporary_path.unlink()
-                journal = temporary_path.with_name("memories.sqlite-journal")
-                if journal.exists():
-                    journal.unlink()
-                temporary.rmdir()
+        return replace_after_loss(
+            Path(root).absolute() / "memories.sqlite", event_id, recovery,
+            lambda path: cls.inspect_store(path.parent, profile=profile, scope=scope),
+            lambda path: _initialize_database(path, profile=profile, scope=scope),
+        )
 
     def __init__(self, root, *, authorize, clock=time.time_ns, checkpoint=None, source_authority=None,
                  source_admission=None, keys=None, growth_guard=None, member_slots=None, memory_uses=None):
@@ -204,8 +168,6 @@ class MemoryStore:
         self.source_admission = source_admission
         self.checkpoint = checkpoint or (lambda event: None)
         with self._connect() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3, 4):
-                raise ValueError("Unknown memory store version")
             self.config = json.loads(db.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
             if self.config.get("format") not in (FORMAT, ORDINARY_FORMAT):
                 raise ValueError("Unknown memory profile")
@@ -240,10 +202,19 @@ class MemoryStore:
     def _connect(self, *, write=False):
         if write and self._admitting():
             raise PermissionError("A memory admission cannot mutate its observed state")
-        safe_directory(self.root)
-        if self.path.is_symlink() or self.path.resolve() != self.path or not self.path.is_file():
+        identity, sidecars = database_files(self.path, allow_snapshot=True)
+        if sidecars:
+            # A normal concurrent commit may still be removing its journal.
+            # Leave unresolved files to their owner, even for an old session.
+            deadline = time.monotonic() + 0.1
+            while sidecars and time.monotonic() < deadline:
+                time.sleep(0.005)
+                identity, sidecars = database_files(self.path, allow_snapshot=True)
+        if identity is None or not identity[2] or sidecars:
             raise ValueError("Memory store is unavailable or redirected")
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=5, isolation_level=None)
+        mode = "rw" if write else "ro"
+        db = sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True,
+                             timeout=5 if write else 0.1, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA trusted_schema=OFF")
@@ -254,6 +225,11 @@ class MemoryStore:
             # A catalog's head, references and selections belong to one read
             # snapshot even when a different connection commits concurrently.
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            _check_schema(db, db.execute("PRAGMA user_version").fetchone()[0])
+            if hasattr(self, "config") and (
+                    json.loads(db.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
+                    != self.config):
+                raise ValueError("Memory store version or custody changed")
             yield db
             if write:
                 db.commit()

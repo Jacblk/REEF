@@ -9,6 +9,7 @@ import math
 import re
 import sys
 import threading
+from urllib.parse import urlsplit
 
 from reef.capabilities.contracts import json_copy
 from reef.capabilities import Context
@@ -17,6 +18,8 @@ from reef.capabilities import Context
 CAPABILITIES = frozenset({"resume", "interrupt", "permissions", "usage", "streaming"})
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
 STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", "held", "unknown"}
+INCOMPLETE_STOP_REASONS = frozenset({"length", "max_tokens", "max_output_tokens", "model_context_window_exceeded",
+                                     "pause_turn"})
 MODEL_REQUEST_MAX_BYTES = 32 * 1024 * 1024
 
 
@@ -25,6 +28,33 @@ def valid_model_name(model, *, allow_slash=False):
     return (type(model) is str and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,200}", model) is not None
             and ".." not in model and not model.startswith("/") and not model.endswith("/")
             and (allow_slash or "/" not in model))
+
+
+def valid_api_endpoint(value, *, loopback_only=False, https_only=False):
+    """A complete direct inference URL, with no credentials, query or fragment."""
+    if (type(value) is not str or not 12 <= len(value) <= 200 or not value.isascii()
+            or not value.isprintable() or any(char in value for char in " \\#?")):
+        return False
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return False
+    if (parts.scheme not in {"http", "https"} or https_only and parts.scheme != "https"
+            or not host or parts.username is not None or parts.password is not None
+            or not parts.path.startswith("/") or parts.path.startswith("//")
+            or value != f"{parts.scheme}://{parts.netloc}{parts.path}"):
+        return False
+    authority = f"[{host}]" if ":" in host else host
+    if port is not None:
+        authority += f":{port}"
+    if parts.netloc.lower() != authority or port == 0 or "%" in host:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    return (not loopback_only and parts.scheme == "https" and port in (None, 443)
+            and (":" in host or all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                                    for label in host.split("."))))
 
 
 @dataclass(frozen=True)
@@ -55,12 +85,15 @@ class ModelRequestPolicy:
 class ModelStepError(Exception):
     """Sanitized model failure, distinguishing rejection from uncertain dispatch."""
 
-    def __init__(self, reason, *, uncertain=False):
+    def __init__(self, reason, *, uncertain=False, delivery=None):
         if type(reason) is not str or re.fullmatch(r"[a-z0-9_]{1,100}", reason) is None:
             raise ValueError("Model failure reasons must be safe codes")
         if type(uncertain) is not bool:
             raise ValueError("Invalid model uncertainty")
         super().__init__(reason)
+        if delivery not in {None, "local", "not_sent", "possibly_sent", "response_received"}:
+            raise ValueError("Invalid model delivery evidence")
+        self.delivery = delivery or ("possibly_sent" if uncertain else None)
         self.reason, self.uncertain = reason, uncertain
 
 
@@ -68,7 +101,7 @@ class ModelRequestBlocked(ModelStepError):
     """A trusted adapter stopped before sending. Hold the turn without charging a step."""
 
     def __init__(self, reason):
-        super().__init__(reason)
+        super().__init__(reason, delivery="not_sent")
 
 
 class ClientPreflightInterrupted(ModelRequestBlocked):

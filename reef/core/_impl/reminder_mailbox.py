@@ -3,7 +3,7 @@
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email import policy
-from email.utils import getaddresses
+from email.utils import getaddresses, parsedate_to_datetime
 import imaplib
 from ipaddress import ip_address
 import json
@@ -17,6 +17,7 @@ import ssl
 import stat
 import threading
 import time
+from weakref import WeakValueDictionary
 
 from reef._foundation import canonical, digest, safe_directory
 
@@ -29,6 +30,13 @@ _ADDRESS = re.compile(
 _CONFIG_BYTES = 16384
 _SECRET_BYTES = 4096
 _STATE_BYTES = 1048576
+_CURSOR_RESERVE_BYTES = 192
+_SCAN_RESERVE_BYTES = 128
+_PAGE_SIZE = 256
+_MAX_UID = 2**32 - 1
+REMINDER_TIMEOUT_NS = 7 * 86400 * 10**9
+_STATE_LOCKS = WeakValueDictionary()
+_LOCK_GUARD = threading.Lock()
 _HEADER_FIELDS = (
     "FROM SENDER RETURN-PATH DATE MESSAGE-ID IN-REPLY-TO REFERENCES SUBJECT "
     "AUTO-SUBMITTED PRECEDENCE AUTHENTICATION-RESULTS"
@@ -39,6 +47,10 @@ _TERMINATION_KEYS = {"template_id", "member_id", "stage_a_id", "state", "ready_s
 
 class ReminderMailboxError(Exception):
     """A configuration or delivery failure whose text contains no mailbox data."""
+
+
+class ReminderDeliveryUncertain(ReminderMailboxError):
+    """The same delivery must not be attempted again automatically."""
 
 
 def _error(message="Reminder mailbox operation failed"):
@@ -198,19 +210,29 @@ def _validate_config(value):
 
 
 def _new_state():
-    return {"version": 1, "correlations": [], "imap": None}
+    return {"version": 2, "correlations": [], "imap": None}
 
 
 def _validate_state(value):
-    if type(value) is not dict or set(value) != {"version", "correlations", "imap"} or value["version"] != 1:
+    if (type(value) is not dict or set(value) != {"version", "correlations", "imap"}
+            or type(value["version"]) is not int or value["version"] not in (1, 2)):
         _error("Reminder mailbox state is invalid")
     if type(value["correlations"]) is not list or len(value["correlations"]) > 4096:
         _error("Reminder mailbox state is invalid")
     correlations = []
+    optional = {"stage_a_id"}
+    if value["version"] == 2:
+        optional.update({"ready_since_ns", "pending", "reply_operation_id", "scan"})
     for item in value["correlations"]:
-        if (type(item) is not dict or set(item) - {"stage_a_id"} != {
+        if (type(item) is not dict or set(item) - optional != {
                 "kind", "target_id", "message_id", "token", "issued_at_ns", "active", "consumed"}
-                or item["kind"] not in {"birth", "termination"}
+                or item["kind"] not in ("birth", "termination")
+                or ("ready_since_ns" in item and (type(item["ready_since_ns"]) is not int
+                                                  or item["ready_since_ns"] < 0))
+                or ("pending" in item and (item["pending"] is not True or "ready_since_ns" not in item
+                                           or item["active"] or item["consumed"]))
+                or ("reply_operation_id" in item and (not item.get("pending")
+                    or type(item["reply_operation_id"]) is not str or not _ID.fullmatch(item["reply_operation_id"])))
                 or ("stage_a_id" in item and (item["kind"] != "termination"
                     or type(item["stage_a_id"]) is not str or _ID.fullmatch(item["stage_a_id"]) is None))
                 or type(item["target_id"]) is not str or _ID.fullmatch(item["target_id"]) is None
@@ -223,14 +245,68 @@ def _validate_state(value):
         correlations.append(dict(item))
     cursor = value["imap"]
     keys = {"uidvalidity", "last_seen_uid"}
-    if cursor is not None and (type(cursor) is not dict or set(cursor) not in (keys, keys | {"scope"})
+    shapes = [keys, keys | {"scope"}]
+    if value["version"] == 2:
+        shapes.append(keys | {"scope", "through_uid", "observed_at_ns"})
+    if cursor is not None and (type(cursor) is not dict or set(cursor) not in shapes
             or "scope" in cursor and (type(cursor["scope"]) is not str
                                       or re.fullmatch(r"[0-9a-f]{64}", cursor["scope"]) is None)
-            or type(cursor["uidvalidity"]) is not int or cursor["uidvalidity"] < 1
-            or type(cursor["last_seen_uid"]) is not int or cursor["last_seen_uid"] < 0):
+            or type(cursor["uidvalidity"]) is not int or not 1 <= cursor["uidvalidity"] <= _MAX_UID
+            or type(cursor["last_seen_uid"]) is not int or not 0 <= cursor["last_seen_uid"] <= _MAX_UID
+            or "through_uid" in cursor and (
+                type(cursor["through_uid"]) is not int or not cursor["last_seen_uid"] <= cursor["through_uid"] <= _MAX_UID
+                or type(cursor["observed_at_ns"]) is not int or cursor["observed_at_ns"] < 0)):
         _error("Reminder mailbox state is invalid")
-    return {"version": 1, "correlations": correlations,
+    for item in correlations:
+        if "scan" not in item:
+            continue
+        scan = item["scan"]
+        if (not cursor or "through_uid" not in cursor or type(scan) is not dict
+                or set(scan) != {"deadline_ns", "through_uid", "on_time_uid", "complete"}
+                or type(scan["deadline_ns"]) is not int or scan["deadline_ns"] < item["issued_at_ns"]
+                or type(scan["through_uid"]) is not int or type(scan["on_time_uid"]) is not int
+                or not 0 <= scan["on_time_uid"] <= scan["through_uid"] <= cursor["through_uid"]
+                or scan["complete"] is not (cursor["last_seen_uid"] >= scan["through_uid"])):
+            _error("Reminder mailbox scan is invalid")
+    return {"version": 2, "correlations": correlations,
             "imap": None if cursor is None else dict(cursor)}
+
+
+def _state_bytes(state):
+    data = (canonical(_validate_state(state)) + "\n").encode("ascii")
+    if len(data) > _STATE_BYTES:
+        _error("Reminder mailbox state exceeds its size limit")
+    return data
+
+
+def deliver_reminder(sender, payload):
+    if isinstance(sender, ReminderMailbox):
+        return sender.deliver_once(payload)
+    return sender(payload)
+
+
+def awaiting_replies(sender, kind, target, sent_at, stage_a_id=None, *, cache=None):
+    """Only a completed scan for this inbox and clock permits timeout."""
+    if not isinstance(sender, ReminderMailbox) or not sender.has_imap:
+        return False
+    if cache is None:
+        cache = {}
+    if sender not in cache:
+        # An atomic snapshot avoids taking the transport lock under Core locks.
+        try:
+            state = sender._read_state()
+        except ReminderMailboxError:
+            return True
+        same_inbox = not sender._checkpoint_pending and (state["imap"] or {}).get("scope") == sender._scope()
+        cache[sender] = {
+            (item["kind"], item["target_id"], item.get("stage_a_id")):
+                item["scan"]["deadline_ns"] if same_inbox and item.get("scan", {}).get("complete") else None
+            for item in state["correlations"] if item["active"] and not item["consumed"]
+        }
+    key = (kind, target, stage_a_id)
+    # With IMAP enabled, a missing correlation or lost checkpoint is no
+    # evidence of silence. Only a completed scan for this clock can expire it.
+    return cache[sender].get(key) != sent_at + REMINDER_TIMEOUT_NS
 
 
 class ReminderMailbox:
@@ -259,8 +335,11 @@ class ReminderMailbox:
         self._state_path = self._root / "reminder_mailbox_state.json"
         self._smtp_factory = smtp_factory
         self._imap_factory = imap_factory
-        self._lock = threading.RLock()
+        # Configuration rotation can create another adapter for the same file.
+        with _LOCK_GUARD:
+            self._lock = _STATE_LOCKS.setdefault(self._state_path, threading.RLock())
         self._state = self._read_state()
+        self._checkpoint_pending = False
 
     @property
     def has_imap(self):
@@ -296,12 +375,12 @@ class ReminderMailbox:
         try:
             value = json.loads(_read_private(self._state_path, _STATE_BYTES).decode("ascii"),
                 object_pairs_hook=_unique)
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             _error("Reminder mailbox state is invalid")
         return _validate_state(value)
 
     def _write_state(self):
-        data = (canonical(self._state) + "\n").encode("ascii")
+        data = _state_bytes(self._state)
         temporary = self._root / (".reminder-mailbox-" + secrets.token_hex(12))
         try:
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -349,6 +428,7 @@ class ReminderMailbox:
         if not self._allow_private_hosts:
             _validate_public_host(settings["host"], resolve=self._smtp_factory is None, port=settings["port"])
         context = ssl.create_default_context()
+        submitted = accepted = False
         try:
             if settings["security"] == "ssl":
                 factory = self._smtp_factory or smtplib.SMTP_SSL
@@ -361,41 +441,110 @@ class ReminderMailbox:
                 if settings["security"] == "starttls":
                     client.starttls(context=context)
                 client.login(settings["username"], password)
-                refused = client.send_message(message)
+                # Track the submission outside the context. QUIT can raise
+                # another exception and obscure the original DATA outcome.
+                submitted = True
+                try:
+                    refused = client.send_message(message)
+                except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused,
+                        smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError):
+                    submitted = False
+                    raise
+                except smtplib.SMTPDataError as error:
+                    if 400 <= error.smtp_code < 600:
+                        submitted = False
+                    raise
+                if type(refused) is not dict:
+                    raise ValueError("Missing delivery acknowledgement")
                 if refused:
-                    _error("Reminder mailbox recipient was refused")
-        except ReminderMailboxError:
-            raise
+                    submitted = False
+                    raise ValueError("Reminder mailbox recipient was refused")
+                accepted = True
         except Exception:
-            _error("Reminder delivery failed")
+            # A failure during QUIT cannot undo an accepted DATA command.
+            if submitted and not accepted:
+                raise ReminderDeliveryUncertain("Reminder delivery outcome unavailable") from None
+            if not accepted:
+                _error("Reminder delivery failed")
         finally:
             password = ""
 
-    def _active_correlations(self, core):
+    def _scope(self):
+        settings = self._config["imap"]
+        return digest([settings[k] for k in ("host", "port", "username", "folder")])
+
+    @staticmethod
+    def _active_correlations(core, state):
         active = []
-        for item in self._state["correlations"]:
-            if not item["active"] or item["consumed"]:
+        retained = []
+        for item in state["correlations"]:
+            if item["consumed"] or not (item["active"] or item.get("pending")):
                 continue
-            try:
-                if item["kind"] == "birth":
-                    reply = core.birth_request_status(item["target_id"])
-                    request = (reply.get("result") or {}).get("request") or {}
-                    current = (reply.get("status") == "known" and request.get("state") == "queued"
-                               and bool((request.get("reminder") or {}).get("clock_active")))
-                else:
-                    # Pre-upgrade correlations have no intent binding and cannot stop a clock.
-                    if "stage_a_id" not in item:
+            if item["kind"] == "birth":
+                reply = core.birth_request_status(item["target_id"])
+                request = (reply.get("result") or {}).get("request") or {}
+                if reply.get("status") != "known":
+                    if reply.get("reason") == "birth_request_not_found":
+                        # An unknown lookup is not evidence of a closed cycle.
+                        retained.append(item)
                         continue
-                    reply = core.decision_status(item["target_id"])
-                    termination = (reply.get("result") or {}).get("termination") or {}
-                    current = (reply.get("status") == "known" and termination.get("stage") == "stage_a"
-                               and termination.get("stage_a_id") == item["stage_a_id"]
-                               and bool((termination.get("reminder") or {}).get("clock_active")))
-            except Exception:
-                current = False
-            if current:
-                active.append(item)
+                    _error("Reminder clock lookup failed")
+                if request.get("state") in ("committed", "withdrawn", "rejected"):
+                    continue
+                if request.get("state") != "queued":
+                    retained.append(item)
+                    continue
+                reminder = request.get("reminder") or {}
+                ready = request.get("ready_since_ns")
+            else:
+                if "stage_a_id" not in item:
+                    # A legacy termination cannot be bound to a specific intent.
+                    continue
+                status = getattr(core, "_termination_reminder_status", core.decision_status)
+                reply = status(item["target_id"])
+                if reply.get("status") != "known":
+                    _error("Reminder clock lookup failed")
+                termination = (reply.get("result") or {}).get("termination") or {}
+                if (termination.get("stage") in ("sealed", "withdrawn")
+                        or termination.get("stage_a_id") not in (None, item["stage_a_id"])):
+                    continue
+                reminder = termination.get("reminder") or {}
+                ready = reminder.get("ready_since_ns")
+                if termination.get("stage") != "stage_a" or termination.get("stage_a_id") is None:
+                    retained.append(item)
+                    continue
+            if ready is not None and ready != item.get("ready_since_ns", ready):
+                continue
+            if (not reminder.get("clock_active") and reminder.get("clock_stopped_at_ns") is not None
+                    and reminder["clock_stopped_at_ns"] >= item["issued_at_ns"]):
+                continue
+            retained.append(item)
+            if item["active"] and reminder.get("clock_active"):
+                active.append((item, reminder.get("sent_at_ns")))
+            elif ready is not None and ready == item.get("ready_since_ns") and not reminder.get("clock_active"):
+                # The mailbox confirmation can survive an interrupted Core
+                # transaction. Reconcile this gap exactly like a reservation.
+                item.update(active=False, pending=True)
+                if "reply_operation_id" not in item:
+                    active.append((item, None))
+        state["correlations"] = retained
         return active
+
+    def _save_poll(self, previous, state):
+        if state == previous and not self._checkpoint_pending:
+            return previous
+        with self._lock:
+            # Never hold a mailbox lock across a call into Core. A simultaneous
+            # delivery must not be overwritten by an older poll snapshot.
+            if self._read_state() != previous:
+                _error("Reminder mailbox changed during polling")
+            self._state = state
+            # A visible rename is not a durable checkpoint until directory
+            # sync succeeds. Prevent the concurrent sweep from using it.
+            self._checkpoint_pending = True
+            self._write_state()
+            self._checkpoint_pending = False
+            return _validate_state(state)
 
     def _imap(self):
         settings = self._config["imap"]
@@ -450,7 +599,8 @@ class ReminderMailbox:
     def _accepted_sender(self, message):
         from_values = message.get_all("From", [])
         addresses = getaddresses(from_values)
-        if len(addresses) != 1 or addresses[0][1].lower() != self._config["recipient_address"].lower():
+        if (len(from_values) != 1 or len(addresses) != 1
+                or addresses[0][1].lower() != self._config["recipient_address"].lower()):
             return False
         automated = message.get("Auto-Submitted")
         if automated is not None and str(automated).strip().lower() != "no":
@@ -477,102 +627,214 @@ class ReminderMailbox:
                + ":" + correlation["token"] + "]")
         return tag in str(message.get("Subject", ""))
 
+    def _search(self, client, uid_range, *sequence_range):
+        response = client.uid("SEARCH", "UID", uid_range, *sequence_range)
+        if (not self._response_ok(response) or type(response[1]) is not list
+                or len(response[1]) != 1 or type(response[1][0]) is not bytes):
+            _error("Reminder reply search failed")
+        uids = set()
+        for raw in response[1][0].split():
+            if not raw.isdigit() or not 1 <= int(raw) <= _MAX_UID:
+                _error("Reminder reply search returned invalid identifiers")
+            uids.add(int(raw))
+        return sorted(uids)
+
+    def _begin_page(self, client, state, active, clock):
+        validity = client.response("UIDVALIDITY")
+        if (type(validity) is not tuple or len(validity) != 2 or type(validity[1]) is not list
+                or len(validity[1]) != 1 or not 1 <= int(validity[1][0]) <= _MAX_UID):
+            _error("Reminder reply folder has no valid UID validity")
+        uidvalidity = int(validity[1][0])
+        scope = self._scope()
+        cursor = state["imap"] or {}
+        if cursor.get("scope") != scope or cursor.get("uidvalidity") != uidvalidity:
+            cursor = {}
+            for item in state["correlations"]:
+                item.pop("scan", None)
+        last = cursor.get("last_seen_uid", 0)
+        # UID * selects just the highest extant UID. Retain the earlier high
+        # water mark across expunges within the same UIDVALIDITY.
+        started = clock()
+        highest = max(self._search(client, "*"), default=0)
+        highest = max(highest, cursor.get("through_uid", last))
+        observed = clock()
+        if any(sent_at is not None and started < sent_at + REMINDER_TIMEOUT_NS <= observed
+               for _, sent_at in active):
+            # SEARCH may have sampled the folder before the last timely
+            # delivery. A fresh post-deadline observation is required.
+            return None
+        state["imap"] = {"scope": scope, "uidvalidity": uidvalidity, "last_seen_uid": last,
+                         "through_uid": highest, "observed_at_ns": observed}
+        bounds = []
+        for item, sent_at in active:
+            if sent_at is None or observed < sent_at + REMINDER_TIMEOUT_NS:
+                bounds.append(highest)
+                continue
+            deadline = sent_at + REMINDER_TIMEOUT_NS
+            scan = item.get("scan", {})
+            if scan.get("deadline_ns") != deadline:
+                # Mail seen on or before the deadline remains eligible even if
+                # it takes several polls to read its headers. For a later first
+                # observation we need the server's delivery time as evidence.
+                on_time = highest if observed == deadline else last
+                if observed > deadline and cursor.get("observed_at_ns", observed) <= deadline:
+                    on_time = cursor["through_uid"]
+                scan = item["scan"] = {"deadline_ns": deadline, "through_uid": highest,
+                                       "on_time_uid": on_time, "complete": last >= highest}
+            bounds.append(scan["through_uid"])
+        return max(bounds)
+
+    def _page(self, client, start, limit, exists):
+        """Search bounded UID ranges, skipping large holes after expunges."""
+        end = min(limit, start + _PAGE_SIZE - 1)
+        uids = [uid for uid in self._search(client, f"{start}:{end}") if start <= uid <= end]
+        if uids or end == limit:
+            return uids, end
+
+        # Locate the first unseen message by sequence number. Each probe can
+        # return at most one UID. Only UIDs survive beyond this selection.
+        left, right = 1, exists + 1
+        while start > 1 and left < right:
+            mid = (left + right) // 2
+            before = self._search(client, f"1:{start - 1}", f"{mid}:{mid}")
+            if before:
+                left = mid + 1
+            else:
+                right = mid
+        page = self._search(client, f"1:{limit}", f"{left}:{left + _PAGE_SIZE - 1}")
+        uids = [uid for uid in page if start <= uid <= limit][:_PAGE_SIZE]
+        if len(page) >= _PAGE_SIZE and not uids:
+            _error("Reminder reply sequence changed during polling")
+        return uids, uids[-1] if len(page) >= _PAGE_SIZE else limit
+
+    @staticmethod
+    def _on_time(fetched, uid, scan):
+        if not scan:
+            return True
+        if uid > scan["through_uid"]:
+            return False
+        if uid <= scan["on_time_uid"]:
+            return True
+        # Date is sender-controlled. Only inspect IMAP metadata, never a
+        # timestamp supplied in the message or its body.
+        for part in fetched[1]:
+            metadata = part[0] if type(part) is tuple else part
+            if type(metadata) is bytes:
+                match = re.search(rb'INTERNALDATE "([^"]+)"', metadata, re.I)
+                if match:
+                    received = parsedate_to_datetime(match[1].decode("ascii"))
+                    if received.tzinfo is not None:
+                        return int(received.timestamp()) * 10**9 <= scan["deadline_ns"]
+        _error("Reminder reply delivery time unavailable")
+
+    def _process_reply(self, core, active, fetched, validity, uid, counts):
+        raw = self._header_bytes(fetched)
+        try:
+            message = BytesParser(policy=policy.default).parsebytes(raw, headersonly=True)
+            if not self._accepted_sender(message):
+                return
+        except (ValueError, UnicodeError, IndexError):
+            return
+        for item, sent_at in active:
+            if item["consumed"] or "reply_operation_id" in item or not self._matches(message, item):
+                continue
+            if not self._on_time(fetched, uid, item.get("scan")):
+                continue
+            kind, target = item["kind"], item["target_id"]
+            operation_id = digest([kind, target, item["token"], validity, uid])[:32]
+            if item.get("pending"):
+                # The recipient may have seen a message even when confirmation
+                # failed. Keep matching evidence without inventing a sent clock.
+                item["reply_operation_id"] = operation_id
+                counts["unconfirmed_reply_count"] += 1
+                break
+            actor = ({"kind": "human"} if self._owner_human_id is None
+                     else {"kind": "human", "human_id": self._owner_human_id})
+            if sent_at is not None and hasattr(core, "_stop_reminder_clock"):
+                outcome = core._stop_reminder_clock(kind, target, operation_id, actor, sent_at,
+                                                    item.get("stage_a_id"))
+            elif kind == "birth":
+                outcome = core.stop_birth_clock(target, operation_id=operation_id,
+                                                actor=actor, channel="email_reply")
+            else:
+                outcome = core.stop_termination_clock(target, operation_id=operation_id,
+                    stage_a_id=item["stage_a_id"], actor=actor, channel="email_reply")
+            if type(outcome) is not dict or outcome.get("status") != "known":
+                _error("Reminder reply clock stop failed")
+            item.update(active=False, consumed=True)
+            counts[kind + "_clock_stopped_count"] += 1
+            break
+
     def poll_replies(self, core):
-        empty = {"birth_clock_stopped_count": 0, "termination_clock_stopped_count": 0,
-                 "candidate_count": 0}
-        if "imap" not in self._config:
-            return {"state": "imap_not_configured", **empty}
-        actor = ({"kind": "human"} if self._owner_human_id is None
-                 else {"kind": "human", "human_id": self._owner_human_id})
-        with self._lock:
-            self._state = self._read_state()
-            active = self._active_correlations(core)
-            if not active:
-                return {"state": "no_active_clocks", **empty}
+        counts = {"birth_clock_stopped_count": 0, "termination_clock_stopped_count": 0,
+                  "candidate_count": 0, "no_reply_count": 0}
+        client = None
+        try:
+            previous = self._read_state()
+            state = _validate_state(previous)
+            active = self._active_correlations(core, state)
+            counts["unconfirmed_reply_count"] = sum("reply_operation_id" in item for item in state["correlations"])
+            if not self.has_imap or not active:
+                self._save_poll(previous, state)
+                return {"state": "no_active_clocks" if self.has_imap else "imap_not_configured", **counts}
             client = self._imap()
-            try:
-                settings = self._config["imap"]
-                password = _secret(settings["password_file"])
-                try:
-                    response = client.login(settings["username"], password)
-                finally:
-                    password = ""
-                if not self._response_ok(response):
-                    _error("Reminder reply authentication failed")
-                if not self._response_ok(client.select(settings["folder"], readonly=True)):
-                    _error("Reminder reply folder could not be selected")
-                validity_response = client.response("UIDVALIDITY")
-                if (type(validity_response) is not tuple or len(validity_response) != 2
-                        or type(validity_response[1]) is not list or not validity_response[1]):
-                    _error("Reminder reply folder has no valid UID validity")
-                try:
-                    uidvalidity = int(validity_response[1][0])
-                except (TypeError, ValueError):
-                    _error("Reminder reply folder has no valid UID validity")
-                if uidvalidity < 1:
-                    _error("Reminder reply folder has no valid UID validity")
-                previous = self._state["imap"]
-                # UIDs belong to one mailbox. Re-scan legacy cursors and moved
-                # inboxes while retaining the durable consumed correlations.
-                scope = digest([settings[k] for k in ("host", "port", "username", "folder")])
-                same_inbox = previous and previous.get("scope") == scope and previous["uidvalidity"] == uidvalidity
-                last_seen = previous["last_seen_uid"] if same_inbox else 0
-                search = client.uid("SEARCH", "ALL")
-                if not self._response_ok(search) or type(search[1]) is not list or not search[1]:
-                    _error("Reminder reply search failed")
-                try:
-                    raw_uids = search[1][0] if search[1][0] is not None else b""
-                    uids = sorted({int(value) for value in raw_uids.split()})
-                except (TypeError, ValueError):
-                    _error("Reminder reply search returned invalid identifiers")
-                pending = [uid for uid in uids if uid > last_seen][:256]
-                counts = {"birth_clock_stopped_count": 0, "termination_clock_stopped_count": 0}
-                for uid in pending:
-                    fetched = client.uid("FETCH", str(uid), "(BODY.PEEK[HEADER.FIELDS (" + _HEADER_FIELDS + ")])")
-                    raw = self._header_bytes(fetched)
-                    try:
-                        message = BytesParser(policy=policy.default).parsebytes(raw, headersonly=True)
-                    except Exception:
-                        message = None
-                    if message is not None and self._accepted_sender(message):
-                        for correlation in active:
-                            if not correlation["active"] or not self._matches(message, correlation):
-                                continue
-                            kind, target, token = (correlation["kind"], correlation["target_id"],
-                                                   correlation["token"])
-                            operation_id = digest([kind, target, token, uidvalidity, uid])[:32]
-                            try:
-                                if kind == "birth":
-                                    outcome = core.stop_birth_clock(
-                                        target, operation_id=operation_id,
-                                        actor=actor, channel="email_reply")
-                                else:
-                                    outcome = core.stop_termination_clock(
-                                        target, operation_id=operation_id,
-                                        stage_a_id=correlation["stage_a_id"],
-                                        actor=actor, channel="email_reply")
-                            except Exception:
-                                _error("Reminder reply clock stop failed")
-                            if type(outcome) is dict and outcome.get("status") == "known":
-                                correlation["active"] = False
-                                correlation["consumed"] = True
-                                counts[kind + "_clock_stopped_count"] += 1
-                            break
-                    last_seen = max(last_seen, uid)
-                self._state["imap"] = {"uidvalidity": uidvalidity, "last_seen_uid": last_seen, "scope": scope}
-                self._write_state()
-                return {"state": "polled", "candidate_count": len(pending), **counts}
-            except ReminderMailboxError:
-                raise
-            except Exception:
-                _error("Reminder reply polling failed")
-            finally:
+            settings = self._config["imap"]
+            if not self._response_ok(client.login(settings["username"], _secret(settings["password_file"]))):
+                _error("Reminder reply authentication failed")
+            selected = client.select(settings["folder"], readonly=True)
+            if not self._response_ok(selected):
+                _error("Reminder reply folder could not be selected")
+            exists = int(selected[1][0])
+            if not 0 <= exists <= _MAX_UID:
+                _error("Reminder reply folder size is invalid")
+            limit = self._begin_page(client, state, active, getattr(core, "_decision_clock", time.time_ns))
+            if limit is None:
+                return {"state": "incomplete", "scan_complete": False, **counts}
+            # Freeze the coverage before the first FETCH, even if it fails.
+            previous = self._save_poll(previous, state)
+            cursor = state["imap"]
+            start = cursor["last_seen_uid"] + 1
+            if start <= limit:
+                page, end = self._page(client, start, limit, exists)
+                for uid in page:
+                    fetched = client.uid("FETCH", str(uid),
+                        "(INTERNALDATE BODY.PEEK[HEADER.FIELDS (" + _HEADER_FIELDS + ")])")
+                    self._process_reply(core, active, fetched, cursor["uidvalidity"], uid, counts)
+                    counts["candidate_count"] += 1
+                cursor["last_seen_uid"] = end
+            complete = True
+            for item, _ in active:
+                scan = item.get("scan")
+                if scan:
+                    done = cursor["last_seen_uid"] >= scan["through_uid"]
+                    item["scan"] = dict(scan, complete=done)
+                    if item["active"] and done:
+                        counts["no_reply_count"] += 1
+                else:
+                    done = cursor["last_seen_uid"] >= cursor["through_uid"]
+                if not item["consumed"] and "reply_operation_id" not in item and not done:
+                    complete = False
+            self._save_poll(previous, state)
+            return {"state": "polled" if complete else "incomplete", "scan_complete": complete, **counts}
+        except ReminderMailboxError:
+            raise
+        except Exception:
+            _error("Reminder reply polling failed")
+        finally:
+            if client is not None:
                 try:
                     client.logout()
                 except Exception:
                     pass
 
     def __call__(self, payload):
+        return self._deliver(payload, once=False)
+
+    def deliver_once(self, payload):
+        """Core retries an episode only until its first possible acceptance."""
+        return self._deliver(payload, once=True)
+
+    def _deliver(self, payload, *, once):
         kind, target = self._payload(payload)
         token = secrets.token_hex(12)
         message_id = "<reef-reminder-" + token + "@reef.local>"
@@ -592,18 +854,56 @@ class ReminderMailbox:
             "It does not commit birth or Stage B termination; those require formal confirmation inside REEF.\n"
         )
         password_path = Path(self._config["smtp"]["password_file"])
-        self._smtp(_secret(password_path), message)
         with self._lock:
             self._state = self._read_state()
-            self._state["correlations"] = [item for item in self._state["correlations"]
-                if (item["kind"], item["target_id"]) != (kind, target)]
+            records = [item for item in self._state["correlations"]
+                       if item.get("pending") or (item["active"] and not item["consumed"])]
+            for item in records:
+                if ((item["kind"], item["target_id"]) == (kind, target)
+                        and item.get("stage_a_id") == payload.get("stage_a_id")
+                        and item.get("ready_since_ns") == payload["ready_since_ns"]
+                        and (item.get("pending") or once)):
+                    raise ReminderDeliveryUncertain("Reminder delivery requires reconciliation")
             correlation = {
                 "kind": kind, "target_id": target, "message_id": message_id,
                 "token": token, "issued_at_ns": payload["sent_at_ns"],
+                "ready_since_ns": payload["ready_since_ns"],
                 "active": True, "consumed": False,
             }
             if kind == "termination":
                 correlation["stage_a_id"] = payload["stage_a_id"]
-            self._state["correlations"].append(correlation)
+            accepted = [item for item in records if (item["kind"], item["target_id"]) != (kind, target)]
+            accepted.append(correlation)
+            final = _state_bytes(dict(self._state, correlations=accepted))
+            if self.has_imap:
+                # Leave room for a full-width cursor and a cutoff or reply
+                # receipt per record even if every clock expires together.
+                reserve = _CURSOR_RESERVE_BYTES + sum(
+                    _SCAN_RESERVE_BYTES for item in accepted if "scan" not in item)
+                if len(final) + reserve > _STATE_BYTES:
+                    _error("Reminder mailbox has insufficient scan capacity")
+            # Preserve the old correlation until acceptance. An interrupted
+            # delivery can collect reply evidence but cannot start a clock.
+            self._state["correlations"] = records + [dict(correlation, active=False, pending=True)]
             self._write_state()
+            try:
+                self._smtp(_secret(password_path), message)
+            except ReminderDeliveryUncertain:
+                raise
+            except ReminderMailboxError:
+                self._state["correlations"] = records
+                self._write_state()
+                raise
+            self._state["correlations"] = accepted
+            try:
+                self._write_state()
+            except (OSError, ReminderMailboxError):
+                # A directory sync can fail after replace already succeeded.
+                # Restore the reservation if it is still possible to write.
+                self._state["correlations"] = records + [dict(correlation, active=False, pending=True)]
+                try:
+                    self._write_state()
+                except (OSError, ReminderMailboxError):
+                    pass
+                raise ReminderDeliveryUncertain("Reminder delivery confirmation unavailable") from None
         return {"state": "sent", "kind": kind, "target_id": target}

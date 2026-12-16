@@ -186,7 +186,8 @@ def build_plan(context, tools, policy, limit, *, pinned_indices=(), request_inde
 
 def accept_summary(result, limit):
     """Only final assistant text may become a summary; never execute model actions."""
-    if type(result) is not dict or type(result.get("output")) is not list:
+    if (type(result) is not dict or type(result.get("output")) is not list
+            or result.get("status", "completed") != "completed" or "stop_reason" in result):
         raise ValueError("Invalid summary result")
     texts = []
     for item in result["output"]:

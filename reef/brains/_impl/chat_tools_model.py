@@ -20,31 +20,16 @@ from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
-    _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard, _refusal_error)
+    _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard)
 from reef.brains._impl.protocol_convert import chat_to_responses, responses_to_chat
-from reef.brains._impl.responses_stream import StreamTerminalFailure, StreamUnconfirmed
-from reef.brains.contracts import ModelStepError, valid_model_name
+from reef.brains._impl.responses_stream import (StreamTerminalFailure, StreamUnconfirmed,
+                                                 direct_result, incomplete_result, tool_arguments)
+from reef.brains.contracts import ModelStepError, valid_api_endpoint, valid_model_name
 from reef.capabilities.contracts import json_copy
 
 
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _RESP_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
-
-
-def _contains_secret(value: Any, secret: str) -> bool:
-    if not secret:
-        return False
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if type(item) is str and secret in item:
-            return True
-        if type(item) is dict:
-            pending.extend(item.keys())
-            pending.extend(item.values())
-        elif type(item) is list:
-            pending.extend(item)
-    return False
 
 
 class _ChatStreamTerminal:
@@ -81,10 +66,17 @@ def _merge_tool_calls(acc: dict[int, dict[str, Any]], incoming: list[Any]) -> No
         if type(idx) is not int or idx < 0:
             raise ValueError("invalid tool_call index")
         entry = acc.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
-        if isinstance(item.get("id"), str) and item["id"]:
+        if item.get("type", "function") != "function":
+            raise ValueError("Unsupported tool call type")
+        if item.get("id") is not None:
+            if type(item["id"]) is not str or entry["id"] and entry["id"] != item["id"]:
+                raise ValueError("Inconsistent tool id")
             entry["id"] = item["id"]
         fn = item.get("function")
-        if type(fn) is dict:
+        if fn is not None:
+            if type(fn) is not dict or any(fn.get(k) is not None and type(fn[k]) is not str
+                                           for k in ("name", "arguments")):
+                raise ValueError("Invalid tool delta")
             if isinstance(fn.get("name"), str):
                 entry["function"]["name"] += fn["name"]
             if isinstance(fn.get("arguments"), str):
@@ -110,6 +102,8 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
         data = "\n".join(line[5:].lstrip(" ") for line in block.split("\n") if line.startswith("data:"))
         if not data:
             continue
+        if done or index == len(frames) - 1:
+            raise StreamUnconfirmed()
         if data == "[DONE]":
             done = True
             continue
@@ -123,7 +117,7 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
 
         eid = event.get("id")
         if isinstance(eid, str) and eid:
-            if _RESP_ID.fullmatch(eid) is None:
+            if _RESP_ID.fullmatch(eid) is None or response_id not in (None, eid):
                 raise ValueError("invalid chat response id")
             response_id = eid
 
@@ -147,10 +141,14 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
             raise ValueError("invalid choices")
         if not choices:
             continue
+        if finish_reason is not None or len(choices) != 1:
+            raise StreamUnconfirmed()
         choice = choices[0]
-        if type(choice) is not dict:
+        if type(choice) is not dict or choice.get("index", 0) != 0:
             raise ValueError("invalid choice")
         delta = choice.get("delta")
+        if delta is not None and (type(delta) is not dict or delta.get("function_call") is not None):
+            raise ValueError("Unsupported chat delta")
         if type(delta) is dict:
             if "content" in delta and delta["content"] is not None:
                 if type(delta["content"]) is not str:
@@ -166,20 +164,28 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
                 raise ValueError("invalid finish_reason")
             finish_reason = fr
 
-    if not done and finish_reason is None:
-        raise StreamUnconfirmed()
-    if response_id is None:
-        raise ValueError("missing chat response id")
     if finish_reason == "content_filter":
         raise StreamTerminalFailure("content_filter")
-
+    if response_id is None:
+        raise StreamUnconfirmed()
     assistant_msg: dict[str, Any] = {"role": "assistant", "content": "".join(content_parts)}
+    if finish_reason == "length":
+        return incomplete_result(response_id, chat_to_responses([assistant_msg]), usage, finish_reason)
+    if not done or finish_reason not in (None, "stop", "tool_calls"):
+        raise StreamUnconfirmed()
+    if bool(tool_calls) != (finish_reason == "tool_calls"):
+        raise StreamUnconfirmed()
     if tool_calls:
-        ordered_calls = [tool_calls[i] for i in sorted(tool_calls)]
+        if sorted(tool_calls) != list(range(len(tool_calls))):
+            raise ValueError("Missing tool call")
+        ordered_calls = [tool_calls[i] for i in range(len(tool_calls))]
         for call in ordered_calls:
-            if not call["id"] or not call["function"]["name"]:
+            if not call["id"] or not _TOOL_NAME.fullmatch(call["function"]["name"]):
                 raise ValueError("incomplete tool_call in chat stream")
+            tool_arguments(call["function"]["arguments"])
         assistant_msg["tool_calls"] = ordered_calls
+    elif not assistant_msg["content"].strip():
+        raise ValueError("Empty chat response")
     output = chat_to_responses([assistant_msg])
     return {"response_id": response_id, "output": output, "usage": usage}
 
@@ -190,6 +196,7 @@ class ChatToolsModel:
     default_credential_ref = "reef-core-chat-api-key"
     _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
+    catalog_suffix = "/chat/completions"
     supports_request_policy = True
 
     def __init__(
@@ -229,7 +236,7 @@ class ChatToolsModel:
         self.transport = transport
 
     def catalog(self):
-        return catalog(self, "/chat/completions", authenticated=self.auth_method != "none")
+        return catalog(self, authenticated=self.auth_method != "none")
 
     def step(
         self,
@@ -247,7 +254,8 @@ class ChatToolsModel:
     ) -> dict[str, Any]:
         del credential_ref
         if (
-            not valid_model_name(model, allow_slash=True)
+            not valid_api_endpoint(self.endpoint, loopback_only=self.auth_method == "none")
+            or not valid_model_name(model, allow_slash=True)
             or type(input_items) is not list
             or type(tools) is not list
             or not inference.valid(timeout_seconds, max_response_bytes, attempt)
@@ -258,7 +266,7 @@ class ChatToolsModel:
                 and (type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 393216)
             )
         ):
-            raise ModelStepError("model_request_invalid")
+            raise ModelStepError("model_request_invalid", delivery="local")
 
         try:
             items = json_copy(input_items, inference.request_limit(attempt))
@@ -303,10 +311,10 @@ class ChatToolsModel:
             if len(body) > inference.request_limit(attempt):
                 raise ValueError()
         except (ValueError, TypeError, RecursionError):
-            raise ModelStepError("model_request_invalid") from None
+            raise ModelStepError("model_request_invalid", delivery="local") from None
 
         if interrupted():
-            raise ModelStepError("model_interrupted")
+            raise ModelStepError("model_interrupted", delivery="local")
 
         guard = _payload_guard(
             guard,
@@ -319,11 +327,11 @@ class ChatToolsModel:
         )
         try:
             if guard("model_request", {"model": model}) is not True:
-                raise ModelStepError("model_permission_revoked")
+                raise ModelStepError("model_permission_revoked", delivery="local")
         except ModelStepError:
             raise
         except Exception:
-            raise ModelStepError("model_permission_revoked") from None
+            raise ModelStepError("model_permission_revoked", delivery="local") from None
 
         secret = ""
         headers = {
@@ -348,23 +356,13 @@ class ChatToolsModel:
                 stop_body=_ChatStreamTerminal(),
             )
             if interrupted():
-                raise ModelStepError("model_interrupted", uncertain=True)
+                raise ModelStepError("model_interrupted", uncertain=True, delivery="response_received")
             _check_direct_status(status, data if authenticated else None)
-            try:
-                result = parse_chat_sse(data)
-            except StreamTerminalFailure as failure:
-                raise _refusal_error(failure.reason if authenticated else None) from None
-            except StreamUnconfirmed:
-                raise ModelStepError("model_stream_unconfirmed", uncertain=True)
-            except (ValueError, UnicodeError, TypeError, RecursionError):
-                raise ModelStepError("model_stream_invalid", uncertain=True) from None
-            if secret and (secret.encode("ascii", errors="ignore") in data or _contains_secret(result, secret)):
-                raise ModelStepError("model_response_credential_rejected", uncertain=True)
-            return result
+            return direct_result(parse_chat_sse, data, secret)
         except (AuthRequired, ModelStepError):
             raise
         except _Denied:
-            raise ModelStepError("model_permission_revoked") from None
+            raise ModelStepError("model_permission_revoked", delivery="local") from None
         except Exception:
             reason = "model_interrupted" if interrupted() else "model_stream_unconfirmed"
             raise ModelStepError(reason, uncertain=True) from None

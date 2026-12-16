@@ -6,18 +6,37 @@ import sqlite3
 
 from reef._foundation import recovery_read, safe_directory
 
+from . import ledger_archive
 from .accounts import identifier
 
 
 def _service_pending(db, targets):
     # Resume and stop receipts have their own command IDs. Only their recorded
     # original activity can repair an interrupted handoff.
-    for row in db.execute("SELECT operation_id,action,outcome FROM receipts "
-                          "WHERE action IN ('run','resume','activity_stop','interrupt') "
-                          "AND state NOT IN ('settled','refused')"):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1) or version == 1 and not ledger_archive.verify(db):
+        return True
+    if version == 0 and db.execute("SELECT 1 FROM sqlite_schema WHERE name IN "
+                                   "('receipt_archive','archive_manifest','receipt_history')").fetchone():
+        return True
+    for row in db.execute("SELECT operation_id,action,state,outcome FROM receipts "
+                          "WHERE action IN ('run','resume','activity_stop','interrupt') AND state!='refused'"):
         outcome = json.loads(row["outcome"])
         if not isinstance(outcome, dict):
             return True
+        if row["state"] == "settled":
+            # A known reply without a turn state cannot close a run or resume.
+            # A previous pause may have been resolved by a subsequent control.
+            # The resource ledger checks final settlement separately.
+            phase = outcome.get("operation_state")
+            if (outcome.get("status") in {"known", "rejected"} and not outcome.get("fenced_by")
+                    and phase not in {"unknown", "queued", "running"}
+                    and (row["action"] not in {"run", "resume"} or outcome["status"] == "rejected"
+                         or phase in {"completed", "failed", "cancelled", "ended", "not_started",
+                                      "held", "auth_required", "waiting_permission"})
+                    and (row["action"] != "run" or outcome.get("reason") != "worker_unavailable"
+                         or phase == "not_started")):
+                continue
         target = row["operation_id"] if row["action"] == "run" else outcome.get("target_operation_id")
         if identifier(target) in targets:
             return True

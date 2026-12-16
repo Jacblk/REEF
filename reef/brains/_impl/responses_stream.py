@@ -7,7 +7,8 @@ headers, name namespace tools, or map ChatGPT subscription error codes.
 import json
 import re
 
-from reef.brains._impl.model import _invalid_number, _json_object, _refusal_reason
+from reef.brains.contracts import ModelStepError
+from reef.brains._impl.model import _invalid_number, _json_object, _refusal_error, _refusal_reason
 
 
 class StreamTerminalFailure(Exception):
@@ -33,8 +34,67 @@ class StreamUnconfirmed(Exception):
     """The stream ended without one completed response."""
 
 
+def _contains_secret(value, secret):
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if type(item) is str and secret in item:
+            return True
+        if type(item) is dict:
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif type(item) is list:
+            pending.extend(item)
+    return False
+
+
+def direct_result(parse, data, secret):
+    """Only authenticated endpoints can supply billing or authentication evidence."""
+    echoed = bool(secret and secret.encode("ascii") in data)
+    try:
+        result = parse(data)
+    except StreamTerminalFailure as failure:
+        raise _refusal_error(failure.reason if secret else None) from None
+    except StreamUnconfirmed:
+        reason = "model_response_credential_rejected" if echoed else "model_stream_unconfirmed"
+        raise ModelStepError(reason, uncertain=True, delivery="response_received") from None
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise ModelStepError("model_stream_invalid", uncertain=True, delivery="response_received") from None
+    if echoed or secret and _contains_secret(result, secret):
+        raise ModelStepError("model_response_credential_rejected", uncertain=True, delivery="response_received")
+    if not result["output"] and result.get("status") != "incomplete":
+        raise ModelStepError("model_response_empty", delivery="response_received")
+    return result
+
+
+def incomplete_result(response_id, output, usage, reason):
+    """Keep only partial assistant text. No pending action can leave this path."""
+    texts = []
+    for item in output:
+        if item.get("type") != "message" or item.get("role") != "assistant":
+            continue
+        for part in item["content"]:
+            if type(part) is not dict:
+                raise ValueError("Invalid partial message")
+            if part.get("type") == "output_text" and type(part.get("text")) is str:
+                texts.append(part["text"])
+    message = {"type": "message", "role": "assistant",
+               "content": [{"type": "output_text", "text": "".join(texts)}]}
+    return {"response_id": response_id, "output": [message] if texts else [], "usage": usage,
+            "status": "incomplete", "stop_reason": reason}
+
+
+def tool_arguments(raw):
+    if type(raw) is not str:
+        raise ValueError("Missing tool arguments")
+    parsed = json.loads(raw, object_pairs_hook=_json_object, parse_constant=_invalid_number)
+    if type(parsed) is not dict:
+        raise ValueError("Tool arguments must be a JSON object")
+    return parsed
+
+
 def parse_responses_sse(stream):
-    """Return one completed response, or raise a stream failure.
+    """Return a completed response or explicitly truncated text, or raise a stream failure.
 
     ``StreamTerminalFailure.code`` is the raw provider code when the event has
     a string code. Callers decide which codes they recognize. A malformed
@@ -45,17 +105,32 @@ def parse_responses_sse(stream):
     except UnicodeError as exc:
         raise ValueError("invalid responses stream") from exc
     completed = None
+    incomplete = None
+    done = False
     frames = text.split("\n\n")
     for index, block in enumerate(frames):
         data = "\n".join(line[5:].lstrip(" ") for line in block.split("\n") if line.startswith("data:"))
-        if not data or data == "[DONE]":
+        if not data:
             continue
+        if done or index == len(frames) - 1:
+            raise StreamUnconfirmed()
+        if data == "[DONE]":
+            done = True
+            continue
+        if completed is not None:
+            raise StreamUnconfirmed()
         event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
         if type(event) is not dict:
             raise ValueError("invalid responses event")
         kind = event.get("type")
         if kind == "response.incomplete":
-            raise StreamTerminalFailure(None)
+            response = event.get("response")
+            details = response.get("incomplete_details") if type(response) is dict else None
+            if (type(details) is not dict or response.get("status") != "incomplete"
+                    or details.get("reason") not in {"max_output_tokens", "max_tokens"}
+                    or type(response.get("output")) is not list):
+                raise StreamTerminalFailure.from_frame(None, frames, index)
+            completed, incomplete = response, details["reason"]
         if kind in {"response.failed", "error"}:
             response = event.get("response")
             if completed is not None or (type(response) is dict and response.get("status") not in (None, "failed")):
@@ -65,8 +140,6 @@ def parse_responses_sse(stream):
                 error = event
             raise StreamTerminalFailure.from_frame(error, frames, index)
         if kind == "response.completed":
-            if completed is not None:
-                raise ValueError("repeated responses completion")
             completed = event.get("response")
             if (type(completed) is not dict or completed.get("status") != "completed"
                     or type(completed.get("output")) is not list):
@@ -77,14 +150,21 @@ def parse_responses_sse(stream):
     if type(identifier) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", identifier):
         raise ValueError("invalid response id")
     for item in completed["output"]:
-        if type(item) is not dict or item.get("status") in {"in_progress", "incomplete"}:
-            raise ValueError("incomplete response output")
+        if type(item) is not dict:
+            raise ValueError("invalid response output")
+        if incomplete is None:
+            if item.get("status", "completed") != "completed":
+                raise ValueError("incomplete response output")
+            if item.get("type") == "function_call":
+                tool_arguments(item.get("arguments"))
     usage = completed.get("usage") or {}
     if type(usage) is not dict:
         raise ValueError("invalid response usage")
     usage = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
     if any(type(value) is not int or value < 0 for value in usage.values()):
         raise ValueError("invalid response usage")
+    if incomplete:
+        return incomplete_result(identifier, completed["output"], usage, incomplete)
     return {"response_id": identifier, "output": completed["output"], "usage": usage}
 
 

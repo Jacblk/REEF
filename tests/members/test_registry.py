@@ -239,6 +239,25 @@ class MemberRegistryTests(unittest.TestCase):
             "operation_id": uuid4().hex, "arguments": {"member_id": uuid4().hex}})
         self.assertEqual(reply["reason"], "invalid_command")
 
+    def test_first_activity_accepts_utf8_seed_beyond_the_ascii_escape_budget(self):
+        arguments = {**self.arguments, "initial_note": "🙂" * 4000}
+        created = self.create(arguments=arguments)
+        self.assertEqual(created["status"], "known", created)
+        member_id = created["result"]["member"]["member_id"]
+        launched = self.session.execute("members", {"version": 1, "action": "activate",
+            "operation_id": uuid4().hex, "arguments": {"member_id": member_id}})
+        self.assertEqual(launched["status"], "known", launched)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            observed = self.session.lookup(launched["operation"])
+            if observed["result"]["operation_state"] == "completed":
+                break
+            time.sleep(.03)
+        self.assertEqual(observed["result"]["operation_state"], "completed")
+        with closing(sqlite3.connect(self.root / "private" / member_id / "private.sqlite")) as db:
+            observation = json.loads(db.execute("SELECT value FROM observations").fetchone()[0])
+        self.assertEqual(observation["initial_state"]["note"], arguments["initial_note"])
+
     def test_empty_display_name_and_initial_note_carry_non_binding_provenance(self):
         for invalid in ("   ", "bad\nname", "\x00"):
             with self.subTest(invalid=invalid):

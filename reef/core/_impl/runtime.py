@@ -17,23 +17,25 @@ import warnings
 from uuid import uuid4
 
 from reef._foundation import allocated_storage, canonical, digest, safe_directory
+from reef._state_storage import LOSS, failure_state
 from reef.brains import (BrainConnection, BrainManager, BrainsAdapter,
                         InputBudgetPolicy, ModelRequestPolicy, ProtocolRegistry, ReefAgentBackend,
                         opt_in_member_stores)
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, valid_model_name
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError, valid_model_name
 from reef.capabilities import Context, Session
-from reef.capabilities.contracts import json_copy
+from reef.capabilities.contracts import Outcome, json_copy
 from reef.habitats import HabitatsAdapter, QemuManager
 from reef.members import MemberRegistry, MembersAdapter, retention_allows_activity
 from reef.memories import MemoryStore, RevisionKeys, MemoriesAdapter, SyntheticMemoryProfile, OrdinaryMemoryProfile
-from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, api_key_adapter,
-                           build_adapter_factory, custom_endpoint_valid, effort_accepted,
-                           find_provider, find_service, loopback_endpoint, model_accepted,
+from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, ConnectionConflict,
+                           build_adapter_factory, catalog_supported, validate_api_route,
+                           find_provider, find_service, loopback_endpoint,
                            preset_catalog, protocol_for, validate_catalog)
-from . import context_policies
+from . import context_policies, state_loss
 from .humans import HumanRegistry
 from .access import ManagedAccounts
-from .profile_store import FORMAT, LEGACY, POLICIES, ProfileStore, validate_routes
+from .profile_store import (FORMAT, LEGACY, POLICIES, ProfileStore, validate_routes, validate_connections,
+                            _private_file, _private_root, _publish)
 from .guest import GuestChannel, GuestWorkspaceAdapter
 from .member_habitat import MemberHabitatAdapter, disk_request_allowed
 from .model_access import CoreModelAccess
@@ -53,7 +55,6 @@ _HABITAT_ADMISSIONS = _HABITAT_OFFLINE | {"allocate", "start"}
 _HABITAT_MUTATIONS = _HABITAT_ADMISSIONS | {"stop", "release_ports"}
 _BIRTH_BYTES = 1048576
 _CONNECTION_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
-_CUSTOM_PROTOCOLS = frozenset({"openai-chat", "anthropic", "openai-responses"})
 _VALID_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 
 
@@ -70,24 +71,36 @@ class ModelNotConfigured(Exception):
         super().__init__(self.reason)
 
 
-def _validate_registration(arguments, operation_id):
-    MembersAdapter.commands["create"].validate(arguments)
-    identifier(operation_id)
+def _ordinary_intent(profile, scope):
+    return {**profile, "ordinary_memory_pending": True,
+            "ordinary_memory_binding": digest([profile["profile_id"], profile["principal"], scope,
+                                               profile["ordinary_memory"]])}
+
+
+def _linux_principal():
+    if not sys.platform.startswith("linux") or os.geteuid() == 0:
+        raise PermissionError("Core requires a non-root Linux operator")
+    return "uid:" + str(os.getuid())
 
 
 def linux_identity():
-    if not sys.platform.startswith("linux") or os.geteuid() == 0:
-        raise PermissionError("Core requires a non-root Linux operator")
-    return "uid:" + str(os.getuid()), Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    return _linux_principal(), Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 
 @contextmanager
 def _configuration_lock(root):
-    path = root / "configuration.lock"
-    if path.is_symlink() or path.exists() and path.stat().st_nlink != 1:
-        raise PermissionError("Invalid core configuration lock")
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    path = _private_root(root) / "configuration.lock"
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
+        descriptor = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        _private_file(path.lstat())
+        descriptor = os.open(path, flags)
+    try:
+        info = os.fstat(descriptor)
+        _private_file(info)
+        if not os.path.samestat(info, path.lstat()):
+            raise PermissionError("Core configuration lock changed")
         if os.name == "nt":
             import msvcrt
             if os.fstat(descriptor).st_size == 0:
@@ -112,6 +125,36 @@ def _opt_in_store_bytes(path):
         return 0
     return sum(child.stat().st_size for child in path.rglob("*")
                if not child.is_symlink() and child.is_file())
+
+
+def _checked_connection(connection_id, configured, providers, *, admin):
+    allow_env = configured.get("allow_env", False)
+    if type(allow_env) is not bool:
+        raise PermissionError("Registered model connection unavailable")
+    if direct_route(configured):
+        try:
+            validate_api_route(configured, providers)
+        except ApiKeyRegistrationError:
+            raise PermissionError("Registered model connection unavailable") from None
+        if not admin and (allow_env or configured["auth_method"] == "none" or loopback_endpoint(configured["endpoint"])):
+            raise PermissionError("Registered model connection unavailable")
+        return {"connection_id": connection_id, **configured}
+    openai = (configured.get("provider") == "OpenAI" and subscription_route(configured)
+        and configured.get("endpoint") == "" and type(configured.get("model")) is str
+        and valid_model_name(configured["model"])
+        and (configured.get("reasoning_effort") in _VALID_EFFORTS or (
+            connection_id == "reef-core" and configured.get("legacy_builtin") is True
+            and "reasoning_effort" not in configured))
+        and not allow_env)
+    copilot = (configured.get("provider") == COPILOT and subscription_route(configured)
+        and configured.get("endpoint") == "" and valid_model_name(configured.get("model"))
+        and not allow_env and not {"reasoning_effort", "protocol"}.intersection(configured))
+    coding = (configured.get("provider") in CODING_PROVIDERS and subscription_route(configured)
+        and set(configured) - {"owner_human_id"} == {"provider", "auth_method", "model", "endpoint"}
+        and configured["endpoint"] == "" and accepts_model(configured["provider"], configured["model"]))
+    if not (openai or copilot or coding) or "protocol" in configured:
+        raise PermissionError("Registered model connection unavailable")
+    return {"connection_id": connection_id, **configured}
 
 
 class Core:
@@ -167,16 +210,18 @@ class Core:
             profile["ordinary_memory"] = {"version": 1, **asdict(memory_profile)}
         else:
             profile["synthetic_memory"] = {"version": 1, **asdict(memory_profile)}
-        MemoryStore.provision(root / "memories", profile=memory_profile,
-                              scope="members:" + member_profile["registry_id"])
+        scope = "members:" + member_profile["registry_id"]
+        if type(memory_profile) is SyntheticMemoryProfile:
+            MemoryStore.provision(root / "memories", profile=memory_profile, scope=scope)
         BrainManager.provision(root / "brains")
         ReefAgentBackend.provision(root / "harness")
         QemuManager.provision(root / "h")
-        with (root / "core.json").open("x", encoding="ascii", newline="\n") as stream:
-            os.chmod(stream.name, 0o600)
-            stream.write(canonical(profile) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+        with _configuration_lock(root):
+            initial = _ordinary_intent(profile, scope) if "ordinary_memory" in profile else profile
+            _publish(root, initial, None)
+            if "ordinary_memory" in profile:
+                MemoryStore.provision(root / "memories", profile=memory_profile, scope=scope)
+                ProfileStore(root).save(initial, profile, validate_routes)
         return root
 
     def __init__(self, root, *, principal=None, host_boot=None,
@@ -215,13 +260,9 @@ class Core:
         if (self.profile.get("format") not in (FORMAT, LEGACY) or self.profile.get("enabled") is not True
                 or self.profile.get("principal") != principal):
             raise PermissionError("Core operator or profile unavailable")
-        if "image" in self.profile or "image_sha256" in self.profile:
-            if (type(self.profile.get("image")) is not str or not Path(self.profile["image"]).is_absolute()
-                    or type(self.profile.get("image_sha256")) is not str):
-                raise ValueError("Missing Debian template binding")
         if "model" in self.profile:
-            raise ValueError("Legacy top-level model field is unsupported; register connections instead")
-        self._validate_connections(self.profile)
+            raise ValueError("Legacy top-level model requires profile-migrate")
+        validate_connections(self.profile)
         self._principal, self._channel_factory = principal, channel_factory
         self._builtin_api_access = api_model_access_factory is None
         if api_model_access_factory is None:
@@ -250,29 +291,24 @@ class Core:
             if (type(memory_profile) is not dict or memory_profile.get("version") != 1
                     or not callable(memory_disclosure)):
                 raise ValueError("Synthetic memory requires its explicit disclosure policy")
-            profile = SyntheticMemoryProfile(**{key: value for key, value in memory_profile.items() if key != "version"})
-            inspection = MemoryStore.inspect_store(self.memory_root, profile=profile, scope=self.context.scope)
-            if inspection["healthy"]:
-                self.memories = MemoryStore(self.memory_root, authorize=self._memory_authority)
-                if (asdict(self.memories.profile) != asdict(profile)
-                        or self.memories.config["scope"] != self.context.scope):
-                    raise ValueError("Synthetic memory profile differs from its original store")
-                self._memory_context = SyntheticMemoryContext(self, memory_disclosure)
-            else:
-                self._memory_store_loss = inspection
+            self._open_configured_memory()
         elif self.profile.get("ordinary_memory") is not None:
             with _configuration_lock(self.root):
-                self._open_ordinary_memory()
-        elif (self.memory_root).exists():
-            raise ValueError("A memory store cannot lose its custody profile")
+                self._open_configured_memory()
         else:
             # Legacy ordinary profiles may have never opened a conversation.
             from .ordinary_memory import derive_ordinary_memory_profile
             with _configuration_lock(self.root):
+                try:
+                    self.memory_root.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise ValueError("A memory store cannot lose its custody profile")
                 profile = derive_ordinary_memory_profile(self.root, self._memory_slots())
-                self._save_profile({**self.profile, "ordinary_memory": {"version": 1, **asdict(profile)},
-                                    "ordinary_memory_pending": True})
-                self._open_ordinary_memory()
+                configured = {**self.profile, "ordinary_memory": {"version": 1, **asdict(profile)}}
+                self._save_profile(_ordinary_intent(configured, self.context.scope))
+                self._open_configured_memory()
         self.models = model_access_factory(self.root,
             members=self.members, context=self.context, models=(),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"])
@@ -281,7 +317,8 @@ class Core:
 
         from .resources import CoreResources
         self._resources = CoreResources(self.root, decision_model=decision_model, clock=self._decision_clock,
-                                        capacity=self._capacity, retained_members=self._retained_members)
+                                        capacity=self._capacity, retained_members=self._retained_members,
+                                        birth_status=lambda key: self._decisions.births.admission_info(key))
         from .autonomy import AutonomyStore
         self._autonomy = AutonomyStore(self.root, fresh_id=self._resources.fresh_id)
         self._startup_wakes = {}
@@ -306,6 +343,16 @@ class Core:
             require_mailbox_for=self._mailboxes.has_configured_mailbox,
             on_birth_committed=self._record_birth_creator,
         )
+        try:
+            if self._decisions.pending_state_loss() is not None:
+                with self._execution.hold(), _configuration_lock(self.root):
+                    pending = self._decisions.pending_state_loss()
+                    if pending is not None:
+                        state_loss.resume(self, pending)
+        except (OSError, sqlite3.Error, ValueError):
+            # Inspection and unrelated controls remain available. Admission
+            # checks the durable intent again before using affected stores.
+            logging.getLogger(__name__).warning("Private-state recovery deferred")
 
     @owned_mutation
     def open_private(self, member_id, operation_id, *, actor_human_id=None):
@@ -376,6 +423,8 @@ class Core:
         with self.execution_owner(), _configuration_lock(self.root):
             if self.memories is None or not self.memories.ordinary:
                 raise ValueError("Ordinary memory required")
+            if self._decisions.pending_state_loss() is not None:
+                raise PermissionError("Complete pending state-loss recovery before migration")
             if self._brain_sessions or any(item["state"] != "ended"
                     for item in self._resources.snapshot()["activities"]):
                 raise PermissionError("Settle active work before migration")
@@ -394,7 +443,7 @@ class Core:
                 self._resources.track_retained("memory_copy", copy_id, retained)
                 self._save_profile({**self.profile, "memory_root": str(folder),
                                     "ordinary_memory": {"version": 1, **asdict(profile)}})
-                self._open_ordinary_memory()
+                self._open_configured_memory()
             return {"state": "verified", "prior_copy": "retained", **asdict(profile)}
 
     def _configured_memory_profile(self):
@@ -421,55 +470,53 @@ class Core:
         if kind == "synthetic":
             if not callable(self._memory_disclosure):
                 raise ValueError("Synthetic memory requires its explicit disclosure policy")
-            self.memories = MemoryStore(self.memory_root, authorize=self._memory_authority)
-            if (asdict(self.memories.profile) != asdict(profile)
-                    or self.memories.config["scope"] != self.context.scope):
-                raise ValueError("Synthetic memory profile differs from its original store")
-            self._memory_context = SyntheticMemoryContext(self, self._memory_disclosure)
-            self._memory_store_loss = None
-        elif kind == "ordinary":
-            self.memories = MemoryStore(self.memory_root, authorize=self._memory_authority,
-                                       keys=self.memory_keys, growth_guard=self._memory_growth_guard,
-                                       member_slots=self._memory_slots,
-                                       source_authority=self._ordinary_source_authority,
-                                       source_admission=lambda ctx: self.conversation_admission(ctx.principal))
-            if (asdict(self.memories.profile) != asdict(profile)
-                    or self.memories.config["scope"] != self.context.scope):
-                raise ValueError("Ordinary memory differs from its original custody")
-            self._memory_context = OrdinaryMemoryContext(self)
-            self._memory_store_loss = None
-
-    def _open_ordinary_memory(self):
-        from .ordinary_memory import OrdinaryMemoryContext
-
-        configuration = self.profile["ordinary_memory"]
-        if type(configuration) is not dict or configuration.get("version") != 1:
-            raise ValueError("Invalid ordinary memory custody")
-        profile = OrdinaryMemoryProfile.from_config({key: value for key, value in configuration.items() if key != "version"})
-        pending = self.profile.get("ordinary_memory_pending") is True
-        if pending and not (self.memory_root).exists():
-            MemoryStore.provision(self.memory_root, profile=profile, scope=self.context.scope)
-        inspection = MemoryStore.inspect_store(self.memory_root, profile=profile, scope=self.context.scope)
-        if not inspection["healthy"]:
-            if pending:
-                raise ValueError("Ordinary memory differs from its original custody")
-            self._memory_store_loss = inspection
-            return
-        self.memories = MemoryStore(self.memory_root, authorize=self._memory_authority,
-                                   keys=self.memory_keys, growth_guard=self._memory_growth_guard,
-                                   member_slots=self._memory_slots,
-                                   source_authority=self._ordinary_source_authority,
-                                   source_admission=lambda ctx: self.conversation_admission(ctx.principal))
-        if (asdict(self.memories.profile) != asdict(profile)
-                or self.memories.config["scope"] != self.context.scope):
-            raise ValueError("Ordinary memory differs from its original custody")
-        self._memory_context = OrdinaryMemoryContext(self)
+            store = MemoryStore(self.memory_root, authorize=self._memory_authority)
+        else:
+            store = MemoryStore(self.memory_root, authorize=self._memory_authority,
+                                keys=self.memory_keys, growth_guard=self._memory_growth_guard,
+                                member_slots=self._memory_slots,
+                                source_authority=self._ordinary_source_authority,
+                                source_admission=lambda ctx: self.conversation_admission(ctx.principal))
+        if store.profile != profile or store.config["scope"] != self.context.scope:
+            raise ValueError("Memory differs from its original custody")
+        self.memories = store
+        self._memory_context = (SyntheticMemoryContext(self, self._memory_disclosure) if kind == "synthetic"
+                                else OrdinaryMemoryContext(self))
         self._memory_store_loss = None
+
+    def _open_configured_memory(self):
+        _, profile = self._configured_memory_profile()
+        pending = self.profile.get("ordinary_memory_pending") is True
         if pending:
-            # The intent predates creation. Only an exact, fully provisioned
-            # store completes it; an unrelated or partial directory is refused.
+            self._current(exact=True)
+            expected = _ordinary_intent(self.profile, self.context.scope)["ordinary_memory_binding"]
+            if (type(profile) is not OrdinaryMemoryProfile or self.memory_root != self.root / "memories"
+                    or self.profile.get("ordinary_memory_binding", expected) != expected):
+                raise ValueError("Invalid ordinary memory intent")
+        self.memories = self._memory_context = None
+        try:
+            status = MemoryStore.inspect_store(self.memory_root, profile=profile, scope=self.context.scope)
+            if pending and status["state"] in ("missing", "empty"):
+                MemoryStore.provision(self.memory_root, profile=profile, scope=self.context.scope, pending=True)
+                status = MemoryStore.inspect_store(self.memory_root, profile=profile, scope=self.context.scope)
+            if not status["healthy"]:
+                self._memory_store_loss = status
+                return
+            self._reopen_memory_store()
+        except (OSError, sqlite3.Error) as error:
+            self.memories = self._memory_context = None
+            self._memory_store_loss = {"state": failure_state(error), "healthy": False}
+            return
+        if pending:
             self._save_profile({key: value for key, value in self.profile.items()
-                                if key != "ordinary_memory_pending"})
+                                if key not in ("ordinary_memory_pending", "ordinary_memory_binding")})
+
+    def _memory_health(self, profile):
+        if self.profile.get("ordinary_memory_pending") is True:
+            return {"state": "pending", "healthy": False, "reason": "memory_initialization_pending"}
+        if profile is None:
+            return {"state": "not_configured", "healthy": True, "reason": None}
+        return MemoryStore.inspect_store(self.memory_root, profile=profile, scope=self.context.scope)
 
     @property
     def conversations_enabled(self):
@@ -625,10 +672,25 @@ class Core:
         self._current(exact=True)
         return self._resources.compact()
 
+    def recover_ledger_capacity(self, store, *, actor):
+        """Explicit local administrator action. Never start a service to recover capacity."""
+        from .service import CoreService
+        if self._decisions._actor(actor) != {"kind": "human"}:
+            return account_reply("rejected", reason="ledger_recovery_owner_required")
+        if store not in {"resources", "service"}:
+            raise ValueError("Select the resource or service ledger")
+        with self.execution_owner():
+            try:
+                if store == "resources":
+                    return self._resources.recover_capacity()
+                return CoreService._recover_receipt_capacity(self.root)
+            except (OSError, sqlite3.Error):
+                return account_reply("unknown", reason="ledger_recovery_unconfirmed")
+
     def delete_resource_history(self, activity_ids, *, actor, confirmation=None):
         """Preview an exact deletion, or confirm that preview as the private operator."""
         from .resource_recovery import recovery_pending
-        if self._decisions._actor(actor)["kind"] != "human":
+        if self._decisions._actor(actor) != {"kind": "human"}:
             return account_reply("rejected", reason="resource_history_owner_required")
         if type(activity_ids) is not list or not activity_ids:
             raise ValueError("Select original activity IDs")
@@ -696,10 +758,17 @@ class Core:
                     result["history"].update(usage["result"], state="available")
         if self.profile.get("ordinary_memory") is not None:
             if self.memories is None:
-                result["lasting_memory"].update(state="private_state_lost")
+                state = ("pending" if self.profile.get("ordinary_memory_pending")
+                         else (self._memory_store_loss or {}).get("state"))
+                result["lasting_memory"].update(state="private_state_lost" if state in LOSS else "unavailable")
             elif member_id is not None:
-                memory = self.memories.capacity(Context(member_id, self.context.scope, self.context.guest_boot))
-                if memory.status == "known":
+                try:
+                    memory = self.memories.capacity(Context(member_id, self.context.scope, self.context.guest_boot))
+                except (OSError, ValueError, sqlite3.Error):
+                    memory = None
+                if memory is None or memory.status != "known":
+                    result["lasting_memory"]["state"] = "unavailable"
+                else:
                     result["lasting_memory"].update(memory.result,
                         used_bytes=memory.result["member_used_bytes"], state="available")
             else:
@@ -780,6 +849,7 @@ class Core:
 
     @staticmethod
     def _activity_requests(requests, operation_id):
+        from .activity import validate_submit
         identifier(operation_id)
         if type(requests) is not list or not 1 <= len(requests) <= 128:
             raise ValueError("A bounded list of authorized opportunities is required")
@@ -788,8 +858,7 @@ class Core:
             if type(request) is not dict or set(request) != {"member_id", "operation_id", "objective"}:
                 raise ValueError("Invalid activity opportunity")
             member, original = identifier(request["member_id"]), identifier(request["operation_id"])
-            BrainsAdapter.commands["submit"].validate({"member_id": member, "generation": 1,
-                                                       "prompt": request["objective"]})
+            validate_submit(member, original, request["objective"])
             if original in by_id:
                 raise ValueError("Duplicate activity opportunity")
             by_id[original] = request
@@ -822,6 +891,7 @@ class Core:
     def _select_activities(self, requests, operation_id, *, commit_guard=None, source_guard=None,
                            commit_claim=None, policy_versions=None):
         """Commit one grant without running it; an original retry has no handoff."""
+        from .activity import validate_submit
         by_id = self._activity_requests(requests, operation_id)
         request_hash = digest(requests)
         prior = self._resources.allocation_lookup(operation_id, request_hash)
@@ -836,6 +906,7 @@ class Core:
             if observed["status"] != "known":
                 return account_reply("rejected", reason="member_observation_unavailable"), None
             brain = observed["result"]["brain"]
+            validate_submit(member, original, request["objective"], brain["generation"])
             bound = brain.get("connection")
             connection = self._route(member, brain)
             if connection is None:
@@ -1431,6 +1502,8 @@ class Core:
         if observed.status != "known":
             return {"status": "rejected", "result": None, "reason": "member_unavailable"}
         disclosures = self._decisions.state_loss_disclosures(member_id)
+        intent = self._decisions.pending_state_loss()
+        pending = intent is not None and member_id in intent["bindings"]
         return {
             "status": "known",
             "result": {
@@ -1438,7 +1511,8 @@ class Core:
                 "disclosures": disclosures,
                 "continued_after_total_state_loss": bool(disclosures),
                 "continuation_state": "post_total_state_loss" if disclosures else "birth_initial",
-                "is_fresh_birth": not bool(disclosures),
+                "is_fresh_birth": not disclosures and not pending,
+                "recovery_pending": pending,
                 "private_content": False,
             },
             "reason": None,
@@ -1459,27 +1533,13 @@ class Core:
         b17_sealed = termination_stage == "sealed" or identity_state == "removed"
         continuation_permitted = identity_state == "registered" and termination_stage != "sealed"
         memory_kind, memory_profile = self._configured_memory_profile()
-        if memory_profile is None:
-            memory_status = {"state": "not_configured", "healthy": True, "reason": None}
-        else:
-            memory_status = MemoryStore.inspect_store(
-                self.memory_root, profile=memory_profile, scope=self.context.scope,
-            )
-        what_lost = []
-        if not runtime_status["healthy"]:
-            what_lost.append({
-                "store": "member_private_runtime",
-                "condition": runtime_status["state"],
-                "reason": runtime_status["reason"],
-                "private_content_reconstructed": False,
-            })
-        if memory_profile is not None and not memory_status["healthy"]:
-            what_lost.append({
-                "store": "member_private_memory",
-                "condition": memory_status["state"],
-                "reason": memory_status["reason"],
-                "private_content_reconstructed": False,
-            })
+        memory_status = self._memory_health(memory_profile)
+        stores = {state_loss.RUNTIME: runtime_status, state_loss.MEMORY: {**memory_status, "kind": memory_kind}}
+        continuation_permitted = continuation_permitted and all(
+            item["healthy"] or item["state"] in LOSS for item in stores.values())
+        what_lost = state_loss.losses(stores)
+        pending = self._decisions.pending_state_loss()
+        recovering = pending is not None and member_id in pending["bindings"]
         disclosures = self._decisions.state_loss_disclosures(member_id)
         post_loss = bool(disclosures) or runtime_status.get("baseline") == "post_total_state_loss"
         return {
@@ -1490,16 +1550,15 @@ class Core:
                 "termination_stage": termination_stage,
                 "b17_sealed": b17_sealed,
                 "continuation_permitted": continuation_permitted,
-                "stores": {
-                    "member_private_runtime": runtime_status,
-                    "member_private_memory": {**memory_status, "kind": memory_kind},
-                },
+                "stores": {name: {k: v for k, v in item.items() if k != "original"}
+                           for name, item in stores.items()},
+                "recovery_pending": recovering,
                 "loss_detected": bool(what_lost),
                 "what_lost": what_lost,
                 "state_loss_disclosures": disclosures,
                 "continued_after_total_state_loss": post_loss,
                 "continuation_state": "post_total_state_loss" if post_loss else "birth_initial",
-                "is_fresh_birth": not post_loss and not bool(what_lost),
+                "is_fresh_birth": not post_loss and not what_lost and not recovering,
                 "private_content": False,
             },
             "reason": None,
@@ -1518,185 +1577,37 @@ class Core:
         identifier(member_id)
         if operation_id is not None:
             identifier(operation_id)
-        with self._decisions.member_lock(member_id):
-            if operation_id is not None:
-                prior = self._decisions.lookup_state_loss_operation(operation_id, member_id)
-                if prior is not None:
-                    return prior
-            observed = self.members.inspect_private_state(self.context, member_id)
-            if observed.status != "known":
-                return {"status": "rejected", "result": None, "reason": observed.reason}
-            identity_state = observed.result["identity_state"]
-            termination_stage = self._decisions.termination_stage(member_id)
-            if termination_stage == "sealed":
-                return {
-                    "status": "rejected",
-                    "result": {"member_id": member_id, "revived": False, "b17_enforced": True},
-                    "reason": "termination_committed",
-                }
-            if identity_state == "removed":
-                return {
-                    "status": "rejected",
-                    "result": {"member_id": member_id, "revived": False, "b17_enforced": True},
-                    "reason": "member_removed",
-                }
-            if identity_state != "registered":
-                return {
-                    "status": "rejected",
-                    "result": {"member_id": member_id, "revived": False},
-                    "reason": "member_not_registered",
-                }
-            runtime_status = observed.result["private_runtime"]
-            memory_kind, memory_profile = self._configured_memory_profile()
-            memory_status = (
-                MemoryStore.inspect_store(self.memory_root, profile=memory_profile, scope=self.context.scope)
-                if memory_profile is not None else {"state": "not_configured", "healthy": True, "reason": None}
-            )
-            what_lost = []
-            if not runtime_status["healthy"]:
-                what_lost.append({
-                    "store": "member_private_runtime",
-                    "condition": runtime_status["state"],
-                    "reason": runtime_status["reason"],
-                    "private_content_reconstructed": False,
-                })
-            if memory_profile is not None and not memory_status["healthy"]:
-                what_lost.append({
-                    "store": "member_private_memory",
-                    "condition": memory_status["state"],
-                    "reason": memory_status["reason"],
-                    "private_content_reconstructed": False,
-                })
-            if not what_lost:
-                if memory_profile is not None and self.memories is None:
-                    self._reopen_memory_store()
-                disclosures = self._decisions.state_loss_disclosures(member_id)
-                post_loss = bool(disclosures) or runtime_status.get("baseline") == "post_total_state_loss"
-                response = {
-                    "status": "known",
-                    "result": {
-                        "state": "continued" if post_loss else "healthy",
-                        "member_id": member_id,
-                        "identity_preserved": True,
-                        "termination_triggered": False,
-                        "new_birth_created": False,
-                        "is_fresh_birth": not post_loss,
-                        "reconstructed_private_state": False,
-                        "newly_detected": False,
-                        "continuation_state": "post_total_state_loss" if post_loss else "birth_initial",
-                        "disclosure": disclosures[-1] if disclosures else None,
-                        "disclosures": disclosures,
-                        "private_content": False,
-                    },
-                    "reason": None,
-                }
-                if operation_id is not None:
-                    response = self._decisions.record_state_loss(
-                        member_id, response, disclosure=None, operation_id=operation_id,
-                    )
-                self._current(exact=True)
-                return response
-
-            event_id = operation_id or uuid4().hex
-            detected_at_ns = self._decision_clock()
-            continued_from = {
-                "state": "post_total_state_loss_baseline",
-                "baseline_kind": "verified_empty_continuation_baseline",
-                "member_id": member_id,
-                "preserved_identity": True,
-                "is_fresh_birth": False,
-                "is_historical_recovery": False,
-                "reconstructed_private_state": False,
-                "reinitialized_stores": [item["store"] for item in what_lost],
-            }
-            disclosure = {
-                "event_id": event_id,
-                "member_id": member_id,
-                "what_lost": what_lost,
-                "detected_at_ns": detected_at_ns,
-                "continued_from": continued_from,
-                "termination_triggered": False,
-                "new_birth_created": False,
-                "is_fresh_birth": False,
-                "reconstructed_private_state": False,
-                "private_content": False,
-            }
-            if not runtime_status["healthy"]:
-                continued_runtime = self.members.continue_after_private_state_loss(
-                    self.context, member_id, disclosure,
-                )
-                if continued_runtime.status != "known":
-                    return {"status": "rejected", "result": None, "reason": continued_runtime.reason}
-            extra_disclosures = []
-            if memory_profile is not None and not memory_status["healthy"]:
-                MemoryStore.reinitialize_after_loss(
-                    self.memory_root, profile=memory_profile,
-                    scope=self.context.scope, event_id=event_id,
-                )
-                self._reopen_memory_store()
-                memory_only_loss = [item for item in what_lost if item["store"] == "member_private_memory"]
-                for other_id in self._active_member_ids():
-                    if other_id == member_id:
-                        continue
-                    other_event_id = digest([event_id, other_id])[:32]
-                    other_continued_from = {
-                        "state": "post_total_state_loss_baseline",
-                        "baseline_kind": "verified_empty_continuation_baseline",
-                        "member_id": other_id,
-                        "preserved_identity": True,
-                        "is_fresh_birth": False,
-                        "is_historical_recovery": False,
-                        "reconstructed_private_state": False,
-                        "reinitialized_stores": ["member_private_memory"],
-                    }
-                    other_disclosure = {
-                        "event_id": other_event_id,
-                        "member_id": other_id,
-                        "what_lost": memory_only_loss,
-                        "detected_at_ns": detected_at_ns,
-                        "continued_from": other_continued_from,
-                        "termination_triggered": False,
-                        "new_birth_created": False,
-                        "is_fresh_birth": False,
-                        "reconstructed_private_state": False,
-                        "private_content": False,
-                    }
-                    extra_disclosures.append((other_id, other_disclosure))
-            response = {
-                "status": "known",
-                "result": {
-                    "state": "continued",
-                    "member_id": member_id,
-                    "identity_preserved": True,
-                    "termination_triggered": False,
-                    "new_birth_created": False,
-                    "is_fresh_birth": False,
-                    "reconstructed_private_state": False,
-                    "newly_detected": True,
-                    "continuation_state": "post_total_state_loss",
-                    "disclosure": disclosure,
-                    "disclosures": [],
-                    "private_content": False,
-                },
-                "reason": None,
-            }
-            persisted = self._decisions.record_state_loss(
-                member_id, response, disclosure=disclosure,
-                operation_id=operation_id, extra_disclosures=extra_disclosures,
-            )
+        with _configuration_lock(self.root):
             self._current(exact=True)
-            return persisted
+            pending = self._decisions.pending_state_loss()
+            if pending is not None:
+                result = state_loss.resume(self, pending)
+                if member_id == pending["member_id"] and operation_id == pending["operation_id"]:
+                    return result
+            with self._decisions.member_lock(member_id):
+                result = state_loss.start(self, member_id, operation_id)
+            self._current(exact=True)
+            return result
 
     def _ensure_private_state_for_continuation(self, member_id):
-        """Automatically continue an unblocked active member if its private state was lost."""
-        if (type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None
-                or self._decisions.blocks_admission(member_id)
-                or self._decisions.is_terminated_sealed(member_id)):
-            return
+        """Return an admission reason while state or its disclosure remains uncertain."""
+        if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
+            return "invalid_arguments"
+        if self._decisions.is_terminated_sealed(member_id):
+            return "termination_committed"
+        if self._decisions.blocks_admission(member_id):
+            return "member_execution_held"
         inspected = self.inspect_private_state(member_id)
-        if (inspected["status"] == "known" and inspected["result"]["continuation_permitted"]
-                and inspected["result"]["loss_detected"]):
-            self.continue_after_private_state_loss(member_id)
+        if inspected["status"] != "known":
+            return inspected["reason"]
+        status = inspected["result"]
+        if not status["continuation_permitted"]:
+            return next((s["reason"] for s in status["stores"].values() if not s["healthy"]),
+                        "private_state_unavailable")
+        if status["loss_detected"] or status["recovery_pending"] or self.memories is None:
+            result = self.continue_after_private_state_loss(member_id)
+            if result["status"] != "known":
+                return result["reason"]
 
     def _sync_birth_retained(self, request_id):
         if type(request_id) is str and re.fullmatch(r"[0-9a-f]{32}", request_id):
@@ -1705,6 +1616,8 @@ class Core:
                 self._resources.track_retained("birth_record", request_id, size)
             if state in {"withdrawn", "rejected"}:
                 self._resources.cancel_birth_intent(request_id)
+            elif state == "queued":
+                self._resources.reconcile_birth(request_id)
 
     @owned_mutation
     def submit_birth_request(self, request, *, actor):
@@ -1754,6 +1667,31 @@ class Core:
             request_id, actor=actor, operation_id=operation_id, reason=reason, extra_fields=extra,
         )
         self._sync_birth_retained(request_id)
+        self._current(exact=True)
+        return result
+
+    def _termination_reminder_status(self, member_id):
+        # Do not mistake an in-flight delivery for a lost lifecycle write.
+        with self._decisions._member_lock("termination:reminders"):
+            return self.decision_status(member_id)
+
+    @owned_mutation
+    def _stop_reminder_clock(self, kind, target, operation_id, actor, sent_at, stage_a_id):
+        """Apply a mailbox-verified reply only to the clock that was scanned."""
+        self._current(exact=True)
+        # Authorization may have changed while the worker fetched the page.
+        self._resolve_human(actor.get("human_id"))
+        if kind == "birth":
+            result = self._decisions.births.stop_clock(
+                target, actor=actor, operation_id=operation_id, channel="email_reply",
+                scanned_sent_at=sent_at)
+            self._sync_birth_retained(target)
+        elif kind == "termination":
+            result = self._decisions.stop_termination_clock(
+                target, operation_id, actor=actor, channel="email_reply",
+                stage_a_id=stage_a_id, scanned_sent_at=sent_at)
+        else:
+            raise ValueError("Unknown reminder kind")
         self._current(exact=True)
         return result
 
@@ -1892,16 +1830,22 @@ class Core:
             return {"admissible": False, "reason": refusal}
         return capacity
 
-    def _lookup_birth_member(self, request_id):
+    def _lookup_birth_member(self, request_id, arguments=None):
+        if arguments is not None:
+            if self._creation_intent(request_id) is not None:
+                return Outcome("rejected", reason="operation_conflict")
+            return self.members.inspect_creation(self.context, request_id, arguments)
         return self.members.lookup(self.context, request_id)
 
     def _commit_birth_member(self, name, note, operation_id):
         arguments = {"name": name, "initial_note": note, "storage_bytes": _BIRTH_BYTES}
-        _validate_registration(arguments, operation_id)
+        refusal = self.members.creation_refusal(arguments, operation_id)
+        if refusal:
+            return account_reply("rejected", reason=refusal)
         return self._resources.commit_birth(
             operation_id,
             inspect_capacity=lambda: self._check_final_birth_capacity(operation_id),
-            commit=lambda: self._register_member(arguments, operation_id),
+            commit=lambda: self._register_member(arguments, operation_id, birth=True),
         )
 
     def _registration_contention(self, pending, storage_bytes):
@@ -1926,10 +1870,10 @@ class Core:
             operation_id, arguments["storage_bytes"], identity_state=self._registration_state,
             competing=self._registration_contention)
 
-    def _register_member(self, arguments, operation_id):
+    def _register_member(self, arguments, operation_id, *, birth=False):
         """Run only inside the final birth or direct registration gate."""
-        intent = self._current().get("creation_intents", {}).get(operation_id)
-        if intent and intent["arguments_hash"] not in self.members.creation_hashes(arguments):
+        intent = self._creation_intent(operation_id)
+        if intent and (birth or intent["arguments_hash"] not in self.members.creation_hashes(arguments)):
             return account_reply("rejected", reason="operation_conflict")
         return self._operator.execute("members", {"version": 1, "action": "create",
             "arguments": arguments, "operation_id": operation_id})
@@ -2015,19 +1959,10 @@ class Core:
         from .recovery import recovery_status
         return recovery_status(self)
 
-    def _validate_connections(self, profile):
-        validate_routes(profile)
-        self._default_connection_id(profile)
-        context_policies.validate(profile)
-        for key, entry in profile.get("request_policies", {}).items():
-            if key not in profile.get("connections", {}) or type(entry) is not dict:
-                raise ValueError("Invalid connection request policy")
-            self._request_policy(profile, key)
-
     def _save_profile(self, updated, *, migrate=False):
         """Caller holds the configuration lock. Validate before publication."""
         current = self._current(exact=True)
-        self.profile = self._profiles.save(current, updated, self._validate_connections, migrate=migrate)
+        self.profile = self._profiles.save(current, updated, validate_connections, migrate=migrate)
 
     def _stage_desktop_paths(self, destination):
         """Bind a freshly provisioned desktop profile to its final location."""
@@ -2115,7 +2050,7 @@ class Core:
 
     @owned_mutation
     def configure_compaction(self, *, policy=context_policies.AUTO, context_window_overrides=None,
-                             connection_id=None):
+                             connection_id=None, connection_window_overrides=None):
         """Update only selected connections. The legacy all-route update stays atomic."""
         original = self._current(exact=True)
         keys = self._connection_ids(original)
@@ -2125,7 +2060,8 @@ class Core:
         if policy is not None and not keys:
             raise ModelNotConfigured()
 
-        updated = context_policies.update(original, policy, context_window_overrides, keys, self._discover_context)
+        updated = context_policies.update(original, policy, context_window_overrides, keys,
+                                          self._discover_context, connection_window_overrides)
         self._publish_context(original, updated)
         return self.compaction_status()
 
@@ -2216,65 +2152,35 @@ class Core:
             raise ApiKeyRegistrationError("env_credential_not_permitted",
                                           "Only the permanent administrator may enable environment credentials")
         if type(provider) is str and provider.strip().lower() == "custom":
-            resolved_auth = "api_credentials" if auth_method is None else auth_method
-            if resolved_auth not in {"api_credentials", "none"}:
-                raise ApiKeyRegistrationError("invalid_api_auth", "Invalid API authentication method")
-            if resolved_auth == "none" and allow_env:
-                raise ApiKeyRegistrationError("invalid_api_auth", "Unauthenticated connections cannot enable env keys")
-            if not is_admin and (resolved_auth == "none" or (type(endpoint) is str and loopback_endpoint(endpoint))):
-                raise ApiKeyRegistrationError("loopback_endpoint_not_permitted",
-                                              "Only the permanent administrator may register local loopback endpoints")
-            resolved_protocol = "openai-chat" if protocol is None else protocol
-            if type(resolved_protocol) is not str or resolved_protocol not in _CUSTOM_PROTOCOLS:
-                raise ApiKeyRegistrationError("invalid_api_protocol", "Invalid custom connection protocol")
-            if resolved_auth == "none" and resolved_protocol != "openai-chat":
-                raise ApiKeyRegistrationError("invalid_api_auth", "Unauthenticated local routes require openai-chat")
-            if not custom_endpoint_valid(endpoint, resolved_auth):
-                raise ApiKeyRegistrationError("invalid_api_endpoint", "Invalid custom endpoint URL")
-            if not valid_model_name(model, allow_slash=True):
-                raise ApiKeyRegistrationError("invalid_api_model", "Invalid API model name")
-            if type(reasoning_effort) is not str or reasoning_effort not in _VALID_EFFORTS:
-                raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning effort")
-            configured = {
-                "provider": "Custom", "protocol": resolved_protocol, "auth_method": resolved_auth,
-                "model": model, "endpoint": endpoint, "reasoning_effort": reasoning_effort,
-            }
-            if allow_env:
-                configured["allow_env"] = True
+            configured = {"provider": "Custom", "protocol": "openai-chat" if protocol is None else protocol,
+                          "auth_method": "api_credentials" if auth_method is None else auth_method,
+                          "model": model, "endpoint": endpoint, "reasoning_effort": reasoning_effort}
         else:
-            row = find_provider(provider, self._api_key_providers)
-            if row is None:
-                row = find_service(provider, self._api_key_providers)
+            row = find_service(provider, self._api_key_providers)
             if row is None:
                 raise ApiKeyRegistrationError("unknown_api_provider", "Unknown API provider")
-            if auth_method is not None and auth_method != row.auth_method:
-                raise ApiKeyRegistrationError("invalid_api_auth", "Authentication method does not match preset")
-            if not is_admin and (row.auth_method == "none" or loopback_endpoint(row.endpoint)):
-                raise ApiKeyRegistrationError("loopback_endpoint_not_permitted",
-                                              "Only the permanent administrator may register local loopback endpoints")
-            if row.auth_method == "none" and allow_env:
-                raise ApiKeyRegistrationError("invalid_api_auth", "Unauthenticated connections cannot enable env keys")
-            if endpoint is not None and endpoint != row.endpoint:
-                raise ApiKeyRegistrationError("invalid_api_endpoint", "Preset endpoint cannot be overridden")
-            if protocol is not None and row.protocol and protocol != row.protocol:
+            if protocol is not None and protocol != row.protocol:
                 raise ApiKeyRegistrationError("invalid_api_protocol", "Preset protocol cannot be overridden")
-            if model is None:
-                model = row.default_model
-            if not model_accepted(row, model):
-                raise ApiKeyRegistrationError("invalid_api_model", "Invalid API model name")
-            if not effort_accepted(row, reasoning_effort):
-                raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning effort")
-            configured = {"provider": row.provider, "auth_method": row.auth_method, "model": model,
-                "endpoint": row.endpoint, "reasoning_effort": reasoning_effort}
-            if allow_env:
-                configured["allow_env"] = True
+            configured = {"provider": row.provider, "auth_method": row.auth_method if auth_method is None else auth_method,
+                          "model": row.default_model if model is None else model,
+                          "endpoint": row.endpoint if endpoint is None else endpoint,
+                          "reasoning_effort": reasoning_effort}
+        if allow_env:
+            configured["allow_env"] = True
+        if not is_admin and (configured["auth_method"] == "none" or loopback_endpoint(configured["endpoint"])):
+            raise ApiKeyRegistrationError("loopback_endpoint_not_permitted",
+                                          "Only the permanent administrator may register local loopback endpoints")
+        validate_api_route(configured, self._api_key_providers)
         if not is_admin:
             configured["owner_human_id"] = owner_id
         with _configuration_lock(self.root):
             self._current()
             connections = dict(self.profile.get("connections", {}))
-            if connection_id in connections and connections[connection_id] != configured:
-                raise PermissionError("An existing provider configuration cannot be replaced")
+            if connection_id in connections:
+                if connections[connection_id] != configured:
+                    saved = self.connection(connection_id, actor_human_id=owner_id)
+                    raise ConnectionConflict(saved, self._api_key_providers)
+                return {"connection_id": connection_id, **configured}
             connections[connection_id] = configured
             self._save_profile({**self.profile, "connections": connections})
         return {"connection_id": connection_id, **configured}
@@ -2376,38 +2282,8 @@ class Core:
             owner_id = self._resolve_human(actor_human_id)
             if self._connection_owner(configured) != owner_id:
                 raise PermissionError("Registered model connection unavailable")
-        allow_env = configured.get("allow_env", False)
-        if type(allow_env) is not bool:
-            raise PermissionError("Registered model connection unavailable")
-        row = find_provider(configured.get("provider"), self._api_key_providers)
-        preset_ok = (row is not None
-            and configured.get("auth_method") == row.auth_method
-            and configured.get("endpoint") == row.endpoint
-            and model_accepted(row, configured.get("model"))
-            and effort_accepted(row, configured.get("reasoning_effort"))
-            and (row.auth_method != "none" or not allow_env))
-        custom_ok = (configured.get("provider") == "Custom"
-            and configured.get("protocol") in _CUSTOM_PROTOCOLS
-            and configured.get("auth_method") in {"api_credentials", "none"}
-            and (configured.get("auth_method") != "none"
-                 or (configured.get("protocol") == "openai-chat" and not allow_env))
-            and custom_endpoint_valid(configured.get("endpoint"), configured.get("auth_method"))
-            and valid_model_name(configured.get("model"), allow_slash=True)
-            and configured.get("reasoning_effort") in _VALID_EFFORTS)
-        openai = (configured.get("provider") == "OpenAI" and subscription_route(configured)
-            and configured.get("endpoint") == "" and type(configured.get("model")) is str
-            and valid_model_name(configured["model"])
-            and configured.get("reasoning_effort") in _VALID_EFFORTS
-            and not allow_env)
-        copilot = (configured.get("provider") == COPILOT and subscription_route(configured)
-            and configured.get("endpoint") == "" and valid_model_name(configured.get("model"))
-            and not allow_env and not {"reasoning_effort", "protocol"}.intersection(configured))
-        coding = (configured.get("provider") in CODING_PROVIDERS and subscription_route(configured)
-            and set(configured) - {"owner_human_id"} == {"provider", "auth_method", "model", "endpoint"}
-            and configured["endpoint"] == "" and accepts_model(configured["provider"], configured["model"]))
-        if not (preset_ok or custom_ok or openai or copilot or coding):
-            raise PermissionError("Registered model connection unavailable")
-        return {"connection_id": connection_id, **configured}
+        return _checked_connection(connection_id, configured, self._api_key_providers,
+                                   admin=self.humans.is_admin(self._connection_owner(configured)))
 
     def connections_snapshot(self, *, actor_human_id=None):
         """Non-secret overview of registered connections, readiness, and available presets."""
@@ -2435,11 +2311,12 @@ class Core:
                 if not ClientProfile.saved(base / CODING_PROVIDERS[provider].slug):
                     continue
             verified_providers.add(provider)
-        items = []
+        items, unavailable = [], []
         for connection_id in self._connection_ids(owner_human_id=owner_id):
             try:
                 configured = self.connection(connection_id, actor_human_id=owner_id)
             except (PermissionError, ModelNotConfigured):
+                unavailable.append({"connection_id": connection_id, "reason": "connection_unavailable"})
                 continue
             auth_method = configured["auth_method"]
             proto = "codex-cli" if auth_method == "oauth" else (
@@ -2480,6 +2357,7 @@ class Core:
                 "connection_id": connection_id,
                 "provider": configured["provider"],
                 "protocol": proto,
+                "catalog_supported": catalog_supported(proto, configured["endpoint"]),
                 "auth_method": auth_method,
                 "model": configured["model"],
                 "reasoning_effort": configured.get("reasoning_effort"),
@@ -2494,6 +2372,7 @@ class Core:
             presets = [p for p in presets if p.get("auth_method") != "none"]
         return {
             "connections": items,
+            "unavailable_connections": unavailable,
             "default_connection": default_id,
             "presets": presets,
         }
@@ -2955,6 +2834,19 @@ class Core:
             **self._request_limits(connection_id), **options)
         return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
 
+    def model_catalog(self, connection_id, *, actor_human_id=None):
+        """Operator-only discovery never borrows a subscription or a fallback route."""
+        owner_id = self._resolve_human(actor_human_id)
+        route = self.connection(connection_id, actor_human_id=owner_id)
+        if subscription_route(route):
+            raise ModelStepError("subscription_account_required")
+        if not catalog_supported(protocol_for(route, self._api_key_providers), route["endpoint"]):
+            raise ModelStepError("model_catalog_unsupported")
+        catalog = getattr(self.model_access(connection_id), "catalog", None)
+        if not callable(catalog):
+            raise ModelStepError("model_catalog_unsupported")
+        return catalog()
+
     def model_access(self, connection_id):
         configured = self.connection(connection_id)
         if subscription_route(configured) and configured["provider"] in CODING_PROVIDERS:
@@ -2967,7 +2859,7 @@ class Core:
         if configured["auth_method"] == "oauth":
             return self._model_access_factory(self.root,
                 members=self.members, context=self.context, models=(configured["model"],),
-                reasoning_effort=configured["reasoning_effort"], **self._request_limits(connection_id))
+                reasoning_effort=configured.get("reasoning_effort"), **self._request_limits(connection_id))
         protocol = protocol_for(configured, self._api_key_providers)
         adapter = build_adapter_factory(protocol, configured["endpoint"],
                                         auth_method=configured["auth_method"]) if protocol else None
@@ -3018,13 +2910,15 @@ class Core:
                 record_exit(member_id, self._exit_storage(member_id) or 0)
             return outcome
 
+    def _creation_intent(self, operation_id):
+        profile = self._current()
+        return (profile.get("creation_intents", {}).get(operation_id)
+                or self._profiles.refused_creation(profile, operation_id))
+
     def _creation_route(self, member_id):
         """Join the immutable creation receipt to its original provider intent."""
-        intents = self.profile.get("creation_intents", {})
-        if not intents:
-            return None, None
         original = self.members.creation_operation(self.context, member_id)
-        intent = intents.get(original)
+        intent = self._creation_intent(original) if original else None
         return original, intent["connection_id"] if intent is not None else None
 
     def _member_connection(self, member_id):
@@ -3046,6 +2940,8 @@ class Core:
             if self.humans.member_creator(member_id) != owner_id:
                 raise PermissionError("member_creator_required")
             original, intended = self._creation_route(member_id)
+            if intended is None and self._decisions.births.registration_pending(original):
+                raise PermissionError("Birth registration must finish under its original approval")
             if intended is not None and intended != connection_id:
                 raise PermissionError("Original member creation selected another connection")
             routes = dict(self.profile.get("member_connections", {}))
@@ -3070,37 +2966,55 @@ class Core:
     def create_member(self, name, note, operation_id, *, connection_id=None, actor_human_id=None):
         owner_id = self._resolve_human(actor_human_id)
         arguments = {"name": name, "initial_note": note, "storage_bytes": _BIRTH_BYTES}
-        _validate_registration(arguments, operation_id)
+        refusal = self.members.creation_refusal(arguments, operation_id)
+        if refusal:
+            return account_reply("rejected", reason=refusal)
         with self._direct_registration(arguments, operation_id) as reason, _configuration_lock(self.root):
-            self._current()
+            prior = self._creation_intent(operation_id)
+            hashes = self.members.creation_hashes(arguments)
+            if prior is not None:
+                if (prior["arguments_hash"] not in hashes
+                        or connection_id is not None and connection_id != prior["connection_id"]):
+                    return account_reply("rejected", reason="operation_conflict")
+                connection_id = prior["connection_id"]
             if reason is not None:
-                return {"status": "rejected", "reason": reason, "operation": None, "result": None}
-            intents = dict(self.profile.get("creation_intents", {}))
+                return account_reply("rejected", reason=reason)
             if connection_id is None:
-                connection_id = (intents[operation_id]["connection_id"] if operation_id in intents
-                                 else self._default_connection_id(owner_human_id=owner_id))
+                connection_id = self._default_connection_id(owner_human_id=owner_id)
             if connection_id is None:
                 return {"status": "rejected", "reason": "model_not_configured", "operation": None, "result": None}
             try:
                 self.connection(connection_id, actor_human_id=owner_id)
             except ModelNotConfigured:
                 return {"status": "rejected", "reason": "model_not_configured", "operation": None, "result": None}
-            requests = tuple({"connection_id": connection_id, "arguments_hash": value}
-                             for value in self.members.creation_hashes(arguments))
-            original = self.members.lookup(self.context, operation_id)
-            known_member = (original.result or {}).get("member", {}) if original.status == "known" else {}
-            prior_route = self._member_connection(known_member["member_id"]) if known_member else None
-            if (operation_id in intents and intents[operation_id] not in requests
-                    or known_member and prior_route != connection_id):
-                return {"status": "rejected", "reason": "operation_conflict", "operation": None, "result": None}
+            original = self.members.inspect_creation(self.context, operation_id, arguments)
+            if original.status != "known" and original.reason != "operation_not_found":
+                return account_reply(original.status, reason=original.reason)
+            known_member = (original.result or {}).get("member", {})
+            if known_member and prior is None and self._decisions.births.registration_pending(operation_id):
+                return account_reply("rejected", reason="birth_registration_pending")
+            if known_member and self._member_connection(known_member["member_id"]) != connection_id:
+                return account_reply("rejected", reason="operation_conflict")
             reservations = dict(self.profile.get("binding_reservations", {}))
             if not known_member and operation_id not in reservations:
                 from .control_storage import headroom
                 if headroom(self.root)["admission_closed"]:
                     return account_reply("rejected", reason="connection_storage_unavailable")
+                intent = prior or {"connection_id": connection_id, "arguments_hash": hashes[0]}
+                # Capacity changes use this same ledger gate. A definite refusal
+                # needs replay evidence, but no future member binding slot.
+                admission = self.members.inspect_admission(self.context, storage_bytes=_BIRTH_BYTES)
+                if admission.status != "known":
+                    return account_reply(admission.status, reason=admission.reason)
+                if not admission.result["admissible"]:
+                    if prior is None:
+                        if self.profile["format"] == LEGACY:
+                            self._save_profile(self.profile, migrate=True)
+                        self._profiles.refused_creation(self.profile, operation_id, record=intent)
+                    return account_reply("rejected", reason=admission.result["reason"])
                 # Publish an operation-keyed slot before the registry can issue
                 # the equal-length member ID. Binding consumes it in one commit.
-                intents.setdefault(operation_id, requests[0])
+                intents = {**self.profile.get("creation_intents", {}), operation_id: intent}
                 reservations[operation_id] = connection_id
                 self._save_profile({**self.profile, "creation_intents": intents,
                                     "binding_reservations": reservations})
@@ -3111,7 +3025,7 @@ class Core:
             member_id = created["result"]["member"]["member_id"]
             if not self.humans.is_admin(owner_id) or self.humans.path.exists():
                 self.humans.record_member_creator(member_id, owner_id)
-            if known_member and operation_id not in intents and member_id not in self.profile.get("member_connections", {}):
+            if known_member and prior is None and member_id not in self.profile.get("member_connections", {}):
                 observed = self.brain(member_id, "read")
                 if (observed["status"] == "known" and observed["result"]["brain"]["state"] != "unbound"
                         and (observed["result"]["brain"].get("connection") or {}).get("connection_id") == connection_id):
@@ -3133,9 +3047,11 @@ class Core:
         if capability == "members" and action == "create":
             try:
                 arguments = json_copy(arguments, 16384)
-                _validate_registration(arguments, operation_id)
             except (ValueError, TypeError, RecursionError, UnicodeError):
                 return {"status": "rejected", "reason": "invalid_command", "operation": None, "result": None}
+            refusal = self.members.creation_refusal(arguments, operation_id)
+            if refusal:
+                return account_reply("rejected", reason=refusal)
             with self._direct_registration(arguments, operation_id) as reason:
                 if reason is not None:
                     return {"status": "rejected", "reason": reason, "operation": None, "result": None}
@@ -3154,7 +3070,9 @@ class Core:
         if (type(arguments) is dict and (
                 capability == "members" and action == "activate"
                 or capability == "habitats" and action == "start")):
-            self._ensure_private_state_for_continuation(arguments.get("member_id"))
+            reason = self._ensure_private_state_for_continuation(arguments.get("member_id"))
+            if reason:
+                return account_reply("rejected", reason=reason)
         command = {"version": 1, "action": action, "arguments": arguments}
         if operation_id is not None:
             command["operation_id"] = operation_id
@@ -3171,7 +3089,7 @@ class Core:
         """Bind all file/process tools to the verified, assigned guest only."""
         if not self._member_available(member_id):
             raise PermissionError("Member unavailable")
-        self._ensure_private_state_for_continuation(member_id)
+        memory_ready = not self._ensure_private_state_for_continuation(member_id)
         allocation = self.habitats.allocation(self.context, member_id, allow_unallocated=True)
         # Core's tools, including a request to restore a broken guest, do not
         # depend on a healthy dispatcher. Never substitute host file execution.
@@ -3186,7 +3104,7 @@ class Core:
                 channel = None
         if bound.principal != member_id or bound.scope != self.context.scope:
             raise PermissionError("Assigned guest identity differs")
-        if self.memories is not None and memory_generation is None:
+        if memory_ready and self.memories is not None and memory_generation is None:
             observed = self._read_brain(member_id)
             if observed["status"] != "known":
                 raise PermissionError("Member memory generation is unavailable")
@@ -3231,7 +3149,7 @@ class Core:
                 from .collaboration import CollaborationAdapter
                 adapters.append(ConversationAdapter(bound, self))
                 adapters.append(CollaborationAdapter(bound, self))
-            if self.memories is not None:
+            if memory_ready and self.memories is not None:
                 store = MemoryStore(self.memory_root, authorize=memory_authority,
                                     checkpoint=self.memories.checkpoint, memory_uses=self._memory_uses,
                                     keys=self.memory_keys, growth_guard=self._memory_growth_guard,
@@ -3264,7 +3182,8 @@ class Core:
                 and capability == "memories" and (action in {
                     "catalog", "read", "commit", "lookup", "source_snapshot", "admission", "capacity", "recall"}
                     or generation is not None and action in {"review_forgetting", "forget"})
-                and self._member_available(context.principal))
+                and self._member_available(context.principal)
+                and self._decisions.memory_accessible(context.principal))
         if allowed and action == "commit" and self.memories.ordinary and generation is None:
             return not self._requires_member_decision(arguments)
         if allowed and action in {"commit", "forget", "review_forgetting"} and generation is not None:
@@ -3292,7 +3211,7 @@ class Core:
             if memory_root != self.memory_root:
                 return False
             return (ctx == context and capability == "memories" and action == "update_source"
-                    and self._member_available(member_id))
+                    and self._member_available(member_id) and self._decisions.memory_accessible(member_id))
 
         store = MemoryStore(self.memory_root, authorize=authority)
         return store.update_source(context, source_id, observation, expected_epoch=expected_epoch)
@@ -3306,8 +3225,7 @@ class Core:
         self._current()
         if not self._member_available(member_id):
             raise PermissionError("Member synthetic memory is unavailable")
-        self._ensure_private_state_for_continuation(member_id)
-        if self.memories is None:
+        if self._ensure_private_state_for_continuation(member_id) or self.memories is None:
             raise PermissionError("Member synthetic memory is unavailable")
         observed = self._read_brain(member_id)
         if observed["status"] != "known":
@@ -3399,7 +3317,7 @@ class Core:
         )
 
     @contextmanager
-    def _brain_session(self, member_id, observed, pending=None, *, reuse_live=False):
+    def _brain_session(self, member_id, observed, pending=None, *, reuse_live=False, target=None):
         brain = observed["result"]["brain"]
         connection_id = (brain["connection"]["connection_id"] if brain["state"] != "unbound"
                          else self._member_connection(member_id))
@@ -3413,7 +3331,7 @@ class Core:
         with self._brain_sessions_lock:
             active = self._brain_sessions.get(member_id)
             if active is None:
-                manager, session, connection_id = self._make_brain_session(member_id, observed)
+                manager, session, connection_id = self._make_brain_session(member_id, observed, target=target)
                 active = {"manager": manager, "session": session, "connection_id": connection_id,
                           "key": key, "users": 0, "closing": False}
                 self._brain_sessions[member_id] = active
@@ -3439,7 +3357,7 @@ class Core:
                 outcome.clear()
                 outcome.update(latest)
 
-    def _make_brain_session(self, member_id, observed, *, bind_only=None):
+    def _make_brain_session(self, member_id, observed, *, bind_only=None, target=None):
         authority = self._brain_authority(member_id)
         brain = observed["result"]["brain"]
         if bind_only is not None:
@@ -3496,9 +3414,16 @@ class Core:
             request_policy=self._request_policy(current, connection_id),
             dispatch_admission=self._activity_dispatch,
             dispatch_result=self._activity_dispatch_result, **execution)
+        # open() checks the assigned guest identity only. No model or guest
+        # command can run until a separate submit has been admitted.
+        backend.local_open_check = True
         protocols = ProtocolRegistry()
         protocols.register("reef_agent", "1", "reef_loop", backend)
-        connections = [self._brain_connection(name) for name in self._connection_ids()]
+        # Execution needs only its pinned route. Switching additionally
+        # requires the selected destination, never every registered preset.
+        connections = [self._brain_connection(connection_id)]
+        if target is not None and target != connection_id:
+            connections.append(self._brain_connection(target))
         transcript_seconds = None
         if self.conversations_enabled:
             from .chat import store
@@ -3553,7 +3478,7 @@ class Core:
                      "revision": 1, "expected_generation": expected_generation}
         BrainsAdapter.commands[action].validate(arguments)
         with self._model_admission():
-            target = self.connection(connection_id)
+            target = self.connection(connection_id, actor_human_id=self.humans.member_creator(member_id))
             binding = self.member_account(member_id)
             if binding["state"] == "pending" or (subscription_route(target) and (
                     binding["state"] != "bound" or not matches_subscription(target, binding))):
@@ -3561,7 +3486,7 @@ class Core:
             observed = self._read_brain(member_id)
             if observed["status"] != "known":
                 return observed
-            with self._brain_session(member_id, observed) as (session, _):
+            with self._brain_session(member_id, observed, target=connection_id) as (session, _):
                 # The brain journal is the sole current-route authority. No
                 # profile rewrite follows its atomic binding transition.
                 command = {"version": 1, "action": action,
@@ -3572,8 +3497,31 @@ class Core:
                 return session.execute("brains", command)
 
     def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
-              generation=None, wait_seconds=None, target_operation_id=None):
+              generation=None, wait_seconds=None, target_operation_id=None, require_habitat=False):
         """Use the shared admission ledger for member brain activity."""
+        if (action not in {"run", "read", "events", "resume", "interrupt", "lookup"}
+                or type(require_habitat) is not bool or require_habitat and action != "run"
+                or wait_seconds is not None and (type(wait_seconds) not in (float, int)
+                    or not math.isfinite(wait_seconds) or not .1 <= wait_seconds <= 3600)
+                or generation is not None and (action != "events" or type(generation) is not int or generation < 1)):
+            raise ValueError("Invalid core brain request")
+        if action in {"run", "resume", "interrupt", "lookup"} and (
+                type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None):
+            raise ValueError("An original operation ID is required")
+        if target_operation_id is not None:
+            identifier(target_operation_id)
+        if action == "run":
+            from .activity import habitat_ready, validate_submit
+            validate_submit(member_id, operation_id, objective)
+            # Check before foreground recovery can change an unrelated turn.
+            # Existing receipts still go through the original request check.
+            if (require_habitat and self._resources.lookup(operation_id).get("reason") == "operation_unknown"
+                    and not habitat_ready(self, member_id)):
+                prior = self.brain(member_id, "lookup", operation_id=operation_id)
+                if prior.get("reason") == "operation_not_found":
+                    return account_reply("rejected", reason="running_habitat_required")
+                if prior["status"] != "known":
+                    return prior
         if action in {"run", "resume"} and self.humans.activity_paused(member_id):
             return account_reply("rejected", reason="human_suspended")
         if action == "run" and not self._execution.owned:
@@ -3648,16 +3596,6 @@ class Core:
             if (action not in {"read", "events", "lookup"} or member["status"] != "known"
                     or member["result"]["member"]["identity_state"] != "removed"):
                 raise PermissionError("Member unavailable")
-        if (action not in {"run", "read", "events", "resume", "interrupt", "lookup"}
-                or wait_seconds is not None and (type(wait_seconds) not in (float, int)
-                    or not math.isfinite(wait_seconds) or not .1 <= wait_seconds <= 3600)
-                or generation is not None and (action != "events" or type(generation) is not int or generation < 1)):
-            raise ValueError("Invalid core brain request")
-        if action in {"run", "resume", "interrupt", "lookup"} and (
-                type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None):
-            raise ValueError("An original operation ID is required")
-        if action == "run":
-            BrainsAdapter.commands["submit"].validate({"member_id": member_id, "generation": 1, "prompt": objective})
         observed = self._read_brain(member_id)
         if observed["status"] != "known" or action == "read":
             return observed
@@ -3667,7 +3605,9 @@ class Core:
             if binding["state"] == "pending" or (route is not None and subscription_route(route)
                                                 and (binding["state"] != "bound" or not matches_subscription(route, binding))):
                 return account_reply("rejected", reason="account_binding_unresolved")
-            self._ensure_private_state_for_continuation(member_id)
+            reason = self._ensure_private_state_for_continuation(member_id)
+            if reason:
+                return account_reply("rejected", reason=reason)
         if action in {"lookup", "events"}:
             with self._brain_reader(member_id) as session:
                 if action == "lookup":
@@ -3733,7 +3673,8 @@ class Core:
                     brain = observed["result"]["brain"]
                     active_generation = brain["generation"]
                 if brain["session_id"] is None:
-                    open_id = stable("open" if active_generation == 1 else "open:" + str(active_generation))
+                    from .activity import open_operation_id
+                    open_id = open_operation_id(self, member_id, active_generation)
                     observed = wait(command("open", {"generation": active_generation}, open_id))
                     if (observed.get("result") or {}).get("operation_state") != "ready":
                         return observed

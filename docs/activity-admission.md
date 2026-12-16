@@ -469,26 +469,77 @@ durable receipt. The desktop never cancels merely because it stops waiting.
 
 ### Resource ledger headroom
 
-Core checks the available space on the filesystem holding the resource ledger,
-both when building feasible choices for Laya and under the write transaction
-before admission. The old 12 MiB latch and 16 MiB SQLite cap are removed.
-`ledger_storage` reports occupied pages in bytes, current free bytes, the
-estimated reserve and whether storage admission is closed. An unavailable
-measurement appears as `null`. The former size thresholds are also `null`.
+Core checks free space when building feasible choices for Laya and inside
+the admission transaction. It also measures the live SQLite tables and
+indexes in bytes. `ledger_storage` reports the following independent facts.
 
-The initial engineering estimate keeps the former 4 MiB margin for journals
-and control updates, plus one SQLite page for each open grant and unsettled
-dispatch. This estimate does not reserve filesystem blocks. Another process
-can still fill the volume, and a failed commit cannot prove settlement.
+| Field | Meaning |
+| --- | --- |
+| `file_bytes`, `reusable_bytes`, `occupied_bytes` | Database pages, freelist pages and the difference, each multiplied by the page size. The file includes history. |
+| `active_bytes` | Pages used by the working tables and indexes, including pending effects, receipts and the event window. Without SQLite DBSTAT, Core conservatively charges all occupied pages. |
+| `active_limit_bytes`, `active_admission_bytes` | 16 MiB engineering budget with routine admission stopping at 12 MiB. The remaining 4 MiB is for control writes. The old whole-file limits stay null. |
+| `warning_bytes`, `alert` | Warning at 80% of the active admission threshold or low physical headroom. |
+| `free_bytes`, `reserve_bytes`, `write_margin_bytes` | Measured free disk space, 4 MiB plus one page per open grant and unsettled dispatch, and 256 KiB for the next write. |
+| `archive_valid`, `archived_receipts`, `recovery_required`, `reason` | Manifest status, sealed entry count, persistent maintenance requirement and current storage barrier. |
 
-Unknown or insufficient free space blocks new commitments and dispatches.
-Stop, original lookup and settlement remain available. Core records a refusal
-in existing pages when possible. If recording it would grow the database,
-Core rolls back the insert and retires the current request prefix instead.
-Fresh requests can proceed on the next healthy observation. Recovery never
-queues a denied wake or lifts an independent host freeze, retained-storage
-obligation, provider restriction or worker constraint. Laya only ranks
-feasible choices and has no history deletion authority.
+The byte margins are admission checks. They do not preallocate filesystem
+blocks or prevent a concurrent writer from filling the volume. Archive
+growth consumes real free space and has no separate fixed size limit. Plan
+disk growth from `file_bytes` and `free_bytes`. Monitor these separately
+from the worker supply, `admission_frozen` and `retained_storage.pressure`.
+A host freeze blocks new execution. Retained pressure blocks additional
+retained bytes. Neither changes the archive or clears its gate.
+
+Unknown or insufficient disk space blocks new commitments and dispatches
+until a healthy measurement. Stop, original lookup and settlement retain
+priority. A resource refusal that cannot fit in existing pages under disk
+pressure retires the request prefix. Core returns `unknown` with
+`resource_refusal_unrecorded` if it cannot preserve the fingerprint. The
+retired ID cannot be resubmitted. An exhausted active ledger requires
+explicit recovery even after compaction. Laya cannot authorize maintenance.
+
+### Upgrade and capacity recovery
+
+Stop the service and other writers. Take a consistent private backup of the
+whole profile before upgrading. On first open the upgraded stores install
+SQLite schema version 1, a `receipt_archive` table, a manifest and a combined
+`receipt_history` view in each original database. An old permanent closure
+survives startup. Use the private operator CLI on the profile host.
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" resources
+python -B -m reef.core --root "$REEF_CORE_ROOT" recover-ledger-capacity --store resources --authorize
+python -B -m reef.core --root "$REEF_CORE_ROOT" recover-ledger-capacity --store service --authorize
+python -B -m reef.core --root "$REEF_CORE_ROOT" resource-operation-id
+```
+
+Select each affected store separately. Skip the service command on profiles
+that have never run the service. The trusted API is
+`Core.recover_ledger_capacity(store, actor={"kind": "human"})` for the local
+administrator. Both paths require exclusive execution ownership. No remote
+service method or automatic restart authorizes recovery.
+
+Allow free space for the control reserve, write margin and twice the live
+bytes for copying and rollback. The writer checks the SHA-256 chain and
+count before sweeping eligible records. Each batch is read back and
+compared before source removal. The writer verifies the complete chain
+again and checks remaining capacity before committing. The reply reports
+`before`, `after` and the number archived. Repeating maintenance with no
+new candidates moves zero entries. A legacy closure also requires a new
+operation prefix. Save the new prefix only for genuinely new work.
+
+If capacity is still insufficient, add disk space or reconcile outstanding
+original effects and repeat the authorized check. An interruption rolls back
+uncommitted changes. After an uncertain commit inspect the original IDs and
+the storage snapshot. A missing or damaged archive needs a verified,
+consistent restore. Keep the files for investigation and leave admission
+closed. The chain detects accidental changes and omissions. Anyone able to
+replace both database and manifest can forge a consistent pair.
+
+For rollback, stop all writers and restore the matching pre-upgrade profile
+and code together. An older build reads only the live table and can miss
+archived refusals. Never rewind past newer external effects without first
+reconciling those effects and their original IDs.
 
 ### Activity history
 
@@ -499,10 +550,22 @@ Only ended activities with a released worker, settled dispatches and no
 unconfirmed joint handoff qualify. Active, held, unknown and unreconciled
 work remains fully charged according to its original state.
 
-Cleanup removes dispatch detail and the full grant. It retains the original
-request fingerprint, terminal status, attribution and fields needed for
-conflict detection and recovery. Linked control and allocation receipts
-reflect the end state. The ledger can reuse empty pages without shrinking
+Cleanup retires settled dispatch rows and the full grant from the active tables.
+The archive retains the original request fingerprint, terminal status and
+attribution. For human activities, a private record in the same sealed row
+keeps the execution identity, generation, account binding or direct
+connection ID, and each dispatch ID, kind and state. This allows the
+service to reconstruct a lost final
+acknowledgement even if rotation runs first. The record contains no prompt,
+tool payload or model output. It is omitted from normal lookups and recovery
+exports. A legacy proof missing this evidence cannot establish completion.
+Linked control and allocation receipts reflect the end state. A late stop
+of that exact ended activity acknowledges the original without affecting
+a newer worker. Its own receipt must match the stop command, target and
+member. The explicit sweep also archives prior terminal proofs and
+independent final receipts, including refusals. Original lookups,
+conflict checks, scoped deletion and recovery capture include both tables.
+The ledger can reuse empty pages without shrinking
 the file or returning space to the operating system.
 
 Use the private operator CLI to inspect ended activity IDs, including those
@@ -528,8 +591,12 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" delete-resource-history \
   --activity-id "$ACTIVITY_ID" --confirm "$CONFIRMATION"
 ```
 
-Core rejects a changed scope or revision, outstanding recovery dependencies
-and unconfirmed settlement. One transaction retires the old request prefix
+Core checks administrator authority, archive integrity and recovery
+dependencies on both preview and confirmation. It rejects a changed scope
+or revision, unconfirmed settlement and outstanding recovery evidence.
+A `known` run or resume receipt without a recorded turn state stays live
+and blocks deletion of the original activity's evidence.
+One transaction retires the old request prefix
 before deleting the selected activities, their associated receipts and
 events, including the minimal proofs. A shared plan retains its other
 outcomes. Failure rolls back the entire change. Refresh expired event cursors
@@ -544,7 +611,7 @@ resume, supply and observation commands. Keep that ID for the same request.
 Never assign a new ID to retry a refused or uncertain request.
 
 An unrotated ledger accepts the existing 32 lowercase hexadecimal digits.
-After a full deletion, migration of a permanently closed ledger, or a
+After a full deletion, authorized recovery of a permanently closed ledger, or a
 pressure refusal that cannot fit in existing pages, new IDs must start with
 the current `operation_prefix` from the resource snapshot. The issuer combines
 that 12-digit prefix with 20 fresh hexadecimal digits. The first rotation

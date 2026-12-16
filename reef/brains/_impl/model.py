@@ -55,7 +55,7 @@ def _payload_guard(guard, *, model, endpoint, input_items, tools,
             raise ValueError("A concrete payload guard must be callable")
         return bound
     except Exception:
-        raise ModelStepError("model_permission_revoked") from None
+        raise ModelStepError("model_permission_revoked", delivery="local") from None
 
 
 def _json_object(pairs):
@@ -113,7 +113,7 @@ def _refusal_reason(error):
 def _refusal_error(reason):
     if reason == "model_credential_rejected":
         return AuthRequired(reason)
-    return ModelStepError(reason or "model_response_failed")
+    return ModelStepError(reason or "model_response_failed", delivery="response_received")
 
 
 def _check_direct_status(status, data):
@@ -126,10 +126,10 @@ def _check_direct_status(status, data):
         if reason is not None:
             raise _refusal_error(reason)
     if status == 403:
-        raise ModelStepError("model_access_denied")
+        raise ModelStepError("model_access_denied", delivery="response_received")
     if status == 429:
-        raise ModelStepError("model_rate_limited")
-    raise ModelStepError(f"model_http_{status}", uncertain=status >= 500)
+        raise ModelStepError("model_rate_limited", delivery="response_received")
+    raise ModelStepError(f"model_http_{status}", uncertain=status >= 500, delivery="response_received")
 
 
 def _loopback(host):
@@ -161,7 +161,7 @@ def _resolve(host, port, clock):
     if isinstance(addresses, Exception):
         raise addresses
     if not addresses:
-        raise OSError("Endpoint resolution failed")
+        raise socket.gaierror("Endpoint resolution failed")
     return addresses[0]
 
 
@@ -200,8 +200,7 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 status = response.status
                 if response_info is not None:
                     response_info.update(status=status, request_id=response.getheader("x-request-id"))
-                temporary = attempt and status in (408, 503, 504)
-                if status != 200 and not read_error_body and not temporary:
+                if status != 200 and not read_error_body:
                     return status, b""
                 if response.getheader("Content-Encoding", "identity").lower() != "identity":
                     raise ValueError("Unsupported response compression")
@@ -227,27 +226,33 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 clock.remaining()
                 if not terminal and response.length not in (None, 0):
                     raise ValueError("Incomplete response")
-                if temporary and not total:
-                    inference.check_transient_status(status, response.getheader("Retry-After"))
                 return status, b"".join(chunks) if status == 200 or read_error_body else b""
     except (OSError, http.client.HTTPException, ValueError) as error:
         # Socket shutdown can surface as EOF, a TLS error or an incomplete read.
         # Check the clock and bytes consumed instead of matching error messages.
-        if attempt is None:
+        if method != "POST":
             raise
+        delivery = "response_received" if status is not None else "possibly_sent" if sent else "not_sent"
         if clock.cancelled or interrupted is not None and interrupted():
-            raise ModelStepError("model_interrupted", uncertain=sent) from None
+            raise ModelStepError("model_interrupted", uncertain=sent, delivery=delivery) from None
         if isinstance(error, TimeoutError) or clock.expired:
+            if not sent and attempt is not None:
+                raise inference.Transient("model_first_response_timeout", sent=False) from None
             received = stream.received if stream is not None else total
-            if received or getattr(error, "partial", None) or status not in (None, 200):
-                raise ModelStepError("model_response_timeout", uncertain=sent) from None
-            raise inference.Transient("model_first_response_timeout", sent=sent) from None
-        if not sent and (isinstance(error, (ConnectionRefusedError, ConnectionResetError))
-                         or isinstance(error, OSError) and error.errno in {
-                             errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH}
-                         or isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN):
-            raise inference.Transient("model_connection_unavailable", sent=False) from None
-        raise
+            partial = received or getattr(error, "partial", None) or status not in (None, 200)
+            reason = "model_response_timeout" if partial else "model_first_response_timeout"
+            raise ModelStepError(reason, uncertain=sent, delivery=delivery) from None
+        if sent:
+            raise ModelStepError("model_stream_unconfirmed", uncertain=True, delivery=delivery) from None
+        if isinstance(error, socket.gaierror) and error.errno != socket.EAI_AGAIN:
+            raise ModelStepError("model_dns_resolution_failed", delivery=delivery) from None
+        if (isinstance(error, (ConnectionRefusedError, ConnectionResetError, socket.gaierror))
+                or isinstance(error, OSError) and error.errno in {
+                    errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH}):
+            if attempt is not None:
+                raise inference.Transient("model_connection_unavailable", sent=False) from None
+            raise ModelStepError("model_connection_unavailable", delivery=delivery) from None
+        raise ModelStepError("model_connection_failed", delivery=delivery) from None
 
 
 class ChatCompletionsBackend:
@@ -357,6 +362,8 @@ class ChatCompletionsBackend:
             status, raw = _exchange(urlsplit(call.connection.endpoint), body, headers, settings, guard, arguments)
         except _Denied:
             return BackendResult("failed", reason="not_authorized")
+        except ModelStepError as error:
+            return BackendResult("unknown" if error.uncertain else "failed", reason=error.reason)
         except Exception:
             return BackendResult("unknown", reason="provider_outcome_unknown")
         if status in (401, 403):
@@ -379,6 +386,8 @@ class ChatCompletionsBackend:
                     or type(message.get("content")) is not str or choice["finish_reason"] not in {"stop", "length"}):
                 raise ValueError("Unsupported completion")
             output = message["content"]
+            if not output.strip() and choice["finish_reason"] == "stop":
+                return BackendResult("failed", reason="model_response_empty")
             authorization = headers.get("Authorization")
             if authorization:
                 output = output.replace(authorization.removeprefix("Bearer "), "[redacted]")

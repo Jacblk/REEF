@@ -13,7 +13,6 @@ import math
 import os
 import re
 import secrets
-import shutil
 import sqlite3
 import stat
 import threading
@@ -21,7 +20,7 @@ import time
 
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 
-from . import resource_history
+from . import ledger_archive, resource_history
 from .control_storage import headroom
 from .decision import consult
 from .routes import SUBSCRIPTION_PROVIDERS
@@ -91,13 +90,15 @@ class _AdmissionGate:
 class CoreResources:
     """Private Core accounting; caller authorization remains Core's responsibility."""
 
-    def __init__(self, root, *, decision_model=None, clock=time.time_ns, capacity=None, retained_members=None):
+    def __init__(self, root, *, decision_model=None, clock=time.time_ns, capacity=None, retained_members=None,
+                 birth_status=None):
         self.root = safe_directory(root) / "resources"
         self.root.mkdir(mode=0o700, exist_ok=True)
         safe_directory(self.root)
         _private(self.root, directory=True)
         self.path = self.root / "ledger.sqlite3"
         self._clock, self._decision_model = clock, decision_model
+        self._birth_status = birth_status
         self._capacity = capacity
         self._retained_members = retained_members
         self._admission_gate = _AdmissionGate()
@@ -140,12 +141,8 @@ class CoreResources:
             db.execute("""CREATE TABLE IF NOT EXISTS joint_plans (
                 operation_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,response TEXT NOT NULL)""")
             resource_history.install(db)
-            if self._setting(db, "admission_closed", False):
-                # The old permanent latch did not record the IDs it refused.
-                # Reopen only for a fresh namespace, keeping known work intact.
-                self._advance_prefix(db)
-                db.execute("DELETE FROM settings WHERE key='admission_closed'")
-                self._event(db, "resource_ledger_migrated")
+            ledger_archive.install(db)
+            ledger_archive.latch(db, self._storage_headroom(db))
 
     @contextmanager
     def _database(self, *, write=False):
@@ -200,12 +197,6 @@ class CoreResources:
         return not operation_id.startswith(self._setting(db, "operation_prefix", ""))
 
     @staticmethod
-    def _occupied_bytes(db):
-        pages = db.execute("PRAGMA page_count").fetchone()[0]
-        free = db.execute("PRAGMA freelist_count").fetchone()[0]
-        return (pages - free) * db.execute("PRAGMA page_size").fetchone()[0]
-
-    @staticmethod
     def _control_reserve(db):
         # Keep the former gap between admission and exhaustion for SQLite
         # journals and indexes, plus one page per outstanding grant and effect.
@@ -219,15 +210,10 @@ class CoreResources:
         with self._database() as db:
             return self._control_reserve(db), self._setting(db, "host_admission_frozen", False)
 
-    def _storage_headroom(self, db):
-        """Estimate space for control writes. No filesystem space is preallocated."""
-        reserve = self._control_reserve(db)
-        try:
-            free = shutil.disk_usage(self.root).free
-        except OSError:
-            free = None
-        return {"free_bytes": free, "reserve_bytes": reserve,
-                "admission_closed": free is None or free <= reserve}
+    def _storage_headroom(self, db, *, detailed=False):
+        space = headroom(self.root, reserve=self._control_reserve(db))
+        return ledger_archive.storage(db, space, detailed=detailed,
+                                      legacy_closed=self._setting(db, "admission_closed", False))
 
     def _admission_block(self, db):
         """Worker and ledger writes consume no registration slots or retained bytes."""
@@ -237,24 +223,38 @@ class CoreResources:
             return "resource_ledger_capacity"
         return None
 
-    def _reject_capacity(self, db, operation_id, request):
+    def _reject_capacity(self, db, operation_id, request, reason="resource_ledger_capacity"):
         # Use existing SQLite pages for a compact denial. If this would grow
         # the file, retire the namespace instead. A flood of new IDs must not
         # consume the space set aside for stopping existing activities.
-        response = _reply("rejected", reason="resource_ledger_capacity")
+        response = _reply("rejected", reason=reason)
+        storage = self._storage_headroom(db)
+        ledger_archive.latch(db, storage)
+        if not storage["archive_valid"]:
+            return _reply("rejected", reason="resource_archive_invalid")
+        if not storage["admission_closed"]:
+            return self._record(db, operation_id, request, response)
+        if storage["recovery_required"] and not headroom(
+                self.root, reserve=storage["reserve_bytes"])["admission_closed"]:
+            self._record(db, operation_id, request, response)
+            row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (operation_id,)).fetchone()
+            ledger_archive.move(db, [row])
+            return response
         pages = db.execute("PRAGMA page_count").fetchone()[0]
         db.execute("SAVEPOINT refusal")
         self._record(db, operation_id, request, response)
         if db.execute("PRAGMA page_count").fetchone()[0] > pages:
             db.execute("ROLLBACK TO refusal")
             self._advance_prefix(db)
+            # Never promise a replayable denial without its original fingerprint.
+            response = _reply("unknown", reason="resource_refusal_unrecorded")
         db.execute("RELEASE refusal")
         return response
 
     def _admission_refusal(self, db, operation_id, request, *, continuing=False):
         blocked = self._admission_block(db)
-        if not continuing and blocked == "resource_ledger_capacity":
-            return self._reject_capacity(db, operation_id, request)
+        if blocked and not continuing:
+            return self._reject_capacity(db, operation_id, request, blocked)
         return _reply("rejected", reason=blocked) if blocked is not None else None
 
     def _check_grant_request(self, db, operation_id, request, *, continuing, binding_issue=None):
@@ -298,7 +298,7 @@ class CoreResources:
         return revision
 
     def _prior(self, db, operation_id, request, *, continuing=False):
-        row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (operation_id,)).fetchone()
+        row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (operation_id,)).fetchone()
         if row is None:
             if db.execute("SELECT 1 FROM joint_plans WHERE operation_id=?", (operation_id,)).fetchone():
                 return _reply("rejected", reason="operation_conflict")
@@ -308,9 +308,15 @@ class CoreResources:
         if row["fingerprint"] != digest(request):
             return _reply("rejected", reason="operation_conflict")
         response = json.loads(row["response"])
-        if (request["action"] in {"admit", "admit_api_key", "resume"}
-                and (response.get("result") or {}).get("state") == "ended"):
-            return _reply("rejected", reason="original_activity_ended")
+        response.pop("recovery", None)
+        if request["action"] in {"admit", "admit_api_key", "resume"} and response["status"] == "known":
+            # The original admission records the initial grant. It ceases to
+            # be a permit at settlement, even before rotation updates the proof.
+            original = row["activity_id"] or operation_id
+            if ((response.get("result") or {}).get("state") == "ended"
+                    or db.execute("SELECT 1 FROM grants WHERE operation_id=? AND state='ended'",
+                                  (original,)).fetchone()):
+                return _reply("rejected", reason="original_activity_ended")
         return response
 
     @staticmethod
@@ -593,9 +599,34 @@ class CoreResources:
         _identifier(request_id)
         with self._database(write=True) as db:
             pending = db.execute("SELECT state FROM birth_intents WHERE request_id=?", (request_id,)).fetchone()
-            if pending is None:
-                db.execute("INSERT INTO birth_intents VALUES (?,?,?)", (request_id, "pending", self._clock()))
+            if pending is None or pending[0] == "released":
+                db.execute("INSERT OR REPLACE INTO birth_intents VALUES (?,?,?)", (request_id, "pending", self._clock()))
                 self._event(db, "birth_admission_requested", operation_id=request_id)
+
+    def _birth_priorities(self, db, *, reconcile=False, request_id=None):
+        # A crash may separate a lifecycle decision from its ledger cleanup.
+        # Never take the queue lock here. The approving thread may be waiting
+        # for this transaction, and a new approval publishes under this same gate.
+        query = "SELECT request_id FROM birth_intents WHERE state='pending'"
+        rows = (db.execute(query) if request_id is None else
+                db.execute(query + " AND request_id=?", (request_id,)))
+        priorities = []
+        for (key,) in rows.fetchall():
+            item = self._birth_status(key) if self._birth_status else None
+            if item is None or item["state"] == "queued":
+                # An explicit ledger request can precede the recheck event.
+                item = {"request_id": key, "state": "rechecking", "reason": "approval_recheck", "priority": True}
+            if item["priority"]:
+                priorities.append(item)
+            elif reconcile:
+                db.execute("UPDATE birth_intents SET state='released',updated_at_ns=? WHERE request_id=?",
+                           (self._clock(), key))
+                self._event(db, "birth_admission_released", operation_id=key)
+        return priorities
+
+    def reconcile_birth(self, request_id):
+        with self._database(write=True) as db:
+            self._birth_priorities(db, reconcile=True, request_id=request_id)
 
     @contextmanager
     def enrollment_change(self):
@@ -621,7 +652,7 @@ class CoreResources:
                 return
             reason = self._growth_reason(db, 0 if before == "preparing" else storage_bytes)
             if reason is None:
-                pending = [r[0] for r in db.execute("SELECT request_id FROM birth_intents WHERE state='pending'")]
+                pending = [item["request_id"] for item in self._birth_priorities(db, reconcile=True)]
                 if operation_id in pending:
                     reason = "birth_admission_priority"
                 elif pending and before is None:
@@ -992,10 +1023,13 @@ class CoreResources:
             return self._admit_api_key(db, member_id, operation_id, demand_hash, connection_id, request_kind,
                 continuing=(recovering_turn is True and request_kind == "human" and demand_hash is None))
 
-    def begin(self, operation_id, execution_id, *, foreground=False, service_resume=None):
+    def begin(self, operation_id, execution_id, *, foreground=False, service_resume=None,
+              generation=None, command_id=None):
         """Pin the executing entry point. Only a known pause can transfer ownership."""
         _identifier(operation_id)
         _identifier(execution_id)
+        if command_id is not None:
+            _identifier(command_id)
         if service_resume is not None:
             _identifier(service_resume)
         with self._database(write=True) as db:
@@ -1003,6 +1037,10 @@ class CoreResources:
             reason = None if grant is not None and grant.get("recovering") and grant["worker"] else self._check(db, grant)
             if reason is not None:
                 return _reply("rejected", reason=reason)
+            if generation is not None and grant.get("generation", generation) != generation:
+                return _reply("rejected", reason="stale_generation")
+            if command_id is not None and grant.get("execution_operation_id", command_id) != command_id:
+                return _reply("rejected", reason="execution_operation_mismatch")
             if grant.get("execution_id") not in {None, execution_id}:
                 grant.update(state="unknown", reason="original_execution_unconfirmed", updated_at_ns=self._clock())
                 self._save_grant(db, grant)
@@ -1017,7 +1055,10 @@ class CoreResources:
                 elif foreground and not grant.get("recovering"):
                     grant["foreground"] = True
                     grant.pop("service_resume", None)
-                grant.update(execution_id=execution_id, updated_at_ns=self._clock())
+                if generation is not None:
+                    grant["generation"] = generation
+                grant.update(execution_id=execution_id, execution_operation_id=command_id or operation_id,
+                             updated_at_ns=self._clock())
                 self._save_grant(db, grant)
                 self._event(db, "execution_claimed", member_id=grant["member_id"],
                             account_ref=grant["account_ref"], operation_id=operation_id)
@@ -1040,39 +1081,67 @@ class CoreResources:
                             account_ref=grant["account_ref"], operation_id=operation_id)
             return _reply("known", grant)
 
+    def _lookup(self, db, operation_id):
+        grant = self._grant(db, operation_id)
+        if grant is not None:
+            return _reply("known", grant)
+        row = db.execute("""SELECT response FROM receipt_history WHERE operation_id=?
+            UNION ALL SELECT response FROM joint_plans WHERE operation_id=?""",
+            (operation_id, operation_id)).fetchone()
+        if row is None and ledger_archive.manifest(db)["dirty"]:
+            return _reply("unknown", reason="resource_archive_invalid")
+        if row is None and self._retired(db, operation_id):
+            return _reply("rejected", reason="operation_retired")
+        return _reply("unknown", reason="operation_unknown") if row is None else json.loads(row[0])
+
     def lookup(self, operation_id):
         _identifier(operation_id)
         with self._database() as db:
-            grant = self._grant(db, operation_id)
-            if grant is not None:
-                return _reply("known", grant)
-            row = db.execute("""SELECT response FROM receipts WHERE operation_id=?
-                UNION ALL SELECT response FROM joint_plans WHERE operation_id=?""",
-                (operation_id, operation_id)).fetchone()
-            if row is None and self._retired(db, operation_id):
-                return _reply("rejected", reason="operation_retired")
-            return _reply("unknown", reason="operation_unknown") if row is None else json.loads(row[0])
+            reply = self._lookup(db, operation_id)
+            reply.pop("recovery", None)
+            return reply
+
+    def recovery_evidence(self, operation_id):
+        """Read a consistent grant and dispatch set even if event rotation races recovery."""
+        _identifier(operation_id)
+        with self._database() as db:
+            reply = self._lookup(db, operation_id)
+            grant = reply.get("result") or {}
+            if grant.get("request_kind") == "human" and grant.get("state") == "ended" and "execution_id" not in grant:
+                evidence = resource_history.recovery_evidence(grant, reply.pop("recovery", None))
+                if evidence is None:
+                    # Older compact proofs cannot establish whether a worker ran.
+                    return _reply("unknown", reason="original_evidence_unavailable"), []
+                grant, effects = evidence
+                return _reply("known", grant), effects
+            return reply, self._dispatches(db, operation_id)
 
     def ended_activities(self, originals):
         """Look up historical end states for one bounded conversation page."""
         if not originals:
             return {}
         with self._database() as db:
-            rows = db.execute("SELECT operation_id,data FROM grants WHERE state='ended' "
-                              "AND operation_id IN (SELECT value FROM json_each(?))", (canonical(originals),))
-            return {operation: json.loads(data) for operation, data in rows}
+            rows = db.execute("""SELECT r.operation_id,r.response,g.data FROM receipt_history r
+                LEFT JOIN grants g ON g.operation_id=r.operation_id
+                WHERE r.operation_id IN (SELECT value FROM json_each(?))""", (canonical(originals),))
+            result = {}
+            for operation, response, data in rows:
+                grant = json.loads(data) if data else json.loads(response).get("result") or {}
+                if grant.get("operation_id") == operation and grant.get("state") == "ended":
+                    result[operation] = grant
+            return result
 
     def output_settled(self, member_id, operation_id):
         """Exclude active, unreconciled and shared handoffs from output cleanup."""
         with self._database() as db:
             pending = resource_history.pending_dispatches(db)
-            if pending is None or operation_id in pending:
+            if pending is None or operation_id in pending or ledger_archive.manifest(db)["dirty"]:
                 return False
             grant = self._grant(db, operation_id)
             if grant is not None:
                 return (grant["member_id"] == member_id
                         and resource_history.settled(db, operation_id) is not None)
-            row = db.execute("SELECT response FROM receipts WHERE operation_id=?", (operation_id,)).fetchone()
+            row = db.execute("SELECT response FROM receipt_history WHERE operation_id=?", (operation_id,)).fetchone()
             if row is None:
                 # Direct Core runs need no worker grant. Retired IDs alone
                 # cannot establish the outcome of a missing grant.
@@ -1160,6 +1229,7 @@ class CoreResources:
                 return _reply("known", {"admitted": True, "dispatch_id": dispatch_id, "state": "active"})
             blocked = self._admission_block(db)
             if blocked is not None:
+                ledger_archive.latch(db, self._storage_headroom(db))
                 return _reply("rejected", {"admitted": False}, blocked)
             db.execute("INSERT INTO dispatches VALUES (?,?,?,'active')", (operation_id, dispatch_id, kind))
             self._event(db, "dispatch_admitted", member_id=grant["member_id"],
@@ -1186,12 +1256,16 @@ class CoreResources:
             return _reply("known", {"dispatch_id": dispatch_id,
                                    "state": "settled" if row["state"] == "settled" else state})
 
+    @staticmethod
+    def _dispatches(db, operation_id):
+        return [dict(row) for row in db.execute(
+            "SELECT dispatch_id,kind,state FROM dispatches WHERE operation_id=? ORDER BY rowid",
+            (operation_id,))]
+
     def dispatches(self, operation_id):
         _identifier(operation_id)
         with self._database() as db:
-            return [dict(row) for row in db.execute(
-                "SELECT dispatch_id,kind,state FROM dispatches WHERE operation_id=? ORDER BY rowid",
-                (operation_id,))]
+            return self._dispatches(db, operation_id)
 
     def dispatch_counts(self, operation_id):
         """Bound restart evidence even for a turn with a long dispatch history."""
@@ -1250,6 +1324,16 @@ class CoreResources:
             self._event(db, "model_isolated", member_id=grant["member_id"], operation_id=original)
             return True
 
+    def stop_evidence(self, operation_id, target_operation_id, member_id):
+        """Verify the exact control request without ever issuing a stop."""
+        _identifier(operation_id)
+        _identifier(target_operation_id)
+        _identifier(member_id)
+        request = {"action": "stop", "target_operation_id": target_operation_id, "member_id": member_id}
+        with self._database() as db:
+            prior = self._prior(db, operation_id, request)
+            return prior if prior is not None else _reply("unknown", reason="operation_unknown")
+
     def stop(self, operation_id, target_operation_id, member_id):
         _identifier(operation_id)
         _identifier(target_operation_id)
@@ -1260,6 +1344,16 @@ class CoreResources:
             if prior is not None:
                 return prior
             grant = self._grant(db, target_operation_id)
+            if grant is None:
+                # A late control can acknowledge this exact terminal activity.
+                # Never use a missing receipt, another control or the member's
+                # current grant as evidence about the requested original.
+                proof = self._lookup(db, target_operation_id)
+                ended = proof.get("result") or {}
+                if (proof["status"] == "known" and ended.get("operation_id") == target_operation_id
+                        and ended.get("request_kind") in {"human", "autonomous"}
+                        and ended.get("state") == "ended" and ended.get("worker") is False):
+                    grant = ended
             if grant is None:
                 response = _reply("unknown", reason="activity_unknown")
             elif grant["member_id"] != member_id:
@@ -1289,7 +1383,7 @@ class CoreResources:
                             account_ref=grant["account_ref"], operation_id=operation_id)
             return _reply("known", grant)
 
-    def resume(self, operation_id, command_id):
+    def resume(self, operation_id, command_id, *, generation=None, turn_id=None):
         """Reacquire a worker for an original turn, restricting uncertainty to lookup."""
         _identifier(operation_id)
         _identifier(command_id)
@@ -1312,6 +1406,9 @@ class CoreResources:
                 reason = "activity_recovery_required"
             elif grant["state"] == "unknown" and grant["turn_id"] is None:
                 reason = "original_turn_unknown"
+            elif generation is not None and (turn_id != operation_id or grant["turn_id"] not in {None, turn_id}
+                    or grant.get("generation", generation) != generation):
+                reason = "original_turn_unknown"
             if reason is None and not recovering and grant.get("admission") != "api_key":
                 reason = self._provider_reason(db, grant["account_ref"], grant.get("route_id"))
             if reason is None:
@@ -1327,8 +1424,13 @@ class CoreResources:
             if reason is not None:
                 response = _reply("rejected", reason=reason)
             else:
+                if not recovering:
+                    # If this control never reaches the brain, the previous
+                    # pause must retain its exact executor, including a prior resume.
+                    grant["paused_execution"] = {key: grant[key] for key in
+                                                 ("execution_id", "execution_operation_id") if key in grant}
                 grant.update(state="active", worker=True, reason=None, recovering=recovering,
-                             execution_id=None, updated_at_ns=self._clock())
+                             execution_id=None, execution_operation_id=command_id, updated_at_ns=self._clock())
                 self._save_grant(db, grant)
                 self._event(db, "activity_resumed", member_id=grant["member_id"],
                             account_ref=grant["account_ref"], operation_id=operation_id)
@@ -1359,6 +1461,12 @@ class CoreResources:
             claimed = dict(admitted, service_resume=command_id, execution_id=grant["execution_id"],
                            updated_at_ns=grant["updated_at_ns"])
             paused = dict(admitted, state="held", worker=False, reason=reason, updated_at_ns=grant["updated_at_ns"])
+            previous = paused.pop("paused_execution", None)
+            if previous is not None:
+                for key in ("execution_id", "execution_operation_id"):
+                    paused.pop(key, None)
+                    if key in previous:
+                        paused[key] = previous[key]
             if grant == paused:
                 return grant
             if grant != admitted and (grant != claimed or not grant["execution_id"]):
@@ -1369,7 +1477,8 @@ class CoreResources:
                         account_ref=paused["account_ref"], operation_id=operation_id)
             return paused
 
-    def finish(self, operation_id, state, reason=None, *, worker_quiescent=False, unused_for=None):
+    def finish(self, operation_id, state, reason=None, *, worker_quiescent=False,
+               unused_for=None, expected=None):
         """End only with reconciled effect evidence; held/unknown retain the account."""
         _identifier(operation_id)
         if type(worker_quiescent) is not bool or state not in _STATES - {"active"} or reason is not None and (
@@ -1379,21 +1488,27 @@ class CoreResources:
             grant = self._grant(db, operation_id)
             if grant is None:
                 return _reply("unknown", reason="activity_unknown")
-            # A worker may have claimed this reservation while the service
-            # checked the brain. Recheck non-use in the release transaction.
-            if unused_for is not None and (
-                    state != "ended" or grant["member_id"] != unused_for or grant["state"] != "active"
-                    or grant["execution_id"] is not None or grant["turn_id"] is not None
-                    or db.execute("SELECT 1 FROM dispatches WHERE operation_id=? LIMIT 1", (operation_id,)).fetchone()):
-                return _reply("rejected", reason="original_activity_unresolved")
+            # A cleanup based on earlier evidence must not consume a later
+            # claim, resume, turn attachment or stop transition.
+            if expected is not None and grant != expected:
+                return _reply("unknown", reason="activity_changed")
+            if unused_for is not None and (state != "ended" or grant["member_id"] != unused_for
+                    or grant.get("execution_id", False) is not None or "execution_operation_id" in grant
+                    or grant.get("turn_id", False) is not None or "recovering" in grant or db.execute(
+                        "SELECT 1 FROM dispatches WHERE operation_id=?", (operation_id,)).fetchone()):
+                return _reply("unknown", reason="original_execution_unconfirmed")
             if grant["state"] == "ended":
                 return _reply("known", grant)
             unresolved = db.execute("SELECT 1 FROM dispatches WHERE operation_id=? AND state!='settled'",
                                     (operation_id,)).fetchone() is not None
-            if state == "ended" and unresolved:
+            if state in {"held", "ended"} and unresolved:
                 state, reason = "unknown", "effects_unresolved"
-            grant.update(state=state, worker=grant["worker"] and not worker_quiescent and state != "ended",
-                         reason=reason, updated_at_ns=self._clock())
+            worker = grant["worker"] and not worker_quiescent and state != "ended"
+            if (grant["state"], grant["worker"], grant["reason"]) == (state, worker, reason) and (
+                    grant["stop_state"] in {"none", "recovery_needed"}):
+                return _reply("known", grant)
+            grant.pop("paused_execution", None)
+            grant.update(state=state, worker=worker, reason=reason, updated_at_ns=self._clock())
             if grant["stop_state"] != "none":
                 grant["stop_state"] = "ended" if state == "ended" else "recovery_needed"
             self._save_grant(db, grant)
@@ -1407,7 +1522,7 @@ class CoreResources:
             _identifier(after)
         with self._database() as db:
             rows = db.execute("""SELECT r.operation_id, r.response, g.data
-                FROM receipts r LEFT JOIN grants g ON g.operation_id=r.operation_id
+                FROM receipt_history r LEFT JOIN grants g ON g.operation_id=r.operation_id
                 WHERE r.operation_id>? AND r.activity_id IS NULL
                 ORDER BY r.operation_id""", (after or "",))
             activities = []
@@ -1421,15 +1536,52 @@ class CoreResources:
                                        ("operation_id", "member_id", "state", "reason", "request_kind")})
             return _reply("known", {"activities": activities, "next": None})
 
+    def _compact(self, db):
+        before = ledger_archive.manifest(db)["entries"]
+        rows = db.execute("SELECT operation_id FROM grants WHERE state='ended' AND worker=0").fetchall()
+        pending = resource_history.pending_dispatches(db)
+        count = sum(resource_history.compact_one(db, row[0], pending) for row in rows)
+        resource_history.archive_terminal(db, pending)
+        archived = ledger_archive.manifest(db)["entries"] - before
+        if archived:
+            self._event(db, "resource_history_compacted")
+        return {"compacted": count, "archived": archived}
+
     def compact(self):
-        """Replace settled detail with original fingerprints and final outcomes."""
+        """Archive verified terminal receipts without granting permission to reopen."""
+        return self._maintain_history(recover=False)
+
+    def recover_capacity(self):
+        """Caller holds exclusive operator authority. No host or retention gate changes."""
+        return self._maintain_history(recover=True)
+
+    def _maintain_history(self, *, recover):
         with self._admission_gate.hold(), self._database(write=True) as db:
-            rows = db.execute("SELECT operation_id FROM grants WHERE state='ended' AND worker=0").fetchall()
-            pending = resource_history.pending_dispatches(db)
-            count = sum(resource_history.compact_one(db, row[0], pending) for row in rows)
-            if count:
-                self._event(db, "resource_history_compacted")
-            return _reply("known", {"compacted": count})
+            if not ledger_archive.check_integrity(db):
+                return _reply("rejected", reason="resource_archive_invalid")
+            before = self._storage_headroom(db, detailed=True)
+            ledger_archive.latch(db, before)
+            if not ledger_archive.maintenance_fits(before):
+                return _reply("rejected", reason="resource_ledger_capacity")
+            result = self._compact(db)
+            if not ledger_archive.verify(db):
+                raise ledger_archive.ArchiveError("Resource archive verification failed")
+            if not recover:
+                return _reply("known", result)
+            if before["recovery_required"]:
+                # A legacy latch omitted some refusals. Retire unrecorded IDs
+                # only after verifying all the evidence that did survive.
+                if self._setting(db, "admission_closed", False):
+                    self._advance_prefix(db)
+                    self._set(db, "admission_closed", False)
+                self._event(db, "resource_ledger_recovered")
+                db.execute("UPDATE archive_manifest SET closed=0")
+            after = self._storage_headroom(db, detailed=True)
+            if after["admission_closed"]:
+                db.rollback()
+                return _reply("rejected", reason="resource_ledger_capacity")
+            return _reply("known", {**result, "before": before, "after": after,
+                                    "operation_prefix": self._setting(db, "operation_prefix", "")})
 
     def purge(self, operation_ids, *, profile, confirmation=None):
         """Preview or apply an explicitly authorized, exact set of terminal activities."""
@@ -1439,6 +1591,8 @@ class CoreResources:
         if len(activities) != len(operation_ids):
             raise ValueError("Duplicate activity IDs")
         with self._admission_gate.hold(), self._database(write=confirmation is not None) as db:
+            if not ledger_archive.verify(db):
+                return _reply("rejected", reason="resource_archive_invalid")
             scope = resource_history.deletion_scope(db, activities)
             if scope is None:
                 return _reply("rejected", reason="resource_history_not_settled")
@@ -1516,9 +1670,11 @@ class CoreResources:
                 "decision": self._setting(db, "decision", {"state": "not_connected",
                     "reason": "no_allocation_observation", "observed_at_ns": None}),
                 "ledger_storage": {"limit_bytes": None, "admission_bytes": None,
-                    "occupied_bytes": self._occupied_bytes(db), **self._storage_headroom(db)},
+                    **self._storage_headroom(db, detailed=True)},
                 "hardware_reservation": "not_enforced_by_ledger",
                 "birth_commits": db.execute("SELECT COUNT(*) FROM birth_commits").fetchone()[0],
+                "birth_admission_priority": (self._birth_priorities(db)
+                    if member_id is None and visible_members is None else []),
                 "admission_frozen": self._setting(db, "host_admission_frozen", False),
                 "admission_freeze_reason": self._setting(db, "host_admission_freeze_reason"),
                 "retained_storage": self._retained_view(db)}
@@ -1655,7 +1811,7 @@ class CoreResources:
             else:
                 reason = self._admission_reason(db, request["member_id"], request["account_ref"],
                                                 request.get("route_id"), worker_reason=capacity)
-            if reason is None and db.execute("""SELECT 1 FROM receipts WHERE operation_id=?
+            if reason is None and db.execute("""SELECT 1 FROM receipt_history WHERE operation_id=?
                     UNION ALL SELECT 1 FROM joint_plans WHERE operation_id=?""",
                     (request["operation_id"], request["operation_id"])).fetchone():
                 reason = "original_operation_has_receipt"

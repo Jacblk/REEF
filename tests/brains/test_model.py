@@ -132,6 +132,12 @@ class ChatCompletionsTests(unittest.TestCase):
                 self.assertEqual(events, [])
                 self.assertNotIn("synthetic-secret", repr(result))
 
+    def test_empty_response_is_not_a_completed_answer(self):
+        self.response["choices"][0]["message"]["content"] = "   "
+        result = self.backend.submit(self.call(), "Question", lambda event: None, lambda *args: True)
+        self.assertEqual((result.state, result.reason), ("failed", "model_response_empty"))
+        self.assertEqual(len(self.requests), 1)
+
     def test_lost_or_truncated_response_is_unknown_without_retry(self):
         def truncated(handler):
             handler.send_response(200)

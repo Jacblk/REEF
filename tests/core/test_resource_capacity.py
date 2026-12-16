@@ -182,7 +182,13 @@ class ResourceCapacityTests(unittest.TestCase):
         with patch("shutil.disk_usage") as usage:
             usage.return_value.free = 1024
             for op in range(1000, 1200):
-                self.assertEqual(self.direct(op)["status"], "rejected")
+                answer = self.direct(op)
+                if answer["status"] == "unknown":
+                    self.assertEqual(answer["reason"], "resource_refusal_unrecorded")
+                    self.assertEqual(self.direct(op)["reason"], "operation_retired")
+                else:
+                    self.assertEqual(answer["status"], "rejected")
+                    self.assertEqual(self.ledger.lookup(identity(op)), answer)
             self.assertEqual(self.ledger.path.stat().st_size, before)
             self.assertEqual(self.ledger.stop(self.ledger.fresh_id(), identity(10), identity(1))["status"], "known")
             self.assertEqual(self.ledger.finish(identity(10), "ended")["status"], "known")

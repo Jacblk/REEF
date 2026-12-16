@@ -3,6 +3,7 @@
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 from pathlib import Path
 import tempfile
 import threading
@@ -90,33 +91,44 @@ class InferenceTests(unittest.TestCase):
             dispatch_result=lambda call, kind, operation, state: self.results.append((kind, state)))
         return self.backend.submit(self.call, "Answer.", self.events.append, self.guard)
 
-    def test_timeout_closes_the_first_socket_before_retrying_the_identical_inference(self):
-        observed = []
-
-        def check(peer):
-            observed.append(self.cancelled.is_set())
-            return ANSWER
-
-        result = self.submit(self.stall, check)
-        self.assertEqual(result.state, "completed", result)
-        self.assertEqual(observed, [True])
-        self.assertEqual(len(self.requests), 2)
-        self.assertEqual(self.requests[0], self.requests[1])
-        self.assertEqual(self.results, [("model", "settled")])
-        step, = self.backend.inspect(self.call)["steps"]
-        self.assertEqual(step["retries"], 1)
-        self.assertTrue(step["possible_duplicate_charge"])
-
-    def test_header_only_stall_retries_twice_then_restart_only_observes(self):
-        result = self.submit(*[lambda peer: self.stall(peer, b"")] * 3)
-        self.assertEqual(result.state, "unknown")
-        self.assertEqual(len(self.requests), 3)
+    def test_timeout_after_send_closes_the_socket_without_replay(self):
+        result = self.submit(self.stall, ANSWER)
+        self.assertEqual(result.state, "unknown", result)
+        self.assertTrue(self.cancelled.wait(1))
+        self.assertEqual(len(self.requests), 1)
         self.assertEqual(self.results, [("model", "unknown")])
+        step, = self.backend.inspect(self.call)["steps"]
+        self.assertEqual(step["delivery"], "possibly_sent")
+        self.assertNotIn("retries", step)
+
+    def test_header_only_stall_and_restart_only_observe_the_original(self):
+        result = self.submit(lambda peer: self.stall(peer, b""))
+        self.assertEqual(result.state, "unknown")
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.results, [("model", "unknown")])
+        self.assertEqual(self.backend.inspect(self.call)["steps"][0]["delivery"], "response_received")
         reopened = ReefAgentBackend(self.root, model=self.model, sessions=lambda call: self.session,
                                     request_policy=self.policy)
         result = reopened.resume(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
         self.assertEqual(result.state, "unknown")
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_permanent_dns_error_proves_no_send_and_does_not_retry(self):
+        with patch("socket.getaddrinfo", side_effect=socket.gaierror(socket.EAI_NONAME, "offline")) as dns:
+            result = self.submit()
+        self.assertEqual((result.state, result.reason), ("failed", "model_dns_resolution_failed"))
+        self.assertEqual(dns.call_count, 1)
+        self.assertEqual(self.requests, [])
+        document = self.backend.inspect(self.call)
+        self.assertEqual(document["steps"][0]["phase"], "not_sent")
+        self.assertEqual(document["model_steps"], 0)
+
+    def test_dns_exception_after_handoff_is_not_proof_of_non_delivery(self):
+        with patch("http.client.HTTPConnection.getresponse", side_effect=socket.gaierror("late")) as read:
+            result = self.submit()
+        self.assertEqual(result.state, "unknown")
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(self.backend.inspect(self.call)["steps"][0]["delivery"], "possibly_sent")
 
     def test_first_content_prevents_retry_after_idle_timeout(self):
         result = self.submit(lambda peer: self.stall(peer, event({"content": "partial"})))
@@ -161,24 +173,23 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(result.state, "unknown")
         self.assertEqual(len(self.requests), 1)
 
-    def test_backoff_doubles_and_confirmed_transient_refusals_have_no_charge_warning(self):
+    def test_backoff_doubles_only_before_send(self):
         arrivals = []
+        resolve = socket.getaddrinfo
 
-        def reject(peer):
+        def temporary(*args, **kwargs):
             arrivals.append(time.monotonic())
-            peer.send_response(408)
-            peer.end_headers()
+            if len(arrivals) < 3:
+                raise socket.gaierror(socket.EAI_AGAIN, "offline")
+            return resolve(*args, **kwargs)
 
-        def finish(peer):
-            arrivals.append(time.monotonic())
-            return ANSWER
-
-        result = self.submit(reject, reject, finish, backoff_seconds=.1)
+        with patch("socket.getaddrinfo", temporary):
+            result = self.submit(backoff_seconds=.1)
         self.assertEqual(result.state, "completed", result)
         self.assertGreaterEqual(arrivals[1] - arrivals[0], .1)
         self.assertGreaterEqual(arrivals[2] - arrivals[1], .2)
-        self.assertEqual(len(self.requests), 3)
-        self.assertFalse(self.backend.inspect(self.call)["steps"][0].get("possible_duplicate_charge"))
+        self.assertEqual(len(self.requests), 1)
+        self.assertFalse(self.backend.inspect(self.call)["steps"][0]["possible_duplicate_charge"])
 
     def test_no_automatic_retry_for_quota_credentials_or_an_ambiguous_failure(self):
         for code in (401, 402, 403, 429, 500):
@@ -206,36 +217,29 @@ class InferenceTests(unittest.TestCase):
             waiting.set()
             sleep(delay)
 
-        def refused(peer):
-            peer.send_response(408)
-            peer.end_headers()
-
-        with patch("time.sleep", pause), ThreadPoolExecutor(1) as workers:
-            future = workers.submit(self.submit, refused, backoff_seconds=5)
+        with (patch("time.sleep", pause), ThreadPoolExecutor(1) as workers,
+              patch("socket.getaddrinfo", side_effect=socket.gaierror(socket.EAI_AGAIN, "offline")) as dns):
+            future = workers.submit(self.submit, backoff_seconds=5)
             self.assertTrue(waiting.wait(3))
             self.backend.interrupt(replace(self.call, operation_id=uuid4().hex), self.events.append, self.guard)
             self.assertEqual(future.result(timeout=2).state, "cancelled")
-        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(dns.call_count, 1)
+        self.assertEqual(len(self.requests), 0)
 
-    def test_retry_after_is_a_minimum_and_unknown_dates_are_not_ignored(self):
-        arrivals = []
+    def test_even_an_empty_response_with_retry_after_never_replays_a_post(self):
+        for code in (408, 503, 504):
+            def refused(peer):
+                peer.send_response(code)
+                peer.send_header("Retry-After", "0")
+                peer.end_headers()
 
-        def refused(peer):
-            arrivals.append(time.monotonic())
-            peer.send_response(503)
-            peer.send_header("Retry-After", "1")
-            peer.end_headers()
-
-        def uncertain(peer):
-            arrivals.append(time.monotonic())
-            peer.send_response(503)
-            peer.send_header("Retry-After", "invalid")
-            peer.end_headers()
-
-        result = self.submit(refused, uncertain)
-        self.assertEqual(result.state, "unknown")
-        self.assertGreaterEqual(arrivals[1] - arrivals[0], 1)
-        self.assertEqual(len(self.requests), 2)
+            with self.subTest(status=code):
+                self.call = replace(self.call, operation_id=uuid4().hex, turn_id=uuid4().hex)
+                before = len(self.requests)
+                result = self.submit(refused)
+                self.assertEqual(result.reason, f"model_http_{code}")
+                self.assertEqual(result.state, "failed" if code == 408 else "unknown")
+                self.assertEqual(len(self.requests), before + 1)
 
     def test_response_byte_refusal_is_never_a_timeout(self):
         result = self.submit(event({"content": "x" * 1024}) + DONE, max_response_bytes=1024)
@@ -248,7 +252,6 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 1)
 
     def test_temporary_resolver_failure_retries_before_any_transmission(self):
-        import socket
         original = socket.getaddrinfo
         calls = []
 
@@ -278,8 +281,8 @@ class InferenceTests(unittest.TestCase):
                 pass
 
         result = self.submit(heartbeats, ANSWER)
-        self.assertEqual(result.state, "completed", result)
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(result.state, "unknown", result)
+        self.assertEqual(len(self.requests), 1)
 
     def test_response_deadline_applies_even_during_a_live_stream(self):
         def progressing(peer):
@@ -297,17 +300,15 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(result.state, "unknown", result)
         self.assertEqual(len(self.requests), 1)
 
-    def test_rate_limit_after_empty_timeout_pauses_without_using_the_remaining_retry(self):
+    def test_empty_timeout_cannot_be_overridden_by_later_provider_evidence(self):
         def rate_limit(peer):
             peer.send_response(429)
             peer.end_headers()
 
         result = self.submit(self.stall, rate_limit)
-        self.assertEqual(result.state, "held", result)
-        self.assertEqual(result.reason, "model_rate_limited")
-        self.assertEqual(len(self.requests), 2)
-        step, = self.backend.inspect(self.call)["steps"]
-        self.assertTrue(step["possible_duplicate_charge"])
+        self.assertEqual(result.state, "unknown", result)
+        self.assertEqual(result.reason, "model_first_response_timeout")
+        self.assertEqual(len(self.requests), 1)
 
     def test_interrupt_closes_a_stalled_request_without_triggering_a_retry(self):
         from concurrent.futures import ThreadPoolExecutor

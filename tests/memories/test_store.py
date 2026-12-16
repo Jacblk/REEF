@@ -1,11 +1,14 @@
 """Persistence and original-operation evidence through public memory interfaces."""
 
+from contextlib import closing
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import sqlite3
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.capabilities import Context, Session
@@ -53,6 +56,20 @@ class MemoryStoreTests(unittest.TestCase):
         return self.execute(session, "commit", {"expected_head": head,
             "record": self.record if record is None else record,
             "adopt": adopt, "initial": initial}, operation_id or uuid4().hex)
+
+    def test_incomplete_recovery_stage_never_replaces_the_original_database(self):
+        path = self.root / "memories.sqlite"
+        path.write_bytes(b"unreadable memory database")
+        options = {"profile": self.profile, "scope": self.context.scope}
+        status = MemoryStore.inspect_store(self.root, **options)
+        self.assertEqual(status["state"], "corrupt")
+        intent = {"original": status["original"], "state": status["state"], "token": uuid4().hex}
+        with patch("reef.memories._impl.store._initialize_database", return_value=None) as initialize:
+            with self.assertRaisesRegex(OSError, "Invalid staged continuation"):
+                MemoryStore.reinitialize_after_loss(self.root, event_id=uuid4().hex, recovery=intent, **options)
+        initialize.assert_called_once()
+        self.assertEqual(path.read_bytes(), b"unreadable memory database")
+        self.assertFalse((self.root / "preserved_corrupt").exists())
 
     def test_adopted_record_and_selection_survive_reopen_with_original_receipt(self):
         session = self.session()
@@ -190,6 +207,31 @@ class MemoryStoreTests(unittest.TestCase):
                          self.record["body"])
         self.assertEqual(session.lookup(first["operation"]), first)
         self.assertEqual(self.execute(session, "catalog", {})["result"]["head"], 4)
+
+    def test_rollback_during_journal_inspection_rechecks_the_same_store(self):
+        from reef import _state_storage
+
+        path = self.root / "memories.sqlite"
+        journal = path.with_name(path.name + "-journal")
+        session = self.session()
+        for module, name in ((Path, "resolve"), (_state_storage, "_cold_journal")):
+            with self.subTest(check=name), closing(sqlite3.connect(path)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                writer.execute("CREATE TABLE uncommitted(value TEXT)")
+                self.assertTrue(journal.exists())
+                inspect = getattr(module, name)
+
+                def rollback_before_open(item, *args, **kwargs):
+                    if item == journal and writer.in_transaction:
+                        writer.rollback()
+                    return inspect(item, *args, **kwargs)
+
+                with patch.object(module, name, rollback_before_open):
+                    result = self.execute(session, "catalog", {})
+                self.assertFalse(writer.in_transaction)
+                self.assertEqual(result["status"], "known", result)
+                self.assertEqual(result["result"]["head"], 0)
+        self.assertEqual(self.commit(session)["status"], "known")
 
     def test_concurrent_expected_head_admits_one_complete_result(self):
         first_session, second_session = self.session(), self.session()

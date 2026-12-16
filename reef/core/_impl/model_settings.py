@@ -25,10 +25,10 @@ def _read(core, key, route):
     return {**visible, "revision": digest(visible)}
 
 
-def _catalog(core, key, offset):
+def _catalog(core, key, offset, actor):
     if type(offset) is not int or offset < 0:
         raise ValueError("Invalid catalog offset")
-    rows = core.model_access(key).catalog()
+    rows = core.model_catalog(key, actor_human_id=actor)
     if not isinstance(rows, list):
         raise ModelStepError("model_catalog_unavailable")
     size = 0
@@ -75,9 +75,7 @@ def handle(service, actor, action, args):
     try:
         route = core.connection(key, actor_human_id=actor)
         if action == "connection_models":
-            if route["auth_method"] == "oauth":
-                return _reply("rejected", reason="subscription_account_required")
-            return _catalog(core, key, args.get("offset", 0))
+            return _catalog(core, key, args.get("offset", 0), actor)
         if action == "connection_policy":
             return _reply("known", _read(core, key, route))
         # A catalog lookup can block. Never hold the execution or snapshot lock over it.

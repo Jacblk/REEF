@@ -207,7 +207,8 @@ class PausedActivities:
             if admission_delay(service, member) or not core._member_available(member):
                 return
             private = core.inspect_private_state(member)
-            if private["status"] != "known" or private["result"]["loss_detected"]:
+            if (private["status"] != "known" or private["result"]["loss_detected"]
+                    or not private["result"]["continuation_permitted"] or private["result"]["recovery_pending"]):
                 return
             if pause.state == "held" and grant.get("admission") != "api_key":
                 evidence = core._resources.observation(grant["account_ref"], grant["route_id"])

@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from reef._foundation import trusted_ancestors
 from reef.brains import AuthRequired, CredentialBroker, DeepSeekResponsesModel
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
 from .model_access import _MemberModelPolicy
 
 
@@ -307,7 +307,10 @@ class CoreApiKeyAccess(_MemberModelPolicy):
 
     def catalog(self):
         """Read model identifiers with the configured operator credential only."""
-        return self._model().catalog()
+        catalog = getattr(self._model(), "catalog", None)
+        if not callable(catalog):
+            raise ModelStepError("model_catalog_unsupported")
+        return catalog()
 
     def _model(self):
         broker = CredentialBroker(clock=self._clock)

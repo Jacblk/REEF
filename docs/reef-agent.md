@@ -138,11 +138,13 @@ account of the operation. These rules leave host tools and model calls unchanged
 An unresolved effect stays `unknown` and never receives a replacement ID.
 The stateless HTTP route offers no persistent lookup for a lost response.
 An operator-provided `ModelRequestPolicy` allows bounded live retries of
-pure inference after the local attempt ends with no output. The same
-dispatch covers the original and its retries. The harness records retry
-intent, reason and possible duplicate billing. See the
+pure inference only after a confirmed failure before handoff. The same
+dispatch covers the original and its retries. See the
 [timeout and retry rules](model-authentication.md#inference-timeouts-and-retry).
-A partial or unresolved result stays unknown after the live call ends.
+An interrupted stream with no terminal evidence stays unknown. A confirmed
+token limit ends the turn as `failed` with `output_truncated`. The journal
+keeps the partial assistant text, usage and original `stop_reason`. No tool
+from that response is queued. A partial summary cannot replace context.
 Read, events and inspect never resume work or refresh credentials.
 
 Initial credential expiry can report `auth_required` before task effects.

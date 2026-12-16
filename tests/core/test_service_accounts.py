@@ -383,10 +383,9 @@ class ServiceAccountTests(unittest.TestCase):
                 service.request("run", member_id=member, operation_id=operation, objective="Original task")
         with CoreService(self.reopen()) as service:
             receipt = service.request("lookup", operation_id=operation)["result"]
-            # The original activity ended before the service lost its final
-            # update. Reconciliation settles custody without inventing an answer.
+            # Matching original turn and dispatch evidence proves completion.
             self.assertEqual(receipt["state"], "settled")
-            self.assertEqual(receipt["outcome"]["operation_state"], "ended")
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed")
             self.assertEqual(receipt["outcome"]["turn_id"], operation)
             self.assertEqual(receipt["outcome"]["account_binding"]["account_id"], account_id)
             self.assertEqual(receipt["outcome"]["account_binding"]["version"], 1)

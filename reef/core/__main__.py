@@ -11,8 +11,10 @@ import threading
 import warnings
 
 from reef.brains import AuthRequired, ContextCompactionPolicy, ModelStepError, RefreshUnknown
-from reef.core._impl.api_providers import ApiKeyRegistrationError, find_service
+from reef.core._impl.api_providers import ApiKeyRegistrationError, ConnectionConflict, find_service, protocol_for
 from reef.core._impl.runtime import Core, ModelNotConfigured
+from reef.core._impl.profile_recovery import OfflineProfile, ProfileChangeError
+from reef.core._impl.recovery import lookup_export, recovery_status
 from reef.core._impl.service import CoreService, CoreServiceClient
 from reef.core import LocalDecisionAdapter, RecoveryView, ReminderMailbox
 from ._impl.operator import _DEPLOYMENT_CHANGES, _DISK_ACTIONS, _PORT_CHANGES, parser
@@ -177,11 +179,17 @@ def run(options):
             max_members=options.max_members, memory_mb=options.memory_mb, vcpus=options.vcpus,
             disk_mb=options.disk_mb)
         return {"status": "known", "result": {"initialized": True}}
-    core = Core(options.root)
+    if options.action == "profile-doctor":
+        return {"status": "known", "result": OfflineProfile(options.root).diagnose()}
+    if options.action in {"profile-migrate", "profile-repair", "profile-rollback"}:
+        return {"status": "known", "result": OfflineProfile(options.root).change(options.action,
+            apply=options.apply, confirm=options.confirm, backup=getattr(options, "backup", None),
+            clear_compaction=getattr(options, "clear_compaction", False))}
     if options.action == "recovery-status":
-        return {"status": "known", "result": core.recovery_status()}
+        return {"status": "known", "result": recovery_status(OfflineProfile(options.root))}
     if options.action == "recovery-lookup":
-        return core.lookup_recovery(options.operation_id)
+        return lookup_export(OfflineProfile(options.root), options.operation_id)
+    core = Core(options.root)
     if options.action == "recovery-export-metadata":
         return core.export_recovery(options.destination, options.operation_id, members=[],
                                     authorize=lambda member: False)
@@ -191,6 +199,8 @@ def run(options):
         return {"status": "known", "result": {"operation_id": core.resource_operation_id()}}
     if options.action == "resource-history":
         return core.resource_history(options.after)
+    if options.action == "recover-ledger-capacity":
+        return core.recover_ledger_capacity(options.store, actor={"kind": "human"})
     if options.action == "compact-resources":
         return core.compact_resource_history()
     if options.action in {"preview-resource-deletion", "delete-resource-history"}:
@@ -300,6 +310,7 @@ def run(options):
         overview = core.connections_snapshot()
         return {"status": "known", "result": {
             "connections": overview["connections"],
+            "unavailable_connections": overview["unavailable_connections"],
             "default_connection": overview["default_connection"],
             "presets": overview["presets"],
             "initial_member_connections": core.profile.get("member_connections", {}),
@@ -308,42 +319,49 @@ def run(options):
         service = options.service.strip().lower() if isinstance(options.service, str) else None
         if service == "codex":
             if (not options.account or options.connection or options.model or options.endpoint or options.protocol
-                    or options.auth_method or options.allow_env or options.stdin):
+                    or options.auth_method or options.allow_env or options.stdin or options.reasoning_effort is not None):
                 return {"status": "rejected", "reason": "codex_account_required"}
             return core.check_codex(options.account, link=True)
         if options.account:
             raise ValueError("An account ID is only accepted for Codex")
-        connection_id = options.connection or service
-        if service == "custom":
+        connection_id = service if options.connection is None else options.connection
+        row = find_service(service)
+        if row is None and service != "custom":
+            return {"status": "rejected", "reason": "unknown_api_provider"}
+        provider = row.provider if row else "Custom"
+        if connection_id in core.registered_connection_ids():
+            try:
+                configured = core.connection(connection_id, actor_human_id=core.humans.admin_id)
+            except PermissionError:
+                return {"status": "rejected", "reason": "connection_unavailable",
+                        "resolution": "Choose a new --connection ID."}
+            saved = {**configured, "allow_env": configured.get("allow_env", False)}
+            if configured["auth_method"] != "oauth":
+                saved["protocol"] = protocol_for(configured)
+            requested = {"provider": provider, "model": options.model, "endpoint": options.endpoint,
+                         "protocol": options.protocol, "auth_method": options.auth_method,
+                         "allow_env": options.allow_env or None, "reasoning_effort": options.reasoning_effort}
+            if configured["auth_method"] == "oauth" or any(
+                    value is not None and saved.get(key) != value for key, value in requested.items()):
+                raise ConnectionConflict(configured)
+        else:
             registered = _register_api_key(
-                core, connection_id, "Custom", options.model, options.reasoning_effort,
+                core, connection_id, provider, options.model,
+                "max" if options.reasoning_effort is None else options.reasoning_effort,
                 endpoint=options.endpoint, protocol=options.protocol,
                 auth_method=options.auth_method, allow_env=options.allow_env,
             )
             if registered["status"] != "known":
                 return registered
             configured = registered["result"]
-        else:
-            row = find_service(service)
-            if row is None:
-                return {"status": "rejected", "reason": "unknown_api_provider"}
-            try:
-                configured = core.connection(connection_id)
-            except (PermissionError, ModelNotConfigured):
-                registered = _register_api_key(
-                    core, connection_id, row.provider, options.model, options.reasoning_effort,
-                    endpoint=options.endpoint, protocol=options.protocol,
-                    auth_method=options.auth_method, allow_env=options.allow_env,
-                )
-                if registered["status"] != "known":
-                    return registered
-                configured = registered["result"]
         if configured["auth_method"] == "none":
             return {"status": "known", "result": {**configured, "state": "ready", "source": "none"}}
-        value = _read_api_key_input(f"{configured['provider']} API key (hidden): ", stdin=options.stdin)
         access = core.model_access(connection_id)
-        access.set_key(value)
-        status = access.credential_status() if hasattr(access, "credential_status") else access.status()
+        status = access.credential_status()
+        if options.stdin or not status["ready"]:
+            value = _read_api_key_input(f"{configured['provider']} API key (hidden): ", stdin=options.stdin)
+            core.set_api_key(connection_id, value)
+            status = access.credential_status()
         return {"status": "known", "result": {**configured, **status}}
     if options.action == "logout":
         if options.connection:
@@ -354,15 +372,17 @@ def run(options):
     if options.action == "status":
         return {"status": "known", "result": core.accounts_snapshot()}
     if options.action == "models":
-        connection_id = options.connection or core.default_connection()
+        connection_id = core.default_connection() if options.connection is None else options.connection
         if connection_id is None:
             return {"status": "rejected", "reason": "model_not_configured"}
-        access = core.model_access(connection_id)
-        if access.endpoint == "codex-cli":
+        route = core.connection(connection_id, actor_human_id=core.humans.admin_id)
+        if route["auth_method"] == "oauth" and route["provider"] == "OpenAI":
             if not options.account:
                 return {"status": "rejected", "reason": "codex_account_required"}
             return core.check_codex(options.account)
-        return {"status": "known", "result": access.catalog()}
+        if options.account:
+            return {"status": "rejected", "reason": "codex_connection_required"}
+        return {"status": "known", "result": core.model_catalog(connection_id)}
     if options.action == "create":
         return core.create_member(options.name, options.note, options.operation_id, connection_id=options.connection)
     if options.action in {"preview-deployment", "set-habitat-defaults"}:
@@ -399,6 +419,7 @@ def run(options):
     return core.brain(options.member, "lookup" if options.action == "lookup-brain" else options.action,
         operation_id=getattr(options, "operation_id", None), generation=getattr(options, "generation", None),
         objective=getattr(options, "objective", None), cursor=getattr(options, "cursor", 0),
+        require_habitat=options.action == "run",
         wait_seconds=getattr(options, "wait_seconds", None),
         target_operation_id=getattr(options, "target_operation_id", None))
 
@@ -409,6 +430,12 @@ def main():
         result = run(options)
     except KeyboardInterrupt:
         result = {"status": "unknown", "reason": "operator_interrupted"}
+    except ProfileChangeError as error:
+        result = {"status": "unknown" if error.reason == "profile_rollback_unconfirmed" else "rejected",
+                  "reason": error.reason}
+    except ConnectionConflict as error:
+        result = {"status": "rejected", "reason": error.reason, "result": error.saved,
+                  "resolution": "Use the saved settings or choose a new --connection ID."}
     except ModelNotConfigured as error:
         result = {"status": "rejected", "reason": error.reason}
     except (AuthRequired, RefreshUnknown, ModelStepError) as error:

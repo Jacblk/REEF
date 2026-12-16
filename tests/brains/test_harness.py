@@ -138,9 +138,8 @@ class HarnessTests(unittest.TestCase):
         adapter = self.counter()
         model = ScriptedModel(choose("counter.add", {"amount": 3}), timeout, final("Recorded."))
         backend = self.backend(model, request_policy=ModelRequestPolicy(backoff_seconds=.05))
-        self.assertEqual(backend.submit(self.call, "Count.", self.events.append, self.guard).state, "completed")
-        self.assertEqual(len(model.requests), 3)
-        self.assertEqual(model.requests[1]["input_items"], model.requests[2]["input_items"])
+        self.assertEqual(backend.submit(self.call, "Count.", self.events.append, self.guard).state, "unknown")
+        self.assertEqual(len(model.requests), 2)
         self.assertEqual(adapter.total, 3)
         self.assertEqual(len(adapter.dispatches), 1)
 

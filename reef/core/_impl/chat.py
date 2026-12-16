@@ -3,6 +3,7 @@
 from reef._foundation import digest
 from reef.brains import ReefAgentBackend
 from reef.capabilities.contracts import CommandSpec, Field, Outcome
+from .control_storage import receipt_data, receipt_outcome
 from .conversation_storage import HOST_FLOOR
 
 
@@ -69,6 +70,53 @@ def public_receipt(core, value, *, human_id=None):
     return {**value, "result": result}
 
 
+def _confirmed_stop(grant, member, original):
+    return (grant.get("member_id") == member and grant.get("operation_id") == original
+            and grant.get("turn_id") == original and grant.get("worker") is False
+            and grant.get("state") == "ended" and grant.get("stop_state") == "ended"
+            and not grant.get("fenced_by"))
+
+
+def recover_wakes(service):
+    """Repair lost handoff and completion writes, never issue another wake."""
+    conversations = store(service.core)
+    with service._database() as db:
+        for wake in conversations.unresolved_wakes():
+            op, member = wake["operation_id"], wake["member_id"]
+            row = db.execute("SELECT * FROM receipt_history WHERE operation_id=? AND member_id=? AND action='run'",
+                             (op, member)).fetchone()
+            if row is None:
+                continue
+            outcome = receipt_outcome(receipt_data(row) or {})
+            # A held wake retains the run ID. Only the worker that actually
+            # reacquired that grant can supersede its original observation.
+            observation, _ = service.core._resources.recovery_evidence(op)
+            grant = observation.get("result") or {}
+            executor = grant.get("execution_operation_id")
+            if (executor and executor != op and grant.get("execution_id")
+                    and grant.get("member_id") == member and grant.get("turn_id") == op):
+                resumed = db.execute("SELECT * FROM receipt_history WHERE operation_id=? AND member_id=? AND action='resume'",
+                                     (executor, member)).fetchone()
+                if resumed:
+                    detail = receipt_outcome(receipt_data(resumed) or {})
+                    if (detail.get("target_operation_id") == op and detail.get("status") != "rejected"
+                            and detail.get("execution_id") == grant["execution_id"]
+                            and detail.get("generation") == grant.get("generation")):
+                        row, outcome = resumed, detail
+            phase = outcome.get("operation_state")
+            if row["state"] == "refused" or (row["state"] == "settled" and outcome.get("status") == "rejected"):
+                phase = "not_started"
+            elif row["state"] == "unknown":
+                phase = "unknown"
+            elif (row["state"] != "settled" or outcome.get("turn_id") != op
+                    or phase not in {"completed", "cancelled", "failed", "held", "auth_required", "waiting_permission"}):
+                continue
+            if phase in {"held", "auth_required", "waiting_permission"} and _confirmed_stop(grant, member, op):
+                conversations.observe_activity(member, op, "ended")
+            else:
+                conversations.observe_activity(member, op, phase, reason=outcome.get("reason"))
+
+
 def _activity_states(service, human, messages):
     """Join the sender's bounded history page to the exact original service receipts."""
     requested = {}
@@ -97,9 +145,7 @@ def _activity_states(service, human, messages):
             # Older services recorded the stop separately and left the last run
             # receipt paused. Only a confirmed end of this exact owner overrides it.
             grant = ended.get(original, {})
-            if (grant.get("member_id") == wake["member_id"] and grant.get("operation_id") == original
-                    and grant.get("state") == "ended" and grant.get("stop_state") == "ended"
-                    and not grant.get("fenced_by")):
+            if _confirmed_stop(grant, wake["member_id"], original):
                 phase = "cancelled" if grant.get("reason") == "interrupted" else "ended"
                 wake["state"] = "ended"
                 wake["reason"] = None

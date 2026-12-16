@@ -144,7 +144,7 @@ class CopilotConnectionTests(unittest.TestCase):
     def test_sdk_exit_before_input_rechecks_the_account_and_completes_the_original(self):
         from tests.core._resource_fixture import observe
         service, account_id = self.adapter()
-        member = self.member(start=False, bind_account=False)
+        member = self.member(bind_account=False)
         self.login(service, account_id)
         self.core.register_copilot("copilot", model="auto")
         self.core.configure_request("copilot", max_retries=1, backoff_seconds=.05)
@@ -165,7 +165,7 @@ class CopilotConnectionTests(unittest.TestCase):
     def test_unconfirmed_sdk_response_frees_only_the_original_local_owner(self):
         from tests.core._resource_fixture import observe
         service, account_id = self.adapter()
-        member = self.member(start=False, bind_account=False)
+        member = self.member(bind_account=False)
         self.login(service, account_id)
         self.core.register_copilot("copilot", model="malformed")
         assigned = service.request("connection_assign", connection_id="copilot", member_id=member,

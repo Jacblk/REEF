@@ -15,7 +15,7 @@ import sqlite3
 import time
 
 from reef._client_process import group_exited, observe_client_groups
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, digest, recovery_read, safe_directory
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.calltrace import Trace
 from reef.brains._impl.compaction import (accept_summary, build_plan, context_tokens, estimate_tokens,
@@ -26,7 +26,7 @@ from reef.brains._impl.progress import ProgressReminder
 from reef.brains._impl import memory_context as lineage
 from reef.brains._impl import input_budget as capacity
 from reef.brains._impl import inference, journal_capacity, journal_evidence, transcripts
-from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, MODEL_REQUEST_MAX_BYTES,
+from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, INCOMPLETE_STOP_REASONS, MODEL_REQUEST_MAX_BYTES,
                                   InputBudgetPolicy, ModelRequestBlocked, ModelRequestPolicy, ModelStepError)
 from reef.capabilities import Session
 from reef.capabilities.contracts import json_copy, response
@@ -506,7 +506,7 @@ class ReefAgentBackend:
             self._save(key, document)
 
         with observe_client_groups(client_group):
-            return inference.infer(self.model, policy, remaining=remaining, record=record, refusals=_PROVIDER_HOLDS,
+            return inference.infer(self.model, policy, remaining=remaining, record=record,
                 model=call.connection.model, input_items=payload["input_items"], tools=payload["tools"],
                 credential_ref=call.connection.credential_ref, guard=model_guard,
                 timeout_seconds=self._request_timeout(settings, document),
@@ -677,6 +677,36 @@ class ReefAgentBackend:
         document["transcript_expires"] = min(deadlines) if deadlines else None
         document["transcript_sources"] = sorted(set(document.get("transcript_sources", [])
             + [token for token in dependencies if token.startswith(("chat:", "invitation:"))]))
+
+    @staticmethod
+    def turn_evidence(root, context, member_id, generation, operation_id):
+        """Audit one original turn without opening a model, tool or credential.
+
+        Include the identities of all admitted effects, even after transcript
+        expiry or a held-turn route repair. Never return transcript contents.
+        """
+        with recovery_read(Path(root) / "harness.sqlite") as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] not in (2, 3):
+                raise ValueError("Unknown harness schema")
+            matches = []
+            for row in db.execute("SELECT turn_key,identity FROM turns WHERE identity LIKE ?",
+                                  ('%,"' + operation_id + '"]',)):
+                identity = json.loads(row["identity"])
+                if (len(identity) != 7 or identity[:4] != [context.principal, context.scope, member_id, generation]
+                        or identity[-1] != operation_id or digest(identity) != row["turn_key"]):
+                    raise ValueError("Conflicting turn identity")
+                matches.append(row["turn_key"])
+            if not matches:
+                return None
+            key, = matches
+            document = json.loads(db.execute("SELECT document FROM turns WHERE turn_key=?", (key,)).fetchone()[0])
+        effects = []
+        for items, field, kind in ((document["steps"], "dispatch_id", "model"),
+                                   (document["calls"], "operation_id", "tool")):
+            for item in items:
+                if item.get("dispatch_admitted") or item.get("dispatch_state") is not None:
+                    effects.append((item[field], item.get("kind", kind), item.get("dispatch_state")))
+        return {"state": document["state"], "prompt_hash": document["prompt_hash"], "effects": effects}
 
     def inspect(self, call):
         """Read a private journal for trusted auditing; never dispatch or renew auth."""
@@ -1170,7 +1200,7 @@ class ReefAgentBackend:
             if document["state"] == "held":
                 return self._result(call, document, confirms=confirms)
             if document["state"] in {"completed", "failed", "cancelled"}:
-                if document["state"] == "completed":
+                if document["state"] == "completed" or document.get("reason") == "output_truncated":
                     self._emit_final(key, document, emit)
                 return self._result(call, document, confirms=confirms)
             if document["phase"] in {"model_pending", "model_unknown"}:
@@ -1313,12 +1343,11 @@ class ReefAgentBackend:
                     self.trace.response(trace_n, ok=False, error=error.reason, uncertain=error.uncertain)
                 if not error.uncertain and self._interrupted(key):
                     document["phase"] = "ready"
-                    document["steps"][-1]["phase"] = "not_sent"
-                    document["model_steps"] -= 1
+                    self._record_failure(document, error)
                     self._stop(key, document, "cancelled", "interrupted")
                     self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
                     continue
-                if not error.uncertain and model_guard.rejection:
+                if not error.uncertain and error.delivery != "response_received" and model_guard.rejection:
                     document["phase"] = "ready"
                     document["steps"][-1]["phase"] = "not_sent"
                     document["model_steps"] -= 1
@@ -1332,6 +1361,7 @@ class ReefAgentBackend:
                 if not error.uncertain and error.reason in _PROVIDER_HOLDS:
                     self._provider_refused(call, key, document, error)
                     return self._result(call, document, confirms=confirms)
+                self._record_failure(document, error)
                 document["phase"] = "model_unknown" if error.uncertain else "failed"
                 self._stop(key, document, "unknown" if error.uncertain else "failed", error.reason)
                 self._dispatch_finished(call, key, document, "model", dispatch_id,
@@ -1347,8 +1377,9 @@ class ReefAgentBackend:
             try:
                 self._accept_model(key, document, result, bindings, session, settings)
                 if self.trace is not None and trace_n is not None:
-                    self.trace.response(trace_n, ok=True, output=result.get("output"),
-                                        usage=result.get("usage"), response_id=result.get("response_id"))
+                    self.trace.response(trace_n, ok=document["state"] != "failed", output=document["steps"][-1]["output"],
+                                        usage=result.get("usage"), response_id=result.get("response_id"),
+                                        stop_reason=result.get("stop_reason"))
             except (ValueError, KeyError, TypeError, RecursionError):
                 if self.trace is not None and trace_n is not None:
                     self.trace.response(trace_n, ok=False, error="invalid_model_output")
@@ -1506,13 +1537,12 @@ class ReefAgentBackend:
             return False
         except ModelStepError as error:
             if not error.uncertain and self._interrupted(key):
-                step["phase"] = document["steps"][-1]["phase"] = "not_sent"
-                document["model_steps"] -= 1
+                self._record_failure(document, error, step)
                 document["phase"] = "compaction_ready"
                 self._stop(key, document, "cancelled", "interrupted")
                 self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
                 return False
-            if not error.uncertain and model_guard.rejection:
+            if not error.uncertain and error.delivery != "response_received" and model_guard.rejection:
                 step["phase"] = document["steps"][-1]["phase"] = "not_sent"
                 document["model_steps"] -= 1
                 document["phase"] = "compaction_ready"
@@ -1527,6 +1557,7 @@ class ReefAgentBackend:
             if not error.uncertain and error.reason in _PROVIDER_HOLDS:
                 self._provider_refused(call, key, document, error)
                 return False
+            self._record_failure(document, error, step)
             document["phase"] = "compaction_unknown" if error.uncertain else "failed"
             plan["state"] = "unknown" if error.uncertain else "failed"
             self._stop(key, document, "unknown" if error.uncertain else "failed", error.reason)
@@ -1550,6 +1581,8 @@ class ReefAgentBackend:
                 document["usage"][name] += count
             step.update(phase="completed", output=result.get("output"), usage=usage,
                         response_id=result.get("response_id"))
+            if result.get("status") == "incomplete" and result.get("stop_reason") in INCOMPLETE_STOP_REASONS:
+                step.update(status="incomplete", stop_reason=result["stop_reason"])
             document["steps"][-1].update(step)
             summary, _ = accept_summary(result, settings["max_response_bytes"])
         except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):
@@ -1569,6 +1602,20 @@ class ReefAgentBackend:
         self.checkpoint("compaction_response_saved")
         return True
 
+    @staticmethod
+    def _record_failure(document, error, summary_step=None):
+        """Only positive preflight evidence can release a reserved model step."""
+        step = document["steps"][-1]
+        if error.delivery:
+            step["delivery"] = error.delivery
+        if error.delivery in {"local", "not_sent"} and not error.uncertain and not step.get("possible_duplicate_charge"):
+            document["model_steps"] -= 1
+            step["phase"] = "not_sent"
+        elif not error.uncertain:
+            step["phase"] = "completed"
+        if summary_step is not None:
+            summary_step.update(step)
+
     def _provider_refused(self, call, key, document, error):
         """Checkpoint the refusal and its settlement before notifying the owner."""
         step = document["steps"][-1]
@@ -1583,6 +1630,7 @@ class ReefAgentBackend:
         if not_sent:
             document["model_steps"] -= 1
         step.update(phase="not_sent" if not_sent else "completed", rejection_reason=reason,
+                    delivery="not_sent" if not_sent else "response_received",
                     dispatch_state="settled")
         if kind == "compaction":
             document["compactions"][-1]["steps"][-1].update(step)
@@ -1616,15 +1664,20 @@ class ReefAgentBackend:
 
     def _accept_model(self, key, document, result, bindings, session, settings):
         output = json_copy(result["output"], settings["max_response_bytes"])
-        if type(output) is not list or not output:
-            raise ValueError("Missing model output")
+        truncated = result.get("status") == "incomplete"
+        if (type(output) is not list or any(type(item) is not dict for item in output)
+                or not output and not truncated
+                or truncated and result.get("stop_reason") not in INCOMPLETE_STOP_REASONS
+                or not truncated and ("stop_reason" in result or result.get("status", "completed") != "completed")):
+            raise ValueError("Invalid model output or stop reason")
+        if truncated:
+            # Discard the entire action batch, even apparently complete calls.
+            output = [item for item in output if item.get("type") == "message"]
         calls, texts = [], []
         identifiers = {item["call_id"] for item in document["calls"]}
         dependencies = (document["steps"][-1]["memory_manifest"]["dependencies"]
                         if "context_segments" in document else None)
         for item in output:
-            if type(item) is not dict:
-                raise ValueError("Invalid output item")
             kind = item.get("type")
             if kind == "function_call":
                 call_id = item.get("call_id")
@@ -1650,7 +1703,8 @@ class ReefAgentBackend:
                 if dependencies is not None:
                     calls[-1].update(dependencies=dependencies, context_step=document["model_steps"])
             elif kind == "message":
-                if item.get("role") != "assistant" or type(item.get("content")) is not list:
+                if (item.get("role") != "assistant" or type(item.get("content")) is not list
+                        or not truncated and item.get("status", "completed") != "completed"):
                     raise ValueError("Invalid assistant message")
                 for part in item["content"]:
                     if type(part) is not dict:
@@ -1669,6 +1723,12 @@ class ReefAgentBackend:
             raise ValueError("Invalid model usage")
         for name, count in usage.items():
             document["usage"][name] += count
+        if truncated:
+            document["steps"][-1].update(phase="completed", status="incomplete", delivery="response_received",
+                                         stop_reason=result["stop_reason"], output=output,
+                                         usage=usage, response_id=result.get("response_id"))
+            document.update(state="failed", phase="failed", reason="output_truncated", final="".join(texts))
+            return
         document["context"].extend(output)
         if dependencies is not None:
             document["context_segments"].append({"kind": "model", "step": document["model_steps"],
@@ -1688,7 +1748,7 @@ class ReefAgentBackend:
                     document["pending_progress_note"] = reminder_note
         if calls:
             document.update(state="running", phase="tools")
-        elif texts:
+        elif "".join(texts).strip():
             document.update(state="completed", phase="complete", final="".join(texts))
         else:
             raise ValueError("No final output or tool call")

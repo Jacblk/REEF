@@ -103,6 +103,23 @@ The version 1 capability supports `create`, `read`, `rename`, `remove` and `acti
 - `remove` permanently tombstones an identity. New activity is refused, including replays that could otherwise finish preparing the member. Definitions, original operations and private material remain for audit. Core requires evidence of no allocation, no previous start or a confirmed stop. Removal never stops external processes.
 - `activate` records and runs one fixed local first activity. Exact replay retains the original activation; an uncertain dispatch cannot become a replacement worker.
 
+The 4,096-character initial note must fit the entire 16,384-byte UTF-8 JSON
+command, including the name, operation ID and JSON escapes. Core also checks
+the private seed before reserving enrollment or requesting birth priority.
+Private records that exceed 32 KiB in ASCII escapes can use compact UTF-8
+within the same byte limit. The digest still uses the original canonical
+ASCII representation. No note is shortened or normalized.
+
+To inspect a preparing identity, the authorized operator can recover the
+original ID with `MemberRegistry.creation_operation(context, member_id)` and
+verify the original arguments with
+`MemberRegistry.inspect_creation(context, operation_id, arguments)`. Neither
+call advances registration. Retry the original creation with the same ID,
+arguments and owner. For a birth, repeat the approval for the original
+request. If the original material is unavailable, preserve the reservation
+until the operator explicitly retires the verified identity with
+`Core.remove_member`. Removal is permanent.
+
 Core creation, approved births and the standalone agent have no member age
 limit. The registry reports `retention_until_ns: null` for them. A member can
 rest indefinitely and take up an activity when authorized and supplied. A
@@ -710,6 +727,17 @@ allocator uses the same port for feasible preauthorized opportunities and
 commits a grant only after current-state admission. Previews do not allocate or
 dispatch work. See
 [local decision contracts and deployment](local-decisions.md).
+
+Read `Core.birth_request_status(request_id)["result"]["admission"]` for the
+approval phase and reason. During a capacity wait, the individual approval
+call returns `rejected` with result state `waiting_capacity`. The request
+stays queued. Retry after capacity changes, or withdraw an unreserved
+request. The administrator's `Core.resource_snapshot()["birth_admission_priority"]`
+lists competing request IDs, phases and reasons. A recheck or commit in
+progress holds priority. A deferred or failed recheck releases it. After
+an interrupted dispatch, `unknown` requires original-operation reconciliation.
+A reserved identity already counts toward enrollment and takes no second
+place. Approval never reserves worker slots.
 
 ## Experimental lifecycle
 

@@ -5,14 +5,15 @@ from urllib.parse import urlsplit
 
 from .auth import AuthRequired, RefreshUnknown
 from .model import _check_direct_status, _invalid_number, _json_object
-from .responses_model import _contains_secret
-from reef.brains.contracts import ModelStepError
+from .responses_stream import _contains_secret
+from reef.brains.contracts import ModelStepError, valid_api_endpoint
 
 
-def catalog(adapter, suffix, *, authenticated=True, anthropic_version=None):
+def catalog(adapter, *, authenticated=True, anthropic_version=None):
+    suffix = adapter.catalog_suffix
     endpoint = urlsplit(adapter.endpoint)
-    if not endpoint.path.endswith(suffix) or endpoint.query or endpoint.fragment or endpoint.username is not None:
-        raise ModelStepError("model_catalog_unavailable")
+    if not valid_api_endpoint(adapter.endpoint, loopback_only=not authenticated) or not endpoint.path.endswith(suffix):
+        raise ModelStepError("model_catalog_unsupported")
     endpoint = endpoint._replace(path=endpoint.path.removesuffix(suffix) + "/models")
     headers = {"Accept": "application/json"}
     token = None

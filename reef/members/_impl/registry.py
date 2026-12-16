@@ -16,7 +16,8 @@ from uuid import uuid4
 
 from reef.capabilities.contracts import Outcome, json_copy
 from reef._foundation import allocated_storage, canonical, digest, safe_directory
-from .runtime import LEGACY_MANAGED_SECONDS, LocalRuntime, retention_deadline
+from .capability import MembersAdapter
+from .runtime import LEGACY_MANAGED_SECONDS, LocalRuntime, _canonical, retention_deadline
 
 
 FORMAT = "reef-members-v1"
@@ -288,7 +289,18 @@ class MemberRegistry:
             "private_runtime": status,
         })
 
-    def continue_after_private_state_loss(self, context, member_id, disclosure):
+    @contextmanager
+    def state_loss_bindings(self, context):
+        """Freeze registered identities and original bindings across a recovery."""
+        with self._connect(write=True) as db:
+            if (not self._capacity_operator(db, context, self._configuration(db))
+                    or not self._allowed(context, "list", {"cursor": "", "limit": 32}, None)):
+                raise PermissionError("Member inventory unavailable")
+            yield {row["member_id"]: digest(json.loads(row["definition"])) for row in db.execute(
+                "SELECT member_id, definition FROM members WHERE scope=? AND creator=? "
+                "AND identity_state='registered' ORDER BY member_id", (context.scope, context.principal))}
+
+    def continue_after_private_state_loss(self, context, member_id, disclosure, *, recovery=None):
         """Reinitialize an active registered member's lost private store under the same ID."""
         if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
             return Outcome("rejected", reason="invalid_arguments")
@@ -306,7 +318,7 @@ class MemberRegistry:
             if row["identity_state"] != "registered":
                 return Outcome("rejected", reason="member_not_registered")
             definition = json.loads(row["definition"])
-        result = self.runtime.reinitialize_after_loss(member_id, definition, disclosure)
+        result = self.runtime.reinitialize_after_loss(member_id, definition, disclosure, recovery=recovery)
         return Outcome("known", {
             "member_id": member_id,
             "identity_state": "registered",
@@ -459,6 +471,28 @@ class MemberRegistry:
             return Outcome("rejected", reason="not_authorized")
         return self._original(context, operation_id)
 
+    def inspect_creation(self, context, operation_id, arguments):
+        """Verify the exact original creation without preparing or committing it."""
+        refusal = self.creation_refusal(arguments, operation_id)
+        if refusal:
+            return Outcome("rejected", reason=refusal)
+        if (not self._allowed(context, "lookup", {}, operation_id)
+                or not self._allowed(context, "create", arguments, operation_id)):
+            return Outcome("rejected", reason="not_authorized")
+        key = self._key(context, operation_id)
+        with self._connect() as database:
+            operation = self._operation(database, key)
+            if self._capacity_operation(database, key) is not None:
+                return Outcome("rejected", reason="operation_conflict")
+            if operation is None:
+                return Outcome("unknown", reason="operation_not_found")
+            if operation["action"] != "create" or operation["arguments_hash"] not in self.creation_hashes(arguments):
+                return Outcome("rejected", reason="operation_conflict")
+            row = self._member(database, operation["member_id"])
+            if not self._visible(context, row):
+                return Outcome("rejected", reason="member_unavailable")
+            return self._observation(database, row, operation)
+
     def creation_operation(self, context, member_id):
         """Return the original creation ID only to its currently authorized owner."""
         if not self._allowed(context, "read", {"member_id": member_id}, None):
@@ -499,10 +533,28 @@ class MemberRegistry:
             },
         }
 
-    def _create(self, context, arguments, operation_id):
+    @classmethod
+    def creation_refusal(cls, arguments, operation_id):
+        """Validate the complete capability frame and exact private record before admission."""
+        if type(operation_id) is not str or re.fullmatch(r"[0-9a-f]{32}", operation_id) is None:
+            return "invalid_operation_id"
+        try:
+            MembersAdapter.commands["create"].validate(arguments)
+            json_copy({"version": 1, "action": "create", "arguments": arguments,
+                       "operation_id": operation_id}, 16384)
+            _canonical(cls._initial_seed(arguments["initial_note"]))
+        except (TypeError, ValueError, RecursionError):
+            return "invalid_command"
         name = arguments["name"]
         if not name.isprintable() or (name != "" and not name.strip()):
-            return Outcome("rejected", reason="invalid_name")
+            return "invalid_name"
+        return None
+
+    def _create(self, context, arguments, operation_id):
+        refusal = self.creation_refusal(arguments, operation_id)
+        if refusal:
+            return Outcome("rejected", reason=refusal)
+        name = arguments["name"]
         seed = self._initial_seed(arguments["initial_note"])
         key, request_hashes = self._key(context, operation_id), self.creation_hashes(arguments)
         with self._connect(write=True) as database:
@@ -534,7 +586,7 @@ class MemberRegistry:
                     "registry_id": configuration["registry_id"], "creation_key": key,
                     "initial_sha256": digest(seed)}
                 database.execute("INSERT INTO members VALUES (?,?,?,?,?,NULL)",
-                    (definition["member_id"], context.principal, context.scope, canonical(definition), "preparing"))
+                    (definition["member_id"], context.principal, context.scope, _canonical(definition), "preparing"))
                 database.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,NULL)",
                     (key, context.principal, context.scope, operation_id, "create", request_hashes[0],
                      definition["member_id"], "preparing"))

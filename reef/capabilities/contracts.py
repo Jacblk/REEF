@@ -5,6 +5,9 @@ import json
 import re
 
 
+COMMAND_BYTES = 16384
+
+
 def response(status, reason=None, operation=None, result=None):
     return {"status": status, "reason": reason, "operation": operation, "result": result}
 

@@ -18,7 +18,7 @@ _FLASH = {"connection_id": "deepseek-flash", "provider": "DeepSeek", "auth_metho
           "model": "deepseek-flash", "endpoint": "https://api.deepseek.com/responses",
           "reasoning_effort": "max"}
 _EXAMPLE = ApiKeyProvider("Example", "https://api.example.test/responses", "example-small",
-                          models=("example-small", "example-large"))
+                          models=("example-small", "example-large"), protocol="openai-responses")
 
 
 class DeepSeekModelChoiceTests(unittest.TestCase):
@@ -204,8 +204,12 @@ class DeepSeekModelChoiceTests(unittest.TestCase):
             calls.append(args)
             raise AssertionError("Another provider used the DeepSeek access factory")
 
-        guarded = Core(self.root, api_key_providers=providers, api_model_access_factory=factory)
-        with self.assertRaisesRegex(PermissionError, "request adapter is not registered"):
+        missing = ApiKeyProvider("Example", _EXAMPLE.endpoint, "example-small")
+        guarded = Core(self.root, api_key_providers=API_KEY_PROVIDERS + (missing,), api_model_access_factory=factory)
+        with self.assertRaisesRegex(ValueError, "No matching API protocol"):
+            guarded.register_api_key("no-adapter", "Example")
+        self.assertNotIn("no-adapter", guarded.registered_connection_ids())
+        with self.assertRaises(PermissionError):
             guarded.model_access("example-route")
         self.assertEqual(calls, [])
         plain = self.open()

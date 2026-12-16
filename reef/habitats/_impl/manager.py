@@ -17,7 +17,12 @@ from reef.habitats.contracts import PORTS_PER_MEMBER, QemuAllocation
 from reef.members import retention_allows_activity
 from . import copy_space, deployments, installation, network, port_ledger, snapshots
 from .capability import HabitatsAdapter
-from .qemu import LinuxQemuDriver
+from .qemu import LinuxQemuDriver, SocketPathTooLong, check_launch_files
+
+
+def _complete_process(pid, process_start, host_boot):
+    return (type(pid) is int and pid > 0
+            and all(type(field) is str and field.strip() for field in (process_start, host_boot)))
 
 
 def _private(path):
@@ -204,8 +209,12 @@ class QemuManager:
         if not self._admitted(context, "start", member_id, operation_id):
             return False
         with self._db() as db:
-            return db.execute("SELECT 1 FROM operations WHERE start_id=? AND action='stop'",
-                              (start_id,)).fetchone() is None
+            return db.execute(
+                "SELECT 1 FROM allocations a JOIN operations op ON op.start_id=a.active_start "
+                "WHERE a.member_id=? AND a.state='starting' AND a.active_start=? AND op.operation_key=? "
+                "AND op.action='start' AND op.phase='intent' AND NOT EXISTS "
+                "(SELECT 1 FROM operations WHERE start_id=? AND action='stop')",
+                (member_id, start_id, self._key(context, operation_id), start_id)).fetchone() is not None
 
     @staticmethod
     def _key(context, operation_id):
@@ -221,12 +230,14 @@ class QemuManager:
                 or row["configuration"] != deployments.signature(profile)):
             return Outcome("rejected", reason="habitat_configuration_changed")
         with self._db() as db:
+            if self._reserved_start(db, row["member_id"]):
+                return Outcome("rejected", reason="original_habitat_unresolved")
+            if not self._unchanged(db, row):
+                return Outcome("rejected", reason="concurrent_habitat_operation")
             if row["active_start"] is None:
                 if row["state"] == "starting" or not self._never_started(db, row["member_id"]):
                     return Outcome("rejected", reason="original_habitat_unresolved")
-            elif (row["state"] != "starting" or db.execute(
-                    "SELECT 1 FROM instances WHERE start_id=? AND member_id=?",
-                    (row["active_start"], row["member_id"])).fetchone() is None):
+            elif row["state"] != "starting" or self._instance(db, row, row["active_start"]) is None:
                 return Outcome("rejected", reason="original_habitat_unresolved")
 
     @staticmethod
@@ -277,11 +288,27 @@ class QemuManager:
             digest(profile["deployment"]) if "deployment" in profile else None,
             profile.get("deployment", {}).get("qemu_binary"), profile.get("deployment", {}).get("qemu_sha256"))
 
+    @staticmethod
+    def _instance(db, row, start_id):
+        """A start is bound to one original command, never just a matching PID."""
+        operations = db.execute("SELECT * FROM operations WHERE member_id=? AND action='start' AND start_id=?",
+                                (row["member_id"], start_id)).fetchall()
+        if len(operations) != 1:
+            return None
+        op = operations[0]
+        if (op["scope"] != row["scope"] or op["phase"] not in {"intent", "settled"}
+                or op["request_hash"] != digest({"member_id": row["member_id"]})
+                or op["operation_key"] != digest([op["caller"], op["scope"], op["operation_id"]])
+                or start_id != op["operation_key"][:32]):
+            return None
+        return db.execute("SELECT * FROM instances WHERE start_id=? AND member_id=?",
+                          (start_id, row["member_id"])).fetchone()
+
     def _rows(self, member_id, start_id=None):
         with self._db() as db:
             row = db.execute("SELECT * FROM allocations WHERE member_id=?", (member_id,)).fetchone()
             selected = start_id or (row["active_start"] if row else None)
-            instance = db.execute("SELECT * FROM instances WHERE start_id=?", (selected,)).fetchone() if selected else None
+            instance = self._instance(db, row, selected) if row and selected else None
         return row, instance
 
     def _observe(self, value):
@@ -291,8 +318,21 @@ class QemuManager:
             observation = json_copy(self.driver.observe(value))
             if observation.get("state") not in {"running", "stopped", "unknown"}:
                 raise ValueError("Invalid runtime observation")
-            changes = {key: observation[key] for key in ("pid", "process_start", "host_boot") if key in observation}
-            return replace(value, state=observation["state"], **changes)
+            fields = ("pid", "process_start", "host_boot")
+            if observation["state"] == "running" and not _complete_process(*(observation.get(k) for k in fields)):
+                raise ValueError("Incomplete running observation")
+            if value.pid is not None:
+                if not _complete_process(value.pid, value.process_start, value.host_boot):
+                    raise ValueError("Incomplete original process identity")
+                if any(k in observation and observation[k] != getattr(value, k) for k in fields):
+                    raise ValueError("Original process identity changed")
+            elif observation["state"] == "stopped":
+                raise ValueError("No recorded process to confirm stopped")
+            elif observation["state"] == "running":
+                if value.process_start is not None or value.host_boot is not None:
+                    raise ValueError("Incomplete original process identity")
+                value = replace(value, **{k: observation[k] for k in fields})
+            return replace(value, state=observation["state"])
         except Exception:
             return replace(value, state="unknown")
 
@@ -305,6 +345,8 @@ class QemuManager:
             return None
         if row is None or row["scope"] != context.scope or row["state"] == "retired":
             raise ValueError("Member habitat is unavailable")
+        if row["active_start"] is not None and instance is None:
+            raise ValueError("Original habitat identity unavailable")
         return self._observe(self._object(row, instance))
 
     def _inventory_identity(self, context, member_id):
@@ -325,7 +367,8 @@ class QemuManager:
     @staticmethod
     def _never_started(db, member_id):
         return (db.execute("SELECT 1 FROM instances WHERE member_id=?", (member_id,)).fetchone() is None
-                and db.execute("SELECT 1 FROM operations WHERE member_id=? AND action IN ('start','stop')",
+                and db.execute("SELECT 1 FROM operations WHERE member_id=? AND action IN ('start','stop') "
+                               "AND (start_id IS NOT NULL OR phase!='not_dispatched')",
                                (member_id,)).fetchone() is None
                 and db.execute("SELECT 1 FROM guest_dispatches WHERE member_id=?", (member_id,)).fetchone() is None)
 
@@ -368,7 +411,7 @@ class QemuManager:
               or self._observe(self._object(row, instance)).state != "stopped"):
             return False
         with self._db() as db:
-            return (self._unchanged(db, row)
+            return (self._unchanged(db, row) and not self._reserved_start(db, member_id)
                     and (row["active_start"] is not None or self._never_started(db, member_id)))
 
     def preview_deployment(self, context, *, image_sha256=None, disk_mb=None, memory_mb=None, vcpus=None,
@@ -442,7 +485,8 @@ class QemuManager:
         bound = {row[0] for row in db.execute("SELECT member_id FROM allocations WHERE active_start IS NOT NULL")}
         for query in ("SELECT member_id FROM instances WHERE 1",
                       "SELECT member_id FROM guest_dispatches WHERE 1",
-                      "SELECT member_id FROM operations WHERE action IN ('start','stop')"):
+                      "SELECT member_id FROM operations WHERE action IN ('start','stop') "
+                      "AND (start_id IS NOT NULL OR phase NOT IN ('reserved','not_dispatched'))"):
             first = db.execute(query + " ORDER BY member_id LIMIT 1").fetchone()
             while first is not None:
                 if first[0] not in bound:
@@ -486,9 +530,12 @@ class QemuManager:
         """Confirm a current QMP/process binding before a core-to-guest channel."""
         if not isinstance(allocation, QemuAllocation) or allocation.state != "running" or allocation.pid is None:
             return False
-        observed = self._observe(allocation)
-        return (observed.state == "running" and observed.pid == allocation.pid
-                and observed.process_start == allocation.process_start and observed.host_boot == allocation.host_boot)
+        try:
+            row, instance = self._rows(allocation.member_id)
+            return (instance is not None and row["state"] == "starting"
+                    and self._observe(self._object(row, instance)) == allocation)
+        except (OSError, ValueError, sqlite3.Error, KeyError, TypeError):
+            return False
 
     @contextmanager
     def guest_dispatch(self, context, allocation, command):
@@ -576,10 +623,10 @@ class QemuManager:
         except port_ledger.PortError as exc:
             return Outcome("rejected", reason=str(exc))
 
-    def _reserve(self, db, context, action, member_id, operation_id, key, start_id=None, *, arguments=None):
-        db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,'intent',NULL)",
+    def _reserve(self, db, context, action, member_id, operation_id, key, start_id=None, *, arguments=None, phase="intent"):
+        db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,NULL)",
                    (key, context.principal, context.scope, operation_id, action, member_id,
-                    digest(arguments or {"member_id": member_id}), start_id))
+                    digest(arguments or {"member_id": member_id}), start_id, phase))
 
     def _settle(self, key, outcome):
         if outcome.status == "known" and outcome.result.get("operation_state") in {"completed", "failed"}:
@@ -677,6 +724,10 @@ class QemuManager:
             return Outcome("rejected", reason="operation_conflict")
         try:
             settled = original["phase"] == "settled" and original["result"]
+            # Legacy builder intents have no pinned image or installation step.
+            # An empty directory cannot establish what the builder published.
+            if not settled and (row is None or row["profile"] is None or original["start_id"] is not None):
+                return Outcome("unknown", reason="original_allocation_unconfirmed")
             profile = json.loads(original["result"])["habitat"] if settled else json.loads(row["profile"])
             request = installation.arguments(original, profile)
             if service_hash is not None and service_hash != digest(["allocate", {**request, "operation_id": operation_id}]):
@@ -876,74 +927,222 @@ class QemuManager:
                 # This operation may already have published. Never repeat it on lookup.
                 return Outcome("unknown", reason="disk_operation_unconfirmed")
 
+    def pending_starts(self, context):
+        """Return this operator's reservations and active starts without a receipt."""
+        if not self._allowed(context, "read", None):
+            raise PermissionError("Habitat inventory is not visible")
+        with self._db() as db:
+            return [tuple(item) for item in db.execute(
+                "SELECT op.member_id,op.operation_id FROM operations op JOIN allocations a USING(member_id) "
+                "WHERE op.scope=? AND op.scope=a.scope AND op.caller=? AND op.action='start' "
+                "AND (op.phase='reserved' OR (op.phase='intent' AND op.start_id=a.active_start))",
+                (context.scope, context.principal))]
+
+    @staticmethod
+    def _reserved_start(db, member_id):
+        return db.execute("SELECT * FROM operations WHERE member_id=? AND action='start' "
+                          "AND phase='reserved'", (member_id,)).fetchone()
+
+    @staticmethod
+    def _not_dispatched(db, operation, reason):
+        """Only a reservation can fail without publishing an instance."""
+        result = {"operation_state": "failed", "action": operation["action"], "dispatched": False,
+                  "reason": reason, "habitat": {"member_id": operation["member_id"]}}
+        changed = db.execute("UPDATE operations SET phase='not_dispatched',result=? "
+                             "WHERE operation_key=? AND phase='reserved' AND start_id IS NULL AND result IS NULL",
+                             (canonical(result), operation["operation_key"]))
+        if changed.rowcount != 1:
+            raise ValueError("Start dispatch cannot be excluded")
+        return Outcome("known", result)
+
     def _start(self, context, member_id, operation_id, key):
         row, previous = self._rows(member_id)
         if refused := self._mutation_refusal(context, row):
             return refused
-        current = self._observe(self._object(row, previous))
-        if previous is not None and current.state != "stopped":
-            return Outcome("rejected", reason="original_habitat_unresolved")
-        start_id = key[:32]
-        allocation = self._object(row, {"start_id": start_id, "pid": None, "process_start": None, "host_boot": None})
         try:
-            snapshots.check_disks(allocation)
+            current = self._observe(self._object(row, previous))
+            if row["active_start"] is not None and (previous is None or current.state != "stopped"):
+                return Outcome("rejected", reason="original_habitat_unresolved")
+            allocation = self._object(row, {"start_id": key[:32], "pid": None,
+                                            "process_start": None, "host_boot": None})
+            allocation = replace(allocation, state="starting")
         except (OSError, ValueError):
-            return Outcome("rejected", reason="habitat_disk_changed")
+            return Outcome("rejected", reason="habitat_directory_unavailable")
+
+        reserved = False
         try:
+            check_launch_files(allocation, self.driver)
             network.preflight(allocation.host_port_start, len(allocation.data_disks))
             if hasattr(self.driver, "check_launch"):
                 self.driver.check_launch(allocation)
-            # Core keeps the resource admission barrier through publication of
-            # this start. Embedders may also supply a simple preflight function.
             gate = self.launch_check(allocation) if self.launch_check is not None else None
-            with (gate or nullcontext(), snapshots.disk_lock(current.runtime_dir) as locked,
-                  self._db(write=True, ports=True) as db):
-                if not locked or not self._unchanged(db, row):
+            # Keep the capacity barrier and member lock until the dispatch
+            # decision. A reservation alone never replaces the prior runtime.
+            with gate or nullcontext(), snapshots.disk_lock(current.runtime_dir) as locked:
+                if not locked:
                     return Outcome("rejected", reason="concurrent_habitat_operation")
-                port_ledger.verify(db, self.root, row)
-                self._reserve(db, context, "start", member_id, operation_id, key, start_id)
-                db.execute("INSERT INTO instances VALUES (?,?,NULL,NULL,NULL)", (start_id, member_id))
-                db.execute("UPDATE allocations SET active_start=?,state='starting' WHERE member_id=?",
-                           (start_id, member_id))
-        except ValueError as exc:
-            return Outcome("rejected", reason=str(exc))
-
-        self.checkpoint("start_intent")
-        try:
-            row, instance = self._rows(member_id)
-            allocation = self._object(row, instance)
-            receipt = self.driver.launch(allocation, authorize=lambda: self._launch_admitted(
-                context, member_id, operation_id, start_id))
+                with self._db(write=True, ports=True) as db:
+                    if not self._unchanged(db, row) or self._reserved_start(db, member_id):
+                        return Outcome("rejected", reason="concurrent_habitat_operation")
+                    port_ledger.verify(db, self.root, row)
+                    if not self._admitted(context, "start", member_id, operation_id):
+                        return Outcome("rejected", reason="start_authority_revoked")
+                    self._reserve(db, context, "start", member_id, operation_id, key, phase="reserved")
+                    original = self._reserved_start(db, member_id)
+                reserved = True
+                self.checkpoint("start_intent")
+                receipt = self._dispatch(context, row, original, allocation)
             self.checkpoint("qemu_dispatched")
             with self._db(write=True) as db:
-                db.execute("UPDATE instances SET pid=?,process_start=?,host_boot=? WHERE start_id=?",
-                           (receipt["pid"], receipt["process_start"], receipt["host_boot"], start_id))
+                self._pin_process(db, allocation, receipt)
             # QMP starts independently of guest boot and is the required identity witness.
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
-                result = self.lookup(context, operation_id)
+                result = self.reconcile_start(context, member_id, operation_id)
                 if result.status == "known" and result.result["operation_state"] == "completed":
-                    return self._settle(key, result)
+                    return result
                 time.sleep(.02)
             return Outcome("unknown", reason="original_qemu_unconfirmed")
-        except Exception:
-            return Outcome("unknown", reason="start_outcome_unconfirmed")
+        except Exception as exc:
+            if reserved:
+                return Outcome("unknown", reason="start_outcome_unconfirmed")
+            if isinstance(exc, SocketPathTooLong):
+                return Outcome("rejected", exc.details, reason="runtime_socket_path_too_long")
+            if isinstance(exc, ValueError):
+                return Outcome("rejected", reason=str(exc))
+            return Outcome("rejected", reason="launch_preflight_unavailable")
+
+    def _dispatch(self, context, row, original, allocation):
+        member, start = allocation.member_id, allocation.start_id
+        operation_id = original["operation_id"]
+
+        def publish():
+            # After this commit even a timeout or exception with no PID can
+            # mean that QEMU started. Never roll this boundary back.
+            with self._publication(row) as db:
+                if (db is None or self._reserved_start(db, member) != original
+                        or not self._admitted(context, "start", member, operation_id)):
+                    return False
+                db.execute("UPDATE operations SET phase='intent',start_id=? WHERE operation_key=?",
+                           (start, original["operation_key"]))
+                db.execute("INSERT INTO instances VALUES (?,?,NULL,NULL,NULL)", (start, member))
+                db.execute("UPDATE allocations SET active_start=?,state='starting' WHERE member_id=?",
+                           (start, member))
+            return True
+
+        try:
+            check_launch_files(allocation, self.driver)
+            # Only a driver explicitly guaranteeing no effects before its
+            # authorization callback may defer publication to that callback.
+            if getattr(self.driver, "dispatch_on_authorize", False) is True:
+                return self.driver.launch(allocation, authorize=publish)
+            if not publish():
+                raise PermissionError("Start cancelled")
+            return self.driver.launch(allocation, authorize=lambda: self._launch_admitted(
+                context, member, operation_id, start))
+        except Exception as exc:
+            with self._db(write=True) as db:
+                if self._reserved_start(db, member) == original:
+                    reason = "start_authority_revoked" if isinstance(exc, PermissionError) else "launch_preflight_failed"
+                    self._not_dispatched(db, original, reason)
+            raise
+
+    @staticmethod
+    def _pin_process(db, allocation, identity):
+        values = identity["pid"], identity["process_start"], identity["host_boot"]
+        if not _complete_process(*values):
+            raise ValueError("Invalid process identity")
+        instance = db.execute("SELECT pid,process_start,host_boot FROM instances WHERE start_id=? AND member_id=?",
+                              (allocation.start_id, allocation.member_id)).fetchone()
+        if not instance or tuple(instance) not in ((None, None, None), values):
+            raise ValueError("Conflicting process identity")
+        if instance["pid"] is None:
+            db.execute("UPDATE instances SET pid=?,process_start=?,host_boot=? WHERE start_id=?",
+                       (*values, allocation.start_id))
+
+    def reconcile_start(self, context, member_id, operation_id):
+        """Close an abandoned reservation or pin an observed original. Never dispatch."""
+        if (any(type(v) is not str or not re.fullmatch("[0-9a-f]{32}", v) for v in (member_id, operation_id))
+                or context.principal == member_id or not self._allowed(context, "lookup", {}, operation_id)):
+            return Outcome("rejected", reason="not_authorized")
+        key = self._key(context, operation_id)
+        with self._db() as db:
+            original = db.execute("SELECT * FROM operations WHERE operation_key=?", (key,)).fetchone()
+        if original is None:
+            return Outcome("unknown", reason="operation_not_found")
+        if (original["member_id"] != member_id or original["operation_id"] != operation_id
+                or original["caller"] != context.principal or original["scope"] != context.scope
+                or original["action"] != "start" or original["request_hash"] != digest({"member_id": member_id})):
+            return Outcome("rejected", reason="operation_conflict")
+        if original["result"] is not None:
+            return self.lookup(context, operation_id)
+        if not self._admitted(context, "start", member_id, operation_id):
+            return Outcome("rejected", reason="not_authorized")
+        try:
+            row, instance = self._rows(member_id)
+            if row is None or row["scope"] != context.scope or row["state"] not in {"ready", "starting"}:
+                return Outcome("unknown", reason="original_habitat_unresolved")
+            profile = json.loads(row["profile"])
+            if "deployment" in profile and deployments.signature(profile) != row["configuration"]:
+                return Outcome("unknown", reason="habitat_configuration_changed")
+            with snapshots.disk_lock(_private(self.root / member_id)) as locked:
+                if not locked:
+                    return Outcome("unknown", reason="concurrent_habitat_operation")
+                if original["phase"] == "reserved":
+                    with self._db(write=True) as db:
+                        if (not self._unchanged(db, row) or self._reserved_start(db, member_id) != original
+                                or db.execute("SELECT 1 FROM instances WHERE start_id=?", (key[:32],)).fetchone()
+                                or not self._admitted(context, "start", member_id, operation_id)):
+                            return Outcome("unknown", reason="original_habitat_unresolved")
+                        return self._not_dispatched(db, original, "start_interrupted_before_dispatch")
+                if (original["phase"] != "intent" or row["state"] != "starting" or original["start_id"] != key[:32]
+                        or row["active_start"] != original["start_id"] or instance is None
+                        or instance["member_id"] != member_id):
+                    return Outcome("unknown", reason="original_habitat_unresolved")
+                current = self._observe(self._object(row, instance))
+                if current.state != "running":
+                    return Outcome("known", {"habitat": current.public(), "operation_state": "unknown"})
+                with self._db(write=True) as db:
+                    if (not self._unchanged(db, row) or not self._admitted(context, "start", member_id, operation_id)
+                            or db.execute("SELECT * FROM operations WHERE operation_key=?", (key,)).fetchone() != original):
+                        return Outcome("unknown", reason="original_habitat_unresolved")
+                    self._pin_process(db, current, vars(current))
+                    result = {"habitat": current.public(), "operation_state": "completed"}
+                    self._record_result(db, key, result)
+                    return Outcome("known", result)
+        except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
+            return Outcome("unknown", reason="original_habitat_unresolved")
 
     def _stop(self, context, member_id, operation_id, key, *, stop_guard):
         row, instance = self._rows(member_id)
-        if row is None or row["scope"] != context.scope or instance is None:
+        if row is None or row["scope"] != context.scope:
+            return Outcome("rejected", reason="habitat_not_started")
+        with self._db(write=True) as db:
+            if not self._unchanged(db, row):
+                return Outcome("rejected", reason="concurrent_habitat_operation")
+            pending = self._reserved_start(db, member_id)
+            if pending:
+                if stop_guard is not None and stop_guard(pending["operation_key"][:32]) is not True:
+                    return Outcome("rejected", reason="stop_authority_expired")
+                self._not_dispatched(db, pending, "start_cancelled")
+                self._reserve(db, context, "stop", member_id, operation_id, key, phase="reserved")
+                self._not_dispatched(db, {"operation_key": key, "member_id": member_id, "action": "stop"},
+                                     "start_cancelled")
+                return Outcome("unknown", reason="start_cancelled")
+        if instance is None:
             return Outcome("rejected", reason="habitat_not_started")
         allocation = self._observe(self._object(row, instance))
         if stop_guard is not None and stop_guard(allocation.start_id) is not True:
             return Outcome("rejected", reason="stop_authority_expired")
         with self._db(write=True) as db:
+            if not self._unchanged(db, row):
+                return Outcome("rejected", reason="concurrent_habitat_operation")
             if db.execute("SELECT 1 FROM operations WHERE start_id=? AND action='stop' AND phase='intent'",
                           (instance["start_id"],)).fetchone():
                 return Outcome("rejected", reason="original_stop_unresolved")
             self._reserve(db, context, "stop", member_id, operation_id, key, instance["start_id"])
-            if allocation.pid is not None:
-                db.execute("UPDATE instances SET pid=?,process_start=?,host_boot=? WHERE start_id=?",
-                           (allocation.pid, allocation.process_start, allocation.host_boot, allocation.start_id))
+            if allocation.state == "running":
+                self._pin_process(db, allocation, vars(allocation))
         self.checkpoint("stop_intent")
         if allocation.state == "stopped":
             return self._settle(key, self.lookup(context, operation_id))
@@ -968,25 +1167,47 @@ class QemuManager:
                                    (self._key(context, operation_id),)).fetchone()
         if operation is None:
             return Outcome("unknown", reason="operation_not_found")
+        if (operation["caller"] != context.principal or operation["scope"] != context.scope
+                or operation["operation_id"] != operation_id):
+            return Outcome("unknown", reason="habitat_receipt_unconfirmed")
+        if operation["action"] in {"start", "stop"}:
+            if operation["request_hash"] != digest({"member_id": operation["member_id"]}):
+                return Outcome("unknown", reason="habitat_receipt_unconfirmed")
+            if operation["phase"] in {"reserved", "not_dispatched"}:
+                if operation["start_id"] is not None:
+                    return Outcome("unknown", reason="habitat_receipt_unconfirmed")
+            elif operation["action"] == "start" and operation["start_id"] != operation["operation_key"][:32]:
+                return Outcome("unknown", reason="habitat_receipt_unconfirmed")
         if operation["action"] == "release_ports":
             if not self.members.enrollment_closed(context, operation["member_id"]):
                 return Outcome("rejected", reason="member_unavailable")
         elif self._member(context, operation["member_id"]) is None:
             return Outcome("rejected", reason="member_unavailable")
+        if operation["phase"] == "reserved" and operation["action"] == "start" and operation["result"] is None:
+            return Outcome("known", {"habitat": {"member_id": operation["member_id"], "state": "unknown"},
+                                     "operation_state": "unknown"})
         if operation["result"] is not None:
             try:
                 saved = json.loads(operation["result"])
-                if (not isinstance(saved, dict) or operation["phase"] != "settled"
+                if (not isinstance(saved, dict) or operation["phase"] not in {"settled", "not_dispatched"}
                         or saved.get("operation_state") not in ("completed", "failed")
                         or saved.get("action", operation["action"]) != operation["action"]):
                     raise ValueError("Invalid result")
                 subject = saved if operation["action"] == "release_ports" else saved.get("habitat")
                 if not isinstance(subject, dict) or subject.get("member_id") != operation["member_id"]:
                     raise ValueError("Result belongs to a different allocation")
+                if operation["phase"] == "not_dispatched":
+                    if (operation["action"] not in {"start", "stop"} or saved.get("dispatched") is not False
+                            or saved["operation_state"] != "failed"):
+                        raise ValueError("Invalid non-dispatch receipt")
+                elif operation["action"] in {"start", "stop"} and (
+                        subject.get("start_id") != operation["start_id"] or subject.get("scope") != context.scope
+                        or subject.get("vm_uuid") != str(UUID(operation["start_id"]))):
+                    raise ValueError("Result belongs to a different runtime")
             except (ValueError, TypeError, RecursionError):
                 return Outcome("unknown", reason="habitat_receipt_unconfirmed")
             return Outcome("known", saved)
-        if operation["phase"] == "settled" or operation["action"] in {
+        if operation["phase"] != "intent" or operation["action"] in {
                 "migrate_ports", "release_ports", "migrate_deployment", "rollback_deployment"}:
             return Outcome("unknown", reason="habitat_receipt_unconfirmed")
         if operation["action"] == "configure":
@@ -994,8 +1215,12 @@ class QemuManager:
         if operation["action"] in {"snapshot", "restore"}:
             return Outcome("unknown", reason="disk_operation_unconfirmed")
         row, instance = self._rows(operation["member_id"], operation["start_id"])
-        if row is None or row["profile"] is None or row["state"] in {"preparing", "retired"}:
+        if (row is None or row["scope"] != context.scope or row["profile"] is None
+                or row["state"] in {"preparing", "retired"}):
             return Outcome("unknown", reason="original_allocation_unconfirmed")
+        if operation["action"] != "allocate" and (
+                instance is None or instance["start_id"] != operation["start_id"]):
+            return Outcome("unknown", reason="original_habitat_unresolved")
         value = self._object(row, instance)
         if operation["action"] == "allocate":
             return Outcome("known", {"habitat": replace(value, state="ready").public(), "operation_state": "completed"})
@@ -1010,57 +1235,64 @@ class QemuManager:
             raise ValueError("A stable member identifier is required")
         if context.principal == member_id or not self._allowed(context, "stop", {"member_id": member_id}, None):
             return Outcome("rejected", reason="not_authorized")
+        uncertain = Outcome("unknown", {"member_id": member_id, "stop_status": "stop_unconfirmed"},
+                            reason="original_habitat_unresolved")
+        directory = self.root / member_id
         row, instance = self._rows(member_id)
-        stop_status = "not_allocated"
         if row is not None and row["scope"] != context.scope:
             return Outcome("rejected", reason="not_authorized")
-        if row is not None and row["state"] != "retired":
-            if instance is not None:
-                allocation = self._observe(self._object(row, instance))
-                if allocation.state == "running":
-                    try:
-                        self.driver.stop(
-                            allocation,
-                            authorize=lambda: self._allowed(context, "stop", {"member_id": member_id}, None),
-                        )
-                    except Exception:
-                        return Outcome("unknown", {"member_id": member_id, "stop_status": "stop_unconfirmed"},
-                                       reason="original_qemu_unconfirmed")
-                    allocation = self._observe(self._object(row, instance))
-                    if allocation.state != "stopped":
-                        return Outcome("unknown", {"member_id": member_id, "stop_status": "stop_unconfirmed"},
-                                       reason="original_qemu_unconfirmed")
-                    stop_status = "stopped"
-                else:
-                    stop_status = allocation.state
-            else:
-                stop_status = "never_started"
-            profile = json.loads(row["profile"]) if row["profile"] else None
-            has_ports = isinstance(profile, dict) and profile.get("host_port_start") is not None
-            with self._db(write=True, ports=has_ports) as db:
-                fresh = db.execute("SELECT * FROM allocations WHERE member_id=?", (member_id,)).fetchone()
-                if fresh is not None and fresh["state"] != "retired":
-                    if has_ports:
-                        try:
-                            port_ledger.change(db, self.root, fresh, {"expected_first": profile["host_port_start"]})
-                        except port_ledger.PortError:
-                            pass
-                    db.execute("UPDATE allocations SET state='retired', active_start=NULL WHERE member_id=?",
-                               (member_id,))
-        elif row is not None:
-            stop_status = "retired"
-        directory = self.root / member_id
-        disk_purged = False
-        if os.path.lexists(directory):
-            if directory.is_symlink():
-                raise PermissionError("Habitat member directory cannot be a symlink")
-            if directory.resolve().parent != self.root.resolve():
-                raise PermissionError("Habitat member directory escapes root")
-            shutil.rmtree(directory)
-            disk_purged = True
-        return Outcome("known", {
-            "member_id": member_id,
-            "purged": True,
-            "stop_status": stop_status,
-            "disk_purged": disk_purged,
-        })
+        if row is None:
+            if not self._release_confirmed(context, member_id, None):
+                return uncertain
+            return Outcome("known", {"member_id": member_id, "purged": True,
+                                     "stop_status": "not_allocated", "disk_purged": False})
+        if row["state"] == "retired" and not os.path.lexists(directory):
+            return Outcome("known", {"member_id": member_id, "purged": True,
+                                     "stop_status": "retired", "disk_purged": False})
+        if row["state"] == "preparing" or not os.path.lexists(directory):
+            return uncertain
+
+        def authorized():
+            return (self._allowed(context, "stop", {"member_id": member_id}, None)
+                    and self.members.enrollment_closed(context, member_id))
+
+        try:
+            stop_status = "retired" if row["state"] == "retired" else "never_started"
+            if row["state"] != "retired":
+                if instance is not None:
+                    with snapshots.disk_lock(_private(directory)) as locked:
+                        if not locked or not authorized():
+                            return uncertain
+                        current = self._observe(self._object(row, instance))
+                        if current.state == "running":
+                            # A lost launch reply may leave QMP as the last
+                            # live witness. Pin it before sending quit.
+                            with self._db(write=True) as db:
+                                if not self._unchanged(db, row) or self._reserved_start(db, member_id):
+                                    return uncertain
+                                self._pin_process(db, current, vars(current))
+                            self.driver.stop(current, authorize=authorized)
+                        elif current.state != "stopped":
+                            return uncertain
+                        stop_status = "stopped"
+                if not authorized():
+                    return uncertain
+                # Use the ordinary offline release transaction and its
+                # durable receipt even if deletion is interrupted.
+                arguments = {"member_id": member_id,
+                             "expected_first": json.loads(row["profile"])["host_port_start"]}
+                operation_id = digest(["purge_member", member_id, row["active_start"]])[:32]
+                release = self.execute(context, "release_ports", arguments, operation_id)
+                if release.status != "known":
+                    return uncertain
+            with snapshots.disk_lock(_private(directory)) as locked, self._db() as db:
+                retired = db.execute("SELECT * FROM allocations WHERE member_id=?", (member_id,)).fetchone()
+                if (not locked or not retired or retired["scope"] != context.scope
+                        or retired["active_start"] != row["active_start"]
+                        or not self._retired(db, retired) or not authorized()):
+                    return uncertain
+                shutil.rmtree(_private(directory))
+        except Exception:
+            return uncertain
+        return Outcome("known", {"member_id": member_id, "purged": True,
+                                 "stop_status": stop_status, "disk_purged": True})

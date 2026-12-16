@@ -1,6 +1,7 @@
 """Trusted allocation metadata; never construct authority from guest input."""
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 
 
@@ -30,6 +31,12 @@ class QemuAllocation:
     deployment_version: str | None = None
     qemu_binary: str | None = None
     qemu_sha256: str | None = None
+
+    @property
+    def socket_path_bytes(self):
+        """Full encoded addresses, excluding the terminating NUL. Never expose host paths."""
+        return {name: len(os.fsencode(path)) for name, path in
+                (("control", self.control_path), ("qmp", self.qmp_path)) if path is not None}
 
     @property
     def data_disk_bytes(self):

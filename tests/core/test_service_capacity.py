@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from reef._foundation import digest
 from reef.core import CoreService
 from tests.core import test_runtime as fixtures
 
@@ -26,10 +27,20 @@ class ServiceCapacityTests(unittest.TestCase):
         directory = [{"member_id": f"{i:032x}", "name": "Visible " + str(i),
                       "created_at_ns": 1, "retention_until_ns": None, "storage_bytes": 1048576,
                       "runtime_profile": "fixture"} for i in range(1, count + 1)]
+        # The service verifies the immutable original creation before
+        # selecting a route, including for unbound synthetic directory rows.
+        principal, scope = self.core.context.principal, self.core.context.scope
+        receipts = []
+        for row in directory:
+            op = uuid4().hex
+            row["creation_key"] = key = digest([principal, scope, op])
+            arguments = {"name": row["name"], "initial_note": "", "storage_bytes": row["storage_bytes"]}
+            receipts.append((key, principal, scope, op, "create", digest(arguments), row["member_id"]))
         with closing(sqlite3.connect(self.core.members.path)) as db:
             db.executemany("INSERT INTO members VALUES (?,?,?,?,'registered',NULL)",
                 ((row["member_id"], self.core.context.principal, self.core.context.scope,
                   json.dumps(row)) for row in directory))
+            db.executemany("INSERT INTO operations VALUES (?,?,?,?,?,?,?,'completed',NULL)", receipts)
             db.commit()
         return directory
 

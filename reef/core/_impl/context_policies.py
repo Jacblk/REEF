@@ -23,7 +23,10 @@ def _policy(entry):
             or type(entry["metadata"]) is not dict or type(entry["metadata"].get("source")) is not str
             or not entry["metadata"]["source"]):
         raise ValueError("Invalid model context policy")
-    return ContextCompactionPolicy(**entry["policy"]), json_copy(entry["metadata"])
+    try:
+        return ContextCompactionPolicy(**entry["policy"]), json_copy(entry["metadata"])
+    except TypeError:
+        raise ValueError("Invalid context policy fields") from None
 
 
 def upgrade_legacy(profile):
@@ -32,13 +35,39 @@ def upgrade_legacy(profile):
         raise ValueError("Unexpected connection policies in legacy bootstrap")
     configured = profile.pop("context_compaction", None)
     overrides = profile.pop("context_compaction_overrides", {})
-    if configured is not None and (
-            type(configured) is not dict or set(configured) != {"version", "models"}
-            or type(configured["version"]) is not int or configured["version"] != 2
-            or type(configured["models"]) is not dict or not configured["models"]):
-        raise ValueError("Invalid core context compaction configuration")
     if type(overrides) is not dict:
         raise ValueError("Invalid context window overrides")
+    if configured is not None and (
+            type(configured) is not dict or type(configured.get("version")) is not int
+            or configured["version"] not in (2, 3)):
+        raise ValueError("Invalid core context compaction configuration")
+    if configured is not None:
+        field = "connections" if configured["version"] == 3 else "models"
+        if (set(configured) != {"version", field} or type(configured[field]) is not dict
+                or not configured[field]):
+            raise ValueError("Invalid core context compaction configuration")
+    # Short-lived single-file v3 profiles pinned both the ID and model.
+    # Preserve the pin on import to the checksummed connection store.
+    if configured and configured["version"] == 3:
+        for key, entry in configured["connections"].items():
+            if (type(entry) is not dict or set(entry) != {"model", "policy", "metadata"}
+                    or key not in profile.get("connections", {})
+                    or entry["model"] != profile["connections"][key]["model"]):
+                raise ValueError("Context policy does not match connection")
+            profile.setdefault("context_policies", {})[key] = {
+                "policy": entry["policy"], "metadata": entry["metadata"]}
+        configured = None
+    if type(overrides.get("connections")) is dict:
+        if (set(overrides) != {"connections", "version"} or type(overrides["version"]) is not int
+                or overrides["version"] != 3):
+            raise ValueError("Invalid context override version")
+        for key, entry in overrides["connections"].items():
+            if (type(entry) is not dict or set(entry) != {"model", "context_window_tokens"}
+                    or key not in profile.get("connections", {})
+                    or entry["model"] != profile["connections"][key]["model"]):
+                raise ValueError("Context window does not match connection")
+            profile.setdefault("context_windows", {})[key] = entry["context_window_tokens"]
+        overrides = {}
     routes = _by_model(profile)
     for section, entries in (("context_policies", configured["models"] if configured else {}),
                              ("context_windows", overrides)):
@@ -68,6 +97,8 @@ def validate(profile):
         if key not in routes:
             raise ValueError("Unregistered context window")
         ContextCompactionPolicy(context_window_tokens=window)
+        if key in profile.get("context_policies", {}) and selected(profile, key)[0].context_window_tokens != window:
+            raise ValueError("Context window differs from saved override")
 
 
 def selected(profile, key):
@@ -158,11 +189,22 @@ def _entry(policy, window, discover):
     return {"policy": asdict(chosen), "metadata": metadata}
 
 
-def update(profile, policy, overrides, keys, discover):
+def update(profile, policy, overrides, keys, discover, connection_overrides=None):
     if policy is not AUTO and policy is not None and type(policy) is not ContextCompactionPolicy:
         raise ValueError("A trusted context compaction policy is required")
     policies = dict(profile.get("context_policies", {}))
     windows = dict(profile.get("context_windows", {}))
+    if connection_overrides is not None:
+        if overrides is not None or type(connection_overrides) is not dict:
+            raise ValueError("Specify either model or connection overrides")
+        for key, window in connection_overrides.items():
+            if key not in keys:
+                raise ValueError("Context override requires a selected connection")
+            if window is None:
+                windows.pop(key, None)
+            else:
+                ContextCompactionPolicy(context_window_tokens=window)
+                windows[key] = window
     if overrides is not None:
         if type(overrides) is not dict:
             raise ValueError("A context window override patch must be a mapping")
@@ -170,7 +212,7 @@ def update(profile, policy, overrides, keys, discover):
         for model, window in overrides.items():
             matches = [key for key in routes.get(model, ()) if key in keys]
             if len(matches) != 1:
-                raise ValueError("A context window override requires one matching connection")
+                raise ValueError("Missing or ambiguous model, expected one matching connection")
             if window is None:
                 windows.pop(matches[0], None)
             else:

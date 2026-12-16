@@ -22,7 +22,7 @@ from reef.brains import (
     DeepSeekResponsesModel,
     OpenAIResponsesModel,
 )
-from reef.brains.contracts import valid_model_name
+from reef.brains.contracts import valid_api_endpoint, valid_model_name
 from .routes import CODING_PROVIDERS
 
 
@@ -32,9 +32,13 @@ _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 _EFFORT = re.compile(r"[a-z]{1,32}")
 _DEEPSEEK_EFFORTS = ("none", "low", "high", "max")
 _OPENAI_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-_PROTOCOLS = frozenset({"deepseek-responses", "openai-responses", "anthropic", "openai-chat"})
+_PROTOCOLS = {
+    "deepseek-responses": DeepSeekResponsesModel,
+    "openai-responses": OpenAIResponsesModel,
+    "anthropic": AnthropicMessagesModel,
+    "openai-chat": ChatToolsModel,
+}
 _AUTH_METHODS = frozenset({"api_credentials", "none"})
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class ApiKeyRegistrationError(ValueError):
@@ -43,6 +47,18 @@ class ApiKeyRegistrationError(ValueError):
     def __init__(self, reason, message):
         self.reason = reason
         super().__init__(message)
+
+
+class ConnectionConflict(PermissionError):
+    """The owner requested different settings for an immutable connection."""
+
+    reason = "connection_configuration_conflict"
+
+    def __init__(self, saved, providers=None):
+        super().__init__("An existing provider configuration cannot be replaced")
+        self.saved = {**saved, "allow_env": saved.get("allow_env", False)}
+        if saved["auth_method"] != "oauth":
+            self.saved["protocol"] = protocol_for(saved, providers)
 
 
 @dataclass(frozen=True)
@@ -94,40 +110,11 @@ class ApiKeyProvider:
 
 
 def _official_endpoint(value):
-    if type(value) is not str or not 12 <= len(value) <= 200 or any(char in value for char in " \t\r\n\\#?"):
-        return False
-    parts = urlsplit(value)
-    if (parts.scheme != "https" or not parts.hostname or parts.username or parts.password
-            or parts.query or parts.fragment or parts.port not in (None, 443)):
-        return False
-    return value == "https://" + parts.netloc + parts.path
+    return valid_api_endpoint(value, https_only=True)
 
 
 def loopback_endpoint(value):
-    """True when ``value`` is a well-formed loopback HTTP/HTTPS endpoint without credentials."""
-    if type(value) is not str or not 12 <= len(value) <= 200 or any(char in value for char in " \t\r\n\\#?"):
-        return False
-    parts = urlsplit(value)
-    try:
-        port = parts.port
-    except ValueError:
-        return False
-    if (parts.scheme not in {"http", "https"} or not parts.hostname
-            or parts.hostname.lower() not in _LOOPBACK_HOSTS
-            or parts.username or parts.password or parts.query or parts.fragment):
-        return False
-    if port is not None and not 1 <= port <= 65535:
-        return False
-    return value == f"{parts.scheme}://{parts.netloc}{parts.path}"
-
-
-def custom_endpoint_valid(value, auth_method="api_credentials"):
-    """Validate an operator-supplied Custom connection endpoint."""
-    if auth_method == "none":
-        return loopback_endpoint(value)
-    if auth_method == "api_credentials":
-        return _official_endpoint(value) or loopback_endpoint(value)
-    return False
+    return valid_api_endpoint(value, loopback_only=True)
 
 
 def model_accepted(row, model):
@@ -141,112 +128,92 @@ def effort_accepted(row, effort):
     return type(effort) is str and effort in row.reasoning_efforts
 
 
-# Built-in provider name to adapter class (backwards-compatible lookup).
-# Absence refuses the call rather than silently falling back to another vendor.
-_ADAPTERS = {
-    "DeepSeek": DeepSeekResponsesModel,
-    "Anthropic": AnthropicMessagesModel,
-    "OpenAI": OpenAIResponsesModel,
-    "DeepSeek-Chat": ChatToolsModel,
-    "OpenRouter": ChatToolsModel,
-    "Gemini": ChatToolsModel,
-    "Kimi": ChatToolsModel,
-    "Kimi-CN": ChatToolsModel,
-    "Qwen": ChatToolsModel,
-    "Qwen-CN": ChatToolsModel,
-    "Zai": ChatToolsModel,
-    "Zhipu": ChatToolsModel,
-    "MiniMax": ChatToolsModel,
-    "MiniMax-CN": ChatToolsModel,
-    "xAI": ChatToolsModel,
-    "Groq": ChatToolsModel,
-    "Mistral": ChatToolsModel,
-    "Ollama": ChatToolsModel,
-    "LMStudio": ChatToolsModel,
-}
-
-
 def api_key_adapter(provider):
-    if type(provider) is not str:
-        return None
-    return _ADAPTERS.get(provider)
+    row = find_provider(provider, API_KEY_PROVIDERS)
+    return _PROTOCOLS.get(row.protocol) if row else None
 
 
 def protocol_for(configured, providers=None):
-    """Resolve the wire protocol for a saved connection configuration."""
-    if type(configured) is not dict:
+    """A stored protocol may never override a preset or a subscription."""
+    if type(configured) is not dict or configured.get("auth_method") == "oauth":
         return None
     explicit = configured.get("protocol")
-    if type(explicit) is str and explicit in _PROTOCOLS:
-        return explicit
     provider = configured.get("provider")
-    table = API_KEY_PROVIDERS if providers is None else providers
-    row = find_provider(provider, table)
-    if row is not None and row.protocol:
-        return row.protocol
-    adapter = api_key_adapter(provider)
-    if adapter is DeepSeekResponsesModel:
-        return "deepseek-responses"
-    if adapter is AnthropicMessagesModel:
-        return "anthropic"
-    if adapter is OpenAIResponsesModel:
-        return "openai-responses"
-    if adapter is ChatToolsModel:
-        return "openai-chat"
-    return None
+    if provider == "Custom":
+        return explicit if type(explicit) is str and explicit in _PROTOCOLS and explicit != "deepseek-responses" else None
+    row = find_provider(provider, API_KEY_PROVIDERS if providers is None else providers)
+    if row is None or not row.protocol or explicit not in (None, row.protocol):
+        return None
+    return row.protocol
+
+
+def catalog_supported(protocol, endpoint):
+    """Discovery requires an implemented catalog on this exact inference origin."""
+    adapter = _PROTOCOLS.get(protocol)
+    suffix = getattr(adapter, "catalog_suffix", None)
+    return (callable(getattr(adapter, "catalog", None)) and bool(suffix)
+            and urlsplit(endpoint).path.endswith(suffix))
+
+
+def _validate_transport(protocol, endpoint, auth):
+    if (type(auth) is not str or auth not in _AUTH_METHODS
+            or auth == "none" and protocol != "openai-chat"):
+        raise ApiKeyRegistrationError("invalid_api_auth", "Unsupported API authentication method")
+    if (protocol == "deepseek-responses" and endpoint != DeepSeekResponsesModel.endpoint
+            or not valid_api_endpoint(endpoint, loopback_only=auth == "none", https_only=protocol == "openai-responses")):
+        raise ApiKeyRegistrationError("invalid_api_endpoint", "Invalid API endpoint for this protocol")
+
+
+def validate_api_route(configured, providers):
+    """Check the same direct route before saving it and whenever it is selected."""
+    provider = configured.get("provider")
+    row = find_provider(provider, providers)
+    protocol = protocol_for(configured, providers)
+    if protocol is None:
+        raise ApiKeyRegistrationError("invalid_api_protocol", "No matching API protocol")
+    auth, endpoint = configured.get("auth_method"), configured.get("endpoint")
+    _validate_transport(protocol, endpoint, auth)
+    if (row and auth != row.auth_method
+            or configured.get("allow_env") and (row is None or not row.api_key_env or auth == "none")):
+        raise ApiKeyRegistrationError("invalid_api_auth", "Unsupported API authentication method")
+    if row and endpoint != row.endpoint:
+        raise ApiKeyRegistrationError("invalid_api_endpoint", "Preset endpoint cannot be overridden")
+    model = configured.get("model")
+    if (not valid_model_name(model, allow_slash=protocol != "deepseek-responses")
+            or row and not model_accepted(row, model)):
+        raise ApiKeyRegistrationError("invalid_api_model", "Invalid API model name")
+    effort = configured.get("reasoning_effort")
+    efforts = {"deepseek-responses": _DEEPSEEK_EFFORTS,
+               "anthropic": ("none", "low", "medium", "high", "max")}.get(protocol, _OPENAI_EFFORTS)
+    if type(effort) is not str or effort not in efforts or row and not effort_accepted(row, effort):
+        raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning effort")
+    return protocol
 
 
 def build_adapter_factory(protocol, endpoint, *, auth_method="api_credentials"):
-    """Construct a model factory bound to a validated protocol, endpoint, and auth method."""
-    if protocol == "deepseek-responses":
-        if auth_method != "api_credentials" or endpoint != DeepSeekResponsesModel.endpoint:
-            raise PermissionError("DeepSeek Responses requires its official API-key route")
-        return DeepSeekResponsesModel
-    if protocol == "openai-responses":
-        if auth_method != "api_credentials":
-            raise PermissionError("OpenAI Responses API route requires api_credentials")
+    """Bind only the selected adapter to the prevalidated transport and credential."""
+    adapter = _PROTOCOLS.get(protocol)
+    if adapter is None:
+        return None
+    try:
+        _validate_transport(protocol, endpoint, auth_method)
+    except ApiKeyRegistrationError as error:
+        raise PermissionError(error.reason) from None
+    if adapter is DeepSeekResponsesModel:
+        return adapter
 
-        def openai_factory(broker, *, reasoning_effort=None, **extra):
-            return OpenAIResponsesModel(
-                broker,
-                reasoning_effort=reasoning_effort,
-                auth_method="api_credentials",
-                endpoint=endpoint,
-                credential_ref=OpenAIResponsesModel.default_credential_ref,
-                **extra,
-            )
+    options = {"endpoint": endpoint}
+    if adapter is not AnthropicMessagesModel:
+        options["auth_method"] = auth_method
+    if adapter is OpenAIResponsesModel:
+        options["credential_ref"] = adapter.default_credential_ref
 
-        openai_factory.endpoint = endpoint
-        openai_factory.default_credential_ref = OpenAIResponsesModel.default_credential_ref
-        return openai_factory
-    if protocol == "anthropic":
-        if auth_method != "api_credentials":
-            raise PermissionError("Anthropic Messages requires api_credentials")
+    def factory(broker, *, reasoning_effort=None, **extra):
+        return adapter(broker, reasoning_effort=reasoning_effort, **options, **extra)
 
-        def anthropic_factory(broker, *, reasoning_effort=None, **extra):
-            del reasoning_effort
-            return AnthropicMessagesModel(broker, endpoint=endpoint, **extra)
-
-        anthropic_factory.endpoint = endpoint
-        anthropic_factory.default_credential_ref = AnthropicMessagesModel.default_credential_ref
-        return anthropic_factory
-    if protocol == "openai-chat":
-        if auth_method not in _AUTH_METHODS:
-            raise PermissionError("Unsupported Chat Completions authentication method")
-
-        def chat_factory(broker, *, reasoning_effort=None, **extra):
-            return ChatToolsModel(
-                broker,
-                endpoint=endpoint,
-                auth_method=auth_method,
-                reasoning_effort=reasoning_effort,
-                **extra,
-            )
-
-        chat_factory.endpoint = endpoint
-        chat_factory.default_credential_ref = ChatToolsModel.default_credential_ref
-        return chat_factory
-    return None
+    factory.endpoint = endpoint
+    factory.default_credential_ref = adapter.default_credential_ref
+    return factory
 
 
 def find_provider(name, providers):
@@ -281,9 +248,10 @@ def validate_catalog(providers):
     for row in providers:
         if type(row) is not ApiKeyProvider:
             raise ValueError("Invalid API provider table")
-        adapter = api_key_adapter(row.provider)
+        adapter = {"OpenAI": OpenAIResponsesModel, "DeepSeek": DeepSeekResponsesModel,
+                   "Anthropic": AnthropicMessagesModel}.get(row.provider)
         fixed_endpoint = getattr(adapter, "endpoint", None) if adapter is not None else None
-        if fixed_endpoint is not None and fixed_endpoint != row.endpoint:
+        if fixed_endpoint is not None and (fixed_endpoint != row.endpoint or _PROTOCOLS.get(row.protocol) != adapter):
             raise ValueError("API provider endpoint does not match its request adapter")
         names.append(row.provider)
         if row.service_id:
@@ -303,6 +271,7 @@ def preset_catalog(providers=None, *, copilot=False, coding_clients=(), codex=Fa
             "label": row.label or row.provider,
             "protocol": row.protocol or protocol_for({"provider": row.provider}, table) or "",
             "auth_method": row.auth_method,
+            "catalog_supported": catalog_supported(row.protocol, row.endpoint),
             "api_key_env": row.api_key_env,
             "suggested_model": row.default_model,
             "reasoning_efforts": list(row.reasoning_efforts),

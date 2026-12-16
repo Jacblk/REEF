@@ -1,10 +1,20 @@
 """Free-space admission for routine writes sharing Core's control files."""
 
+import json
 import shutil
 
 
 RESERVE = 8 * 1024**2
 WRITE_MARGIN = 256 * 1024
+
+
+def receipt_data(row):
+    """Leave damaged bytes intact. They cannot authorize a transition for this activity."""
+    try:
+        data = json.loads(row["outcome"])
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def receipt_outcome(value):

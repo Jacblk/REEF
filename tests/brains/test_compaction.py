@@ -539,12 +539,12 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual([operation_id for _, _, operation_id in calls],
                          [operation_id for _, operation_id, _ in outcomes])
 
-    def test_summary_retries_only_its_inference_and_keeps_one_logical_dispatch(self):
+    def test_summary_retries_only_before_send_and_keeps_one_logical_dispatch(self):
         from reef.brains import ModelRequestPolicy
         from reef.brains._impl.inference import Transient
 
         def timeout(request):
-            raise Transient("model_first_response_timeout", sent=True)
+            raise Transient("model_first_response_timeout", sent=False)
 
         call = replace(self.call, history=({"role": "user", "content": "Earlier task."},
                                           final("x" * 18000)["output"][0]))
@@ -559,7 +559,7 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual([(kind, state) for kind, _, state in outcomes],
                          [("compaction", "settled"), ("model", "settled")])
         plan, = backend.inspect(call)["compactions"]
-        self.assertTrue(plan["steps"][0]["possible_duplicate_charge"])
+        self.assertFalse(plan["steps"][0]["possible_duplicate_charge"])
 
     def test_one_task_can_complete_after_more_than_eight_compactions(self):
         class LargeCounter(CounterAdapter):

@@ -32,6 +32,19 @@ class MaintenanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 console.build_arguments(self.profile, name, {}, "")
 
+    def test_profile_repair_is_an_explicit_preview_or_digest_bound_change(self):
+        build = console.build_arguments
+        with self.assertRaises(ValueError):
+            build(self.profile, "profile-repair", {}, "")
+        options = {"clear_compaction": True}
+        self.assertEqual(build(self.profile, "profile-repair", options, "")[1:],
+                         ["profile-repair", "--clear-compaction"])
+        options.update(apply=True, confirm="a" * 64)
+        self.assertEqual(build(self.profile, "profile-repair", options, "")[1:],
+                         ["profile-repair", "--clear-compaction", "--apply", "--confirm=" + "a" * 64])
+        self.assertIn("profile-doctor", console.READS)
+        self.assertTrue(console.PROFILE_CHANGES.isdisjoint(console.READS))
+
     def test_standalone_profiles_use_their_own_parsers_and_fixed_workers(self):
         from reef import brains, members
         workspace = self.profile.parent / "workspace"

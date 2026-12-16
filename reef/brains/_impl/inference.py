@@ -1,4 +1,4 @@
-"""Retry only live, pure model inference with positive evidence of no output."""
+"""Retry live model inference only with positive evidence of no handoff."""
 
 from dataclasses import dataclass
 import math
@@ -15,12 +15,11 @@ class Attempt:
 
 
 class Transient(ModelStepError):
-    """A trusted HTTP attempt ended with no inference output and its socket closed."""
+    """A temporary transport failure. Only an unsent attempt can be repeated."""
 
-    def __init__(self, reason, *, sent, retry_after=0, refused=False):
-        super().__init__(reason, uncertain=sent and not refused)
+    def __init__(self, reason, *, sent):
+        super().__init__(reason, uncertain=sent, delivery="possibly_sent" if sent else "not_sent")
         self.sent = sent
-        self.retry_after = retry_after
 
 
 def valid(timeout, response, attempt):
@@ -62,22 +61,6 @@ def request_limit(attempt):
     return attempt.policy.max_request_bytes if attempt is not None else MODEL_REQUEST_MAX_BYTES
 
 
-def check_transient_status(status, retry_after):
-    # 408 explicitly rejects the request. A gateway timeout can still be billed.
-    # Treat 503 as temporary only with a short, unambiguous retry instruction.
-    if retry_after is None:
-        if status == 503:
-            return
-        delay = 0
-    else:
-        if len(retry_after) > 2 or not retry_after.isascii() or not retry_after.isdigit():
-            return
-        delay = int(retry_after)
-        if delay > 60:
-            return
-    raise Transient(f"model_http_{status}", sent=True, refused=status in {408, 503}, retry_after=delay)
-
-
 def wait(delay, stopped):
     """An interrupt or resource stop must win even during the backoff."""
     until = time.monotonic() + delay
@@ -89,13 +72,13 @@ def wait(delay, stopped):
     return False
 
 
-def infer(adapter, policy, *, remaining, record, refusals, **request):
+def infer(adapter, policy, *, remaining, record, **request):
     if policy is None:
         return adapter.step(**request)
     budgets = [item for item in (remaining, policy.total_seconds) if item is not None]
     deadline = time.monotonic() + min(budgets) if budgets else None
     attempt = Attempt(policy, deadline)
-    retries, unconfirmed, handed_off = 0, False, False
+    retries = 0
     delay = policy.backoff_seconds
 
     def stopped():
@@ -107,26 +90,19 @@ def infer(adapter, policy, *, remaining, record, refusals, **request):
     while True:
         try:
             if stopped():
-                raise ModelStepError("model_interrupted" if request["interrupted"]() else "model_total_timeout")
+                reason = "model_interrupted" if request["interrupted"]() else "model_total_timeout"
+                raise ModelStepError(reason, delivery="local")
             return adapter.step(**request, attempt=attempt)
         except (Transient, ClientPreflightInterrupted) as error:
-            unconfirmed |= error.uncertain
-            # An HTTP refusal permits a live retry but proves the request left Core.
-            handed_off |= isinstance(error, Transient) and error.sent
-            pause = max(delay, error.retry_after) if isinstance(error, Transient) else delay
-            if (retries >= policy.max_retries or deadline is not None and time.monotonic() + pause >= deadline
-                    or not allowed() or not wait(pause, stopped) or not allowed()):
-                if not handed_off and not unconfirmed:
-                    if isinstance(error, ClientPreflightInterrupted):
-                        raise
-                    if error.reason in {"model_connection_unavailable", "model_first_response_timeout"}:
-                        # The socket never handed off input on any attempt.
-                        raise ClientPreflightInterrupted(error.reason) from None
-                raise ModelStepError(error.reason, uncertain=unconfirmed) from None
+            # Never start a later attempt that could erase evidence of an
+            # earlier handoff, even if no response bytes have arrived yet.
+            if error.uncertain or isinstance(error, Transient) and error.sent:
+                raise
+            if (retries >= policy.max_retries or deadline is not None and time.monotonic() + delay >= deadline
+                    or not allowed() or not wait(delay, stopped) or not allowed()):
+                if isinstance(error, ClientPreflightInterrupted):
+                    raise
+                raise ClientPreflightInterrupted(error.reason) from None
             retries += 1
-            record(retries, error.reason, unconfirmed)
+            record(retries, error.reason, False)
             delay = min(2 * delay, max(60, policy.backoff_seconds))
-        except ModelStepError as error:
-            if unconfirmed and not error.uncertain and error.reason not in refusals:
-                raise ModelStepError("model_previous_attempt_unconfirmed", uncertain=True) from None
-            raise

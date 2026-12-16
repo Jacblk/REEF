@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import tempfile
 import threading
 import time
 
@@ -60,52 +61,83 @@ class ConversationStoreMalformed(sqlite3.DatabaseError):
         return value
 
 
-def _sqlite_text(value):
-    return " ".join(str(value).split())
-
-
-def _malformed_phrase(value):
-    text = _sqlite_text(value)
-    for phrase in _MALFORMED:
-        if phrase in text:
-            return phrase
-    return None
-
-
-def _readonly_quick_check(path):
-    database = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+@contextmanager
+def _classify_corruption():
+    """Only translate damage confirmed by SQLite on the chat database."""
     try:
-        return database.execute("PRAGMA quick_check").fetchall()
+        yield
+    except ConversationStoreMalformed:
+        raise
+    except sqlite3.DatabaseError as error:
+        code = getattr(error, "sqlite_errorcode", None)
+        text = str(error)
+        phrase = next((part for part in _MALFORMED if text.startswith(part)), None)
+        if code is not None:
+            if code & 0xff not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                raise
+        elif phrase is None:
+            raise
+        raise ConversationStoreMalformed(phrase) from error
+
+
+def _quick_check(path, mode):
+    database = sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)
+    try:
+        rows = database.execute("PRAGMA quick_check").fetchall()
     finally:
         database.close()
+    if rows != [("ok",)]:
+        # Diagnostics can contain schema names and values. Never publish them.
+        raise ConversationStoreMalformed("database disk image is malformed")
 
 
 def _assert_conversations_readable(path):
-    """Refuse a torn image before any read-write open can journal over it.
+    """Let SQLite recover before checking, without consuming evidence on failure."""
+    _private(path)
+    check_sqlite_sidecars(path)
+    journal, wal, shm = (path.with_name(path.name + suffix) for suffix in ("-journal", "-wal", "-shm"))
+    if not wal.exists() and not shm.exists():
+        if not path.stat().st_size:
+            return
+        try:
+            with _classify_corruption():
+                _quick_check(path, "ro")
+            return
+        except sqlite3.OperationalError as error:
+            if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_READONLY_ROLLBACK:
+                raise
 
-    An empty file has never held a page, and a journal or WAL sidecar is
-    SQLite's own crash recovery. Those stay on the normal open path. A
-    non-empty image with no sidecar that fails ``quick_check`` is left
-    byte-for-byte where the operator can still copy it.
-    """
-    if path.stat().st_size == 0 or any(Path(str(path) + suffix).exists()
-                                        for suffix in ("-journal", "-wal", "-shm")):
-        return
-    try:
-        rows = _readonly_quick_check(path)
-    except sqlite3.DatabaseError as error:
-        phrase = _malformed_phrase(error)
-        if phrase is None:
-            raise
-        raise ConversationStoreMalformed(phrase) from error
-    if rows == [("ok",)]:
-        return
-    cell = rows[0][0] if rows and rows[0] else ""
-    detail = _malformed_phrase(cell)
-    if detail is None:
-        text = _sqlite_text(cell)
-        detail = text if _DETAIL.fullmatch(text) else None
-    raise ConversationStoreMalformed(detail)
+    # A read-only connection cannot roll back a hot journal. Even a read
+    # can rewrite a WAL index. Let SQLite rebuild the index and recover a
+    # private copy first. Only a clean result permits the normal live open.
+    def versions():
+        files = {}
+        for source in (path, journal, wal, shm):
+            try:
+                info = _private(source)
+            except FileNotFoundError:
+                if source == path:
+                    raise
+            else:
+                files[source] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return files
+
+    before = versions()
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".check-") as directory:
+        for source in before:
+            if source == shm:
+                continue  # The shared memory index is transient and must be rebuilt.
+            target = Path(directory) / source.name
+            with source.open("rb") as original, open(target, "xb", opener=_private_create) as copy:
+                shutil.copyfileobj(original, copy)
+        if versions() != before:
+            raise sqlite3.OperationalError("Conversation store changed during recovery check")
+        with _classify_corruption():
+            _quick_check(Path(directory) / path.name, "rw")
+
+
+def _private_create(path, flags):
+    return os.open(path, flags, 0o600)
 
 
 def _identifier(value):
@@ -125,6 +157,7 @@ def _private(path, *, directory=False):
         raise PermissionError("Redirected conversation storage")
     if os.name == "posix" and (observed.st_uid != os.geteuid() or observed.st_mode & 0o077):
         raise PermissionError("Conversation storage must be owner-private")
+    return observed
 
 
 class ConversationStore:
@@ -171,9 +204,8 @@ class ConversationStore:
             os.close(descriptor)
             created = True
         if not created:
-            _private(self.path)
-            _assert_conversations_readable(self.path)
-        with self._database() as db:
+            self.check_readable()
+        with _classify_corruption(), self._database() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS settings (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), value TEXT NOT NULL)""")
             conversation_storage.configure(db, human_id, history_bytes)
@@ -243,6 +275,9 @@ class ConversationStore:
                 db.execute("CREATE INDEX wake_operation ON wakes(operation_id)")
             conversation_storage.install(db)
             conversation_transfer.install(db)
+
+    def check_readable(self):
+        _assert_conversations_readable(self.path)
 
     @contextmanager
     def _database(self):
@@ -1338,7 +1373,8 @@ class ConversationStore:
                 return _reply("unknown", reason="message_not_found")
             if operation_id != row["operation_id"]:
                 return _reply("rejected", reason="wake_operation_conflict")
-            if row["state"] in {"refused", "ended", "not_requested"}:
+            if row["state"] in {"refused", "ended", "not_requested"} or (
+                    row["state"] == state and row["reason"] == reason):
                 return _reply("known", {"wake": self._wake(row)})
             if state == "admitted" and row["state"] != "dispatching":
                 return _reply("known", {"wake": self._wake(row)})
@@ -1355,9 +1391,9 @@ class ConversationStore:
         """Observe the original activity; this cannot create a wake or dispatch."""
         _identifier(member_id)
         _identifier(wake_operation_id)
-        mapped = {"completed": "ended", "failed": "ended", "cancelled": "ended",
+        mapped = {"not_started": "refused", "completed": "ended", "failed": "ended", "cancelled": "ended",
                   "auth_required": "held", "waiting_permission": "held"}.get(state, state)
-        if mapped not in {"ended", "held", "unknown"}:
+        if mapped not in {"ended", "held", "unknown", "refused"}:
             raise ValueError("Invalid original activity observation")
         with self._database() as db:
             row = db.execute("SELECT message_id FROM wakes WHERE target_id=? AND operation_id=?",
@@ -1369,9 +1405,15 @@ class ConversationStore:
                 result["result"]["observed"] = True
             return result
 
+    def unresolved_wakes(self):
+        """Only original recipient identities, without any message content."""
+        with self._database() as db:
+            return [self._wake(row) for row in db.execute(
+                "SELECT * FROM wakes WHERE state IN ('admitted','running','held','unknown')")]
+
     def recover_wakes(self):
         """Fence interrupted handoff without inferring execution or retrying it."""
-        with self._database() as db:
+        with _classify_corruption(), self._database() as db:
             rows = db.execute("SELECT rowid,* FROM wakes WHERE state IN ('pending','dispatching')").fetchall()
             for row in rows:
                 db.execute("UPDATE wakes SET state='unknown',reason='wake_handoff_interrupted',updated_ns=? WHERE rowid=?",

@@ -31,6 +31,20 @@ def parser():
     restore.add_argument("--digest", required=True, help="Independently retained manifest SHA-256")
     restore.add_argument("--operation-id", required=True)
     commands.add_parser("recovery-view", help="Inspect restricted archive coverage without opening Core")
+    commands.add_parser("profile-doctor", help="Inspect private configuration offline without starting Core")
+    migrate = commands.add_parser("profile-migrate", allow_abbrev=False,
+        help="Preview converting the legacy built-in model to the original reef-core OAuth connection")
+    migrate.add_argument("--clear-compaction", action="store_true",
+        help="Explicitly accept removal if the preview identifies an invalid legacy policy")
+    repair = commands.add_parser("profile-repair", allow_abbrev=False,
+        help="Preview removal of damaged context policies and overrides")
+    repair.add_argument("--clear-compaction", action="store_true", required=True)
+    rollback = commands.add_parser("profile-rollback", allow_abbrev=False,
+        help="Preview restoring an exact pre-migration or pre-repair profile")
+    rollback.add_argument("--backup", required=True, help="Private backup filename from the preview")
+    for command in (migrate, repair, rollback):
+        command.add_argument("--apply", action="store_true", help="Apply the confirmed preview")
+        command.add_argument("--confirm", help="Exact confirmation digest returned by the preview")
     commands.add_parser("recovery-status", help="Inspect local staging and optional off-host backup coverage")
     lookup_recovery = commands.add_parser("recovery-lookup", help="Read an original export receipt")
     lookup_recovery.add_argument("--operation-id", required=True)
@@ -179,6 +193,9 @@ def parser():
     history = commands.add_parser("resource-history", help="List ended activities for maintenance")
     history.add_argument("--after", help="Next cursor returned by the previous page")
     commands.add_parser("compact-resources", help="Compact settled activity details and retain terminal proofs")
+    recovery = commands.add_parser("recover-ledger-capacity", help="Verify and recover a closed control ledger")
+    recovery.add_argument("--store", choices=("resources", "service"), required=True)
+    recovery.add_argument("--authorize", action="store_true", required=True, help="Authorize archival and reopening")
     for name in ("preview-resource-deletion", "delete-resource-history"):
         history = commands.add_parser(name, help="Inspect or confirm deletion of exact settled activity IDs")
         history.add_argument("--activity-id", action="append", required=True, help="Original ID, repeat for a set")
@@ -196,7 +213,7 @@ def parser():
     login.add_argument("service",
         help="Service preset id (e.g. openai, anthropic, deepseek, gemini, openrouter, ollama, custom, or codex)")
     login.add_argument("--connection", default=None,
-        help="Connection id to register or update (defaults to the service id)")
+        help="Connection id to register or reuse (defaults to the service id)")
     login.add_argument("--model", default=None, help="Explicit model id to store for this connection")
     login.add_argument("--endpoint", default=None, help="Endpoint URL (for custom compatible services)")
     login.add_argument("--protocol", choices=("openai-chat", "anthropic", "openai-responses"), default=None,
@@ -205,7 +222,7 @@ def parser():
         help="Authentication method for custom endpoints (none requires loopback)")
     login.add_argument("--allow-env", action="store_true",
         help="Opt in to reading the preset's host environment variable for this connection")
-    login.add_argument("--reasoning-effort", default="max",
+    login.add_argument("--reasoning-effort", default=None,
         help="Reasoning effort level accepted by this provider")
     login.add_argument("--stdin", action="store_true",
         help="Read the API key from a trusted pipe, never a command argument")

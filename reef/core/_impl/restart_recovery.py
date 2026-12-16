@@ -22,7 +22,8 @@ def evidence(service, member, original):
     if not core._member_available(member) or core._decisions.blocks_admission(member):
         return None, "member_execution_held"
     private = core.inspect_private_state(member)
-    if private["status"] != "known" or private["result"]["loss_detected"]:
+    if (private["status"] != "known" or private["result"]["loss_detected"]
+            or not private["result"]["continuation_permitted"] or private["result"]["recovery_pending"]):
         return None, "private_state_unavailable"
     read = core.brain(member, "read")
     brain = (read.get("result") or {}).get("brain") or {}

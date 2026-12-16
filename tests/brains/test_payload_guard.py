@@ -20,7 +20,8 @@ class PayloadGuardTests(unittest.TestCase):
         if not guard("model_request", arguments):
             raise ModelStepError("model_permission_revoked")
         self.sent.append(json.loads(body))
-        response = {"id": "response-fixture", "status": "completed", "output": [],
+        response = {"id": "response-fixture", "status": "completed", "output": [
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}],
                     "usage": {"input_tokens": 1, "output_tokens": 1}}
         return 200, ("data: " + json.dumps({"type": "response.completed", "response": response}) + "\n\n").encode()
 
@@ -68,6 +69,7 @@ class PayloadGuardTests(unittest.TestCase):
                     model.step(model="fixture-model", input_items=self.inputs, tools=self.tools,
                                credential_ref="key", guard=guard)
                 self.assertFalse(caught.exception.uncertain)
+                self.assertEqual(caught.exception.delivery, "local")
         self.assertEqual(self.sent, [])
 
     def test_output_allowance_and_request_size_bind_to_exact_wire_payload(self):
