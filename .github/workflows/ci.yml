@@ -94,11 +94,14 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: npm ci
 
-      - name: Typecheck, test, and build desktop client
-        run: |
-          npm run typecheck
-          npm run test
-          npm run build
+      - name: Typecheck desktop client
+        run: npm run typecheck
+
+      - name: Test desktop client
+        run: npm run test
+
+      - name: Build desktop client
+        run: npm run build
 
       - name: Check service routing and local maintenance forms
         run: python -I -B ../tools/check_desktop_access.py
