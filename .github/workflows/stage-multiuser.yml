@@ -1,0 +1,169 @@
+name: Stage Reef Remote for macOS and Windows
+on:
+  push:
+    branches: [release/multiuser-v0.2.2-c24b689]
+    paths:
+      - .github/workflows/stage-multiuser.yml
+      - .github/reef-release/remote-smoke.cjs
+
+# Release-only branch. No release credentials are available to the builder.
+permissions:
+  contents: read
+
+jobs:
+  client:
+    if: github.repository == 'Jacblk/REEF' && !github.event.deleted
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            filename: Reef-Remote-0.2.2-mac-universal.dmg
+          - runner: windows-latest
+            filename: Reef-Remote-0.2.2-win-x64.exe
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: product/desktop
+        shell: bash
+    steps:
+      - name: Check out the reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: c24b689f00e107da2584cb2883a4980d13960bff
+          path: product
+          persist-credentials: false
+      - name: Get only the packaging checks from this branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: staging
+          persist-credentials: false
+          sparse-checkout: .github/reef-release
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Verify revision, install locked dependencies and prepare the test driver
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          test "$(git rev-parse HEAD)" = c24b689f00e107da2584cb2883a4980d13960bff
+          test "$(git rev-parse HEAD^{tree})" = 0d5fd6a992825d0353409d8879416cce1db63530
+          node -e 'for (const file of ["./package.json","./package-lock.json"]) require("node:assert/strict").equal(require(file).version,"0.2.2")'
+          npm ci
+          cd ../../staging
+          npm pack playwright-core@1.62.1 --ignore-scripts --silent
+          node -e 'const h = require("node:crypto").createHash("sha512").update(require("node:fs").readFileSync("playwright-core-1.62.1.tgz")).digest("base64"); require("node:assert/strict").equal(h,"wPYSwEBJY9GHraISXqyqtx0na0LpO3XEX7jNDhntbex7tzUS7kLnZsOlFruFJB4Hi/rhDMjXGqHewDZ68nYZVw==")'
+          tar -xzf playwright-core-1.62.1.tgz
+      - run: npm run typecheck
+      - run: npm test
+      - name: Create and mount the universal disk image
+        if: runner.os == 'macOS'
+        env:
+          FILE: ${{ matrix.filename }}
+        run: |
+          npm run package:remote -- --mac dmg --universal --config.mac.identity=-
+          dmg="release/remote/$FILE"
+          hdiutil verify "$dmg"
+          mount="$RUNNER_TEMP/volume"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$RUNNER_TEMP/Reef Remote.app"
+          ditto "$mount/Reef Remote.app" "$app"
+          codesign --verify --deep --strict --all-architectures --verbose=2 "$app"
+          exe="$app/Contents/MacOS/Reef Remote"
+          lipo "$exe" -verify_arch arm64 x86_64
+          lipo "$app/Contents/Frameworks/Electron Framework.framework/Electron Framework" -verify_arch arm64 x86_64
+          test -s "$app/Contents/Resources/app.asar"
+          cmp ../LICENSE "$app/Contents/Resources/LICENSE"
+          cmp ../THIRD_PARTY_NOTICES.md "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
+          test ! -e "$app/Contents/Resources/reef"
+          echo "REEF_TEST_APP=$exe" >> "$GITHUB_ENV"
+      - name: Create the Windows installer and install it on the runner
+        if: runner.os == 'Windows'
+        run: npm run package:remote -- --win nsis --x64
+      - name: Verify installed Windows files
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          FILE: ${{ matrix.filename }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "ReefTest"
+          $setup = Resolve-Path "release/remote/$env:FILE"
+          $proc = Start-Process -FilePath $setup -ArgumentList "/S", "/D=$dir" -PassThru
+          if (!$proc.WaitForExit(180000) -or $proc.ExitCode -ne 0) { throw "NSIS installation failed" }
+          $exe = Join-Path $dir "Reef Remote.exe"
+          if (!(Test-Path $exe) -or !(Test-Path "$dir/resources/app.asar")) { throw "Incomplete installation" }
+          if (Test-Path "$dir/resources/reef") { throw "Unexpected Core in remote client" }
+          foreach ($file in "LICENSE", "THIRD_PARTY_NOTICES.md") {
+            if ((Get-FileHash "../$file").Hash -ne (Get-FileHash "$dir/resources/$file").Hash) { throw "Notice mismatch" }
+          }
+          "REEF_TEST_APP=$exe" >> $env:GITHUB_ENV
+      - name: Test the installed client with temporary accounts over loopback SSH
+        env:
+          PLAYWRIGHT_PATH: ${{ github.workspace }}/staging/package
+        run: |
+          node ../../staging/.github/reef-release/remote-smoke.cjs
+      - name: Record installer digest
+        env:
+          FILE: ${{ matrix.filename }}
+        run: |
+          cd release/remote
+          node -e 'console.log(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.env.FILE)).digest("hex"), process.env.FILE)'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checked-${{ runner.os }}
+          path: product/desktop/release/remote/${{ matrix.filename }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
+  intel:
+    name: Test the same universal DMG on Intel hardware
+    needs: client
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checked-macOS
+          path: disk
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: c24b689f00e107da2584cb2883a4980d13960bff
+          path: product
+          persist-credentials: false
+          sparse-checkout: desktop
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: staging
+          persist-credentials: false
+          sparse-checkout: .github/reef-release
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Check the copied Intel application using the same SSH fixture
+        shell: bash
+        env:
+          PLAYWRIGHT_PATH: ${{ github.workspace }}/staging/package
+        run: |
+          test "$(uname -m)" = x86_64
+          dmg=disk/Reef-Remote-0.2.2-mac-universal.dmg
+          shasum -a 256 "$dmg"
+          hdiutil verify "$dmg"
+          mount="$RUNNER_TEMP/volume"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+          app="$RUNNER_TEMP/Reef Remote.app"
+          ditto "$mount/Reef Remote.app" "$app"
+          hdiutil detach "$mount"
+          codesign --verify --deep --strict --all-architectures "$app"
+          export REEF_TEST_APP="$app/Contents/MacOS/Reef Remote"
+          cd staging
+          npm pack playwright-core@1.62.1 --ignore-scripts --silent
+          node -e 'const h = require("node:crypto").createHash("sha512").update(require("node:fs").readFileSync("playwright-core-1.62.1.tgz")).digest("base64"); require("node:assert/strict").equal(h,"wPYSwEBJY9GHraISXqyqtx0na0LpO3XEX7jNDhntbex7tzUS7kLnZsOlFruFJB4Hi/rhDMjXGqHewDZ68nYZVw==")'
+          tar -xzf playwright-core-1.62.1.tgz
+          cd ../product/desktop
+          npm ci --ignore-scripts --omit=dev --omit=optional
+          node ../../staging/.github/reef-release/remote-smoke.cjs

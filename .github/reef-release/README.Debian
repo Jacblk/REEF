@@ -1,0 +1,120 @@
+Reef Core 0.2.2 for Debian 12+ and Ubuntu 24.04+ on amd64
+==========================================================
+
+This is the Linux host package for Reef Remote. One existing, non-root Linux
+account owns Core and administers people. Install Reef Remote on the daily
+workstations, including the administrator's. Host maintenance uses the
+existing administrative SSH connection and the Linux desktop.
+
+Installation alone adds files and commands. It leaves Linux accounts, SSH
+policy and services unchanged. It does not start a guest, use a model or
+require an Electron desktop. For managed logins use a dedicated systemd
+host with a configured OpenSSH server and local shadow accounts. Keep an
+independent administrative session open while reviewing and enabling access.
+
+Fresh setup
+-----------
+
+1. As the permanent non-root Core owner, run the following once. This creates
+   ~/.reef-server/core and its private keys and checks the offline template.
+   Use a local filesystem with sparse files and at least 1 GiB of free space
+   for setup. The 20 GiB template and later guest writes can grow further.
+
+       reef-core-init
+
+   Skip this step for existing profiles. Keep their current owner, directory,
+   keys, disk, reservations, service options and backups together. Never run
+   a second Core against the same profile.
+
+2. As the same Linux account, preview the SSH settings and read the full
+   managed-ssh.md guide here. Review existing Match rules and PAM restrictions,
+   your source address, the root service and the package files first.
+
+       owner="$(id -un)"
+       reef-setup-access --owner "$owner"
+
+   When the host operator approves, the following explicit, privileged step
+   installs the restricted bridge and account broker, changes sshd_config,
+   validates the configuration, reloads OpenSSH and starts the broker.
+   Use the owner selected above, even when another operator runs sudo.
+
+       sudo /usr/bin/reef-setup-access --owner "$owner" --apply
+       systemctl status reef-accounts.service
+
+   Verify an independent administrative session before closing the original.
+   Keep the owner and existing shell users out of the reef-users group.
+
+3. Back in the non-root owner's session, start the shared Core in the
+   foreground. Keep it running or configure a supervisor after the account
+   service. The command below uses the profile from step 1.
+
+       reef-core-serve
+
+   Alternatively, open Reef Maintenance from the applications menu. Choose
+   the Core profile, select serve and enable "Use installed multi-user sockets".
+   Start only one copy. The full CLI for an existing profile is
+
+       reef-core --root "$REEF_CORE_ROOT" serve \
+         --socket /run/reef-access/core/control.sock --socket-mode 0660 \
+         --account-socket /run/reef-access/accounts.sock
+
+   To verify the owner view for the default profile, use a second terminal.
+
+       reef-core --root "$HOME/.reef-server/core" service humans
+
+4. Give each person the SSH host key fingerprint over a trusted channel.
+   The owner uses Reef Remote with the existing owner SSH login, opens
+   Settings → People, and creates individual accounts. Deliver the initial
+   password privately. Each person chooses a new password at first sign-in.
+   See managed-ssh.md for keys, reset, suspension and permanent deletion.
+
+Maintenance
+-----------
+
+Use reef-maintenance on the Linux desktop as the Core owner. Existing
+profiles can use reef-maintenance --root "$REEF_CORE_ROOT". Stop the serving
+Core before exclusive operations. The package tools live in
+/usr/lib/reef-core/tools. Use the installed commands in place of checkout
+commands in the source documentation. Run reef-core --help for CLI options.
+
+Before allocating a guest, review habitat-operations.md, provide the shared
+port catalog under its original owner, review network exposure and check
+QEMU, SeaBIOS and KVM. Never create a replacement for a missing catalog on
+an existing installation. Offline setup does not boot the template.
+
+For upgrades, wait for active work and guests to settle and stop Core
+cleanly. Retain the profile. Review the new broker and bridge then repeat
+the explicit preview and installation step before restarting the service.
+Step 2 refreshes the separate copy of Core used by the SSH bridge.
+Keep the same owner UID. Use matching clients and server versions.
+
+Paused activities
+-----------------
+
+Core can now continue paused work without an open client, including after a
+service restart. It checks for saved results and retries temporary failures
+when the journal proves that input was not sent. An accepted stop takes
+precedence. Review pending tasks before upgrading. Model use can incur costs.
+For manual control, add --manual-model-recovery to the full serve command
+above. The reef-core-serve shortcut uses the automatic default.
+
+See desktop-service.md for the retry schedule, recovery controls in Chat and
+Members, and how to handle requests with an uncertain outcome.
+
+Removing the Debian package leaves profiles, accounts, active services and
+the separately installed access policy in place. To retire managed access,
+plan removal of logins and data first. Keep a separate administrative
+session, review every account and restore a reviewed OpenSSH configuration
+before retiring the broker and bridge. Do not blindly replace sshd_config
+with an old backup or leave a managed account with unrestricted shell access.
+
+Sources
+-------
+
+Reviewed application code and operator tools
+https://github.com/Jacblk/REEF/tree/c24b689f00e107da2584cb2883a4980d13960bff
+
+The Debian template is identical to the published v0.2.1 Linux guest.
+Corresponding Debian sources and their SHA-256
+https://github.com/Jacblk/REEF/releases/download/v0.2.1/Reef-Debian-sources.tar
+b270fa74189d7e3361f5817328ac91102990f2805c640b36e5b1d051928ee21e
