@@ -27,6 +27,9 @@ if (control / "unsafe").exists():
     site += ".invalid/redirect"
 target = site + "?user_code=" + challenge
 mode = (control / "mode").read_text() if (control / "mode").exists() else ""
+if mode == "close-once":
+    (control / "mode").unlink()
+    sys.exit(1)
 
 
 def approve():

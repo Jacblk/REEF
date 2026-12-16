@@ -10,7 +10,7 @@ import time
 
 from reef._foundation import digest
 from reef.brains import AuthRequired, CodingCliModel, ModelStepError, RefreshUnknown
-from reef.brains.contracts import ModelRequestBlocked
+from reef.brains.contracts import ClientPreflightInterrupted, ModelRequestBlocked
 from .client_profiles import ClientProfile
 from reef._client_process import trusted_client
 from .grok_cli import GrokClient
@@ -200,7 +200,8 @@ class CodingAccess(_MemberModelPolicy):
             with self._session(deadline, interrupted) as (client, _):
                 self._verify(client.subject())
                 return client.step(model, data, limit, dispatch)
-        except _ERRORS:
+        except _ERRORS as error:
+            ClientPreflightInterrupted.check(error, "coding_cli_unavailable", sent=sent, interrupted=interrupted)
             if interrupted():
                 raise ModelStepError("model_interrupted", uncertain=sent) from None
             if not sent:

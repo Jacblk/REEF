@@ -260,6 +260,7 @@ export interface WakeReceipt {
   operation_id?: string | null;
   state: string;
   activity_state?: string;
+  automatic?: boolean;
   reason?: string | null;
 }
 

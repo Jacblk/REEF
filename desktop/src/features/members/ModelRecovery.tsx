@@ -29,8 +29,8 @@ export function ModelRecovery({ member }: { member: MemberSummary }) {
   const original = member.active_operation_id;
   const pending = uncertainOps.find(op => op.kind === "recovery" && op.profileId === connection.profileId
     && op.targetId === member.member_id);
-  const eligible = original && member.activity_state === "unknown" && member.connection_auth_method === "api_credentials"
-    && ["DeepSeek", "DeepSeek-Chat"].includes(member.connection_provider ?? "");
+  const eligible = original && member.activity_state === "unknown" && member.connection_id &&
+    member.connection_provider && member.connection_model;
   const current = eligible && !pending && review?.member_id === member.member_id &&
     review.generation === member.brain_generation && review.target_operation_id === original &&
     review.connection_id === member.connection_id && review.provider === member.connection_provider &&
@@ -108,7 +108,9 @@ export function ModelRecovery({ member }: { member: MemberSummary }) {
         title={t.members.isolateTitle.replace("{name}", member.name)}
         body={t.members.isolateBody
           .replace("{activity}", review?.request_kind === "autonomous" ? t.members.automatic : t.members.requested)
+          .replace("{provider}", review?.provider ?? "")
           .replace("{model}", review?.model ?? "")
+          .replace("{charge}", member.connection_auth_method === "none" ? "" : t.members.possibleCharge)
           .replace("{count}", String(review?.model_requests)).replace("{id}", original ?? "")}
         cancelLabel={t.app.cancel} confirmLabel={t.members.isolateModel} busy={busy} danger />
     </>

@@ -16,7 +16,7 @@ import time
 
 from reef._client_process import ClientProcess, trusted_client
 from reef._foundation import digest, safe_directory, trusted_ancestors
-from reef.brains.contracts import ModelRequestBlocked, ModelStepError, valid_model_name
+from reef.brains.contracts import ClientPreflightInterrupted, ModelRequestBlocked, ModelStepError, valid_model_name
 from .auth import AuthRequired
 from .client_model import CodingCliModel
 from .model import _invalid_number, _json_object
@@ -340,9 +340,12 @@ class CodexCLI:
                 raise
             except (AuthRequired, ModelStepError):
                 raise
-            except Exception:
+            except Exception as error:
+                ClientPreflightInterrupted.check(error, _UNAVAILABLE, sent=sent, interrupted=interrupted)
                 if sent:
                     raise ModelStepError("model_stream_unconfirmed", uncertain=True) from None
-                raise ModelRequestBlocked("model_interrupted" if interrupted() else _UNAVAILABLE) from None
+                if interrupted():
+                    raise ModelRequestBlocked("model_interrupted") from None
+                raise ModelRequestBlocked(_UNAVAILABLE) from None
 
         return CodingCliModel(exchange, endpoint="codex-cli", serialize=_serialize)

@@ -188,11 +188,20 @@ gateway timeout can still be billable. A generic 429 follows the access
 hold path. Human interruption, quota or subscription denial, invalid
 input, a byte-limit failure and uncertain partial output do not retry.
 
+For Codex CLI, Grok Build, Kimi Code and GitHub Copilot, a temporary
+connection loss or timeout during client startup or preflight can restart
+the client within the same retry and time budgets. Core must know that no
+member input has been handed to the client. It repeats the identity,
+permission and model checks for that route before sending anything. Losing
+a client after handoff remains uncertain even if no output reached Core.
+An expired login, explicit refusal or changed account cannot authorize retry.
+
 The harness records retry intent, the safe reason and possible duplicate
 billing under the original dispatch. It does not estimate unreported usage.
 Tool effects are never repeated by this loop. A restart, lookup or explicit
-resume cannot replenish an exhausted or uncertain inference. Check the
-original outcome before making another decision.
+resume cannot replenish an exhausted or uncertain inference.
+[Automatic session isolation](desktop-service.md#recover-an-interrupted-model-request)
+can allow later, independent work while preserving the unknown outcome.
 
 ## Model access interruptions
 

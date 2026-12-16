@@ -36,7 +36,8 @@ The owner holds the account across normal inference, compaction, tools, and
 pauses between requests. Reef adds no account request-count or request-concurrency
 ceiling. The provider can still impose its own limits. A worker permit is local
 execution capacity, not a provider request slot. A held turn may release its
-worker while retaining its account. Unknown effects retain their commitments.
+worker while retaining its account. A held or uncertain API-key or loopback
+turn counts toward unresolved work and holds no subscription account.
 
 Each model or tool dispatch obtains permission through the same durable ledger.
 The harness's trusted `dispatch_admission(call, kind, dispatch_id)` and
@@ -47,11 +48,22 @@ dispatch or a new ownership claim. Confirmed loss of access pauses new tool
 dispatches on that turn. Original effect lookup and settlement remain available.
 An expired observation alone cannot cancel an earlier denial.
 
-Release requires confirmed turn termination and reconciliation of its admitted
-effects. A timeout, quiet worker, GUI disconnect, process restart or old delayed
-result is not release authority. A later turn cannot be released by the earlier
-turn's receipt. A stop request and an unresolved provider or tool effect remain
-separate facts.
+Core serializes local reservation checks, initial model binding and
+session rotation. Inferences for independent members can run concurrently.
+If a worker fails before it starts, the service checks that the brain has
+no original operation. The release transaction also verifies the same
+member, an unclaimed reservation and the absence of a turn or dispatch.
+Only then can Core report `model_request_not_started` for a failed handoff
+and release the permit without waiting for a restart.
+
+Normal release requires confirmed termination and reconciliation of admitted
+effects. For an interrupted inference, [model isolation](desktop-service.md#recover-an-interrupted-model-request)
+can close the original local claim while its remote result remains unknown.
+This requires a matching dispatch in both journals, settled tools and a
+confirmed rotation on the same connection. The account registration, subscriber
+and binding version stay pinned. A quiet worker, timeout, GUI disconnect or
+restart alone cannot release an account. A delayed result cannot release a
+later turn's claim. A stop request and an unresolved effect remain separate facts.
 
 Human-origin requests that find a busy member/account or a confirmed applicable
 usage denial receive an immediate durable refusal. Reusing their ID returns that

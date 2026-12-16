@@ -1,6 +1,7 @@
 """A bounded, non-interactive process group in a private Core client profile."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 import os
 import selectors
 import shutil
@@ -9,6 +10,56 @@ import subprocess
 import time
 
 from reef._foundation import safe_directory, trusted_ancestors
+
+
+_observer = ContextVar("client_group_observer", default=None)
+
+
+@contextmanager
+def observe_client_groups(record):
+    """Bind process evidence to just this synchronous model inference."""
+    token = _observer.set(record)
+    try:
+        yield
+    finally:
+        _observer.reset(token)
+
+
+def group_exited(group):
+    """Zero means no client. A launch without a recorded group is inconclusive."""
+    if type(group) is not int or group < 0:
+        return False
+    if group == 0:
+        return True
+    if not hasattr(os, "killpg") or group > 2**31 - 1:
+        return False
+    try:
+        os.killpg(group, 0)  # Existence check only, never signal a recovered PID.
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def start_client(*args, **kwargs):
+    """Journal the launch gap before a client can consume any input, including a prompt file."""
+    record = _observer.get()
+    if record is None:
+        return subprocess.Popen(*args, start_new_session=True, **kwargs)
+    record(None)
+    try:
+        process = subprocess.Popen(*args, start_new_session=True, **kwargs)
+    except OSError:
+        record(0)
+        raise
+    try:
+        record(process.pid)
+    except BaseException:
+        with process, suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        raise
+    return process
 
 
 def trusted_client(path):
@@ -73,11 +124,11 @@ class ClientProcess:
                "LANG": "C.UTF-8", "BROWSER": "/bin/false", "NO_COLOR": "1",
                "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_CACHE_HOME": str(self.home / ".cache"),
                "XDG_DATA_HOME": str(self.home / ".local/share"), **self.environment()}
-        self.process = subprocess.Popen([self.executable, *args], cwd=self.work, env=env,
+        self.process = start_client([self.executable, *args], cwd=self.work, env=env,
             stdin=subprocess.PIPE if duplex else subprocess.DEVNULL,
             stdout=subprocess.DEVNULL if login else subprocess.PIPE,
             stderr=subprocess.PIPE if login else subprocess.DEVNULL, close_fds=True,
-            bufsize=0, umask=0o077, start_new_session=True)
+            bufsize=0, umask=0o077)
         self.stream = self.process.stderr if login else self.process.stdout
 
     def line(self, limit=65536):
@@ -89,7 +140,7 @@ class ClientProcess:
                 if events.select(min(.1, self.remaining())):
                     part = self.stream.read(min(65536, limit - len(self.buffer)))
                     if not part:
-                        raise OSError("Client closed its pipe")
+                        raise ConnectionError("Client closed its pipe")
                     self.buffer.extend(part)
         stop = self.buffer.index(b"\n") + 1
         if stop > limit:

@@ -68,6 +68,9 @@ for line in sys.stdin:
             "supportedReasoningEfforts": [{"reasoningEffort": "high"}, {"reasoningEffort": "max"}]}],
             "nextCursor": None}
     elif method == "thread/start":
+        if mode == "close-once":
+            (control / "mode").unlink()
+            sys.exit(1)
         assert params["modelProvider"] == "openai" and params["allowProviderModelFallback"] is False
         assert params["ephemeral"] is True and params["isolatedDynamicTools"] is True
         assert params["environments"] == [] and params["dynamicTools"] == []

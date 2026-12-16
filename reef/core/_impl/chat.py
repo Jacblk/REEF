@@ -91,6 +91,8 @@ def _activity_states(service, human, messages):
         if wake["state"] == "ended" and phase not in {"completed", "failed", "cancelled"}:
             phase = "ended"
         wake["activity_state"] = "isolated" if result.get("fenced_by") else phase
+        if result.get("fenced_by") and result.get("automatic"):
+            wake["automatic"] = True
         if phase in {"accepted", "running", "completed"}:
             wake["reason"] = None
         elif phase != "ended":

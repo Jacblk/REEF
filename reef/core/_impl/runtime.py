@@ -204,6 +204,7 @@ class Core:
         self._brain_sessions = {}
         self._activity_instance = uuid4().hex
         self._brain_sessions_lock = threading.RLock()
+        self._model_admission_lock = threading.RLock()
         self._conversation_lock = threading.RLock()
         self._chat_service = None
         self._accounts = AccountStore(self.root)
@@ -741,25 +742,8 @@ class Core:
         identifier(operation_id)
         return self._resources.measure({} if peaks is None else peaks, operation_id)
 
-    @owned_mutation
-    def allocate_activities(self, requests, operation_id):
-        """Choose and execute one independently authorized existing-Habitat task.
-
-        An unselected opportunity is not a queued promise. A retry reads the
-        original allocation and turn; it does not start a replacement worker.
-        """
-        allocated, selected = self._select_activities(requests, operation_id)
-        if allocated["status"] != "known" or not (allocated.get("result") or {}).get("grant"):
-            return allocated
-        grant = allocated["result"]["grant"]
-        activity = self.brain(grant["member_id"], "lookup", operation_id=grant["operation_id"]) if selected is None else self.brain(
-            selected["member_id"], "run", operation_id=selected["operation_id"],
-            objective=selected["objective"], wait_seconds=None)
-        return account_reply("known", {"allocation": allocated["result"], "activity": activity})
-
-    def _select_activities(self, requests, operation_id, *, commit_guard=None, source_guard=None,
-                           commit_claim=None, policy_versions=None):
-        """Commit one grant without running it; an original retry has no handoff."""
+    @staticmethod
+    def _activity_requests(requests, operation_id):
         identifier(operation_id)
         if type(requests) is not list or not 1 <= len(requests) <= 128:
             raise ValueError("A bounded list of authorized opportunities is required")
@@ -773,6 +757,36 @@ class Core:
             if original in by_id:
                 raise ValueError("Duplicate activity opportunity")
             by_id[original] = request
+        return by_id
+
+    def allocate_activities(self, requests, operation_id):
+        """Choose and execute one independently authorized existing-Habitat task.
+
+        An unselected opportunity is not a queued promise. A retry reads the
+        original allocation and turn; it does not start a replacement worker.
+        """
+        by_id = self._activity_requests(requests, operation_id)
+        if self._resources.allocation_lookup(operation_id, digest(requests))["status"] == "unknown":
+            from .model_recovery import recover_foreground_worker
+            for original, request in by_id.items():
+                recover_foreground_worker(self, request["member_id"], original, request["objective"])
+        with self._execution.hold():
+            return self._allocate_activities(requests, operation_id)
+
+    def _allocate_activities(self, requests, operation_id):
+        allocated, selected = self._select_activities(requests, operation_id)
+        if allocated["status"] != "known" or not (allocated.get("result") or {}).get("grant"):
+            return allocated
+        grant = allocated["result"]["grant"]
+        activity = self.brain(grant["member_id"], "lookup", operation_id=grant["operation_id"]) if selected is None else self.brain(
+            selected["member_id"], "run", operation_id=selected["operation_id"],
+            objective=selected["objective"], wait_seconds=None)
+        return account_reply("known", {"allocation": allocated["result"], "activity": activity})
+
+    def _select_activities(self, requests, operation_id, *, commit_guard=None, source_guard=None,
+                           commit_claim=None, policy_versions=None):
+        """Commit one grant without running it; an original retry has no handoff."""
+        by_id = self._activity_requests(requests, operation_id)
         request_hash = digest(requests)
         prior = self._resources.allocation_lookup(operation_id, request_hash)
         if prior["status"] != "unknown":
@@ -3318,6 +3332,13 @@ class Core:
             with self.memories.admission(context):
                 yield
 
+    @contextmanager
+    def _model_admission(self):
+        # Two local workers can otherwise race for the nonblocking profile
+        # lock between reservation and dispatch. Never hold this over inference.
+        with self._model_admission_lock, _configuration_lock(self.root):
+            yield
+
     @owned_mutation
     def _change_brain_binding(self, action, member_id, connection_id, expected_generation, operation_id):
         if not self._member_available(member_id):
@@ -3325,7 +3346,7 @@ class Core:
         arguments = {"member_id": member_id, "connection_id": connection_id,
                      "revision": 1, "expected_generation": expected_generation}
         BrainsAdapter.commands[action].validate(arguments)
-        with _configuration_lock(self.root):
+        with self._model_admission():
             target = self.connection(connection_id)
             binding = self.member_account(member_id)
             if binding["state"] == "pending" or (subscription_route(target) and (
@@ -3344,16 +3365,23 @@ class Core:
                         return session.execute("brains", command)
                 return session.execute("brains", command)
 
-    @owned_command
     def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
               generation=None, wait_seconds=None, target_operation_id=None):
         """Use the shared admission ledger for member brain activity."""
+        if action == "run" and not self._execution.owned:
+            # A foreground caller must prove exclusive startup ownership before
+            # retiring a dead worker. Keep ordinary execution on the shared lock.
+            from .model_recovery import recover_foreground_worker
+            recover_foreground_worker(self, member_id, operation_id, objective)
+        return self._brain_command(member_id, action, operation_id=operation_id, objective=objective, cursor=cursor,
+            generation=generation, wait_seconds=wait_seconds, target_operation_id=target_operation_id)
+
+    @owned_command
+    def _brain_command(self, member_id, action, **options):
         if action == "events" and self.conversations_enabled:
             self.maintain_conversations()
         from .activity import operate
-        outcome = operate(self, member_id, action, operation_id=operation_id, objective=objective,
-                          cursor=cursor, generation=generation, wait_seconds=wait_seconds,
-                          target_operation_id=target_operation_id)
+        outcome = operate(self, member_id, action, **options)
         result = outcome.get("result") or {}
         if (action in {"run", "resume"} and outcome["status"] == "known"
                 and result.get("operation_state") == "completed" and self.profile.get("synthetic_memory") is None):
@@ -3485,7 +3513,7 @@ class Core:
                     return original
                 stable = lambda name: hashlib.sha256((self.profile["profile_id"] + member_id + name).encode()).hexdigest()[:32]
                 if brain["state"] == "unbound":
-                    with _configuration_lock(self.root):
+                    with self._model_admission():
                         self._current()
                         if self._member_connection(member_id) != connection_id:
                             raise PermissionError("Member model assignment changed before binding")

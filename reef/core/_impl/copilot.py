@@ -15,8 +15,10 @@ import sys
 import threading
 import time
 
+from reef._client_process import start_client
 from reef._foundation import canonical, digest, safe_directory, trusted_ancestors
 from reef.brains import AuthRequired, CopilotModel, ModelStepError, RefreshUnknown
+from reef.brains.contracts import ClientPreflightInterrupted
 
 from .client_profiles import ClientProfile
 from .model_access import _MemberModelPolicy
@@ -77,7 +79,7 @@ class _Bridge:
         self.process = None
         self.cancelled = threading.Event()
         try:
-            self.process = subprocess.Popen(
+            self.process = start_client(
                 [python, "-I", "-B", "-c", _RUN_BRIDGE], cwd=folder,
                 env={"HOME": str(folder), "FREEHAND_HOME": str(folder), "PATH": os.defpath, "LANG": "C.UTF-8"},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -137,7 +139,7 @@ class _Bridge:
                 self._wait(stream, selectors.EVENT_READ, deadline, interrupted)
                 chunk = stream.read(min(65536, limit - len(self.buffer)))
                 if not chunk:
-                    raise OSError("Copilot process closed")
+                    raise ConnectionError("Copilot process closed")
                 self.buffer.extend(chunk)
             end = self.buffer.index(b"\n") + 1
             if end > limit:
@@ -282,12 +284,13 @@ class CopilotAccess(_MemberModelPolicy):
                 # same isolated SDK process, with the per-account lock held.
                 self._verify(bridge.action("status", deadline, interrupted))
                 check()
-                bridge.send(data, deadline, interrupted)
                 sent = True
+                bridge.send(data, deadline, interrupted)
                 return bridge.receive(deadline, limit=limit, interrupted=interrupted)
         except (AuthRequired, ModelStepError):
             raise
-        except (ValueError, OSError, RecursionError):
+        except (ValueError, OSError, RecursionError) as error:
+            ClientPreflightInterrupted.check(error, "copilot_adapter_unavailable", sent=sent, interrupted=interrupted)
             reason = ("model_interrupted" if interrupted() else
                       "model_stream_unconfirmed" if sent else "copilot_adapter_unavailable")
             raise ModelStepError(reason, uncertain=sent) from None

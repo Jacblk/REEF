@@ -112,6 +112,11 @@ on the Linux Core host. Use **Members → Change model** to
 select a connection and its account. See [model connections and authentication](docs/model-authentication.md)
 and [subscription sign-in](docs/browser-signin.md).
 
+[Automatic recovery](docs/desktop-service.md#recover-an-interrupted-model-request)
+covers interrupted member requests on API, local and subscription connections.
+Core keeps uncertain results on record and can free the session for new work
+without resending the old request.
+
 For approval reminders, use **Settings & System → Email & notifications →
 Set up email**. [SMTP and optional IMAP](docs/reminder-mailbox.md) are off by
 default. Interactive Preview simulates changes without sending email.

@@ -1,18 +1,307 @@
-"""The operator can isolate an uncertain DeepSeek turn without repeating it."""
+"""Core isolates an uncertain model turn without repeating it."""
 
 from contextlib import closing
+from functools import partial, update_wrapper
 import json
 import sqlite3
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from reef.brains import DeepSeekResponsesModel
+from reef.brains import AuthRequired, ContextCompactionPolicy, DeepSeekResponsesModel, ModelStepError
 from reef.core import CoreService
 from reef.core._impl.api_keys import CoreApiKeyAccess
+from reef.core._impl.api_providers import API_KEY_PROVIDERS, build_adapter_factory, protocol_for
 from tests.core import test_runtime as fixtures
 from tests.core import test_private_chat as chat
+
+
+class DirectRecoveryTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    member = fixtures.CoreRuntimeTests.member
+    reopen = fixtures.CoreRuntimeTests.reopen
+    completed = chat.PrivateChatTests.completed
+
+    def test_interrupted_direct_protocols_keep_the_selected_route_and_allow_new_work(self):
+        requests = []
+
+        def disconnected(endpoint, *args, **kwargs):
+            requests.append(endpoint.geturl())
+            raise ConnectionResetError("fixture stream lost")
+
+        def access(root, **options):
+            route = self.core.connection(root.name)
+            auth = route["auth_method"]
+            factory = build_adapter_factory(protocol_for(route), route["endpoint"], auth_method=auth)
+            adapter = update_wrapper(partial(factory, transport=disconnected), factory)
+            client = CoreApiKeyAccess(root, **options, auth_method=auth, model_factory=adapter)
+            client.endpoint = route["endpoint"]
+            return client
+
+        self.factories["api_model_access_factory"] = access
+        self.core = self.reopen()
+        member = self.member(bind_account=False, start=False)
+        routes = [(preset.service_id, preset.provider, {
+            "auth_method": preset.auth_method, "model": "offline-test"}) for preset in API_KEY_PROVIDERS]
+        routes.extend(("custom-" + protocol, "Custom", {"model": "custom-test", "protocol": protocol,
+                       "endpoint": "https://example.invalid/v1/" + path}) for protocol, path in (
+            ("openai-chat", "chat/completions"), ("openai-responses", "responses"), ("anthropic", "messages")))
+        routes.append(("local", "Custom", {"model": "local-test", "auth_method": "none",
+                                           "endpoint": "http://127.0.0.1:11434/v1/chat/completions"}))
+        with CoreService(self.core) as service:
+            for number, (name, provider, options) in enumerate(routes):
+                with self.subTest(connection=name, provider=provider):
+                    self.core.register_api_key(name, provider, **options)
+                    if options.get("auth_method") != "none":
+                        self.core.model_access(name).set_key("offline-test-key")
+                    before = service.request("read", member_id=member)["result"]
+                    assigned = service.request("connection_assign", connection_id=name, member_id=member,
+                        expected_generation=before["generation"], operation_id=uuid4().hex,
+                        expected_version=self.core.member_account(member)["version"])
+                    self.assertEqual(assigned["status"], "known", assigned)
+                    op = uuid4().hex
+                    command = dict(member_id=member, operation_id=op, objective="Independent request")
+                    self.assertEqual(service.request("run", **command)["status"], "known")
+                    receipt = self.completed(service, op)["result"]
+                    self.assertTrue(requests, receipt)
+                    self.assertEqual(requests[-1], self.core.connection(name)["endpoint"])
+                    self.assertEqual(receipt["state"], "settled", receipt)
+                    self.assertTrue(receipt["outcome"]["automatic"])
+                    self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
+                    current = self.core.brain(member, "read")["result"]["brain"]
+                    self.assertEqual(current["connection"]["connection_id"], name)
+                    self.assertEqual(current["generation"], before["generation"] + 2)
+                    self.assertEqual(service.request("run", **command)["result"], receipt)
+                    self.assertEqual(len(requests), number + 1)
+
+
+class SubscriptionRecoveryTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    member = fixtures.CoreRuntimeTests.member
+    reopen = fixtures.CoreRuntimeTests.reopen
+    completed = chat.PrivateChatTests.completed
+    final = staticmethod(fixtures.CoreRuntimeTests.final)
+    choose = staticmethod(fixtures.CoreRuntimeTests.choose)
+
+    @staticmethod
+    def lost(request):
+        raise ModelStepError("model_timeout", uncertain=True)
+
+    def test_service_resume_of_held_foreground_subscription_recovers_the_exact_resume(self):
+        member, op, resumed = self.member(), uuid4().hex, uuid4().hex
+
+        def hold(request):
+            raise AuthRequired("credential_required")
+
+        self.steps.extend((hold, self.lost))
+        held = self.core.brain(member, "run", operation_id=op, objective="Once")
+        self.assertEqual(held["result"]["operation_state"], "auth_required", held)
+        with CoreService(self.reopen()) as service:
+            service.request("resume", member_id=member, operation_id=resumed)
+            receipt = self.completed(service, resumed)["result"]
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertEqual(receipt["outcome"]["target_operation_id"], op)
+            self.assertTrue(receipt["outcome"]["automatic"])
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+            self.assertEqual(len(self.model_requests), 2)
+
+    def test_allocated_foreground_work_can_recover_without_reselecting_the_interrupted_activity(self):
+        member, original, follow = self.member(), uuid4().hex, uuid4().hex
+        self.steps.extend((self.lost, self.final("Independent work")))
+        first = [{"member_id": member, "operation_id": original, "objective": "Selected task"}]
+        command = uuid4().hex
+        lost = self.core.allocate_activities(first, command)
+        self.assertEqual(lost["result"]["activity"]["result"]["operation_state"], "unknown", lost)
+        replay = self.core.allocate_activities(first, command)
+        self.assertEqual(replay["result"]["activity"]["result"]["operation_state"], "unknown", replay)
+        self.assertEqual(len(self.model_requests), 1)
+        second = [{"member_id": member, "operation_id": follow, "objective": "New task"}]
+        recovered = self.core.allocate_activities(second, uuid4().hex)
+        self.assertEqual(recovered["status"], "known", recovered)
+        outcome = recovered["result"]["activity"]["result"]
+        self.assertEqual(outcome["operation_state"], "completed", outcome)
+        self.assertEqual(outcome["brain"]["generation"], 2)
+        self.assertEqual(len(self.model_requests), 2)
+
+    def test_inflight_foreground_work_cannot_be_released_by_another_facade(self):
+        from concurrent.futures import ThreadPoolExecutor
+        member = self.member()
+        entered, release = threading.Event(), threading.Event()
+
+        def working(request):
+            entered.set()
+            self.assertTrue(release.wait(8))
+            return self.final("Finished without interruption")
+
+        self.steps.append(working)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(self.core.brain, member, "run", operation_id=uuid4().hex, objective="First")
+            try:
+                self.assertTrue(entered.wait(5))
+                observer = self.reopen()
+                attempt = observer.brain(member, "run", operation_id=uuid4().hex, objective="Second")
+                self.assertEqual(attempt["status"], "rejected", attempt)
+                self.assertEqual(observer.brain(member, "read")["result"]["brain"]["generation"], 1)
+                self.assertEqual(len(self.model_requests), 1)
+            finally:
+                release.set()
+            self.assertEqual(result.result(timeout=5)["result"]["operation_state"], "completed")
+
+    def test_foreground_subscription_releases_only_on_independent_work_and_preserves_the_original(self):
+        member, op = self.member(), uuid4().hex
+        self.steps.extend((self.lost, self.final("A separate request")))
+        command = dict(operation_id=op, objective="Original")
+        original = self.core.brain(member, "run", **command)
+        self.assertEqual(original["result"]["operation_state"], "unknown", original)
+        self.core = self.reopen()
+        self.assertEqual(self.core.brain(member, "run", **command)["result"], original["result"])
+        self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
+        fresh = self.core.brain(member, "run", operation_id=uuid4().hex, objective="New work")
+        self.assertEqual(fresh["result"]["operation_state"], "completed", fresh)
+        self.assertEqual(len(self.model_requests), 2)
+        self.assertEqual(self.core.brain(member, "lookup", operation_id=op)["result"], original["result"])
+        self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+        closed = next(a for a in self.core.resource_snapshot()["activities"] if a["operation_id"] == op)
+        self.assertTrue(closed["automatic"])
+        fence = self.core.brain(member, "lookup", operation_id=closed["fenced_by"])
+        self.assertEqual(fence["result"]["previous_operation"]["operation_id"], op)
+
+    def test_independent_service_run_can_follow_an_interrupted_foreground_subscription(self):
+        member, op = self.member(), uuid4().hex
+        self.steps.extend((self.lost, self.final("Independent service request")))
+        first = self.core.brain(member, "run", operation_id=op, objective="Foreground")
+        self.assertEqual(first["result"]["operation_state"], "unknown", first)
+        with CoreService(self.reopen()) as service:
+            fresh = uuid4().hex
+            started = service.request("run", member_id=member, operation_id=fresh, objective="New input")
+            self.assertEqual(started["status"], "known", started)
+            receipt = self.completed(service, fresh)["result"]
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed", receipt)
+            self.assertEqual(len(self.model_requests), 2)
+            self.assertEqual(self.core.brain(member, "lookup", operation_id=op)["result"], first["result"])
+
+    def test_service_recovers_a_foreground_claim_before_another_member_needs_the_account(self):
+        member, other, op = self.member(), self.member("Second"), uuid4().hex
+        self.steps.extend((self.lost, self.final("Separate request")))
+        first = self.core.brain(member, "run", operation_id=op, objective="Interrupted")
+        self.assertEqual(first["result"]["operation_state"], "unknown")
+        self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+            self.assertEqual(len(self.model_requests), 1)
+            fresh = uuid4().hex
+            started = service.request("run", member_id=other, operation_id=fresh, objective="New work")
+            self.assertEqual(started["status"], "known", started)
+            receipt = self.completed(service, fresh)["result"]
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed", receipt)
+            self.assertEqual(len(self.model_requests), 2)
+            self.assertEqual(self.core.brain(member, "lookup", operation_id=op)["result"], first["result"])
+
+    def test_missing_service_receipt_does_not_prove_a_foreground_claim(self):
+        member, op = self.member(), uuid4().hex
+        self.steps.append(self.lost)
+        with CoreService(self.core, auto_isolate_models=False) as service:
+            service.request("run", member_id=member, operation_id=op, objective="Once")
+            self.assertEqual(self.completed(service, op)["result"]["state"], "unknown")
+        with closing(sqlite3.connect(self.root / "service" / "receipts.sqlite3")) as db:
+            db.execute("DELETE FROM receipts WHERE operation_id=?", (op,))
+            db.commit()
+        with CoreService(self.reopen()) as service:
+            check = service.request("model_recovery_check", member_id=member, target_operation_id=op)
+            self.assertEqual(check["status"], "rejected", check)
+            self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 1)
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
+            self.assertEqual(len(self.model_requests), 1)
+
+    def test_service_reconciles_lost_foreground_release_without_rotating_again(self):
+        member, op = self.member(), uuid4().hex
+        self.steps.append(self.lost)
+        self.core.brain(member, "run", operation_id=op, objective="Once")
+        with closing(sqlite3.connect(self.root / "resources" / "ledger.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER lose_commit BEFORE INSERT ON grants WHEN new.state='ended'
+                        BEGIN SELECT RAISE(ABORT, 'fixture unavailable'); END""")
+            fresh = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Independent")
+            self.assertEqual(fresh["status"], "rejected", fresh)
+            db.execute("DROP TRIGGER lose_commit")
+        self.assertEqual(self.core.brain(member, "read")["result"]["brain"]["generation"], 2)
+        self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 2)
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+            self.assertEqual(len(self.model_requests), 1)
+
+    def test_unrelated_rotation_cannot_release_a_foreground_account(self):
+        member, op = self.member(), uuid4().hex
+        self.steps.append(self.lost)
+        first = self.core.brain(member, "run", operation_id=op, objective="Once")
+        original = first["result"]["brain"]
+        changed = self.core.rotate_model(member, original["connection"]["connection_id"],
+                                         original["generation"], uuid4().hex)
+        self.assertEqual(changed["status"], "known", changed)
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("read", member_id=member)["result"]["generation"], 2)
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
+            self.assertEqual(len(self.model_requests), 1)
+
+    def test_foreground_may_not_bypass_manual_recovery_of_a_service_request(self):
+        member, op = self.member(), uuid4().hex
+        self.steps.append(self.lost)
+        with CoreService(self.core, auto_isolate_models=False) as service:
+            service.request("run", member_id=member, operation_id=op, objective="Once")
+            self.assertEqual(self.completed(service, op)["result"]["state"], "unknown")
+        fresh = self.reopen().brain(member, "run", operation_id=uuid4().hex, objective="Separate")
+        self.assertEqual(fresh["status"], "rejected", fresh)
+        self.assertEqual(len(self.model_requests), 1)
+        self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
+
+    def test_uncertain_compaction_after_settled_tools_is_isolated_without_resending(self):
+        self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=32000,
+            auto_compact_token_limit=4000, retained_history_tokens=1000))
+        member, op = self.member(), uuid4().hex
+
+        def large(request):
+            result = self.choose("memories.catalog", {}, "directory")(request)
+            result["output"].extend(self.final("x" * 18000)["output"])
+            result["usage"] = {"input_tokens": 20, "output_tokens": 4000}
+            return result
+
+        self.steps.extend((self.choose("tools.connect", {"capability": "memories"}, "connect"), large,
+                           self.lost, self.final("New work")))
+        with CoreService(self.core) as service:
+            service.request("run", member_id=member, operation_id=op, objective="Summarize this turn")
+            receipt = self.completed(service, op)["result"]
+            self.assertEqual(len(self.model_requests), 3, receipt)
+            self.assertFalse(self.model_requests[-1].get("tools"))
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertTrue(receipt["outcome"]["automatic"])
+            self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
+            fresh = uuid4().hex
+            service.request("run", member_id=member, operation_id=fresh, objective="New work")
+            result = self.completed(service, fresh)["result"]
+            self.assertEqual(result["outcome"]["operation_state"], "completed", result)
+            self.assertEqual(len(self.model_requests), 4)
+
+    def test_mismatched_account_version_keeps_the_original_owner_across_restart(self):
+        member, op = self.member(), uuid4().hex
+        self.steps.append(self.lost)
+        with CoreService(self.core, auto_isolate_models=False) as service:
+            service.request("run", member_id=member, operation_id=op, objective="Once")
+            receipt = self.completed(service, op)["result"]
+            self.assertEqual(receipt["state"], "unknown")
+            generation = service.request("read", member_id=member)["result"]["generation"]
+        receipt["outcome"]["account_binding"]["version"] += 1
+        with closing(sqlite3.connect(self.root / "service" / "receipts.sqlite3")) as db:
+            db.execute("UPDATE receipts SET outcome=? WHERE operation_id=?", (json.dumps(receipt["outcome"]), op))
+            db.commit()
+        with CoreService(self.reopen()) as service:
+            checked = service.request("model_recovery_check", member_id=member, target_operation_id=op)
+            self.assertEqual(checked["reason"], "model_recovery_unavailable", checked)
+            self.assertEqual(service.request("lookup", operation_id=op)["result"]["state"], "unknown")
+            self.assertEqual(service.request("read", member_id=member)["result"]["generation"], generation)
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
+            self.assertEqual(len(self.model_requests), 1)
 
 
 class DeepSeekRecoveryTests(unittest.TestCase):
@@ -58,8 +347,224 @@ class DeepSeekRecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         return {"member_id": self.target, "target_operation_id": self.original}
 
-    def test_review_correlates_the_original_and_does_not_dispatch(self):
+    def hold_for_resume(self):
+        exchange = self.exchange
+        def hold(*args, **kwargs):
+            self.exchange = exchange
+            return 429, b"{}"
+        self.exchange = hold
+        op = uuid4().hex
+        first = self.core.brain(self.target, "run", operation_id=op, objective="Pause this task")
+        self.assertEqual(first["result"]["operation_state"], "held", first)
+        return op
+
+    def test_service_can_resume_an_exact_foreground_api_turn_after_key_restoration(self):
+        access = self.core.model_access("deepseek-flash")
+        access.remove_key()
+        original = uuid4().hex
+        paused = self.core.brain(self.target, "run", operation_id=original, objective="Pause for key")
+        self.assertEqual(paused["result"]["operation_state"], "auth_required", paused)
+        self.assertEqual(self.sent, [])
+        access.set_key("offline-test-key")
+        with CoreService(self.reopen()) as service:
+            resume = uuid4().hex
+            service.request("resume", member_id=self.target, operation_id=resume)
+            receipt = self.completed(service, resume)["result"]
+            self.assertEqual(receipt["outcome"]["target_operation_id"], original)
+            self.assertTrue(receipt["outcome"].get("automatic"), receipt)
+            self.assertEqual(len(self.sent), 1)
+
+    def test_temporary_worker_denial_does_not_consume_a_foreground_api_resume(self):
+        original = self.hold_for_resume()
         with CoreService(self.core) as service:
+            with patch.object(self.core._resources, "_worker_reason", return_value="local_capacity_busy"):
+                failed = uuid4().hex
+                service.request("resume", member_id=self.target, operation_id=failed)
+                denial = self.completed(service, failed)["result"]
+                self.assertEqual(denial["outcome"]["reason"], "local_capacity_busy", denial)
+            self.assertEqual(self.sent, [])
+            retry = uuid4().hex
+            service.request("resume", member_id=self.target, operation_id=retry)
+            receipt = self.completed(service, retry)["result"]
+            self.assertEqual(receipt["outcome"]["target_operation_id"], original)
+            self.assertTrue(receipt["outcome"].get("automatic"), receipt)
+            self.assertEqual(len(self.sent), 1)
+            self.assertEqual(service.request("lookup", operation_id=failed)["result"], denial)
+
+    def test_service_resume_of_a_foreground_api_call_acquires_a_recoverable_claim(self):
+        original = self.hold_for_resume()
+        with CoreService(self.reopen()) as service:
+            resume = uuid4().hex
+            service.request("resume", member_id=self.target, operation_id=resume)
+            receipt = self.completed(service, resume)["result"]
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertEqual(receipt["outcome"]["target_operation_id"], original)
+            self.assertTrue(receipt["outcome"]["automatic"])
+            self.assertEqual(len(self.sent), 1)
+
+    def test_foreground_call_cannot_bypass_the_unconfirmed_service_resume(self):
+        original = self.hold_for_resume()
+        with CoreService(self.reopen(), auto_isolate_models=False) as service:
+            resume = uuid4().hex
+            service.request("resume", member_id=self.target, operation_id=resume)
+            self.assertEqual(self.completed(service, resume)["result"]["state"], "unknown")
+        blocked = self.reopen().brain(self.target, "run", operation_id=uuid4().hex, objective="Independent")
+        self.assertEqual(blocked["status"], "rejected", blocked)
+        with CoreService(self.reopen()) as service:
+            verified = service.request("lookup", operation_id=resume)["result"]
+            self.assertEqual(verified["state"], "settled", verified)
+            self.assertEqual(verified["outcome"]["target_operation_id"], original)
+            self.assertTrue(verified["outcome"]["automatic"])
+            self.assertEqual(len(self.sent), 1)
+
+    def test_foreground_direct_calls_keep_unknown_receipts_and_accept_independent_work(self):
+        command = dict(operation_id=uuid4().hex, objective="Original")
+        original = self.core.brain(self.target, "run", **command)
+        self.assertEqual(original["result"]["operation_state"], "unknown", original)
+        self.core = self.reopen()
+        self.assertEqual(self.core.brain(self.target, "run", **command)["result"], original["result"])
+        self.assertEqual(len(self.sent), 1)
+        fresh = self.core.brain(self.target, "run", operation_id=uuid4().hex, objective="New work")
+        self.assertEqual(fresh["result"]["operation_state"], "completed", fresh)
+        self.assertEqual(fresh["result"]["brain"]["generation"], original["result"]["brain"]["generation"] + 1)
+        lookup = self.core.brain(self.target, "lookup", operation_id=command["operation_id"])
+        self.assertEqual(lookup["result"], original["result"])
+        self.assertEqual(len(self.sent), 2)
+
+    def test_service_run_after_an_interrupted_foreground_direct_turn_uses_the_new_generation(self):
+        op = uuid4().hex
+        first = self.core.brain(self.target, "run", operation_id=op, objective="Foreground")
+        self.assertEqual(first["result"]["operation_state"], "unknown", first)
+        with CoreService(self.reopen()) as service:
+            fresh = uuid4().hex
+            started = service.request("run", member_id=self.target, operation_id=fresh, objective="Independent")
+            self.assertEqual(started["status"], "known", started)
+            receipt = self.completed(service, fresh)["result"]
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed", receipt)
+            self.assertEqual(len(self.sent), 2)
+            self.assertEqual(self.core.brain(self.target, "lookup", operation_id=op)["result"], first["result"])
+
+    def test_lost_stream_is_isolated_before_the_next_message_without_replay(self):
+        with CoreService(self.core) as service:
+            chat = service.request("conversation_open", member_id=self.target,
+                operation_id=uuid4().hex)["result"]["conversation_id"]
+            sent = service.request("conversation_send", conversation_id=chat,
+                body="First private question", operation_id=uuid4().hex)
+            original = sent["result"]["wake"]["operation_id"]
+            receipt = self.completed(service, original)["result"]
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
+            self.assertEqual(receipt["outcome"]["reason"], "model_stream_unconfirmed")
+            control = service.request("lookup", operation_id=receipt["outcome"]["fenced_by"])["result"]
+            self.assertTrue(control["outcome"]["automatic"])
+            self.assertEqual(control["outcome"]["target_operation_id"], original)
+            self.assertEqual(len(self.sent), 1)
+            page = service.request("conversation_history", conversation_id=chat, before=0, limit=32)
+            wake = page["result"]["messages"][0]["wake"]
+            self.assertEqual(wake["activity_state"], "isolated")
+            self.assertTrue(wake["automatic"])
+            follow = service.request("conversation_send", conversation_id=chat,
+                body="Independent request", operation_id=uuid4().hex)
+            fresh = follow["result"]["wake"]
+            self.assertEqual(fresh["state"], "admitted", follow)
+            result = self.completed(service, fresh["operation_id"])
+            self.assertEqual(result["result"]["outcome"]["operation_state"], "completed")
+            self.assertEqual(len(self.sent), 2)
+
+    def test_concurrent_workers_can_recheck_api_and_subscription_grants_without_losing_either(self):
+        from reef.core._impl import activity
+
+        # The unrelated member must not have an independent startup wake.
+        service = self.enterContext(CoreService(self.core))
+        other = self.member("Second", start=False)
+        self.steps.append(fixtures.CoreRuntimeTests.final("Independent result"))
+        both_reserved = threading.Barrier(2)
+        reserve = activity.reserve
+
+        def align_workers(core, member, operation, *args, **kwargs):
+            if core._resources.owner(member):
+                # Both service workers have a reservation. Exercise concurrent
+                # validation before either worker can claim or send anything.
+                both_reserved.wait(5)
+            return reserve(core, member, operation, *args, **kwargs)
+
+        with patch.object(activity, "reserve", side_effect=align_workers):
+            first, second = uuid4().hex, uuid4().hex
+            for target, op in ((self.target, first), (other, second)):
+                accepted = service.request("run", member_id=target, operation_id=op, objective="Once")
+                self.assertEqual(accepted["status"], "known", accepted)
+            api = self.completed(service, first)["result"]
+            subscription = self.completed(service, second)["result"]
+            self.assertTrue(api["outcome"].get("automatic"), api)
+            self.assertEqual(subscription["outcome"].get("operation_state"), "completed", subscription)
+            occupancy = self.core.resource_snapshot()["occupancy"]
+            self.assertEqual((occupancy["workers"], occupancy["account_owners"]), (0, 0))
+            self.assertEqual((len(self.sent), len(self.model_requests)), (1, 1))
+
+    def test_initial_binding_can_overlap_another_members_service_admission(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+        from reef.core._impl import activity
+
+        service = self.enterContext(CoreService(self.core))
+        other = self.member("First use", start=False)
+        self.steps.append(fixtures.CoreRuntimeTests.final("Independent result"))
+        binding, waiting, release = threading.Event(), threading.Event(), threading.Event()
+        admit_memory = self.core._memory_binding_admission
+        reserve = activity.reserve
+
+        @contextmanager
+        def pause_binding(member):
+            with admit_memory(member):
+                if member == other:
+                    binding.set()
+                    self.assertTrue(release.wait(5))
+                yield
+
+        def observe_admission(core, member, *args, **kwargs):
+            if member == self.target:
+                waiting.set()
+            return reserve(core, member, *args, **kwargs)
+
+        with ThreadPoolExecutor(1) as pool, \
+                patch.object(self.core, "_memory_binding_admission", pause_binding), \
+                patch.object(activity, "reserve", side_effect=observe_admission):
+            first, second = uuid4().hex, uuid4().hex
+            try:
+                service.request("run", member_id=other, operation_id=first, objective="First task")
+                self.assertTrue(binding.wait(5))
+                api = pool.submit(service.request, "run", member_id=self.target,
+                                  operation_id=second, objective="Separate task")
+                self.assertTrue(waiting.wait(5))
+                with self.assertRaises(TimeoutError):
+                    api.result(timeout=.1)
+            finally:
+                release.set()
+            self.assertEqual(api.result(timeout=5)["status"], "known")
+            self.assertEqual(self.completed(service, first)["result"]["outcome"]["operation_state"], "completed")
+            self.assertTrue(self.completed(service, second)["result"]["outcome"]["automatic"])
+            self.assertEqual((len(self.sent), len(self.model_requests)), (1, 1))
+
+    def test_startup_isolates_an_existing_unconfirmed_stream_without_a_second_prompt(self):
+        with CoreService(self.core, auto_isolate_models=False) as service:
+            self.interrupt_stream(service)
+            before = service.request("read", member_id=self.target)["result"]["generation"]
+        with CoreService(self.reopen()) as service:
+            receipt = service.request("lookup", operation_id=self.original)["result"]
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
+            self.assertTrue(receipt["outcome"]["automatic"])
+            service.poll_startup_wakes()
+            self.assertEqual(service.request("read", member_id=self.target)["result"]["generation"], before + 1)
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["restart_recovery"])
+            self.assertEqual(len(self.sent), 1)
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("lookup", operation_id=self.original)["result"], receipt)
+            self.assertEqual(service.request("read", member_id=self.target)["result"]["generation"], before + 1)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_review_correlates_the_original_and_does_not_dispatch(self):
+        with CoreService(self.core, auto_isolate_models=False) as service:
             args = self.interrupt_stream(service)
             refused = service.request("conversation_send", conversation_id=self.chat,
                 body="Next question", operation_id=uuid4().hex)
@@ -71,6 +576,9 @@ class DeepSeekRecoveryTests(unittest.TestCase):
             self.assertEqual(review["provider"], "DeepSeek")
             self.assertEqual(review["reason"], "model_stream_unconfirmed")
             self.assertEqual(review["model_requests"], 1)
+            occupancy = service.request("resources")["result"]["occupancy"]
+            self.assertEqual(occupancy["unresolved"], 1)
+            self.assertEqual(occupancy["account_owners"], 0)
             self.assertEqual(len(review["confirmation"]), 64)
             self.assertNotIn("First private question", str(review))
             self.assertNotIn("offline-test-key", str(review))
@@ -79,7 +587,7 @@ class DeepSeekRecoveryTests(unittest.TestCase):
                 target_operation_id=uuid4().hex)["status"], "rejected")
 
     def test_confirmation_is_bound_to_one_turn_and_allows_only_new_work(self):
-        with CoreService(self.core) as service:
+        with CoreService(self.core, auto_isolate_models=False) as service:
             args = self.interrupt_stream(service)
             checked = service.request("model_recovery_check", **args)["result"]
             command = {**args, "operation_id": uuid4().hex, "confirmation": checked["confirmation"]}
@@ -148,19 +656,13 @@ class DeepSeekRecoveryTests(unittest.TestCase):
             finally:
                 release.set()
             resumed = self.completed(service, resume)["result"]
-            self.assertEqual(resumed["state"], "unknown", resumed)
-            self.assertEqual(history()["activity_state"], "unknown")
+            self.assertEqual(resumed["state"], "settled", resumed)
             self.assertEqual(history()["reason"], "model_stream_unconfirmed")
-            target = {"member_id": self.target, "target_operation_id": original}
-            check = service.request("model_recovery_check", **target)
-            self.assertEqual(check["status"], "known", check)
-            fence = uuid4().hex
-            isolated = service.request("model_recovery_fence", **target, operation_id=fence,
-                confirmation=check["result"]["confirmation"])
-            self.assertEqual(isolated["status"], "known", isolated)
             self.assertEqual(history()["activity_state"], "isolated")
-            resumed = service.request("lookup", operation_id=resume)["result"]
-            self.assertEqual(resumed["outcome"]["fenced_by"], fence)
+            self.assertTrue(history()["automatic"])
+            control = service.request("lookup", operation_id=resumed["outcome"]["fenced_by"])["result"]
+            self.assertEqual(control["outcome"]["target_operation_id"], original)
+            self.assertEqual(service.request("lookup", operation_id=original)["result"], first)
             self.assertEqual(resumed["outcome"]["operation_state"], "unknown")
             self.assertEqual(len(self.sent), 1)
         with CoreService(self.reopen()) as service:
@@ -171,14 +673,9 @@ class DeepSeekRecoveryTests(unittest.TestCase):
             service.poll_startup_wakes()
             original = self.core.startup_wake(self.target)["operation_id"]
             first = self.completed(service, original)
-            self.assertEqual(first["result"]["state"], "unknown", first)
-            target = {"member_id": self.target, "target_operation_id": original}
-            checked = service.request("model_recovery_check", **target)
-            self.assertEqual(checked["status"], "known", checked)
-            self.assertEqual(checked["result"]["request_kind"], "autonomous")
-            isolated = service.request("model_recovery_fence", **target, operation_id=uuid4().hex,
-                confirmation=checked["result"]["confirmation"])
-            self.assertEqual(isolated["status"], "known", isolated)
+            self.assertEqual(first["result"]["state"], "settled", first)
+            self.assertEqual(first["result"]["outcome"]["operation_state"], "unknown")
+            self.assertTrue(first["result"]["outcome"]["automatic"])
             service.poll_startup_wakes()
             self.assertEqual(len(self.sent), 1)
             task = uuid4().hex
@@ -188,7 +685,7 @@ class DeepSeekRecoveryTests(unittest.TestCase):
             self.assertEqual(len(self.sent), 2)
 
     def test_unsettled_tool_or_second_request_blocks_isolation_even_with_a_previous_review(self):
-        with CoreService(self.core) as service:
+        with CoreService(self.core, auto_isolate_models=False) as service:
             args = self.interrupt_stream(service)
             review = service.request("model_recovery_check", **args)["result"]
             with closing(sqlite3.connect(self.root / "resources" / "ledger.sqlite3")) as db:
@@ -208,8 +705,45 @@ class DeepSeekRecoveryTests(unittest.TestCase):
             self.assertEqual(service.request("read", member_id=self.target)["result"]["generation"],
                              review["generation"])
 
+    def test_malformed_or_contradictory_receipts_never_allow_isolation(self):
+        with CoreService(self.core, auto_isolate_models=False) as service:
+            args = self.interrupt_stream(service)
+            outcome = service.request("lookup", operation_id=self.original)["result"]["outcome"]
+        invalid = [("unknown", {**outcome, "generation": 9}),
+                   ("unknown", {**outcome, "turn_id": uuid4().hex}),
+                   ("settled", {**outcome, "operation_state": "held", "brain_state": "held"}),
+                   ("unknown", []), ("unknown", None), ("unknown", 9),
+                   ("running", False), ("running", {"turn_id": uuid4().hex}),
+                   ("accepted", {"generation": 5}), ("running", {"target_operation_id": 3})]
+        for state, value in invalid:
+            with self.subTest(state=state, outcome=value):
+                with closing(sqlite3.connect(self.root / "service" / "receipts.sqlite3")) as db:
+                    db.execute("UPDATE receipts SET state=?,outcome=? WHERE operation_id=?",
+                               (state, json.dumps(value), self.original))
+                    db.commit()
+                with CoreService(self.reopen()) as service:
+                    check = service.request("model_recovery_check", **args)
+                    self.assertEqual(check["status"], "rejected", check)
+                    generation = service.request("read", member_id=self.target)["result"]["generation"]
+                    self.assertEqual(generation, outcome["generation"])
+                    self.assertEqual(len(self.sent), 1)
+
+    def test_a_different_uncertain_dispatch_cannot_release_the_original_turn_at_startup(self):
+        with CoreService(self.core, auto_isolate_models=False) as service:
+            args = self.interrupt_stream(service)
+            generation = service.request("read", member_id=self.target)["result"]["generation"]
+        with closing(sqlite3.connect(self.root / "resources" / "ledger.sqlite3")) as db:
+            db.execute("UPDATE dispatches SET dispatch_id=? WHERE operation_id=?", (uuid4().hex, self.original))
+            db.commit()
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("read", member_id=self.target)["result"]["generation"], generation)
+            self.assertEqual(service.request("model_recovery_check", **args)["reason"], "effects_unresolved")
+            blocked = service.request("run", member_id=self.target, operation_id=uuid4().hex, objective="Fresh")
+            self.assertEqual(blocked["reason"], "original_operation_unresolved")
+            self.assertEqual(len(self.sent), 1)
+
     def test_interruption_before_rotation_only_allows_lookup_of_the_pending_control(self):
-        with CoreService(self.core) as service:
+        with CoreService(self.core, auto_isolate_models=False) as service:
             args = self.interrupt_stream(service)
             review = service.request("model_recovery_check", **args)["result"]
             control = uuid4().hex
@@ -232,8 +766,116 @@ class DeepSeekRecoveryTests(unittest.TestCase):
             self.assertEqual(service.request("model_recovery_check", **args)["status"], "known")
             self.assertEqual(len(self.sent), 1)
 
-    def test_lost_resource_commit_reconciles_only_the_recorded_rotation_at_restart(self):
+    def test_operator_stop_prevents_deferred_automatic_isolation(self):
+        with CoreService(self.core) as service, closing(sqlite3.connect(self.root / "service" / "receipts.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER lose_journal BEFORE INSERT ON receipts WHEN new.action='model_recovery_fence'
+                        BEGIN SELECT RAISE(ABORT, 'fixture unavailable'); END""")
+            args = self.interrupt_stream(service)
+            stop = uuid4().hex
+            service.request("activity_stop", **args, operation_id=stop)
+            self.completed(service, stop)
+            db.execute("DROP TRIGGER lose_journal")
+            # Let maintenance pass the first retry window while the service stays open.
+            tick = threading.Event()
+            with patch.object(service, "poll_autonomy", side_effect=tick.set):
+                for _ in range(2):
+                    self.assertTrue(tick.wait(4))
+                    tick.clear()
+            receipt = service.request("lookup", operation_id=self.original)["result"]
+            self.assertEqual(receipt["state"], "unknown", receipt)
+        with CoreService(self.reopen()) as service:
+            receipt = service.request("lookup", operation_id=self.original)["result"]
+            self.assertEqual(receipt["state"], "unknown", receipt)
+            self.assertEqual(service.request("read", member_id=self.target)["result"]["generation"], 1)
+            self.assertEqual(len(self.sent), 1)
+
+    def test_automatic_isolation_repairs_a_lost_worker_receipt_without_a_restart(self):
+        with CoreService(self.core) as service, closing(sqlite3.connect(self.root / "service" / "receipts.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER lose_receipt BEFORE UPDATE ON receipts
+                        WHEN new.action='run' AND new.state='unknown'
+                        BEGIN SELECT RAISE(ABORT, 'fixture unavailable'); END""")
+            self.original = uuid4().hex
+            finished, perform = threading.Event(), service._perform
+
+            def worker(*args):
+                perform(*args)
+                finished.set()
+
+            with patch.object(service, "_perform", worker):
+                request = service.request("run", member_id=self.target, operation_id=self.original, objective="Once")
+                self.assertEqual(request["status"], "known", request)
+                self.assertTrue(finished.wait(5))
+            db.execute("DROP TRIGGER lose_receipt")
+            self.assert_automatically_isolated(service, 2)
+            receipt = service.request("lookup", operation_id=self.original)["result"]
+            self.assertEqual(receipt["outcome"]["reason"], "model_stream_unconfirmed")
+
+    def test_a_temporary_loss_of_the_dispatch_observation_does_not_require_a_restart(self):
+        with CoreService(self.core) as service, closing(sqlite3.connect(self.root / "resources" / "ledger.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER lose_dispatch BEFORE UPDATE ON dispatches WHEN new.state='unknown'
+                        BEGIN SELECT RAISE(ABORT, 'fixture unavailable'); END""")
+            op = uuid4().hex
+            accepted = service.request("run", member_id=self.target, operation_id=op, objective="Offline once")
+            self.assertEqual(accepted["status"], "known", accepted)
+            outcome = self.completed(service, op)["result"]
+            self.assertEqual(outcome["state"], "unknown", outcome)
+            self.original = op
+            db.execute("DROP TRIGGER lose_dispatch")
+            self.assert_automatically_isolated(service, outcome["outcome"]["generation"] + 1)
+
+    def test_automatic_isolation_repairs_a_lost_handoff_without_an_operator_or_restart(self):
         with CoreService(self.core) as service:
+            with patch.object(self.core, "rotate_model", side_effect=OSError("interrupted handoff")) as rotate:
+                self.interrupt_stream(service)
+                generation = service.request("read", member_id=self.target)["result"]["generation"]
+                first = rotate.call_args.args[-1]
+            self.assert_automatically_isolated(service, generation + 1)
+            failed = service.request("lookup", operation_id=first)["result"]
+            self.assertEqual(failed["state"], "refused")
+            self.assertEqual(failed["outcome"]["reason"], "model_rotation_not_applied")
+
+    def test_automatic_isolation_rechecks_after_local_journal_becomes_available(self):
+        with CoreService(self.core) as service, closing(sqlite3.connect(self.root / "service" / "receipts.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER lose_journal BEFORE INSERT ON receipts WHEN new.action='model_recovery_fence'
+                        BEGIN SELECT RAISE(ABORT, 'fixture unavailable'); END""")
+            self.interrupt_stream(service)
+            generation = service.request("read", member_id=self.target)["result"]["generation"]
+            db.execute("DROP TRIGGER lose_journal")
+            self.assert_automatically_isolated(service, generation + 1)
+
+    def test_automatic_isolation_retries_a_local_fence_storage_error(self):
+        with CoreService(self.core) as service, closing(sqlite3.connect(self.root / "harness" / "harness.sqlite")) as db:
+            db.execute("""CREATE TRIGGER unavailable BEFORE INSERT ON interruptions
+                        BEGIN SELECT RAISE(ABORT, 'temporary failure'); END""")
+            self.interrupt_stream(service)
+            db.execute("DROP TRIGGER unavailable")
+            self.assert_automatically_isolated(service, 2)
+
+    def test_automatic_isolation_repairs_a_lost_local_commit_without_an_operator_or_restart(self):
+        with CoreService(self.core) as service, closing(sqlite3.connect(self.root / "resources" / "ledger.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER lose_commit BEFORE INSERT ON grants WHEN new.state='ended'
+                        BEGIN SELECT RAISE(ABORT, 'fixture unavailable'); END""")
+            self.interrupt_stream(service)
+            generation = service.request("read", member_id=self.target)["result"]["generation"]
+            db.execute("DROP TRIGGER lose_commit")
+            with patch("shutil.disk_usage") as usage:
+                usage.return_value.free = 1024
+                self.assert_automatically_isolated(service, generation)
+
+    def assert_automatically_isolated(self, service, generation):
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            receipt = service.request("lookup", operation_id=self.original)["result"]
+            if receipt["state"] == "settled":
+                break
+            time.sleep(.03)
+        self.assertEqual(receipt["state"], "settled", receipt)
+        self.assertTrue(receipt["outcome"]["automatic"])
+        self.assertEqual(service.request("read", member_id=self.target)["result"]["generation"], generation)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_lost_resource_commit_reconciles_only_the_recorded_rotation_at_restart(self):
+        with CoreService(self.core, auto_isolate_models=False) as service:
             args = self.interrupt_stream(service)
             checked = service.request("model_recovery_check", **args)["result"]
             command = {**args, "operation_id": uuid4().hex, "confirmation": checked["confirmation"]}

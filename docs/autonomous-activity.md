@@ -168,8 +168,11 @@ local service worker is still active. A grant is provably unused only when the
 original brain lookup reports `operation_not_found`, no executor or turn was
 attached, and no dispatch exists. That grant can end without replay. A confirmed
 terminal brain with all dispatches settled can also end. Known holds, including
-lost authorization, still require explicit recovery. An uncertain activity
-retains its account while its defunct local worker releases its permit.
+lost authorization, still require explicit recovery. Before consulting the
+decision model, Core can [isolate a locally settled, uncertain inference](desktop-service.md#recover-an-interrupted-model-request)
+and release its account. The original timer or wake is spent. A pending startup
+invitation for the same member is blocked for that startup. Other unresolved
+activities keep their account after the local worker releases its permit.
 
 At each service start, Core seeks at most one effective decision from the
 configured decision model for each eligible interrupted turn, including
@@ -189,7 +192,7 @@ acceptance, an uncertain result or a returned judgment ends questioning.
 A human stop proceeds independently. The normal submission checks still
 run after an approval.
 
-Only an explicit `resume` selection can start automatic recovery. A decline,
+Only an explicit `resume` selection can continue an interrupted turn through this decision path. A decline,
 abstention or unavailable model leaves custody unchanged. A stop, frozen host,
 missing original turn or stale decision blocks automatic continuation. The
 regular scheduler and snapshot reads do not retry the decision. An operator

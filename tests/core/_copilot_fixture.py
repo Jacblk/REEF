@@ -18,6 +18,7 @@ def main():
     if state != Path.cwd() or Path.home() != state or not sys.flags.isolated:
         raise RuntimeError("Unexpected process environment")
     identity = state / "fixture-login"
+    control = state.parent if state.name.startswith("session-") else state
     for line in sys.stdin:
         request = json.loads(line)
         operation = request["operation"]
@@ -25,7 +26,6 @@ def main():
             if request.get("allow_plaintext") is not True:
                 raise RuntimeError("Missing storage consent")
             emit({"login": {"url": "https://github.com/login/device", "code": "TEST-ABCD"}})
-            control = state.parent if state.name.startswith("session-") else state
             approval = control / "approve"
             while not approval.exists():
                 time.sleep(.02)
@@ -51,6 +51,9 @@ def main():
                              "output": {"role": "assistant", "content": "offline answer"},
                              "usage": {"input_tokens": 15, "output_tokens": 7}}})
             continue
+        elif operation == "status" and (control / "close-once").exists():
+            (control / "close-once").unlink()
+            return
         elif operation != "status":
             raise RuntimeError("Unsupported request")
         emit({"result": {"authenticated": identity.exists(),

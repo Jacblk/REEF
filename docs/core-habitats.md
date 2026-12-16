@@ -609,6 +609,22 @@ New work opens a new session in the new generation. It retains the same QEMU,
 disk and workspace but does not import uncertain model context from the old turn.
 Historical event reads and original-operation lookup remain member-scoped.
 
+For a foreground `Core.brain` or `reef.core run` call, a new independent
+run can isolate a previous uncertain inference on the same connection.
+The new run needs a fresh operation ID. Lookup, a duplicate request and
+resume leave the original result unchanged. Direct foreground calls rely
+on the local brain and harness journals. Subscriptions also require a
+matching foreground grant and account binding. A fresh foreground run
+can reconcile an abruptly terminated process only after obtaining exclusive
+ownership. A concurrent foreground worker still holds its shared claim.
+A fresh explicit activity allocation also checks eligible foreground calls
+before selecting work. When Core starts as a service it can reconcile an
+explicit foreground grant, so other members sharing a subscription do
+not have to wait for the original member to send another message.
+An existing service claim must go through
+[service recovery](desktop-service.md#recover-an-interrupted-model-request).
+A manual change to a different model cannot release the earlier account.
+
 Display names are a separate metadata overlay. `rename` preserves member IDs,
 initial notes, initialization digests, private state and habitat bindings. It does
 not consume another member slot, boot another VM or change model configuration.

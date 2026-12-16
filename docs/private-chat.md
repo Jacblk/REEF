@@ -108,8 +108,9 @@ A resume updates the status shown for its original activity. If history
 cannot be loaded after a send, the desktop still distinguishes the saved
 receipt and any wake refusal from a failure to read the conversation.
 History joins only the sender's original attempts. Reopening the chat cannot
-wake a member or retry a model call. For eligible interrupted DeepSeek calls
-see [review and isolation](desktop-service.md#review-an-interrupted-deepseek-request).
+wake a member or retry a model call. **Automatically isolated** means
+Core released the old local session. Its result remains unknown.
+Recovery did not resend the message. See [model request recovery](desktop-service.md#recover-an-interrupted-model-request).
 
 A private message first acquires durable history acceptance for each
 participant. Only target acceptance permits a direct wake. Core then makes one

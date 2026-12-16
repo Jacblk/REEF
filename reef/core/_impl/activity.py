@@ -6,7 +6,9 @@ from reef.brains import BrainsAdapter, ModelRequestPolicy, ModelStepError, Refre
 
 from .accounts import identifier, reply
 from .model_access import _MemberModel
-from .routes import api_key_route, direct_route, local_no_auth_route, matches_subscription, subscription_route
+from .model_recovery import RECOVERABLE_STATES, prepare_foreground
+from .routes import (api_key_route, direct_route, local_no_auth_route, matches_grant,
+                     matches_subscription, subscription_route)
 
 
 def api_key_ready(core, connection):
@@ -29,7 +31,8 @@ def _connection(core, member_id, observed):
 def _held_turn(observed, member_id, original):
     brain = (observed.get("result") or {}).get("brain") or {}
     return (observed["status"] == "known" and brain.get("member_id") == member_id
-            and brain.get("state") == "held" and brain.get("turn_id") == original)
+            and brain.get("turn_id") == original and (brain.get("state") == "held" or
+            brain.get("state") == "auth_required" and direct_route(brain.get("connection"))))
 
 
 def _unrecorded(receipt):
@@ -72,6 +75,14 @@ def operate(core, member_id, action, **options):
     if observed["status"] != "known":
         return observed
     owner = core._resources.owner(member_id)
+    brain = observed["result"]["brain"]
+    if (action == "run" and _unrecorded(recorded)
+            and (brain["state"] in RECOVERABLE_STATES or (owner or {}).get("foreground"))
+            and prepare_foreground(core, member_id, operation_id, brain, owner)):
+        observed = core._read_brain(member_id)
+        if observed["status"] != "known":
+            return observed
+        owner = core._resources.owner(member_id)
     connection = _connection(core, member_id, observed)
     if connection is None:
         if action == "interrupt" and owner is None and observed["result"]["brain"]["state"] == "unbound":
@@ -86,7 +97,12 @@ def operate(core, member_id, action, **options):
             return reply("rejected", reason="target_activity_changed")
     target_grant = core._resources.lookup(target) if action == "interrupt" and target is not None else {}
     managed_target = (target_grant.get("result") or {}).get("member_id") == member_id
-    if not subscription and owner is None and not managed_target:
+    service = core._chat_service
+    if action == "resume" and service is not None and service._recovery_pending(member_id):
+        return reply("rejected", reason="original_operation_unresolved")
+    managed = service is not None and service._owns_activity(member_id, operation_id)
+    service_resume = action == "resume" and managed
+    if not subscription and owner is None and not managed_target and not service_resume:
         if recorded["status"] == "rejected":
             return recorded
         if (recorded.get("result") or {}).get("state") == "ended":
@@ -105,7 +121,8 @@ def operate(core, member_id, action, **options):
         # Service run admits a local worker first, so that path has an owner.
         return core._operate_brain(member_id, action, **options)
     if not subscription and action != "interrupt" and not (
-            api_key and owner is not None and owner.get("admission") == "api_key"):
+            api_key and (service_resume and owner is None
+                         or owner is not None and owner.get("admission") == "api_key")):
         # A rotated direct route cannot replace an unresolved subscription turn.
         return reply("rejected", reason="original_activity_unresolved")
     if action == "interrupt":
@@ -126,13 +143,12 @@ def operate(core, member_id, action, **options):
         return result
     if action == "resume":
         if owner is None:
-            # A trusted, known-held pre-ledger/API turn may have been explicitly
-            # repaired onto OAuth. Its first subscription use still needs all
-            # current account and provider checks, under the original identity.
+            # A foreground API turn has no grant. A service resume (or a
+            # repair onto a subscription) must acquire one for that exact turn.
             brain = observed["result"]["brain"]
             if not _unrecorded(recorded):
                 return reply("rejected", reason="operation_conflict")
-            if brain.get("state") != "held" or not brain.get("turn_id"):
+            if not brain.get("turn_id") or not _held_turn(observed, member_id, brain["turn_id"]):
                 return reply("rejected", reason="original_activity_unavailable")
             original_id = identifier(brain["turn_id"])
             admitted, _ = reserve(core, member_id, original_id, None, recovering_turn=True)
@@ -165,7 +181,9 @@ def operate(core, member_id, action, **options):
     grant = admitted["result"]
     if grant["state"] != "active":
         return reply("rejected", reason="original_activity_unresolved")
-    claimed = core._resources.begin(original_id, core._activity_instance)
+    foreground = owner is None or not managed
+    claimed = core._resources.begin(original_id, core._activity_instance, foreground=foreground,
+                                    service_resume=operation_id if service_resume else None)
     if claimed["status"] != "known":
         if claimed["status"] == "rejected" and grant.get("turn_id") is None:
             core._resources.finish(original_id, "ended", reason=claimed.get("reason"), worker_quiescent=True)
@@ -203,14 +221,12 @@ def operate(core, member_id, action, **options):
 
 def reserve(core, member_id, operation_id, objective, *, recovering_turn=False, request_kind="human"):
     """Order binding changes with the account grant's final admission."""
-    from .runtime import _configuration_lock
-    with _configuration_lock(core.root):
+    with core._model_admission():
         core._current()
         observed = core._read_brain(member_id)
         connection = _connection(core, member_id, observed)
         prior = core._resources.lookup(operation_id)
-        if recovering_turn and (not subscription_route(connection)
-                or not _held_turn(observed, member_id, operation_id)
+        if recovering_turn and (not _held_turn(observed, member_id, operation_id)
                 or not (_unrecorded(prior) or prior.get("reason") == "operation_retired")):
             return reply("rejected", reason="original_activity_unavailable"), None
         prior_grant = prior.get("result") or {}
@@ -222,7 +238,7 @@ def reserve(core, member_id, operation_id, objective, *, recovering_turn=False, 
         if direct_route(connection):
             result = core._resources.admit_api_key(member_id, operation_id,
                 connection_id=connection["connection_id"], demand_hash=demand_hash,
-                request_kind=request_kind)
+                request_kind=request_kind, recovering_turn=recovering_turn)
             return result, None
         issue = core._codex.binding_issue(connection, binding) if _unrecorded(prior) else None
         if binding["state"] != "bound" or not matches_subscription(connection, binding):
@@ -269,17 +285,10 @@ def dispatch(core, call, kind, dispatch_id):
 def _admit_dispatch(core, call, original, grant, kind, dispatch_id):
     if grant.get("operation_id") != original or grant.get("state") != "active":
         return False
-    if grant.get("admission") == "api_key":
-        if (call.context != core.context or grant["member_id"] != call.member_id
-                or grant.get("connection_id") != call.connection.connection_id):
-            return False
-    else:
-        binding = core.member_account(call.member_id)
-        if (call.context != core.context or grant["member_id"] != call.member_id
-                or binding["state"] != "bound" or binding["account_ref"] != grant["account_ref"]
-                or binding["account_id"] != grant.get("route_id")
-                or binding["version"] != grant["binding_version"]):
-            return False
+    binding = core.member_account(call.member_id) if subscription_route(call.connection) else None
+    if (call.context != core.context or grant["member_id"] != call.member_id
+            or not matches_grant(call.connection, grant, binding)):
+        return False
     attached = core._resources.attach_turn(original, original)
     if attached["status"] != "known":
         return False

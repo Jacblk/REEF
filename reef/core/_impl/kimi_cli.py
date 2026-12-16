@@ -106,7 +106,7 @@ class KimiClient(ClientProcess):
         if self.process is None:
             self._start()
         if self.process.poll() is not None:
-            raise OSError("Kimi Code exited")
+            raise ConnectionError("Kimi Code exited")
         # The local KAP capability is process-scoped. No proxies, redirects,
         # cookies, arbitrary hosts, or bearer tokens from another CLI instance.
         conn = HTTPConnection("127.0.0.1", self._port, timeout=min(15, self.remaining()))
@@ -126,7 +126,7 @@ class KimiClient(ClientProcess):
                 raise ValueError("Unexpected Kimi Code response")
             return envelope["data"]
         except HTTPException:
-            raise OSError("Kimi Code transport unavailable") from None
+            raise ConnectionError("Kimi Code transport unavailable") from None
         finally:
             conn.close()
 

@@ -70,3 +70,16 @@ def local_no_auth_route(connection):
 def direct_route(connection):
     """True for non-subscription direct routes (API-key or local loopback no-auth)."""
     return api_key_route(connection) or local_no_auth_route(connection)
+
+
+def matches_grant(connection, grant, binding):
+    """Match a pinned brain connection to the original execution owner."""
+    if direct_route(connection):
+        return (grant.get("admission") == "api_key" and not grant["account_ref"]
+                and grant.get("connection_id") == connection.connection_id)
+    return (grant.get("admission") is None and subscription_route(connection)
+            and binding is not None and binding["state"] == "bound"
+            and matches_subscription(connection, binding)
+            and binding["account_ref"] == grant["account_ref"]
+            and binding["account_id"] == grant["route_id"]
+            and binding["version"] == grant["binding_version"])

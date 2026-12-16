@@ -315,22 +315,69 @@ blocked local exports and unconfirmed export receipts. These warnings contain
 no message text. An unused chat store need not exist. Estimated headroom
 does not reserve hardware.
 
-## Review an interrupted DeepSeek request
+## Recover an interrupted model request
 
-A saved message does not prove a successful wake or reply. In the Electron
-desktop, open the affected member and select **Review original request**.
-The review reads the original receipts and local execution state without
-calling the provider or VM. Local records cannot establish whether DeepSeek
-processed or billed the request. A lost stream can remain unknown even
-after other tools in the same turn finished successfully.
+A saved message does not prove a successful wake or reply. Core recovers
+interrupted member calls on every configured model connection by default.
+This includes API-key presets, custom endpoints, local servers, Codex CLI,
+Grok Build, Kimi Code and GitHub Copilot. The desktop can be closed.
 
-For an idle DeepSeek API-key turn, including startup and member-authorized
-wakes, Core requires the same current member, turn, connection and
-generation, exactly one uncertain
-model or compaction dispatch and no unsettled tools. An active worker, an
-unverified route, missing receipts or stale confirmation blocks recovery.
-Only after checking the original ID and possible billing consequences may
-the operator choose **Isolate and allow new work**.
+1. During a live inference, Core can retry a temporary transport error
+   within the connection's [request policy](model-authentication.md#inference-timeouts-and-retry).
+   A subscription client can restart only before receiving member input.
+   Partial responses and uncertain client submissions stop resends.
+2. After the worker exits, Core checks the original member, turn, model
+   generation and connection against the service receipt and execution
+   journals. For a subscription the registration, account reference and
+   binding version must also match. Exactly one model or compaction
+   dispatch can be uncertain. The journals must agree on its ID and kind.
+   Every earlier dispatch and local tool must be settled.
+3. Core records an isolation operation, locks the old turn and opens a fresh
+   generation on the same connection. Only a matching completed rotation
+   releases local ownership, including the original subscription claim.
+   The desktop shows **Automatically isolated** with the reason. The original
+   result stays unknown and may have incurred a charge. You can send a new
+   message. Normal identity, capacity, permission and quota checks still apply.
+
+A new generation leaves the member's workspace and saved messages intact.
+Core does not reconstruct an answer, repeat earlier tools, wake the member
+for refused messages or switch accounts or billing paths. The affected
+run or resume receipt records `state=settled` for local ownership,
+`outcome.operation_state=unknown`, `outcome.fenced_by` and, for automatic
+isolation, `outcome.automatic=true`. Earlier pauses remain available.
+
+After a service crash, Core takes exclusive execution ownership before
+reconciling a pending inference. The manager and harness must identify the
+same interrupted worker and dispatch under the original turn lock. A
+subscription client can outlive Core. The harness records the local process
+group at launch and waits for its exit. It never signals a recovered process.
+A launch gap or an older pending subscription dispatch without process
+evidence keeps its claim. Previously recorded unknown results can still
+be reviewed on upgrade. A foreground worker has no service receipt. At
+startup Core can identify it by its explicit foreground grant and the
+matching original journals. A missing service receipt does not establish
+foreground ownership.
+
+Background maintenance repairs at most one local handoff per pass. It
+rechecks surviving clients and temporary storage failures with exponential
+backoff up to one minute. A lost write can be repaired only against the
+same worker receipt, dispatch or rotation. If a lookup proves the rotation
+never started, Core can recheck the original evidence and try a new local
+isolation up to four times. The lookup itself never starts work. An
+operator stop prevents a new automatic isolation. Recovery does not change
+the [live HTTP retry and billing policy](model-authentication.md#inference-timeouts-and-retry).
+
+### Operator review
+
+Use `serve --manual-model-recovery` or
+`CoreService(core, auto_isolate_models=False)` to require confirmation
+before a new isolation. The connection's live retry policy is independent.
+In the desktop open the affected member and select **Review original request**.
+Check the ID and potential billing consequences before choosing
+**Isolate and allow new work**. A current worker, conflicting IDs, an
+unfinished tool, a missing receipt or an unconfirmed local shutdown
+blocks isolation. Confirmed access or quota holds require
+[access recovery](model-authentication.md#model-access-interruptions).
 
 The protected interface offers the same steps. Supply the original run ID,
 review the response, then use its exact `confirmation` value and a fresh
@@ -344,16 +391,11 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" service model_recovery_fence \
   --operation-id "$FENCE_ID" --confirmation "$CONFIRMATION"
 ```
 
-Core journals the control intent and fences the old generation. Only a
-matching completed rotation to the same connection can release local
-ownership. The affected run or resume receipt retains the unknown outcome
-and the isolation ID. Earlier pauses and the original dispatch stay on record. Nothing resends a message, repeats a model or tool
-request, undoes an effect or claims a refund. A new objective needs its own
-authorization. On a lost reply, use `service lookup --operation-id "$FENCE_ID"`.
-If the desktop reconnects while confirmation is pending, reviewing that
-same turn recovers the control ID for lookup. Core rejects another
-isolation request until the original one is resolved. Startup and lookup
-can reconcile a recorded rotation without initiating one.
+If the confirmation reply is lost, use
+`service lookup --operation-id "$FENCE_ID"`. After a desktop reconnect,
+reviewing the same turn recovers a pending control ID for lookup. Core
+rejects a second isolation until the first control is resolved. Local
+isolation provides no proof of provider cancellation or a refund.
 
 ## First-version lifecycle and state-loss control
 

@@ -44,8 +44,8 @@ The [client research notes](subscription-provider-research.md#evidence-and-limit
 distinguish these fixtures from checks using vendor binaries and local
 simulated upstream services.
 
-A disposable upgrade rehearsal created a profile using the pre-change
-source at `a34725a`. It simulated a DeepSeek stream loss on request 17,
+An earlier upgrade rehearsal for the manual recovery release created a
+disposable profile using the source at `a34725a`. It simulated a DeepSeek stream loss on request 17,
 after 16 settled tool exchanges, and saved three more messages whose wakes
 were refused. A separate OpenAI member had a verified registration and a
 refused wake due to unknown subscription availability. Opening that profile
@@ -56,9 +56,26 @@ operator linked a new Codex account and explicitly reassigned the member.
 A second restart preserved the results without replay. In a separate case
 an unresolved OpenAI request prevented reassignment.
 
-[Recovery tests](../tests/core/test_model_recovery.py) cover stale
-confirmation, startup and resumed work, unresolved tool effects and
-interruptions on either side of the local generation change. The [desktop
+A subsequent rehearsal created a disposable profile using `7187f19`.
+It repeated the 17-request loss and three refused wakes alongside an
+unconfirmed subscription turn. Opening the profile twice in the same startup
+group isolated both original sessions automatically. Both unknown results,
+all four messages and the refused wakes survived. No inference ran during
+reconciliation. Both members completed independently authorized follow-ups.
+
+[Recovery tests](../tests/core/test_model_recovery.py) exercise the API
+preset catalog, custom protocols, local servers, compaction, foreground
+and service calls, stale account versions, mismatched dispatches and
+interruptions on either side of the local generation change. [Linux crash
+tests](../tests/core/test_service_recovery.py) terminate a separate worker
+during inference or resume, including a foreground caller. They verify
+that an independent live process group keeps its claim until it exits.
+A separate rehearsal killed the serving process after the offline Codex
+app-server fixture accepted a turn. The surviving client blocked new
+work until it exited. The original turn was submitted once and a later
+independent task completed a tool exchange. The CLI and
+[Copilot fixtures](../tests/core/test_copilot_connections.py) distinguish a
+client exit before handoff from a lost response after dispatch. The [desktop
 tests](../desktop/src/App.test.tsx) check saved receipts, failed history
 reads and lost acknowledgements. These checks establish local behavior
 only. They cannot determine whether a provider billed a lost request.
