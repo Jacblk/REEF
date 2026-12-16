@@ -305,6 +305,10 @@ class CoreApiKeyAccess(_MemberModelPolicy):
         removed = self._store.remove()
         return {"state": self.status()["state"], "removed": removed}
 
+    def catalog(self):
+        """Read model identifiers with the configured operator credential only."""
+        return self._model().catalog()
+
     def _model(self):
         broker = CredentialBroker(clock=self._clock)
         if self._auth_method != "none":

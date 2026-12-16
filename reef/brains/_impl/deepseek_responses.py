@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
+from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
     _Denied, _check_direct_status, _exchange, _json_object, _invalid_number, _payload_guard, _refusal_error)
 from reef.brains._impl.responses_model import _context_metadata
@@ -107,6 +108,9 @@ class DeepSeekResponsesModel:
             raise
         except Exception:
             raise ModelStepError("model_catalog_unavailable") from None
+
+    def catalog(self):
+        return catalog(self, "/responses")
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
              timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,

@@ -12,7 +12,9 @@ import {
 } from "lucide-react";
 import { useApp } from "../../state/AppContext";
 import { translateReason, translateState } from "../../i18n/translations";
-import { BirthRequestSummary, formatTimestamp, generateOperationId } from "../../types/reef";
+import { useDecision } from "../../components/ui/Decision";
+import { Field } from "../../components/ui/Field";
+import { BirthRequestSummary, formatTimestamp, generateOperationId, normalizeSnapshot } from "../../types/reef";
 import {
   Button,
   Card,
@@ -22,6 +24,8 @@ import {
   StatusPill,
   TechnicalDetails,
 } from "../../components/ui/Primitives";
+
+import { MemberIdentity } from "../members/MemberIdentity";
 
 export const OnboardingView: React.FC = () => {
   const {
@@ -36,7 +40,29 @@ export const OnboardingView: React.FC = () => {
     copyText,
   } = useApp();
 
-  const births = snapshot?.births ?? [];
+  const decision = useDecision();
+  const [reason, setReason] = useState("");
+  const [pageCursor, setPageCursor] = useState("");
+  const [page, setPage] = useState<{ rows: BirthRequestSummary[]; next: string; total: number }>();
+  const paged = !!snapshot?.truncated_sections.includes("births");
+  useEffect(() => {
+    if (!paged) { setPage(undefined); setPageCursor(""); return; }
+    let live = true;
+    void request<{ items: unknown[]; next_cursor: string; available: number }>("snapshot_page",
+      { section: "births", cursor: pageCursor }).then(reply => {
+      if (!live) return;
+      if (reply.status === "known" && reply.result) {
+        const rows = normalizeSnapshot({ births: { requests: reply.result.items } })?.births || [];
+        setPage({ rows, next: reply.result.next_cursor, total: reply.result.available });
+      } else {
+        setPageCursor("");
+        setPage(undefined);
+        pushToast("warning", translateReason(reply.reason, lang));
+      }
+    });
+    return () => { live = false; };
+  }, [snapshot, request, paged, pageCursor, lang, pushToast]);
+  const births = page?.rows ?? snapshot?.births ?? [];
   const first = connection.profileId === LOCAL_REEF_ID && !births.length && snapshot?.members.length === 0;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [proposeOpen, setProposeOpen] = useState(false);
@@ -63,6 +89,20 @@ export const OnboardingView: React.FC = () => {
   const selected: BirthRequestSummary | null =
     births.find((b) => b.request_id === selectedId) ?? births[0] ?? null;
 
+  const [history, setHistory] = useState<{ requestId: string; events: BirthRequestSummary["events"] }>();
+  const selectedRequest = selected?.request_id;
+  useEffect(() => {
+    if (!selectedRequest) return;
+    let live = true;
+    void request<{ events: unknown[] }>("birth_status", { request_id: selectedRequest }).then(reply => {
+      if (!live || reply.status !== "known" || !Array.isArray(reply.result?.events)) return;
+      const row = normalizeSnapshot({ births: { requests: [{ events: reply.result.events }] } })?.births[0];
+      if (row) setHistory({ requestId: selectedRequest, events: row.events });
+    });
+    return () => { live = false; };
+  }, [selectedRequest, snapshot, request]);
+  const events = history && history.requestId === selectedRequest ? history.events : selected?.events ?? [];
+
   const noteRevision = useRef(0);
   const clearReviewerNote = useCallback(() => {
     noteRevision.current++;
@@ -73,6 +113,7 @@ export const OnboardingView: React.FC = () => {
 
   useEffect(() => {
     clearReviewerNote();
+    setReason("");
     setApproveConfirm(null);
     window.addEventListener("blur", clearReviewerNote);
     return () => {
@@ -111,20 +152,22 @@ export const OnboardingView: React.FC = () => {
   };
 
   const runBirthAction = async (
-    action: string,
+    action: "birth_approve" | "birth_precheck" | "birth_withdraw" | "birth_reject" | "birth_clock_stop" |
+      "birth_record_delete" | "birth_reviewer_note_delete" | "birth_reorder",
     extra: Record<string, unknown> = {},
     successMsg?: string
   ) => {
     if (!selected) return;
     setBusy(true);
     try {
-      const reply = await request(action, {
+      const reply = await decision.send(action, {
         request_id: selected.request_id,
         operation_id: generateOperationId(),
         ...extra,
       });
-      if (reply.status === "known") {
+      if (reply.completed) {
         if (successMsg) pushToast("success", successMsg);
+        if (action === "birth_record_delete") setSelectedId(null);
         await refreshSnapshot();
       } else {
         pushToast("warning", translateReason(reply.reason, lang));
@@ -170,7 +213,7 @@ export const OnboardingView: React.FC = () => {
             <div>
               <h1 className="text-base font-semibold tracking-tight">{t.onboarding.title}</h1>
               <p className="text-xs text-[var(--text-muted)]">
-                {lang === "zh" ? `共 ${births.length} 条` : `${births.length} total`}
+                {lang === "zh" ? `共 ${page?.total ?? births.length} 条` : `${page?.total ?? births.length} total`}
               </p>
             </div>
             <Button size="sm" variant="primary" onClick={() => setProposeOpen(true)}>
@@ -178,6 +221,7 @@ export const OnboardingView: React.FC = () => {
               <span>{t.onboarding.proposeButton}</span>
             </Button>
           </div>
+          <MemberIdentity />
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
@@ -224,10 +268,25 @@ export const OnboardingView: React.FC = () => {
             })
           )}
         </div>
+        {page && <div className="flex justify-between border-t border-[var(--border-subtle)] p-2">
+          <Button size="sm" disabled={!pageCursor} onClick={() => { setSelectedId(null); setPageCursor(""); }}>{t.members.firstPage}</Button>
+          <Button size="sm" disabled={!page.next} onClick={() => { setSelectedId(null); setPageCursor(page.next); }}>{t.members.nextPage}</Button>
+        </div>}
       </section>
 
       {/* Right Proposal Detail */}
       <section className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-app)] p-6">
+        {decision.status}
+        {snapshot?.current_human?.role === "admin" && births.length > 0 && <div className="mb-3 flex justify-end">
+          <Button size="sm" disabled={busy} onClick={async () => {
+            setBusy(true);
+            try {
+              const reply = await decision.send("birth_reorder", { operation_id: generateOperationId() });
+              if (reply.completed) await refreshSnapshot();
+              else pushToast("warning", translateReason(reply.reason, lang));
+            } finally { setBusy(false); }
+          }}>{lang === "zh" ? "复核整个队列顺序" : "Review full queue order"}</Button>
+        </div>}
         {connection.localWarning && (
           <p role="status" className="mx-auto max-w-lg rounded-xl bg-[var(--bg-subtle)] p-3 text-sm text-[var(--text-secondary)]">
             {t.local[connection.localWarning]}
@@ -352,7 +411,7 @@ export const OnboardingView: React.FC = () => {
                   >
                     {t.onboarding.promotePriority}
                   </Button>
-                  {selected.clock_started && !selected.clock_stopped && (
+                  {(selected.state === "queued" || selected.clock_started) && !selected.clock_stopped && (
                     <Button
                       size="sm"
                       variant="ghost"
@@ -383,14 +442,16 @@ export const OnboardingView: React.FC = () => {
                   >
                     {t.onboarding.withdraw}
                   </Button>
+                  <Field label={lang === "zh" ? "拒绝原因代码（可选）" : "Rejection code (optional)"}
+                    placeholder="capacity_limit" maxLength={100} value={reason} onValue={setReason}/>
                   <Button
                     size="sm"
                     variant="danger"
-                    disabled={busy}
+                    disabled={busy || (!!reason && !/^[a-z0-9_]{1,100}$/.test(reason))}
                     onClick={() =>
                       void runBirthAction(
                         "birth_reject",
-                        {},
+                        reason ? { reason } : {},
                         lang === "zh" ? "已拒绝申请。" : "Proposal rejected."
                       )
                     }
@@ -422,17 +483,18 @@ export const OnboardingView: React.FC = () => {
             {/* Visual Proposal Timeline */}
             <Card className="p-5 space-y-3">
               <h3 className="text-sm font-semibold">{t.onboarding.timelineTitle}</h3>
-              {selected.events.length === 0 ? (
+              {events.length === 0 ? (
                 <p className="text-xs text-[var(--text-muted)]">—</p>
               ) : (
                 <ol className="relative border-l border-[var(--border-subtle)] ml-2 pl-5 space-y-3">
-                  {selected.events.map((ev, idx) => (
+                  {events.map((ev, idx) => (
                     <li key={idx} className="relative">
                       <span className="absolute -left-[25px] top-1 h-2.5 w-2.5 rounded-full bg-indigo-500 ring-4 ring-[var(--bg-surface)]" />
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-medium capitalize">{translateState(ev.stage, lang)}</span>
                         <span className="text-[var(--text-muted)]">{formatTimestamp(ev.at_ns, lang)}</span>
                       </div>
+                      {(ev.reason || ev.actor) && <p className="mt-1 text-xs text-[var(--text-muted)]">{[ev.actor, ev.reason && translateReason(ev.reason, lang)].filter(Boolean).join(" · ")}</p>}
                       {ev.detail && <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{ev.detail}</p>}
                     </li>
                   ))}
@@ -571,7 +633,7 @@ export const OnboardingView: React.FC = () => {
           if (approveConfirm !== selected?.request_id || !isPending(selected.state)) return;
           void runBirthAction(
             "birth_approve",
-            {},
+            { intent: "approve_birth" },
             lang === "zh" ? "成员身份已正式创建。" : "Member identity created."
           );
         }}

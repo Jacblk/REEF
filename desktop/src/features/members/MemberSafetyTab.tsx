@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { useDecision } from "../../components/ui/Decision";
+import { Field } from "../../components/ui/Field";
 import { useApp } from "../../state/AppContext";
 import { translateReason, translateState } from "../../i18n/translations";
 import {
@@ -18,7 +20,12 @@ import {
 } from "../../components/ui/Primitives";
 
 export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member }) => {
-  const { t, lang, request, pushToast, copyText, refreshSnapshot } = useApp();
+  const { t, lang, request, pushToast, copyText, refreshSnapshot, snapshot } = useApp();
+  const decision = useDecision(member.member_id);
+  const [canContinue, setCanContinue] = useState(false);
+  const [customScope, setCustomScope] = useState("");
+  const [expiry, setExpiry] = useState("");
+  const [customDeletion, setCustomDeletion] = useState("");
   const [detail, setDetail] = useState<MemberLifecycleDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [inspectNote, setInspectNote] = useState<string | null>(null);
@@ -62,7 +69,6 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
           slReply.status === "known" && Array.isArray(slReply.result?.disclosures)
             ? slReply.result.disclosures
             : [];
-        const isSealedOrRemoved = stage === "sealed" || member.identity_state === "sealed" || member.identity_state === "removed";
         setDetail({
           member_id: member.member_id,
           control_state: stage === "sealed" || stage === "stage_a" ? stage
@@ -87,10 +93,6 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
           deletions: Array.isArray(r.deletions) ? (r.deletions as MemberLifecycleDetail["deletions"]) : [],
           retained_bytes: typeof r.retained_bytes === "number" ? r.retained_bytes : null,
           disclosures,
-          can_continue_identity:
-            !isSealedOrRemoved &&
-            disclosures.length > 0 &&
-            !member.lifecycle.state_loss.continued_after_total_state_loss,
         });
       } else {
         setDetail(null);
@@ -101,32 +103,36 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
   }, [member, request]);
 
   useEffect(() => {
-    setInspectNote(null);
     void loadLifecycle();
   }, [loadLifecycle]);
 
   const applySafeguard = async () => {
-    const cleanReason = ctrlReason.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
-    if (!cleanReason) {
+    const cleanReason = ctrlReason.trim();
+    if (!cleanReason || [...cleanReason].length > 160 || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(cleanReason)) {
       pushToast("warning", lang === "zh" ? "请填写管控原因。" : "Please provide a brief reason.");
       return;
     }
     setCtrlBusy(true);
     try {
-      const expiresAtNs = (Date.now() + Math.max(1, ctrlMinutes) * 60_000) * 1_000_000;
-      const reply = await request(
+      const expiresAtNs = (ctrlMinutes ? Date.now() + ctrlMinutes * 60_000 : Date.parse(expiry)) * 1_000_000;
+      const scope = ctrlScope === "custom" ? customScope.trim() : ctrlScope;
+      if (!/^[a-z][a-z0-9_]{0,63}$/.test(scope) || !(expiresAtNs > Date.now() * 1e6)) {
+        pushToast("warning", lang === "zh" ? "请检查范围和到期时间。" : "Check the scope and choose a future expiry.");
+        return;
+      }
+      const reply = await decision.send(
         "lifecycle_control",
         {
           action: ctrlAction,
           member_id: member.member_id,
           operation_id: generateOperationId(),
-          reason: cleanReason.slice(0, 100),
-          scope: ctrlScope,
+          reason: cleanReason,
+          scope,
           expires_at_ns: expiresAtNs,
         },
         "priority"
       );
-      if (reply.status === "known") {
+      if (reply.completed) {
         setCtrlReason("");
         pushToast("success", lang === "zh" ? "临时安全管控已生效。" : "Temporary safeguard applied.");
         await loadLifecycle();
@@ -140,25 +146,31 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
   };
 
   const handleInspectState = async () => {
+    setCanContinue(false);
     const reply = await request<Record<string, unknown>>("private_state_inspect", {
       member_id: member.member_id,
     });
     if (reply.status === "known" && reply.result) {
-      setInspectNote(
-        String(reply.result.summary || reply.result.integrity || (lang === "zh" ? "已完成只读健康检查。" : "Read-only check completed."))
-      );
+      const lost = reply.result.loss_detected === true;
+      setCanContinue(lost && reply.result.continuation_permitted === true);
+      const stores = Array.isArray(reply.result.what_lost) ? reply.result.what_lost.map(
+        item => typeof item === "string" ? item : [item.store, item.condition, item.reason].filter(Boolean).join(" · ")) : [];
+      setInspectNote(lost ? [lang === "zh" ? "检测到私有状态丢失" : "Private state loss detected", ...stores].join(" · ") :
+        String(reply.result.summary || reply.result.integrity || (lang === "zh" ? "未检测到状态丢失。" : "No state loss detected.")));
     } else {
       pushToast("warning", translateReason(reply.reason, lang));
     }
   };
 
   const handleContinueIdentity = async () => {
-    const reply = await request("state_loss_continue", {
+    const reply = await decision.send("state_loss_continue", {
       member_id: member.member_id,
       operation_id: generateOperationId(),
     });
     setContinueConfirm(false);
-    if (reply.status === "known") {
+    if (reply.completed) {
+      setCanContinue(false);
+      setInspectNote(null);
       pushToast("success", lang === "zh" ? "已确认沿用原身份继续。" : "Same-identity continuation recorded.");
       await loadLifecycle();
       await refreshSnapshot();
@@ -168,13 +180,13 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
   };
 
   const handleStageA = async () => {
-    const reply = await request("termination_stage_a", {
+    const reply = await decision.send("termination_stage_a", {
       member_id: member.member_id,
       operation_id: generateOperationId(),
       intent: "terminate",
     });
     setStageAConfirm(false);
-    if (reply.status === "known") {
+    if (reply.completed) {
       pushToast("warning", lang === "zh" ? "第 1 步冻结已启动。" : "Step 1 termination freeze started.");
       await loadLifecycle();
       await refreshSnapshot();
@@ -188,14 +200,14 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
     if (!stageAId || stageAId !== detail?.termination.stage_a_id || stageBBusy) return;
     setStageBBusy(true);
     try {
-      const reply = await request("termination_stage_b", {
+      const reply = await decision.send("termination_stage_b", {
         member_id: member.member_id,
         stage_a_id: stageAId,
         operation_id: generateOperationId(),
         intent: "terminate",
       });
       setStageBConfirm(null);
-      if (reply.status === "known") {
+      if (reply.completed) {
         pushToast("danger", lang === "zh" ? "成员已永久封存。" : "Member permanently sealed.");
         await loadLifecycle();
         await refreshSnapshot();
@@ -210,12 +222,12 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
   const handleWithdrawTermination = async () => {
     const stageAId = detail?.termination.stage_a_id;
     if (!stageAId) return;
-    const reply = await request("termination_withdraw", {
+    const reply = await decision.send("termination_withdraw", {
       member_id: member.member_id,
       stage_a_id: stageAId,
       operation_id: generateOperationId(),
     });
-    if (reply.status === "known") {
+    if (reply.completed) {
       pushToast("success", lang === "zh" ? "已撤回终止流程。" : "Termination withdrawn.");
       await loadLifecycle();
       await refreshSnapshot();
@@ -227,12 +239,12 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
   const handleStopTerminationClock = async () => {
     const stageAId = detail?.termination.stage_a_id;
     if (!stageAId) return;
-    const reply = await request("termination_clock_stop", {
+    const reply = await decision.send("termination_clock_stop", {
       member_id: member.member_id,
       stage_a_id: stageAId,
       operation_id: generateOperationId(),
     });
-    if (reply.status === "known") {
+    if (reply.completed) {
       pushToast("info", lang === "zh" ? "自动撤回计时已暂停。" : "Auto-withdraw clock paused.");
       await loadLifecycle();
     } else {
@@ -241,13 +253,13 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
   };
 
   const handleDeletion = async (mode: "deletion_authorize" | "deletion_schedule") => {
-    const reply = await request(mode, {
+    const reply = await decision.send(mode, {
       member_id: member.member_id,
-      scope: deletionScope,
+      scope: effectiveDeletion,
       operation_id: generateOperationId(),
     });
     setDeleteAuthConfirm(false);
-    if (reply.status === "known") {
+    if (reply.completed) {
       pushToast(
         "info",
         mode === "deletion_authorize"
@@ -268,9 +280,16 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
   const stage = detail ? detail.termination.stage : member.lifecycle.termination_stage;
   const isStageA = stage === "stage_a";
   const isSealed = stage === "sealed" || member.identity_state === "sealed";
+  const creator = !member.creator_human_id || snapshot?.current_human?.human_id === member.creator_human_id;
+  const canContinueHere = creator && canContinue && !isSealed && member.identity_state !== "removed";
+  const effectiveDeletion = deletionScope === "custom" ? customDeletion.trim()
+    : !isSealed && deletionScope === "sealed_member" ? "private_runtime" : deletionScope;
+  const validScope = /^[a-z][a-z0-9_]{0,63}$/.test(effectiveDeletion) &&
+    (isSealed || effectiveDeletion !== "sealed_member");
 
   return (
     <div className="space-y-4">
+      {decision.status}
       {/* Current status overview */}
       <Card className="p-5 space-y-3">
         <div className="flex items-center justify-between">
@@ -304,6 +323,7 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
                       ? t.members.safeguardIsolate
                       : t.members.safeguardSuspend}
                 </span>
+                <span className="min-w-0 break-all px-2">{c.reason} · {c.scope}</span>
                 <span className="opacity-80">{formatTimestamp(c.expires_at_ns, lang)}</span>
               </div>
             ))}
@@ -341,6 +361,8 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
               <option value="member_execution">{t.members.scopeExecution}</option>
               <option value="member_wakes">{t.members.scopeWakes}</option>
               <option value="member_isolation">{t.members.scopeIsolation}</option>
+              <option value="host">{lang === "zh" ? "主机" : "Host"}</option>
+              <option value="custom">{lang === "zh" ? "指定范围" : "Custom scope"}</option>
             </select>
           </label>
           <label className="space-y-1">
@@ -354,10 +376,13 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
               <option value={60}>{lang === "zh" ? "1 小时" : "1 hour"}</option>
               <option value={360}>{lang === "zh" ? "6 小时" : "6 hours"}</option>
               <option value={1440}>{lang === "zh" ? "24 小时" : "24 hours"}</option>
+              <option value={0}>{lang === "zh" ? "指定时间" : "Custom expiry"}</option>
             </select>
           </label>
         </div>
 
+        {ctrlScope === "custom" && <Field label={lang === "zh" ? "范围代码" : "Scope code"} value={customScope} onValue={setCustomScope} />}
+        {!ctrlMinutes && <Field type="datetime-local" label={lang === "zh" ? "到期时间" : "Expiry"} value={expiry} onValue={setExpiry} />}
         <div className="flex gap-2">
           <input
             type="text"
@@ -396,7 +421,7 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
           <div className="space-y-2.5">
             {detail.disclosures.map((d) => (
               <div
-                key={d.disclosure_id}
+                key={d.event_id ?? d.disclosure_id}
                 className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-100 space-y-1.5"
               >
                 <div className="flex items-center justify-between font-medium">
@@ -405,17 +430,15 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
                 </div>
                 <ul className="list-disc pl-4 space-y-0.5 opacity-90">
                   {d.what_lost.map((item, idx) => (
-                    <li key={idx}>{item}</li>
+                    <li key={idx}>{typeof item === "string" ? item : [item.store, item.condition, item.reason].filter(Boolean).join(" · ")}</li>
                   ))}
                 </ul>
               </div>
             ))}
-            {detail.can_continue_identity && (
-              <Button variant="primary" onClick={() => setContinueConfirm(true)}>
-                {t.members.continueIdentity}
-              </Button>
-            )}
           </div>
+        )}
+        {canContinueHere && (
+          <Button variant="primary" onClick={() => setContinueConfirm(true)}>{t.members.continueIdentity}</Button>
         )}
       </Card>
 
@@ -500,8 +523,7 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
           </div>
         </div>
 
-        {/* Sealed explicit deletion panel */}
-        {isSealed && (
+        {detail && (
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -513,21 +535,24 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
               </span>
             </div>
             <p className="text-xs text-[var(--text-muted)]">{t.members.deletionDesc}</p>
+            {detail.deletions.map(d => <p key={d.scope} className="text-xs">{d.scope} · {translateState(d.state, lang)}</p>)}
             <div className="flex flex-wrap items-center gap-2">
               <select
-                value={deletionScope}
+                value={deletionScope === "custom" ? "custom" : effectiveDeletion}
                 onChange={(e) => setDeletionScope(e.target.value)}
                 className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs"
               >
-                <option value="sealed_member">{t.members.scopeSealedMember}</option>
+                {isSealed && <option value="sealed_member">{t.members.scopeSealedMember}</option>}
                 <option value="private_runtime">{t.members.scopePrivateRuntime}</option>
                 <option value="private_memory">{t.members.scopePrivateMemory}</option>
                 <option value="chat_history">{t.members.scopeChatHistory}</option>
+                <option value="custom">{lang === "zh" ? "其他范围" : "Custom scope"}</option>
               </select>
-              <Button size="sm" variant="danger" onClick={() => setDeleteAuthConfirm(true)}>
+              {deletionScope === "custom" && <Field label={lang === "zh" ? "删除范围代码" : "Deletion scope code"} value={customDeletion} onValue={setCustomDeletion}/>}
+              <Button size="sm" disabled={!validScope} variant="danger" onClick={() => setDeleteAuthConfirm(true)}>
                 {t.members.authorizeDeletion}
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => void handleDeletion("deletion_schedule")}>
+              <Button size="sm" variant="secondary" disabled={!validScope || !detail.deletions.some(d => d.scope === effectiveDeletion && (d.authorized || d.state === "authorized"))} onClick={() => void handleDeletion("deletion_schedule")}>
                 {t.members.scheduleDeletion}
               </Button>
             </div>
@@ -571,7 +596,7 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
       />
 
       <ConfirmDialog
-        open={continueConfirm}
+        open={continueConfirm && canContinueHere}
         onClose={() => setContinueConfirm(false)}
         onConfirm={() => void handleContinueIdentity()}
         title={t.members.continueIdentityConfirmTitle}
@@ -585,7 +610,7 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
         onClose={() => setDeleteAuthConfirm(false)}
         onConfirm={() => void handleDeletion("deletion_authorize")}
         title={t.members.authorizeDeletion}
-        body={t.members.authorizeDeletionConfirm}
+        body={[member.name, effectiveDeletion, t.members.authorizeDeletionConfirm].join(" · ")}
         confirmLabel={t.members.authorizeDeletion}
         cancelLabel={t.app.cancel}
         danger

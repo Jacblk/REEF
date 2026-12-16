@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useDisplayLanguage } from "../../state/AppContext";
 import { ChevronDown, ChevronRight, Copy, Check, X } from "lucide-react";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -121,6 +122,7 @@ export const Modal: React.FC<{
   maxWidth?: string;
   children: React.ReactNode;
 }> = ({ open, onClose, title, subtitle, maxWidth = "max-w-lg", children }) => {
+  const zh = useDisplayLanguage() === "zh";
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -152,7 +154,7 @@ export const Modal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={zh ? "关闭" : "Close"}
             className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -187,6 +189,7 @@ export const ConfirmDialog: React.FC<{
   requirePhrase,
   busy = false,
 }) => {
+  const zh = useDisplayLanguage() === "zh";
   const [typed, setTyped] = useState("");
   useEffect(() => {
     if (!open) setTyped("");
@@ -200,7 +203,7 @@ export const ConfirmDialog: React.FC<{
       {requirePhrase && (
         <div className="mt-4">
           <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
-            Type <span className="font-mono font-semibold text-[var(--text-primary)]">{requirePhrase}</span> to confirm
+            {zh ? "输入 " : "Type "}<span className="font-mono font-semibold text-[var(--text-primary)]">{requirePhrase}</span>{zh ? " 确认" : " to confirm"}
           </label>
           <input
             type="text"

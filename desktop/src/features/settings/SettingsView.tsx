@@ -9,9 +9,9 @@ import {
   Plug,
   Plus,
   Boxes,
-  Search,
   Server,
   Trash2,
+  Users,
 } from "lucide-react";
 import { LOCAL_REEF_ID, type ConnectionMode, type ConnectionProfile, validateSshHost, validateSshUser } from "../../../electron/shared";
 import { SettingsSection, useApp } from "../../state/AppContext";
@@ -21,12 +21,16 @@ import { Button, Card, Modal, StatusPill, TechnicalDetails } from "../../compone
 import { AuthorizationPanel } from "./AuthorizationPanel";
 import { DesktopSetup } from "./DesktopSetup";
 import { MailboxPanel } from "./MailboxPanel";
+import { CoreAdmin, ResourceAdmin } from "./ServiceAdmin";
+import { ReceiptLookup, ServiceHistory } from "./ServiceHistory";
+import { HumansPanel } from "./HumansPanel";
 import { ProvidersPanel } from "./ProvidersPanel";
 
 export const SettingsView: React.FC = () => {
   const {
     t,
     lang,
+    setRoute,
     settingsSection,
     setSettingsSection,
     store,
@@ -38,7 +42,6 @@ export const SettingsView: React.FC = () => {
     disconnect,
     saveProfiles,
     updatePreferences,
-    request,
     pushToast,
     copyText,
   } = useApp();
@@ -50,6 +53,7 @@ export const SettingsView: React.FC = () => {
   const [addOpen, setAddOpen] = useState(false);
   const [pName, setPName] = useState("");
   const [pMode, setPMode] = useState<ConnectionMode>("ssh");
+  const [sharedSocket, setSharedSocket] = useState(false);
   const [pCoreRoot, setPCoreRoot] = useState("");
   const [pRepoPath, setPRepoPath] = useState("");
   const [pPython, setPPython] = useState("python3");
@@ -59,12 +63,10 @@ export const SettingsView: React.FC = () => {
   const [pSshKey, setPSshKey] = useState("");
   const [testingId, setTestingId] = useState<string | null>(null);
 
-  // Receipt Lookup state
-  const [lookupId, setLookupId] = useState("");
-  const [lookupResult, setLookupResult] = useState<string | null>(null);
-
   const sections: Array<{ id: SettingsSection; label: string; icon: React.ReactNode }> = [
     { id: "profiles", label: t.settings.navProfiles, icon: <Plug className="h-4 w-4" /> },
+    ...(snapshot?.current_human ? [{ id: "humans" as const, label: snapshot.current_human.role === "admin"
+      ? lang === "zh" ? "人员管理" : "People" : lang === "zh" ? "我的账户" : "My account", icon: <Users className="h-4 w-4" /> }] : []),
     { id: "providers", label: t.settings.navProviders, icon: <Boxes className="h-4 w-4" /> },
     { id: "accounts", label: t.settings.navAccounts, icon: <KeyRound className="h-4 w-4" /> },
     { id: "mailbox", label: t.settings.navMailbox, icon: <Mail className="h-4 w-4" /> },
@@ -93,6 +95,7 @@ export const SettingsView: React.FC = () => {
       name: pName.trim(),
       mode: pMode,
       coreRoot: pMode === "demo" ? "/preview/reef-core" : pCoreRoot.trim(),
+      ...(pMode !== "demo" && sharedSocket ? { sharedSocket: true } : {}),
       repoPath: pRepoPath.trim() || undefined,
       pythonExecutable: pPython.trim() || undefined,
       sshHost: pMode === "ssh" ? pSshHost.trim() : undefined,
@@ -111,6 +114,7 @@ export const SettingsView: React.FC = () => {
     setPSshHost("");
     setPSshUser("");
     setPSshKey("");
+    setSharedSocket(false);
     pushToast("success", lang === "zh" ? "连接配置已保存。" : "Connection profile saved.");
   };
 
@@ -126,16 +130,6 @@ export const SettingsView: React.FC = () => {
     } finally {
       setTestingId(null);
     }
-  };
-
-  const handleLookupReceipt = async () => {
-    const clean = lookupId.trim().toLowerCase();
-    if (!/^[0-9a-f]{32}$/.test(clean)) {
-      pushToast("warning", lang === "zh" ? "请输入 32 位小写十六进制操作 ID。" : "Enter a 32-character lowercase hex ID.");
-      return;
-    }
-    const reply = await request("lookup", { operation_id: clean }, "priority");
-    setLookupResult(JSON.stringify(reply, null, 2));
   };
 
   return (
@@ -165,6 +159,7 @@ export const SettingsView: React.FC = () => {
       {/* Settings main panel */}
       <section className="min-w-0 flex-1 overflow-y-auto bg-[var(--bg-app)] p-4 lg:p-6">
         <div className="mx-auto max-w-3xl space-y-5">
+          {settingsSection === "humans" && snapshot?.current_human && <HumansPanel current={snapshot.current_human} />}
           {/* 1. Connections */}
           {settingsSection === "profiles" && (
             <>
@@ -179,6 +174,9 @@ export const SettingsView: React.FC = () => {
                 </Button>
               </div>
 
+              {client.passwordLogin && !connection.connected && <Button onClick={() => setRoute("chat")}>
+                {lang === "zh" ? "用个人账户登录" : "Sign in with your account"}
+              </Button>}
               {client.createLocalReef && !store.profiles.some((p) => p.id === LOCAL_REEF_ID) && (
                 <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
                   <p className="max-w-md text-sm text-[var(--text-secondary)]">{t.local.intro}</p>
@@ -191,7 +189,7 @@ export const SettingsView: React.FC = () => {
                 <p role="status" className="text-sm text-[var(--text-secondary)]">{t.local[connection.localWarning]}</p>
               )}
               <div className="space-y-3">
-                {store.profiles.map((p) => {
+                {store.profiles.filter(p => !client.remoteOnly || p.mode !== "local").map((p) => {
                   const isActive = connection.profileId === p.id && connection.connected;
                   return (
                     <Card key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
@@ -201,7 +199,7 @@ export const SettingsView: React.FC = () => {
                           <span className="text-sm font-semibold">{p.name}</span>
                           <StatusPill tone={p.mode === "ssh" ? "info" : p.mode === "demo" ? "warning" : "neutral"}>
                             {p.mode === "ssh"
-                              ? t.settings.modeSsh
+                              ? p.sshAuth === "password" ? (lang === "zh" ? "SSH 密码" : "SSH password") : t.settings.modeSsh
                               : p.mode === "demo"
                                 ? t.settings.modeDemo
                                 : t.settings.modeLocal}
@@ -213,20 +211,20 @@ export const SettingsView: React.FC = () => {
                           )}
                         </div>
                         <p className="text-xs text-[var(--text-muted)] font-mono truncate">
-                          {p.mode === "ssh" ? `${p.sshUser ? `${p.sshUser}@` : ""}${p.sshHost} · ` : ""}
+                          {p.mode === "ssh" ? (p.sshUser ? p.sshUser + "@" : "") + p.sshHost + ":" + (p.sshPort || 22) + (p.coreRoot ? " · " : "") : ""}
                           {p.coreRoot}
                         </p>
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        <Button
+                        {p.sshAuth !== "password" && <Button
                           size="sm"
                           variant="ghost"
                           loading={testingId === p.id}
                           onClick={() => void handleTestProfile(p)}
                         >
                           {t.settings.testConnection}
-                        </Button>
+                        </Button>}
                         {isActive ? (
                           <Button size="sm" variant="secondary" onClick={() => void disconnect()}>
                             {t.settings.disconnect}
@@ -323,6 +321,8 @@ export const SettingsView: React.FC = () => {
                   </div>
                 )}
               </Card>
+              <ServiceHistory />
+              {snapshot?.current_human?.role === "admin" && <ResourceAdmin />}
             </>
           )}
 
@@ -407,27 +407,8 @@ export const SettingsView: React.FC = () => {
                 />
               </Card>
 
-              <Card className="p-5 space-y-3">
-                <h3 className="text-sm font-semibold">{t.settings.receiptLookupTitle}</h3>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={lookupId}
-                    onChange={(e) => setLookupId(e.target.value)}
-                    placeholder={t.settings.receiptLookupPlaceholder}
-                    className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 font-mono text-xs"
-                  />
-                  <Button size="sm" variant="secondary" onClick={() => void handleLookupReceipt()}>
-                    <Search className="h-3.5 w-3.5" />
-                    <span>{t.settings.lookupAction}</span>
-                  </Button>
-                </div>
-                {lookupResult && (
-                  <pre className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-[11px] font-mono overflow-x-auto">
-                    {lookupResult}
-                  </pre>
-                )}
-              </Card>
+              <ReceiptLookup />
+              {snapshot?.current_human?.role === "admin" && <CoreAdmin />}
             </>
           )}
 
@@ -541,7 +522,7 @@ export const SettingsView: React.FC = () => {
                 ["local", t.settings.modeLocal],
                 ["demo", t.settings.modeDemo],
               ] as const
-            ).map(([m, label]) => (
+            ).filter(([m]) => m !== "local" || !client.remoteOnly).map(([m, label]) => (
               <button
                 key={m}
                 type="button"
@@ -571,14 +552,20 @@ export const SettingsView: React.FC = () => {
           {pMode !== "demo" && (
             <>
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--text-secondary)]">{t.settings.coreRoot}</span>
+                <span className="text-xs font-medium text-[var(--text-secondary)]">{sharedSocket
+                  ? lang === "zh" ? "共享套接字路径" : "Shared socket path" : t.settings.coreRoot}</span>
                 <input
                   type="text"
                   value={pCoreRoot}
                   onChange={(e) => setPCoreRoot(e.target.value)}
-                  placeholder="/home/reef-admin/.reef-core"
+                  placeholder={sharedSocket ? "/run/reef/control.sock" : "/home/reef-admin/.reef-core"}
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 font-mono text-xs"
                 />
+              </label>
+
+              <label className="flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={sharedSocket} onChange={e => { setSharedSocket(e.target.checked); setPCoreRoot(""); }} />
+                {lang === "zh" ? "通过已有 Linux 账户访问共享套接字" : "Use a shared socket as a linked Linux user"}
               </label>
 
               <label className="block space-y-1">

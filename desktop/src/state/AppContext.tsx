@@ -4,17 +4,19 @@ import type {
   BridgeStateEvent,
   ConnectionProfile,
   DesktopPreferences,
+  LoginCredentials,
   ProfileStoreData,
   RequestLane,
   ServiceReply,
 } from "../../electron/shared";
+import { usePendingOperations } from "./usePendingOperations";
 import { LOCAL_REEF_ID } from "../../electron/shared";
 import { getDemoBackend, getReefClient } from "../api/client";
 import { MESSAGES, resolveLanguage, ResolvedLang, translateReason } from "../i18n/translations";
-import { normalizeSnapshot, SnapshotData, type ConnectionAssignment } from "../types/reef";
+import { generateOperationId, normalizeSnapshot, SnapshotData, type ConnectionAssignment } from "../types/reef";
 
 export type MainRoute = "chat" | "members" | "onboarding" | "settings";
-export type SettingsSection = "profiles" | "providers" | "accounts" | "mailbox" | "resources" | "health" | "preferences";
+export type SettingsSection = "profiles" | "humans" | "providers" | "accounts" | "mailbox" | "resources" | "health" | "preferences";
 
 export interface ToastItem {
   id: string;
@@ -25,13 +27,16 @@ export interface ToastItem {
 export interface PendingOperation {
   operationId: string;
   profileId: string | null;
-  kind: "message" | "recovery" | "hardware" | "stop" | "assignment" | "account" | "login" | "registration";
+  action?: string;
+  retry?: { args: Record<string, unknown>; lane: RequestLane };
+  kind: "decision" | "people" | "admin" | "collaboration" | "identity" | "message" | "group" | "execution" | "power" | "interrupt" | "recovery" | "hardware" | "stop" | "assignment" | "account" | "login" | "registration";
   maintenance?: "account_refresh" | "account_verify" | "account_logout";
   assignment?: ConnectionAssignment;
   recoveryTarget?: string;
   targetId: string;
 }
 
+type ChatChange = "conversation_open" | "group_create" | "group_manage" | "invitation_respond";
 interface AppContextValue {
   client: ReefDesktopAPI;
   lang: ResolvedLang;
@@ -47,6 +52,8 @@ interface AppContextValue {
   selectedConversationId: string | null;
   setSelectedConversationId: (id: string | null) => void;
   openMemberWorkspace: (memberId: string, tab?: "overview" | "environment" | "safety") => void;
+  changeChat: (action: ChatChange, targetId: string, args: Record<string, unknown>) =>
+    Promise<ServiceReply<{ conversation_id?: string }>>;
   openPrivateChat: (memberId: string) => Promise<void>;
   store: ProfileStoreData;
   activeProfile: ConnectionProfile | null;
@@ -54,7 +61,7 @@ interface AppContextValue {
   snapshot: SnapshotData | null;
   loadingSnapshot: boolean;
   refreshSnapshot: (opts?: { memberCursor?: string; memberItemId?: string }) => Promise<void>;
-  connectProfile: (profileId: string) => Promise<void>;
+  connectProfile: (profileId: string, credentials?: LoginCredentials) => Promise<BridgeStateEvent>;
   openLocalReef: () => Promise<void>;
   disconnect: () => Promise<void>;
   saveProfiles: (next: ProfileStoreData) => Promise<void>;
@@ -103,15 +110,21 @@ export const AppProvider: React.FC<{
   const [snapshot, setSnapshot] = useState<SnapshotData | null>(null);
   const [loadingSnapshot, setLoadingSnapshot] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [uncertainOps, setUncertainOps] = useState<PendingOperation[]>([]);
+  const { uncertainOps, identify, resetPending, recordUncertainOp, clearUncertainOp } = usePendingOperations(connection);
 
   const memberPageQueryRef = useRef<{ memberCursor?: string; memberItemId?: string }>({});
 
   const currentConnection = useRef(connection);
   const snapshotRevision = useRef(0);
+  const connectionAttempt = useRef(0);
+  const isCurrent = useCallback(() => {
+    const current = currentConnection.current;
+    return current.profileId === connection.profileId && current.sessionId === connection.sessionId &&
+      current.connected === connection.connected;
+  }, [connection.profileId, connection.sessionId, connection.connected]);
   const changeConnection = useCallback((next: BridgeStateEvent) => {
     const previous = currentConnection.current;
-    if (previous.profileId !== next.profileId || previous.connected !== next.connected) {
+    if (previous.profileId !== next.profileId || previous.connected !== next.connected || previous.sessionId !== next.sessionId) {
       snapshotRevision.current++;
       memberPageQueryRef.current = {};
       setSnapshot(null);
@@ -120,10 +133,16 @@ export const AppProvider: React.FC<{
       setSelectedMemberTab("overview");
       setSelectedConversationId(null);
       setQuickJumpOpen(false);
+      setToasts([]);
+      resetPending();
+      if (previous.connected) {
+        setSettingsSection("profiles");
+        if (previous.mode === "ssh") setRoute("chat");
+      }
     }
     currentConnection.current = next;
     setConnection(next);
-  }, []);
+  }, [resetPending]);
 
   const lang = resolveLanguage(store.preferences.language);
   const t = MESSAGES[lang];
@@ -134,27 +153,19 @@ export const AppProvider: React.FC<{
   );
 
   const pushToast = useCallback((tone: ToastItem["tone"], message: string) => {
+    if (connection.connected && !isCurrent()) return;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 4500);
-  }, []);
+  }, [connection.connected, isCurrent]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const recordUncertainOp = useCallback((op: PendingOperation) => {
-    setUncertainOps((prev) => {
-      if (prev.some((p) => p.operationId === op.operationId)) return prev;
-      return [op, ...prev];
-    });
-  }, []);
-
-  const clearUncertainOp = useCallback((operationId: string) => {
-    setUncertainOps((prev) => prev.filter((p) => p.operationId !== operationId));
-  }, []);
+  useEffect(() => { document.documentElement.lang = lang === "zh" ? "zh-CN" : "en"; }, [lang]);
 
   // Apply light/dark theme class to documentElement.
   useEffect(() => {
@@ -193,24 +204,27 @@ export const AppProvider: React.FC<{
       args: Record<string, unknown> = {},
       lane: RequestLane = "normal"
     ): Promise<ServiceReply<T>> => {
-      if (!connection.connected || currentConnection.current.profileId !== connection.profileId ||
-          !currentConnection.current.connected) {
+      if (!connection.connected || !isCurrent()) {
         return { status: "rejected", result: null, reason: "service_unavailable" };
       }
-      if (connection.mode === "demo" && typeof window !== "undefined" && window.reef) {
-        return (await getDemoBackend().request(action, args, lane)) as ServiceReply<T>;
+      const reply = connection.mode === "demo" && typeof window !== "undefined" && window.reef
+        ? await getDemoBackend().request(action, args, lane) as ServiceReply<T>
+        : connection.sessionId ? await client.request<T>(action, args, lane, connection.sessionId)
+          : await client.request<T>(action, args, lane);
+      if (!isCurrent()) {
+        return { status: "unknown", result: null, reason: "session_revoked" };
       }
-      return client.request<T>(action, args, lane);
+      return reply;
     },
-    [connection.connected, connection.mode, connection.profileId, client]
+    [connection.connected, connection.mode, isCurrent, connection.sessionId, client]
   );
 
   const refreshSnapshot = useCallback(
     async (opts?: { memberCursor?: string; memberItemId?: string }) => {
+      if (!connection.connected || !isCurrent()) return;
       if (opts !== undefined) {
         memberPageQueryRef.current = opts;
       }
-      if (!connection.connected || currentConnection.current.profileId !== connection.profileId) return;
       const revision = ++snapshotRevision.current;
       setLoadingSnapshot(true);
       try {
@@ -223,12 +237,14 @@ export const AppProvider: React.FC<{
         }
         const reply = await request<Record<string, unknown>>("snapshot_bundle", args, "normal");
         if (revision !== snapshotRevision.current) return;
-        setSnapshot(reply.status === "known" ? normalizeSnapshot(reply.result) : null);
+        const fresh = reply.status === "known" ? normalizeSnapshot(reply.result) : null;
+        identify(fresh?.current_human?.human_id);
+        setSnapshot(fresh);
       } finally {
         if (revision === snapshotRevision.current) setLoadingSnapshot(false);
       }
     },
-    [connection.connected, connection.profileId, request]
+    [connection.connected, isCurrent, request, identify]
   );
 
   // Bootstrap profiles and live connection state.
@@ -268,14 +284,17 @@ export const AppProvider: React.FC<{
   }, [connection.connected, connection.profileId, refreshSnapshot]);
 
   const connectProfile = useCallback(
-    async (profileId: string) => {
-      const next = await client.connectProfile(profileId);
+    async (profileId: string, credentials?: LoginCredentials) => {
+      const attempt = ++connectionAttempt.current;
+      const next = credentials ? await client.connectProfile(profileId, credentials) : await client.connectProfile(profileId);
+      if (attempt !== connectionAttempt.current) return currentConnection.current;
       changeConnection(next);
       const updated = await client.getProfiles();
+      if (attempt !== connectionAttempt.current) return currentConnection.current;
       setStore(updated);
-      if (!next.connected && next.detail) {
-        pushToast("danger", translateReason(next.detail, lang));
-      }
+      if (next.detail === "ssh_password_required") setRoute("chat");
+      else if (!next.connected && next.detail && !credentials) pushToast("danger", translateReason(next.detail, lang));
+      return next;
     },
     [client, changeConnection, lang, pushToast]
   );
@@ -295,8 +314,9 @@ export const AppProvider: React.FC<{
   }, [changeConnection, client, store.profiles]);
 
   const disconnect = useCallback(async () => {
+    const attempt = ++connectionAttempt.current;
     const next = await client.disconnect();
-    changeConnection(next);
+    if (attempt === connectionAttempt.current) changeConnection(next);
   }, [client, changeConnection]);
 
   const saveProfiles = useCallback(
@@ -317,30 +337,47 @@ export const AppProvider: React.FC<{
 
   const openMemberWorkspace = useCallback(
     (memberId: string, tab: "overview" | "environment" | "safety" = "overview") => {
+      if (!isCurrent()) return;
+      if (!snapshot?.members.some((member) => member.member_id === memberId)) {
+        void refreshSnapshot({ memberItemId: memberId });
+      }
       setSelectedMemberId(memberId);
       setSelectedMemberTab(tab);
       setRoute("members");
     },
-    []
+    [isCurrent, refreshSnapshot, snapshot]
   );
+
+  const changingChat = useRef(new Set<string>());
+  const changeChat = useCallback(async (action: ChatChange, targetId: string, args: Record<string, unknown>) => {
+    const key = [connection.sessionId, action, targetId].join("/");
+    if (changingChat.current.has(key) || uncertainOps.some(op => op.kind === "group" &&
+        op.targetId === targetId && op.action === action && op.profileId === connection.profileId)) {
+      return { status: "unknown" as const, reason: "service_reply_unknown", result: null };
+    }
+    changingChat.current.add(key);
+    const operationId = generateOperationId();
+    try {
+      const reply = await request<{ conversation_id?: string }>(action, { ...args, operation_id: operationId });
+      if (reply.status === "unknown") {
+        recordUncertainOp({ operationId, kind: "group", action, profileId: connection.profileId, targetId });
+      }
+      return reply;
+    } finally { changingChat.current.delete(key); }
+  }, [request, connection.profileId, connection.sessionId, uncertainOps, recordUncertainOp]);
 
   const openPrivateChat = useCallback(
     async (memberId: string) => {
-      const opId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-        b.toString(16).padStart(2, "0")
-      ).join("");
-      const reply = await request<{ conversation_id?: string }>("conversation_open", {
-        member_id: memberId,
-        operation_id: opId,
-      });
+      const reply = await changeChat("conversation_open", memberId, { member_id: memberId });
       if (reply.status === "known" && reply.result?.conversation_id) {
         setSelectedConversationId(reply.result.conversation_id);
         setRoute("chat");
       } else {
-        pushToast("warning", reply.reason || "Could not open conversation");
+        if (reply.status === "unknown" && isCurrent()) setRoute("chat");
+        pushToast("warning", translateReason(reply.reason, lang));
       }
     },
-    [pushToast, request]
+    [pushToast, changeChat, isCurrent, lang]
   );
 
   const copyText = useCallback(
@@ -366,6 +403,7 @@ export const AppProvider: React.FC<{
     selectedConversationId,
     setSelectedConversationId,
     openMemberWorkspace,
+    changeChat,
     openPrivateChat,
     store,
     activeProfile,
@@ -392,6 +430,10 @@ export const AppProvider: React.FC<{
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
+
+export function useDisplayLanguage() {
+  return useContext(AppContext)?.lang ?? "en";
+}
 
 export function useApp(): AppContextValue {
   const ctx = useContext(AppContext);

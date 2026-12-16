@@ -1,12 +1,18 @@
 # Core service and local desktop
 
+For shared installations, see [individual logins](managed-ssh.md) and the
+[remote builds](desktop-release.md#reef-remote). The Linux user running Core
+is the permanent administrator. The same remote client serves everyone for
+daily work. Use the system SSH client and [Linux maintenance](managed-ssh.md#linux-maintenance)
+for host administration.
+
 For a personal installation, open the [Linux desktop package](desktop-release.md)
 and choose **Create local Reef**. It starts a private Core when needed and
 reconnects on subsequent launches. A separately managed Core can also run
 independently of graphical login. Open the desktop
 or [run the legacy client manually](#open-reef-manually)
-on the host, in a remote desktop or over SSH. Each window connects to the same
-private control interface. Conversations is the home screen with continuing
+on the host, in a remote desktop or over SSH. Each window uses the connected
+Linux identity. Conversations is the home screen with continuing
 private chats and authorized mixed groups.
 Members and Core status show scoped metadata. The second slice adds
 [subscription sign-in and binding](browser-signin.md). The third adds
@@ -44,7 +50,8 @@ and never opens a network listening port:
 
 - On Linux x64, **Create local Reef** runs a separate, fixed `tools/reef_local_setup.py` helper in isolated Python mode. It accepts only fixed create and open commands, prepares the packaged template on first use, measures host capacity and verifies the service snapshot. The helper can signal [private home storage](desktop-release.md#local-data-and-recovery) with a fixed status token. The main process derives the path locally and pins the saved location on reopen. Neither the renderer nor helper output can supply a path. The desktop saves the profile only after the regular bridge handshake succeeds. Existing profiles and connection tests never trigger automatic creation.
 - For a manually supplied local profile, Electron launches `python3 -B tools/reef_desktop_bridge.py --root "$REEF_CORE_ROOT"` directly. The [Linux installer](desktop-release.md) includes the script and the Python package. Leave the local checkout field blank to use them. A successful connection requires a Core snapshot from the selected profile.
-- **Remote SSH mode (Windows / macOS / remote Linux):** Electron invokes `ssh -T -o BatchMode=yes ... python3 -B <checkout>/tools/reef_desktop_bridge.py --root <core_root>` over stdio. Credentials, SQLite stores, and `control.sock` stay on the Linux host.
+- **Remote sign-in** on macOS, Windows and Linux uses the installed `/usr/local/bin/reef-ssh` command. The native password path verifies a pinned host fingerprint. The owner can choose a system OpenSSH key with an already verified host. Passwords stay out of saved profiles. Managed users change their initial password before opening a workspace.
+- **Manual SSH key profiles** run `ssh -T -o BatchMode=yes ... python3 -B <checkout>/tools/reef_desktop_bridge.py --root <core_root>` over stdio. A manually configured local or SSH key profile can select `--socket` for an existing UID binding. Profile data and databases stay on the Linux host.
 - **Dual-lane safety dispatch:** Direct human containment (`lifecycle_control`), activity stop, interrupt, and receipt lookup run on a dedicated priority worker pool so a slow Stage B termination review cannot block urgent controls.
 - **Account access over SSH** stays on the Core host. The desktop can open a provider's fixed device verification page. Codex uses the official client on the host. No login port forwarding is needed.
 - **Privacy & non-destructive close:** Closing the desktop window disconnects the bridge without stopping Core or cancelling workers. Private `reviewer_note` text is fetched on demand into local modal memory only and cleared immediately on close, blur, disconnect, or unmount.
@@ -60,7 +67,19 @@ npx --no-install electron . --root "$REEF_CORE_ROOT"
 
 ### Manage a connected Core
 
-Use matching desktop, bridge and Core versions. Open **Settings & System**.
+Use matching desktop, bridge and Core versions. Open **Settings**.
+
+- **People** lets the administrator create a login, link an existing UID,
+  reset a password, suspend or restore access, preview permanent deletion,
+  confirm it by name and review cleanup. **My account** offers a personal
+  contact ID, password change for managed logins, sign-out and voluntary
+  departure. The [account guide](managed-ssh.md#account-changes-and-deletion)
+  describes what removal retains.
+- **System Health** includes scoped receipt and event history. Administrators
+  can manage recovery and resource controls. **Members** includes tasks,
+  guest power and disk actions, model assignment and lifecycle evidence.
+  **New Members** includes application history and queue controls. See the
+  [coverage matrix](desktop-entry-points.md) for additional actions.
 
 - **Model providers** lists the connected Core's supported presets. Search or
   filter them, create a connection, save a key or choose a default. Changing a
@@ -120,11 +139,13 @@ profile. Public metadata reads remain available. The Codex CLI manages
 its own credentials. The service checks linked accounts independently of
 snapshot reads.
 
-The service communicates over an owner-private filesystem Unix socket named
-`control.sock` inside the existing Core root. Both peers check the operating
-system UID using Linux `SO_PEERCRED`. The root and socket must remain private to
-that UID. Other processes running as the same OS user are trusted operators;
-this is not a sandbox against that user or root. See the
+The service always keeps the owner-private `control.sock` in the Core root.
+A separately configured, group-accessible socket allows multiple Linux users
+to connect without exposing the root directory or the private socket. Both
+peers check UIDs with Linux `SO_PEERCRED`. The server resolves the actual peer
+to an active human before dispatch. Managed accounts also require a current
+login and a completed first password change. The Core owner and root remain
+trusted operators. See the
 [Linux Unix socket contract](https://man7.org/linux/man-pages/man7/unix.7.html)
 and [Python socket interface](https://docs.python.org/3.11/library/socket.html).
 
@@ -708,6 +729,9 @@ not expand shell variables. Select **Reef** in the applications menu.
 Keep the file out of the autostart directory.
 
 ### SSH without a monitor
+
+These instructions apply to the host operator with a shell account. Managed
+REEF logins run the fixed bridge and prohibit X11 and other forwarding.
 
 For one window, the SSH client needs a running X server. The host needs
 Tk, `xauth` and SSH X11 forwarding with the usual loopback listener

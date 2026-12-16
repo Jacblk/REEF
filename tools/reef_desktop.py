@@ -15,6 +15,7 @@ import queue
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -2975,6 +2976,9 @@ class ReefDesktop:
         close_frame = tk.Frame(rail, background=t["rail_bg"])
         close_frame.pack(side="bottom", fill="x", padx=16, pady=18)
         tk.Frame(close_frame, background=t["rail_divider"], height=1).pack(fill="x", pady=(0, 12))
+        tk.Button(close_frame, text="Linux maintenance", command=self.open_maintenance,
+                  foreground=t["rail_fg"], background=t["rail_bg"], relief="flat",
+                  cursor="hand2", anchor="w", padx=8).pack(fill="x", pady=(0, 4))
         close_btn = tk.Button(
             close_frame, text="Close desktop", command=self.close,
             relief="flat", borderwidth=0, highlightthickness=1, highlightbackground=t["rail_divider"],
@@ -5230,6 +5234,17 @@ class ReefDesktop:
             return None
         return next((item for item in (self.last_snapshot or {}).get("members", [])
                      if item["member_id"] == selection[0]), None)
+
+    def open_maintenance(self):
+        """A service started by the operator must outlive the read-only desktop."""
+        from tkinter import messagebox
+        try:
+            child = subprocess.Popen([sys.executable, "-I", "-B", str(ROOT / "tools" / "reef_maintenance.py"),
+                                      "--root", str(self.poller.root)], start_new_session=True)
+        except OSError:
+            messagebox.showerror("Linux maintenance", "Unable to open the local console.", parent=self.window)
+            return
+        threading.Thread(target=child.wait, daemon=True).start()
 
     def open_hardware(self, *, birth=False):
         from reef.core import CoreServiceClient

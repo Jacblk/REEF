@@ -9,9 +9,13 @@ writeFileSync("dist/installer-icon.svg", readFileSync("icon.svg"), {
   flag: "wx",
   mode: 0o644,
 });
+const remote = process.argv.includes("--remote");
+if (remote) {
+  process.argv.splice(process.argv.indexOf("--remote"), 1, "--config", "electron-builder.remote.yml");
+}
 const targets = process.argv.slice(2);
-if (targets.includes("--linux") || targets.includes("-l") ||
-    (process.platform === "linux" && !targets.some((arg) => ["--mac", "--win", "-m", "-w"].includes(arg)))) {
+if (!remote && (targets.includes("--linux") || targets.includes("-l") ||
+    (process.platform === "linux" && !targets.some((arg) => ["--mac", "--win", "-m", "-w"].includes(arg))))) {
   execFileSync("python3", ["-I", "-B", "../tools/package_desktop_guest.py"], { stdio: "inherit" });
 }
 require("electron-builder/cli");

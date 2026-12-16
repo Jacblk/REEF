@@ -7,6 +7,7 @@ import { useApp } from "../../state/AppContext";
 import type { ConnectionEntry, ProviderPreset } from "../../types/reef";
 import { cliSetup, subscriptionName, useProviderCatalog } from "./useProviderCatalog";
 import { KeyField, ProviderKey } from "./ProviderKey";
+import { ModelSettings } from "./ModelSettings";
 
 const categories = ["all", "api_credentials", "oauth", "none", "custom"] as const;
 type Category = (typeof categories)[number];
@@ -337,6 +338,7 @@ export function ProvidersPanel({ manage }: { manage: (provider: string) => void 
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {entry.auth_method === "api_credentials" && <ProviderKey entry={entry} />}
+                  <ModelSettings entry={entry} />
                   {entry.auth_method === "oauth" && <Button size="sm" onClick={() => manage(entry.provider)}>
                     {zh ? "管理账号" : "Manage accounts"}
                   </Button>}

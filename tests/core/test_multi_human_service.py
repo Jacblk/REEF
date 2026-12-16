@@ -1,18 +1,21 @@
 """End-to-end tests for multi-human REEF core, service, chat, lifecycle, and departure deletion."""
 
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 import sqlite3
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.core import Core, CoreService, CoreServiceClient, DecisionModel
 from reef.core._impl.chat import store as conversation_store
 from tests.habitats._image import raw_image
 from tools.reef_desktop_bridge import DesktopBridge
+from tests.tools.test_reef_accounts import AccountBroker, FakeLinux
 
 
 class _AllowAllDecisionModel(DecisionModel):
@@ -110,6 +113,317 @@ class MultiHumanServiceTests(unittest.TestCase):
         self.assertTrue(member_id)
         return req_id, member_id
 
+    def test_own_model_catalog_and_policies_preserve_other_routes_and_reject_stale_edits(self):
+        core = self._new_core()
+        with CoreService(core) as service:
+            alice = self._add_human(service, "Alice", 2001)
+            call = partial(service.request_as, alice)
+            for login, key in ((call, "personal"), (service.request, "shared")):
+                result = login("connection_register", connection_id=key, provider="DeepSeek", model="deepseek-chat")
+                self.assertEqual(result["status"], "known", result)
+            with patch.object(core, "model_access") as access:
+                for login, key in ((call, "shared"), (service.request, "personal")):
+                    for action in ("connection_models", "connection_policy"):
+                        self.assertEqual(login(action, connection_id=key)["status"], "rejected")
+                access.assert_not_called()
+                access.return_value.catalog.return_value = [{"slug": "alpha", "display_name": "Alpha", "omit": "secret"}]
+                listed = call("connection_models", connection_id="personal")
+                self.assertEqual(listed["result"], {"models": [{"slug": "alpha", "display_name": "Alpha"}]})
+            before = call("connection_policy", connection_id="personal")["result"]
+            patch_args = dict(connection_id="personal", expected_revision=before["revision"],
+                              kind="request", changes={"max_retries": 0, "total_seconds": None})
+            first = call("connection_configure", **patch_args)
+            self.assertEqual(first["result"]["request"]["max_retries"], 0)
+            self.assertEqual(call("connection_configure", **patch_args)["reason"], "stale_connection_policy")
+            adjusted = call("connection_configure", connection_id="personal", kind="manual",
+                            expected_revision=first["result"]["revision"], changes={"window": 32000})
+            self.assertEqual(adjusted["result"]["context"]["context_window_tokens"], 32000)
+            self.assertNotIn("shared", str(adjusted))
+            self.assertEqual(service.request("connection_policy", connection_id="shared")["result"]["context"], None)
+            self.assertEqual(call("connection_configure", connection_id="personal", kind="request",
+                expected_revision=adjusted["result"]["revision"], changes={"actor_human_id": "spoof"})["status"],
+                "rejected")
+            self.assertEqual(service.request("connection_configure", connection_id="personal",
+                kind="disable", changes={}, expected_revision=adjusted["result"]["revision"])["status"], "rejected")
+
+    def test_direct_admin_creation_and_creator_identity_controls_have_scoped_receipts(self):
+        core = self._new_core()
+        with CoreService(core) as service:
+            alice = self._add_human(service, "Alice", 2001)
+            call = partial(service.request_as, alice)
+            service.request("connection_register", connection_id="admin-ds", provider="DeepSeek", model="deepseek-chat")
+            direct = dict(display_name="Operator", initial_note="Private test note", connection_id="admin-ds",
+                          operation_id=_op())
+            self.assertEqual(call("member_create", **direct)["reason"], "admin_required")
+            created = service.request("member_create", **direct)
+            self.assertEqual(created["status"], "known", created)
+            self.assertEqual(created, service.request("member_create", **direct))
+            self.assertNotIn(direct["initial_note"], str(created))
+            self.assertEqual(service.request("member_create", **{**direct, "display_name": "other"})["reason"],
+                             "operation_conflict")
+            self._configure_human_mailbox(service, alice, "alice@example.com")
+            _, member = self._birth_member(service, alice, "Personal")
+            rename = dict(member_id=member, display_name="New name", operation_id=_op())
+            self.assertEqual(service.request("member_rename", **rename)["reason"], "member_creator_required")
+            renamed = call("member_rename", **rename)
+            self.assertEqual(renamed["status"], "known", renamed)
+            self.assertEqual(call("lookup", operation_id=rename["operation_id"])["result"]["state"], "settled")
+            self.assertEqual(call("member_remove", member_id=member, confirm_member_id=_op(),
+                                  operation_id=_op())["status"], "rejected")
+            removed = call("member_remove", member_id=member, confirm_member_id=member, operation_id=_op())
+            self.assertEqual(removed["status"], "known", removed)
+            self.assertEqual(removed["result"]["identity_state"], "removed")
+
+    def test_leave_preview_includes_owned_groups_and_becomes_stale_on_transfer(self):
+        with CoreService(self._new_core()) as service:
+            alice = self._add_human(service, "Alice", 2001)
+            call = partial(service.request_as, alice)
+            first = call("human_leave_request")["result"]
+            self.assertEqual(first["group_ids"], [])
+            group = call("group_create", title="New group", operation_id=_op())["result"]["conversation_id"]
+            stale = call("human_leave_confirm", confirmation=first["confirmation"], operation_id=_op())
+            self.assertEqual(stale["reason"], "leave_confirmation_mismatch", stale)
+            refreshed = call("human_leave_request")["result"]
+            self.assertEqual(refreshed["group_ids"], [group])
+            self.assertNotEqual(first["confirmation"], refreshed["confirmation"])
+
+    def test_member_directory_is_personal_and_direct_contact_works_with_an_exact_peer(self):
+        core = self._new_core()
+        with CoreService(core) as service:
+            alice = self._add_human(service, "Alice", 2001)
+            bob = self._add_human(service, "Bob", 2002)
+            self._configure_human_mailbox(service, alice, "alice@example.com")
+            self._configure_human_mailbox(service, bob, "bob@example.com")
+            _, a = self._birth_member(service, alice, "Alice bot")
+            _, b = self._birth_member(service, bob, "Bob bot")
+            session = core.workspace(a, discover=False)
+            result = session.execute("conversations", {"version": 1, "action": "directory", "arguments": {}})
+            self.assertEqual(result["status"], "known", result)
+            self.assertEqual(result["result"]["human_id"], alice)
+            self.assertEqual({entry["member_id"] for entry in result["result"]["members"]}, {alice, a})
+            for peer in (b, bob):
+                reply = session.execute("conversations", {"version": 1, "action": "open_private",
+                    "arguments": {"member_id": peer}, "operation_id": _op()})
+                self.assertEqual(reply["status"], "known", reply)
+
+    def test_provision_reserves_identity_before_creating_a_linux_user(self):
+        linux = FakeLinux()
+        broker = AccountBroker(self.folder / "accounts.db", 1000, linux)
+        with CoreService(self._new_core(), account_host=partial(broker.call, 1000)) as service:
+            op = _op()
+            service.request("human_add", display_name="External", linux_uid=2001, operation_id=op)
+            result = service.request("human_provision", display_name="Alice", login_name="alice", operation_id=op)
+            self.assertEqual(result["reason"], "operation_conflict")
+            self.assertNotIn("alice", linux.identities)
+            op = _op()
+            args = dict(display_name="Alice", login_name="alice", operation_id=op)
+            issued = service.request("human_provision", **args)["result"]
+            human_id = issued["human"]["human_id"]
+            other = {**args, "display_name": "Bob"}
+            self.assertEqual(service.request("human_provision", **other)["reason"], "operation_conflict")
+            reset = service.request("human_reset_password", human_id=human_id, operation_id=op)
+            self.assertEqual(reset["reason"], "operation_conflict")
+            self.assertEqual(issued["initial_password"], linux.passwords["alice"])
+
+    def test_recover_created_login_after_lost_reservation_without_issuing_a_secret(self):
+        linux = FakeLinux()
+        broker = AccountBroker(self.folder / "accounts.db", 1000, linux)
+        real = partial(broker.call, 1000)
+        args = dict(display_name="Alice", login_name="alice", operation_id=_op())
+
+        def lost(action, **kwargs):
+            reply = real(action, **kwargs)
+            if action == "prepare":
+                return {"status": "unknown", "reason": "account_operation_pending", "result": None}
+            return reply
+
+        with CoreService(self._new_core(), account_host=lost) as service:
+            self.assertEqual(service.request("human_provision", **args)["status"], "unknown")
+            self.assertIn("alice", linux.identities)
+        with CoreService(self._new_core(), account_host=real) as service:
+            self.assertEqual(service.request("humans")["result"]["humans"][-1]["display_name"], "Alice")
+            self.assertNotIn("alice", linux.passwords)
+            self.assertIsNone(service._resolve_peer_human(3001))
+            issued = service.request("human_provision", **args)["result"]
+            self.assertEqual(issued["initial_password"], linux.passwords["alice"])
+            self.assertNotIn("initial_password", service.request("human_provision", **args)["result"])
+
+    def test_departure_removes_only_the_participants_model_policies_and_allows_restart(self):
+        with CoreService(self._new_core()) as service:
+            alice = self._add_human(service, "Alice", 2001)
+            for login, key in ((partial(service.request_as, alice), "personal"), (service.request, "shared")):
+                result = login("connection_register", connection_id=key, provider="DeepSeek", model="deepseek-chat")
+                self.assertEqual(result["status"], "known", result)
+                for kind, changes in (("request", {"max_retries": 0}), ("manual", {"window": 32000})):
+                    policy = login("connection_policy", connection_id=key)["result"]
+                    result = login("connection_configure", connection_id=key, kind=kind, changes=changes,
+                                   expected_revision=policy["revision"])
+                    self.assertEqual(result["status"], "known", result)
+            preview = service.request_as(alice, "human_leave_request")["result"]
+            result = service.request_as(alice, "human_leave_confirm", confirmation=preview["confirmation"],
+                                        operation_id=_op())
+            self.assertEqual(result["status"], "known", result)
+            self.assertEqual(result["result"]["state"], "departed")
+        with CoreService(self._new_core()) as service:
+            for section in ("connections", "request_policies", "context_policies", "context_windows"):
+                self.assertNotIn("personal", service.core.profile[section])
+                self.assertIn("shared", service.core.profile[section])
+
+    def test_conflicting_existing_uid_does_not_leave_an_unclaimed_managed_account(self):
+        linux = FakeLinux()
+        broker = AccountBroker(self.folder / "accounts.db", 1000, linux)
+        with CoreService(self._new_core(), account_host=partial(broker.call, 1000)) as service:
+            self._add_human(service, "Historical", 3001)
+            refused = service.request("human_provision", display_name="New", login_name="newuser", operation_id=_op())
+            self.assertEqual(refused["reason"], "linux_uid_in_use")
+            self.assertNotIn("newuser", linux.identities)
+            self.assertIn("external", linux.identities)
+
+    def test_pending_reservation_cancellation_is_recovered_without_touching_the_linked_uid(self):
+        linux = FakeLinux()
+        broker = AccountBroker(self.folder / "accounts.db", 1000, linux)
+        host = partial(broker.call, 1000)
+        linux.busy = True
+        with CoreService(self._new_core(), account_host=host) as service:
+            other = self._add_human(service, "Historical", 3001)
+            result = service.request("human_provision", display_name="Member", login_name="newuser", operation_id=_op())
+            self.assertEqual(result["status"], "unknown")
+            self.assertIn("newuser", linux.locked)
+        linux.busy = False
+        with CoreService(self._new_core(), account_host=host) as service:
+            self.assertNotIn("newuser", linux.identities)
+            self.assertEqual(service.core.humans.resolve_uid(3001)["human_id"], other)
+            self.assertIn("external", linux.identities)
+
+    def test_managed_ssh_accounts_and_restartable_permanent_removal(self):
+        linux = FakeLinux()
+        broker = AccountBroker(self.folder / "accounts.db", 1000, linux)
+        host = partial(broker.call, 1000)
+        core = self._new_core()
+        args = dict(login_name="alice", display_name="Alice", operation_id=_op())
+        with CoreService(core) as service:
+            self.assertEqual(service.request("human_provision", **args)["reason"], "account_service_unavailable")
+        with CoreService(self._new_core(), account_host=host) as service:
+            other = self._add_human(service, "Legacy", 2001)
+            self.assertEqual(service.request_as(other, "human_provision", **args)["reason"], "admin_required")
+            created = service.request("human_provision", **args)
+            self.assertEqual(created["status"], "known", created)
+            alice = created["result"]["human"]["human_id"]
+            self.assertEqual(created["result"]["initial_password"], linux.passwords["alice"])
+            self.assertIsNone(service._resolve_peer_human(3001))
+            epoch = broker.call(3001, "session")["result"]["epoch"]
+            broker.call(3001, "change_password", password="Alice's password", epoch=epoch)
+            self.assertEqual(service._resolve_peer_human(3001), alice)
+            self.assertNotIn("initial_password", service.request("human_provision", **args)["result"])
+            self.assertNotIn(linux.passwords["alice"], str(service.request("humans")))
+            self.assertNotIn(linux.passwords["alice"].encode(), service.core.humans.path.read_bytes())
+            self.assertEqual(service.request_as(other, "human_reset_password", human_id=alice,
+                                                operation_id=_op())["reason"], "admin_required")
+            reset = service.request("human_reset_password", human_id=alice, operation_id=_op())
+            self.assertNotEqual(reset["result"]["initial_password"], created["result"]["initial_password"])
+            self.assertIsNone(service._resolve_peer_human(3001))
+            suspend = dict(human_id=alice, operation_id=_op())
+            self.assertEqual(service.request("human_suspend", **suspend)["status"], "known")
+            self.assertIn("alice", linux.locked)
+            self.assertEqual(broker.call(3001, "session")["reason"], "session_revoked")
+            self.assertEqual(service.request("human_resume", human_id=alice, operation_id=_op())["status"], "known")
+            service.request("human_suspend", **suspend)
+            self.assertNotIn("alice", linux.locked)
+            group = service.request_as(alice, "group_create", title="Alice's group", operation_id=_op())
+            preview = service.request("human_remove_preview", human_id=alice)["result"]
+            self.assertEqual(preview["group_ids"], [group["result"]["conversation_id"]])
+            self.assertEqual(preview["login_name"], "alice")
+            self.assertEqual(service.request("human_remove", human_id=alice, operation_id=_op(),
+                                             confirmation="0" * 64)["status"], "rejected")
+            self.assertEqual(service.request("human_remove", human_id=other, operation_id=_op())["status"], "rejected")
+            external = service.request("human_remove_preview", human_id=other)["result"]
+            self.assertEqual(service.request("human_remove", human_id=other, operation_id=_op(),
+                                             confirmation=external["confirmation"])["status"], "known")
+            self.assertIn("external", linux.identities)
+            linux.busy = True
+            result = service.request("human_remove", human_id=alice, operation_id=_op(),
+                                     confirmation=preview["confirmation"])
+            self.assertEqual(result["result"]["state"], "departing")
+            self.assertIn("alice", linux.locked)
+            self.assertIsNone(service.core.humans.resolve_uid(3001))
+        linux.busy = False
+        with CoreService(self._new_core(), account_host=host) as service:
+            deleted = service.core.humans.get(alice)
+            self.assertEqual(deleted["state"], "departed")
+            self.assertIsNone(deleted["login_name"])
+            self.assertIsNone(deleted["linux_uid"])
+            self.assertNotIn("Alice", deleted["display_name"])
+            with closing(sqlite3.connect(service.core.humans.path)) as db:
+                records = db.execute("SELECT response FROM human_operations").fetchall()
+                self.assertNotIn("Alice", str(records))
+            self.assertNotIn("alice", linux.identities)
+            # Recreating the Linux name must create an unrelated REEF identity.
+            replacement = service.request("human_provision", **dict(args, operation_id=_op()))
+            self.assertEqual(replacement["status"], "known")
+            self.assertNotEqual(replacement["result"]["human"]["human_id"], alice)
+            self.assertEqual(service.request("human_provision", **args)["status"], "rejected")
+            self.assertIn("external", linux.identities)
+
+    def test_personal_views_include_own_obligations_and_history_only(self):
+        core = self._new_core()
+        with CoreService(core) as service:
+            alice = self._add_human(service, "Alice", 2001)
+            bob = self._add_human(service, "Bob", 2002)
+            self._configure_human_mailbox(service, alice, "alice@example.com")
+            _, member = self._birth_member(service, alice, "Alice's member")
+            pending = _op()
+            service.request_as(alice, "birth_submit", request_id=pending, intent="create_member")
+            chat = service.request_as(alice, "conversation_open", member_id=bob, operation_id=_op())
+            self.assertEqual(chat["status"], "known")
+            withdrawn = _op()
+            service.request_as(alice, "birth_submit", request_id=withdrawn, intent="create_member",
+                               reviewer_note="Keep this private.")
+            service.request_as(alice, "birth_withdraw", request_id=withdrawn, operation_id=_op())
+            owner = service.request_as(alice, "resources")["result"]
+            self.assertEqual(owner["history"]["member_id"], alice)
+            self.assertNotIn("physical", owner["history"])
+            pressure = {"state": "stopping", "member_id": member, "reason": "memory_pressure",
+                        "control_id": _op(), "start_id": _op(), "stop_id": _op()}
+            with patch.object(service._pressure, "status", pressure):
+                self.assertEqual(service.request("snapshot")["result"]["host_pressure"], pressure)
+                personal = service.request_as(bob, "snapshot")["result"]["host_pressure"]
+                self.assertEqual(personal, {"state": "stopping", "reason": "memory_pressure"})
+            for read in ("resources", "snapshot", "lifecycle_status"):
+                result = service.request_as(bob, read)
+                self.assertEqual(result["status"], "known", read)
+                self.assertNotIn(member, str(result["result"]), read)
+                self.assertNotIn(pending, str(result["result"]), read)
+            for human, visible in ((alice, True), (bob, False)):
+                reply = service.request_as(human, "snapshot_page", section="obligations", item_id=withdrawn)
+                self.assertEqual(reply["status"] == "known", visible)
+            self.assertNotIn(pending, str(service.request_as(bob, "lifecycle_status")["result"]))
+
+    def test_suspension_blocks_login_and_new_activity_without_purging_members(self):
+        core = self._new_core()
+        with CoreService(core) as service:
+            alice = self._add_human(service, "Alice", 2001)
+            bob = self._add_human(service, "Bob", 2002)
+            self._configure_human_mailbox(service, alice, "alice@example.com")
+            _, member = self._birth_member(service, alice, "Personal")
+            self.assertEqual(service.request_as(
+                bob, "human_suspend", human_id=alice, operation_id=_op())["reason"], "admin_required")
+            self.assertEqual(service.request(
+                "human_suspend", human_id=core.humans.admin_id, operation_id=_op())["status"], "rejected")
+            original = _op()
+            disabled = service.request("human_suspend", human_id=alice, operation_id=original)
+            self.assertEqual(disabled["result"]["human"]["state"], "suspended")
+            self.assertIsNone(core.humans.resolve_uid(2001))
+            self.assertEqual(service.request_as(alice, "snapshot")["status"], "rejected")
+            self.assertEqual(core.brain(member, "run", operation_id=_op(), objective="Check")["reason"],
+                             "human_suspended")
+        with CoreService(self._new_core()) as service:
+            self.assertEqual(service.request_as(alice, "snapshot")["status"], "rejected")
+            resumed = service.request("human_resume", human_id=alice, operation_id=_op())
+            self.assertEqual(resumed["result"]["human"]["state"], "active")
+            self.assertEqual(service.request("human_suspend", human_id=alice, operation_id=original), disabled)
+            snapshot = service.request_as(alice, "snapshot")["result"]
+            self.assertEqual([row["member_id"] for row in snapshot["members"]], [member])
+
     def test_permanent_admin_and_human_management_guards(self):
         core = self._new_core()
         with CoreService(core) as service:
@@ -150,6 +464,21 @@ class MultiHumanServiceTests(unittest.TestCase):
             self.assertEqual(len(admin_list["result"]["humans"]), 3)
             alice_list = service.request_as(alice_id, "humans")
             self.assertEqual([h["human_id"] for h in alice_list["result"]["humans"]], [alice_id])
+
+    def test_human_directory_pages_are_bound_to_the_caller_and_current_membership(self):
+        core = self._new_core()
+        with CoreService(core) as service:
+            users = [self._add_human(service, f"Person {i}", 2100 + i) for i in range(35)]
+            first = service.request("humans")["result"]
+            self.assertEqual(len(first["humans"]), 32)
+            cursor = first["next_cursor"]
+            remaining = service.request("humans", cursor=cursor)["result"]
+            self.assertEqual(remaining["next_cursor"], "")
+            self.assertCountEqual([row["human_id"] for row in first["humans"] + remaining["humans"]][1:], users)
+            self.assertEqual(service.request_as(users[-1], "humans", cursor=cursor)["reason"], "snapshot_changed")
+            self._add_human(service, "Final person", 2600)
+            self.assertEqual(service.request("humans", cursor=cursor)["reason"], "snapshot_changed")
+            self.assertEqual(service.request("humans", cursor=123)["status"], "rejected")
 
     def test_account_connection_and_api_key_isolation_with_ssrf_and_codex_guards(self):
         core = self._new_core()
@@ -305,8 +634,13 @@ class MultiHumanServiceTests(unittest.TestCase):
 
             bob_snap = service.request_as(bob_id, "snapshot")
             self.assertEqual(bob_snap["status"], "known", bob_snap)
-            bob_member_view = next(m for m in bob_snap["result"]["members"] if m["member_id"] == member_id)
-            self.assertIsNone(bob_member_view["lifecycle"])
+            self.assertEqual(bob_snap["result"]["members"], [])
+            self.assertEqual(bob_snap["result"]["totals"]["members"], 0)
+            page = service.request_as(bob_id, "snapshot_page", section="members", item_id=member_id)
+            self.assertEqual(page["reason"], "status_item_unavailable")
+            # A private directory never blocks contacting a known ID.
+            self.assertEqual(service.request_as(
+                bob_id, "conversation_open", member_id=member_id, operation_id=_op())["status"], "known")
             self.assertNotIn(member_id, bob_snap["result"]["lifecycle"]["terminations"]["stage_a_member_ids"])
 
             # Admin initiates Stage A -> supersedes Alice!
@@ -535,6 +869,37 @@ class MultiHumanServiceTests(unittest.TestCase):
             self.assertTrue(restarted_core._decisions.is_terminated_sealed(alice_bot))
             self.assertFalse((restarted_core.root / "humans" / alice_id).exists())
 
+    def test_blocked_peer_check_does_not_block_the_next_control_connection(self):
+        core = self._new_core()
+        stop, blocked, release = threading.Event(), threading.Event(), threading.Event()
+        with CoreService(core) as service:
+            resolve = service._resolve_peer_human
+
+            def stalled(uid):
+                if not blocked.is_set():
+                    blocked.set()
+                    release.wait(5)
+                return resolve(uid)
+
+            with patch.object(service, "_resolve_peer_human", side_effect=stalled):
+                server = threading.Thread(target=service.serve_forever, kwargs={"stop_event": stop}, daemon=True)
+                server.start()
+                deadline = time.monotonic() + 5
+                while not (core.root / "control.sock").exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                first = threading.Thread(target=CoreServiceClient(core.root).request, args=("snapshot",), daemon=True)
+                first.start()
+                try:
+                    self.assertTrue(blocked.wait(2))
+                    second = CoreServiceClient(core.root, timeout_seconds=1)
+                    result = second.request("lookup", operation_id=_op())
+                    self.assertEqual(result["reason"], "operation_not_found", result)
+                finally:
+                    release.set()
+                    stop.set()
+                    first.join(5)
+                    server.join(5)
+
     def test_shared_socket_transport_and_bridge_socket_mode(self):
         core = self._new_core()
         sock_dir = self.folder / "run"
@@ -554,6 +919,10 @@ class MultiHumanServiceTests(unittest.TestCase):
                 while not sock_path.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertTrue(sock_path.exists())
+
+                # The service owner's local operator tools still use the private socket.
+                local = CoreServiceClient(core.root)
+                self.assertEqual(local.request("humans")["status"], "known")
 
                 # Client connects via socket_path ONLY (no core.root required!).
                 client = CoreServiceClient(socket_path=sock_path)

@@ -16,6 +16,7 @@ function readProfile(value: unknown): ConnectionProfile | null {
   if (mode === "demo") return profile;
   if (typeof p.repoPath === "string") profile.repoPath = p.repoPath;
   if (typeof p.pythonExecutable === "string") profile.pythonExecutable = p.pythonExecutable;
+  if (p.sharedSocket === true && !p.sshAuth) profile.sharedSocket = true;
   if (mode === "ssh") {
     if (typeof p.sshHost === "string") profile.sshHost = p.sshHost;
     if (typeof p.sshUser === "string") profile.sshUser = p.sshUser;
@@ -23,7 +24,14 @@ function readProfile(value: unknown): ConnectionProfile | null {
       if (!Number.isInteger(p.sshPort) || p.sshPort < 1 || p.sshPort > 65535) return null;
       profile.sshPort = p.sshPort;
     }
-    if (typeof p.sshIdentityFile === "string") profile.sshIdentityFile = p.sshIdentityFile;
+    if (p.sshAuth === "password" || p.sshAuth === "system") {
+      profile.sshAuth = p.sshAuth;
+      profile.coreRoot = "";
+      delete profile.pythonExecutable;
+      delete profile.repoPath;
+    } else {
+      if (typeof p.sshIdentityFile === "string") profile.sshIdentityFile = p.sshIdentityFile;
+    }
   }
   return profile;
 }

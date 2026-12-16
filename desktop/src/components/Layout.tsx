@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Globe,
+  LogOut,
   MessageSquare,
   Moon,
   RefreshCw,
@@ -25,6 +26,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     setRoute,
     setSettingsSection,
     connection,
+    client,
+    disconnect,
     snapshot,
     store,
     updatePreferences,
@@ -168,10 +171,34 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     });
   };
 
+  const signingIn = client.passwordLogin && !connection.connected && route !== "settings" && !connection.localStage;
+  const appearance = (
+    <div className="flex shrink-0 items-center gap-0.5">
+      <button
+        type="button"
+        onClick={toggleLanguage}
+        title={lang === "zh" ? "Switch to English" : "切换为简体中文"}
+        aria-label="Toggle language"
+        className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+      >
+        <Globe className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={toggleTheme}
+        title={isDark ? t.settings.themeLight : t.settings.themeDark}
+        aria-label="Toggle theme"
+        className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+      >
+        {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+      </button>
+    </div>
+  );
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Minimalist left navigation rail */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none">
+      {!signingIn && <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none">
         <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white font-semibold text-sm shadow-xs">
@@ -186,26 +213,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </div>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              onClick={toggleLanguage}
-              title={lang === "zh" ? "Switch to English" : "切换为简体中文"}
-              aria-label="Toggle language"
-              className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <Globe className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={isDark ? t.settings.themeLight : t.settings.themeDark}
-              aria-label="Toggle theme"
-              className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            </button>
-          </div>
+          {appearance}
         </div>
 
         {/* Quick jump trigger */}
@@ -302,12 +310,32 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <RefreshCw className="h-3 w-3" />
             </button>
           </div>
+          {connection.connected && (snapshot?.current_human || connection.mode === "ssh") && (
+            <div className="flex items-center justify-between gap-1">
+              <button type="button" className="min-w-0 cursor-pointer truncate rounded-lg px-1.5 py-1.5 text-left text-xs font-medium hover:bg-[var(--bg-hover)]"
+                onClick={() => { setSettingsSection(snapshot?.current_human ? "humans" : "profiles"); setRoute("settings"); }}>
+                {snapshot?.current_human?.display_name || activeProfile?.name}
+                {snapshot?.current_human && <span className="text-[var(--text-muted)]"> · {snapshot.current_human.role === "admin"
+                  ? lang === "zh" ? "管理员" : "Admin" : lang === "zh" ? "个人" : "Personal"}</span>}
+              </button>
+              {connection.mode === "ssh" && <Button size="sm" className="shrink-0" variant="ghost" onClick={() => void disconnect()}>
+                <LogOut className="size-3.5" />{lang === "zh" ? "退出" : "Log out"}
+              </Button>}
+            </div>
+          )}
           <p className="px-1.5 text-[10px] leading-snug text-[var(--text-muted)]">{t.app.closeHint}</p>
         </div>
-      </aside>
+      </aside>}
 
       {/* Main content area */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {signingIn && <header className="flex items-center justify-between px-6 py-4">
+          <div className="flex items-center gap-2 font-semibold tracking-tight">
+            <span className="grid h-8 w-8 place-items-center rounded-xl bg-indigo-600 text-white">R</span>
+            {t.app.name}
+          </div>
+          {appearance}
+        </header>}
         {alerts.length > 0 && (
           <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2 space-y-1.5">
             {alerts.map((alert) => (
@@ -342,7 +370,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
       {/* Quick Jump Command Palette */}
       <QuickJumpModal
-        open={quickJumpOpen}
+        open={quickJumpOpen && !signingIn}
         onClose={() => setQuickJumpOpen(false)}
         onOpenMember={(id) => {
           openMemberWorkspace(id);

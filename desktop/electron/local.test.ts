@@ -83,7 +83,9 @@ describe("Desktop local setup", () => {
   it("uses the same private profile for relative XDG paths and preserves Unicode in absolute paths", () => {
     const home = path.join(temporaryHome(), "用户, Reef");
     const store = new ProfileStore(home);
+    // os.homedir() reads USERPROFILE on Windows and HOME on POSIX.
     vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
     vi.stubEnv("XDG_DATA_HOME", "relative/path");
     expect(localSetup(store, "/packaged", true).profile.coreRoot).toBe(path.join(home, ".local/share/reef/local/core"));
     vi.stubEnv("XDG_DATA_HOME", home);

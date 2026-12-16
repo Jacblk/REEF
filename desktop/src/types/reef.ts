@@ -18,7 +18,19 @@ export interface MemberLifecycleSummary {
   };
 }
 
+export interface Human {
+  human_id: string;
+  display_name: string;
+  role: "admin" | "member";
+  state: "active" | "suspended" | "departing" | "departed";
+  login_name?: string | null;
+  linux_uid?: number | null;
+  access_revision?: number;
+}
+
 export interface MemberSummary {
+  creator_human_id?: string;
+  creator_label?: string;
   member_id: string;
   name: string;
   identity_state: string;
@@ -36,8 +48,9 @@ export interface MemberSummary {
   active_operation_id: string | null;
   active_started_at_ns: number | null;
   activity_state?: string;
+  activity_worker?: boolean;
   activity_reason?: string;
-  restart_recovery: string | null;
+  restart_recovery: string | { operation_id?: string; state?: string } | null;
   lifecycle: MemberLifecycleSummary;
   unavailable: string[];
 }
@@ -190,7 +203,10 @@ export interface RecoverySummary {
 }
 
 export interface SnapshotData {
+  current_human: Human | null;
   instance_epoch: string | null;
+  resource_revision: number | null;
+  event_cursor: number | null;
   registered_members: number | null;
   total_members: number | null;
   default_connection: string | null;
@@ -243,6 +259,9 @@ export interface SnapshotData {
 
 // Core returns identities, not display names. Preview-only labels are optional.
 export interface ConversationItem {
+  read_only?: boolean;
+  participant_ids?: string[];
+  human_id?: string;
   conversation_id: string;
   kind: "private" | "group" | "peer";
   title?: string;
@@ -284,6 +303,9 @@ export interface GroupDetail {
   version: number;
   state: string;
   permitted_actions?: string[];
+  role?: string;
+  invitations?: Array<{ invitation_id: string; recipient_id: string; state: string }>;
+  next_cursor?: string;
   members: Array<{
     member_id: string;
     name?: string;
@@ -338,14 +360,16 @@ export interface MemberLifecycleDetail {
   }>;
   retained_bytes: number | null;
   disclosures: Array<{
-    disclosure_id: string;
+    disclosure_id?: string;
+    event_id?: string;
     detected_at_ns: number | null;
-    what_lost: string[];
+    what_lost: Array<string | { store: string; condition: string; reason?: string }>;
     continued_from: string | null;
     continuation_state: string | null;
   }>;
-  can_continue_identity: boolean;
 }
+
+export const validId = (value: string) => /^[a-f0-9]{32}$/.test(value);
 
 export function generateOperationId(): string {
   const bytes = new Uint8Array(16);
@@ -480,6 +504,8 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
 
       return {
         member_id: String(m.member_id ?? ""),
+        creator_human_id: typeof m.creator_human_id === "string" ? m.creator_human_id : undefined,
+        creator_label: typeof m.creator_label === "string" ? m.creator_label : undefined,
         name: String(m.name || m.display_name || m.member_id || "Member"),
         identity_state: String(m.identity_state || "registered"),
         brain_state: String(m.brain_state || "idle"),
@@ -510,12 +536,15 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
               : null,
         active_operation_id: typeof activity.operation_id === "string" ? activity.operation_id : null,
         active_started_at_ns: numberOrNull(activity.created_at_ns),
+        activity_worker: typeof activity.worker === "boolean" ? activity.worker : undefined,
         activity_state: typeof activity.state === "string" ? activity.state : undefined,
         activity_reason: typeof activity.reason === "string" ? activity.reason : undefined,
         can_stop: activity.stop_state === "none" && typeof activity.operation_id === "string",
-        restart_recovery: typeof m.restart_recovery === "string" ? m.restart_recovery : null,
+        restart_recovery: typeof m.restart_recovery === "string" ? m.restart_recovery :
+          m.restart_recovery && typeof m.restart_recovery === "object" ?
+            m.restart_recovery as { operation_id?: string; state?: string } : null,
         lifecycle: {
-          admissions_closed: Boolean(lc.admissions_closed),
+          admissions_closed: lc.admissions_closed !== false,
           active_control_count: Number(lc.active_control_count ?? 0),
           termination_stage: typeof lc.termination_stage === "string" ? lc.termination_stage : null,
           stage_a_id: typeof lc.stage_a_id === "string" ? lc.stage_a_id : null,
@@ -568,8 +597,8 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
         events: Array.isArray(b.events)
           ? (b.events as Array<Record<string, unknown>>).map((ev) => ({
               stage: String(ev.stage ?? ev.event ?? "event"),
-              at_ns: typeof ev.at_ns === "number" ? ev.at_ns : null,
-              actor: typeof ev.actor === "string" ? ev.actor : undefined,
+              at_ns: numberOrNull(ev.timestamp_ns ?? ev.at_ns),
+              actor: typeof ev.actor_role === "string" ? ev.actor_role : typeof ev.actor === "string" ? ev.actor : undefined,
               detail: typeof ev.detail === "string" ? ev.detail : undefined,
               reason: typeof ev.reason === "string" ? ev.reason : undefined,
             }))
@@ -673,6 +702,9 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
   const end = offset + members.length;
   const coverage = COVERAGE_STATES.find((state) => state === recBlock.external_coverage) ?? "unknown";
   return {
+    current_human: raw.current_human && typeof raw.current_human === "object" ? raw.current_human as Human : null,
+    resource_revision: numberOrNull(rawRes?.revision),
+    event_cursor: numberOrNull(record(raw.cursor).after),
     instance_epoch: typeof serviceBlock.epoch === "string" ? serviceBlock.epoch : null,
     registered_members: typeof raw.registered_members === "number" ? raw.registered_members : members.length,
     total_members: typeof totals.members === "number" ? totals.members : members.length,

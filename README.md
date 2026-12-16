@@ -52,6 +52,12 @@ npm run dev:electron
 
 ### 2. Full Linux setup (Core service + Desktop app)
 
+For multiple people, use [managed SSH accounts](docs/managed-ssh.md).
+Everyone signs in from [Reef Remote](docs/desktop-release.md#reef-remote) on
+macOS, Windows or Linux. The Linux user running Core is the administrator and
+creates accounts in **Settings → People**. Host maintenance stays on the
+operator's Linux desktop.
+
 These advanced steps are for operators building their own guest disk and running a separate service, including SSH hosts. If you chose **Create local Reef** in the [Linux desktop package](docs/desktop-release.md), skip this section.
 
 #### Prerequisites
@@ -127,15 +133,13 @@ default. Interactive Preview simulates changes without sending email.
 python3 -B -m reef.core --root "$REEF_CORE_ROOT" serve
 ```
 
-Core communicates exclusively over an owner-private Unix socket (`control.sock`) authenticated with Linux `SO_PEERCRED`—it does not open a public network port.
+Core keeps its private Unix socket (`control.sock`) and authenticates Linux peers with `SO_PEERCRED`. For managed users, follow [the shared socket startup instructions](docs/managed-ssh.md#prepare-the-host) instead of running a second service. Core opens no public network port.
 
 #### Step 5: Connect the Desktop app
 
 1. Launch **Reef Desktop** (packaged app or `npm run dev:electron`).
-2. Open **Settings → Connections**:
-   - **Local Linux:** Select **Local Linux** and enter your `$REEF_CORE_ROOT` path. (Leave the checkout path blank if using the packaged Linux app.)
-   - **Remote SSH (from macOS, Windows, or another Linux machine):** Select **Remote SSH**, enter your SSH target, the remote `$REEF_CORE_ROOT`, and the remote path to this repository checkout. All credentials and databases remain on the Linux host.
-3. Click **Test Connection**, then **Connect**.
+2. For an installed SSH bridge, enter the server, port, Linux username and password. Verify the fingerprint and change an initial password when prompted. The Core owner can also use a verified system SSH key.
+3. For a manually managed service, open **Settings → Connections**. Choose **Local Linux** or **SSH key**, enter the host's profile root or shared socket and the checkout path when required, then choose **Test Connection** and **Connect**.
 4. From the app, you can approve and allocate members, configure their QEMU CPU/RAM/disk resources, start private or group conversations, and monitor system health. Closing the desktop window leaves Core and active members running safely in the background.
 
 > **Legacy Tk UI:** The older single-file Linux Tk client (`python3 -B tools/reef_desktop.py --root "$REEF_CORE_ROOT"`) is still available during transition. See [desktop service setup](docs/desktop-service.md#open-reef-manually).
@@ -193,6 +197,9 @@ There is also a standalone filesystem-only agent loop CLI (`python3 -B -m reef.b
 
 ### Getting started & desktop operations
 - [Core service & cross-platform Electron desktop](docs/desktop-service.md) — local/SSH setup, QEMU console, snapshots, detached operations
+- [Individual logins and the Linux maintenance console](docs/managed-ssh.md)
+- [Desktop command coverage and original audit](docs/desktop-entry-points.md)
+- [Remote client builds for macOS, Windows and Linux](docs/desktop-release.md#reef-remote)
 - [Linux desktop release & packaging](docs/desktop-release.md) — `.deb`, AppImage, checksum verification, building installers
 - [Recovery scope & optional off-host backup](docs/restricted-recovery.md) — local exports, staging, and backup boundaries
 - [Linux VM acceptance checklist](docs/linux-acceptance.md) — native Linux/KVM verification steps
@@ -265,7 +272,7 @@ npm test
 npm run build
 ```
 
-CI runs the structural checker and product test suite on Python 3.11 and 3.14, plus desktop checks on Node 22. Weekly archive runs also verify design provenance and the full archive suite. See [development commands](docs/development.md#current-commands) for details.
+CI runs the structural checker and product test suite on Python 3.11 and 3.14, plus Node 22 desktop checks on Linux, macOS and Windows. Weekly archive runs also verify design provenance and the full archive suite. See [development commands](docs/development.md#current-commands) for details.
 
 ## Design History
 

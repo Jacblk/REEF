@@ -15,7 +15,9 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import select
 import signal
+import time
 import sys
 import threading
 
@@ -40,6 +42,9 @@ PRIORITY_ACTIONS = frozenset({
 
 SLOW_ACTIONS = frozenset({
     "termination_stage_b",
+    "recovery_export_metadata",
+    "migrate_deployment",
+    "rollback_deployment",
     "allocate",
     "habitat_configure",
     "habitat_suggest",
@@ -51,10 +56,16 @@ SLOW_ACTIONS = frozenset({
     "group_read",
     "account_status",
     "account_logout",
+    "connection_models", "connection_configure", "member_create", "member_remove",
     "subscription_check",
     "account_verify",
     "account_refresh",
     "human_remove",
+    "human_provision",
+    "human_suspend",
+    "human_resume",
+    "human_reset_password",
+    "password_change",
     "human_leave_confirm",
 })
 
@@ -69,6 +80,11 @@ CORE_ALLOWED_ACTIONS = frozenset({
     "resource_events",
     "recovery_status",
     "recovery_lookup",
+    "recovery_export_metadata",
+    "retained_storage_configure",
+    "retained_storage_release",
+    "resource_admissions_restore",
+    "governance_change",
     # Conversations & groups
     "conversation_open",
     "conversations",
@@ -80,6 +96,13 @@ CORE_ALLOWED_ACTIONS = frozenset({
     "group_manage",
     "invitations",
     "invitation_respond",
+    "collaboration_publish",
+    "collaboration_contact",
+    "collaboration_invite",
+    "collaboration_inbox",
+    "collaboration_status",
+    "collaboration_decide",
+    "collaboration_lookup",
     # Activity & execution controls
     "model_recovery_check",
     "model_recovery_fence",
@@ -99,6 +122,11 @@ CORE_ALLOWED_ACTIONS = frozenset({
     "habitat_snapshot",
     "habitat_restore",
     "resume_allocation",
+    "migrate_ports",
+    "release_ports",
+    "preview_deployment",
+    "migrate_deployment",
+    "rollback_deployment",
     # Accounts, connections and device login
     "accounts",
     "account_register",
@@ -109,6 +137,8 @@ CORE_ALLOWED_ACTIONS = frozenset({
     "account_logout",
     "subscription_check",
     "connections",
+    "connection_models", "connection_policy", "connection_configure",
+    "member_create", "member_rename", "member_remove",
     "connection_set_default",
     "connection_register",
     "connection_origin",
@@ -126,6 +156,11 @@ CORE_ALLOWED_ACTIONS = frozenset({
     # Multi-human management & voluntary departure
     "humans",
     "human_add",
+    "human_provision",
+    "human_reset_password",
+    "human_remove_preview",
+    "human_suspend",
+    "human_resume",
     "human_remove",
     "human_leave_request",
     "human_leave_confirm",
@@ -159,12 +194,17 @@ CORE_ALLOWED_ACTIONS = frozenset({
 BRIDGE_ONLY_ACTIONS = frozenset({
     "bridge_ping",
     "snapshot_bundle",
+    "password_change",
 })
 
 ALLOWED_ACTIONS = CORE_ALLOWED_ACTIONS | BRIDGE_ONLY_ACTIONS
 
 SENSITIVE_ARG_KEYS = frozenset({
     "body",
+    "terms",
+    "initial_password",
+    "objective",
+    "destination",
     "initial_note",
     "reviewer_note",
     "api_key",
@@ -326,6 +366,7 @@ class DesktopBridge:
         *,
         socket_path: Path | None = None,
         client_factory=_make_client,
+        account_client=None,
         input_stream=None,
         output_stream=None,
         priority_workers: int = 4,
@@ -336,6 +377,13 @@ class DesktopBridge:
         self.core_root = Path(core_root).expanduser() if core_root is not None else None
         self.socket_path = Path(socket_path).expanduser() if socket_path is not None else None
         self.client_factory = client_factory
+        self._account = account_client
+        self._session_lock = threading.Lock()
+        self._epoch = None
+        self.session_poll = 3.0
+        if account_client is not None:
+            session = account_client("session")
+            self._epoch = (session.get("result") or {}).get("epoch")
         self.input_stream = input_stream if input_stream is not None else sys.stdin.buffer
         self.output_stream = output_stream if output_stream is not None else sys.stdout.buffer
         self._write_lock = threading.Lock()
@@ -360,17 +408,47 @@ class DesktopBridge:
                 self._output_closed.set()
                 self._stopping.set()
 
+    def _session(self, action, arguments):
+        denied = {"status": "rejected", "reason": "session_revoked", "result": None}
+        if self._account is None:
+            if action == "password_change":
+                return {**denied, "reason": "managed_account_required"}
+            return None
+        with self._session_lock:
+            session = self._account("session")
+            data = session.get("result") or {}
+            if not self._epoch or self._epoch != data.get("epoch") or session["status"] != "known":
+                return denied
+            if action == "password_change":
+                if set(arguments) != {"password"}:
+                    return {**denied, "reason": "invalid_new_password"}
+                changed = self._account("change_password", epoch=self._epoch, password=arguments["password"])
+                if changed["status"] != "known":
+                    return changed
+                self._epoch = changed["result"]["epoch"]
+                return {"status": "known", "reason": None, "result": {"password_change_required": False}}
+            if data.get("password_change_required"):
+                if action == "bridge_ping":
+                    return {"status": "known", "reason": None,
+                            "result": {"bridge_version": BRIDGE_VERSION, "password_change_required": True}}
+                return {**denied, "reason": "password_change_required"}
+        return None
+
     def dispatch_one(self, action: str, arguments: dict) -> dict:
         if action not in ALLOWED_ACTIONS:
             return {"status": "rejected", "result": None, "reason": "bridge_action_not_allowed"}
         if type(arguments) is not dict:
             return {"status": "rejected", "result": None, "reason": "invalid_bridge_request"}
+        guarded = self._session(action, arguments)
+        if guarded is not None:
+            return guarded
         if action == "bridge_ping":
             return {
                 "status": "known",
                 "result": {
                     "bridge_version": BRIDGE_VERSION,
                     "platform": sys.platform,
+                    "managed_login": self._account is not None,
                     "pid": os.getpid(),
                 },
                 "reason": None,
@@ -407,7 +485,7 @@ class DesktopBridge:
             return
         try:
             frame = json.loads(raw_line.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             self._emit({
                 "id": None,
                 "reply": {"status": "rejected", "result": None, "reason": "invalid_bridge_json"},
@@ -439,8 +517,36 @@ class DesktopBridge:
         pool = self._priority_pool if (action in PRIORITY_ACTIONS or lane == "priority") else self._normal_pool
         pool.submit(self._handle_frame, request_id, action, arguments)
 
+    def _serve_managed(self):
+        """Close revoked SSH sessions even while a client is idle or mid-frame."""
+        live = self.input_stream.fileno()
+        buffered = bytearray()
+        check_at = time.monotonic() + self.session_poll
+        while not self._stopping.is_set():
+            wait = check_at - time.monotonic()
+            if wait <= 0:
+                guard = self._session("bridge_ping", {})
+                if guard and guard["status"] != "known":
+                    break
+                check_at = time.monotonic() + self.session_poll
+                continue
+            if not select.select([live], [], [], wait)[0]:
+                continue
+            chunk = os.read(live, 65536)
+            if not chunk:
+                break
+            buffered.extend(chunk)
+            while (end := buffered.find(b"\n")) >= 0:
+                self.process_line(bytes(buffered[:end + 1]))
+                del buffered[:end + 1]
+            if len(buffered) > MAX_INPUT_LINE_BYTES:
+                break
+
     def serve_forever(self) -> int:
         try:
+            if self._account is not None:
+                self._serve_managed()
+                return 0
             while not self._stopping.is_set():
                 line = self.input_stream.readline(MAX_INPUT_LINE_BYTES + 1)
                 if not line:

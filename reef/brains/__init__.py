@@ -9,6 +9,7 @@ import re
 
 from .contracts import (BackendCall, BackendResult, BrainConnection, ContextCompactionPolicy,
                         InputBudgetPolicy, ModelRequestPolicy, ModelStepError, ProtocolRegistry)
+from ._impl.operator import parser as operator_parser
 from ._impl.acp import ACPBackend
 from ._impl.anthropic_messages import AnthropicMessagesModel
 from ._impl.auth import AuthRequired, CredentialBroker, CredentialLease, RefreshUnknown
@@ -48,5 +49,5 @@ __all__ = [
     "BrainManager", "BrainsAdapter", "ChatCompletionsBackend", "ChatToolsModel", "CodingCliModel", "CopilotModel", "CredentialBroker",
     "CredentialLease", "ContextCompactionPolicy", "InputBudgetPolicy", "ProtocolRegistry", "RefreshUnknown",
     "DeepSeekResponsesModel", "ModelRequestPolicy", "ModelStepError", "CodexCLI", "OpenAIResponsesModel", "ReefAgentBackend",
-    "opt_in_member_stores",
+    "operator_parser", "opt_in_member_stores",
 ]

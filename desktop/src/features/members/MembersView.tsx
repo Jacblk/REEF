@@ -13,6 +13,8 @@ import {
   TechnicalDetails,
 } from "../../components/ui/Primitives";
 import { MemberEnvironmentTab } from "./MemberEnvironmentTab";
+import { ActivityPanel } from "./MemberOperations";
+import { MemberIdentity } from "./MemberIdentity";
 import { MemberConnection } from "./MemberConnection";
 import { ModelRecovery } from "./ModelRecovery";
 import { MemberSafetyTab } from "./MemberSafetyTab";
@@ -67,14 +69,18 @@ export const MembersView: React.FC = () => {
     });
   }, [members, filter, search]);
 
-  useEffect(() => {
-    if (!selectedMemberId && filtered.length > 0) {
-      setSelectedMemberId(filtered[0].member_id);
-    }
-  }, [filtered, selectedMemberId, setSelectedMemberId]);
+  const selected = selectedMemberId
+    ? members.find((m) => m.member_id === selectedMemberId) ?? null
+    : filtered[0] ?? null;
+  const page = async (memberCursor: string) => {
+    setSelectedMemberTab("overview");
+    setSearch("");
+    setFilter("all");
+    await refreshSnapshot({ memberCursor });
+    setSelectedMemberId(null);
+  };
 
-  const selected = members.find((m) => m.member_id === selectedMemberId) ?? filtered[0] ?? null;
-
+  const canManage = !selected?.creator_human_id || selected.creator_human_id === snapshot?.current_human?.human_id;
   const pendingStop = uncertainOps.find((op) => op.kind === "stop" && op.profileId === connection.profileId
     && op.targetId === selected?.member_id);
 
@@ -159,7 +165,11 @@ export const MembersView: React.FC = () => {
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => void refreshSnapshot({ memberItemId: search.trim() })}
+                onClick={() => {
+                  setSelectedMemberId(search.trim());
+                  setSelectedMemberTab("overview");
+                  void refreshSnapshot({ memberItemId: search.trim() });
+                }}
               >
                 {t.members.findById}
               </Button>
@@ -243,14 +253,14 @@ export const MembersView: React.FC = () => {
 
         {snapshot?.member_page.supported && (snapshot.member_page.selected_single || snapshot.member_page.offset > 0 || snapshot.member_page.next_cursor) && (
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3 py-2">
-            <Button size="sm" variant="ghost" onClick={() => void refreshSnapshot({ memberCursor: "" })}>
+            <Button size="sm" variant="ghost" onClick={() => void page("")}>
               {t.members.firstPage}
             </Button>
             {snapshot.member_page.next_cursor && (
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => void refreshSnapshot({ memberCursor: snapshot.member_page.next_cursor })}
+                onClick={() => void page(snapshot.member_page.next_cursor)}
               >
                 {t.members.nextPage}
               </Button>
@@ -265,7 +275,8 @@ export const MembersView: React.FC = () => {
           <EmptyState
             icon={<Users className="h-5 w-5" />}
             title={t.members.title}
-            body={t.members.subtitle}
+            body={selectedMemberId ? (lang === "zh" ? "正在查找成员或当前账户不可访问。" : "Looking up this member. The account may not have access.") : t.members.subtitle}
+            action={selectedMemberId && <Button onClick={() => void page("")}>{t.members.firstPage}</Button>}
           />
         ) : (
           <div className="mx-auto w-full max-w-3xl space-y-5">
@@ -294,6 +305,9 @@ export const MembersView: React.FC = () => {
                       )}
                     </StatusPill>
                   </div>
+                  <button onClick={() => void copyText(selected.member_id)} className="text-left text-xs text-[var(--accent-fg)]">
+                    {selected.creator_label && selected.creator_label + " · "}{lang === "zh" ? "复制成员 ID" : "Copy member ID"}
+                  </button>
                   <p className="text-xs text-[var(--text-muted)]">
                     {selected.connection_model
                       ? `${selected.connection_provider || ""} · ${selected.connection_model}`
@@ -377,7 +391,7 @@ export const MembersView: React.FC = () => {
                     <div className="text-sm font-medium break-words">
                       {selected.connection_model || t.members.noModelConfigured}
                     </div>
-                    <MemberConnection key={selected.member_id} member={selected} />
+                    {canManage && <MemberConnection key={selected.member_id} member={selected} />}
                     {selected.model_hold_reason && (
                       <p className="text-xs text-amber-700 dark:text-amber-300">
                         {t.members.modelHoldLabel}: {translateReason(selected.model_hold_reason, lang)}
@@ -386,6 +400,8 @@ export const MembersView: React.FC = () => {
                   </Card>
                 </div>
 
+                {canManage && selected.identity_state === "registered" && <MemberIdentity key={"identity-" + selected.member_id} member={selected} />}
+                <ActivityPanel key={selected.member_id} member={selected} canManage={canManage} />
                 <Card className="p-5 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold">{t.members.currentActivity}</h3>
@@ -405,7 +421,7 @@ export const MembersView: React.FC = () => {
                       : t.members.noActiveWork}
                   </p>
 
-                  <ModelRecovery member={selected} key={selected.member_id + selected.active_operation_id} />
+                  {snapshot?.current_human?.role !== "member" && <ModelRecovery member={selected} key={selected.member_id + selected.active_operation_id} />}
                   <TechnicalDetails
                     label={t.app.technicalDetails}
                     onCopy={(v) => void copyText(v)}
@@ -414,7 +430,9 @@ export const MembersView: React.FC = () => {
                       { key: "connection_id", value: selected.connection_id },
                       { key: "active_operation_id", value: selected.active_operation_id },
                       { key: "stop_operation_id", value: pendingStop?.operationId },
-                      { key: "restart_recovery", value: selected.restart_recovery },
+                      { key: "restart_recovery", value: typeof selected.restart_recovery === "string" ? selected.restart_recovery : selected.restart_recovery?.state },
+                      { key: "recovery_operation_id", value: typeof selected.restart_recovery === "object" ? selected.restart_recovery?.operation_id : null },
+                      { key: "creator_human_id", value: selected.creator_human_id },
                     ]}
                   />
                 </Card>
@@ -423,7 +441,7 @@ export const MembersView: React.FC = () => {
 
             {/* Tab 2: Embedded VM Hardware */}
             {selectedMemberTab === "environment" && (
-              <MemberEnvironmentTab key={selected.member_id} memberId={selected.member_id} />
+              <MemberEnvironmentTab key={selected.member_id} memberId={selected.member_id} canManage={canManage} />
             )}
 
             {/* Tab 3: Safety & Lifecycle */}

@@ -1576,6 +1576,13 @@ class ConversationStore:
 
             return _reply("known", result)
 
+    def groups_owned_by(self, owners):
+        """List the groups that the departure would purge, including closed groups."""
+        with self._database() as db:
+            return [row[0] for row in db.execute(
+                "SELECT conversation_id FROM groups WHERE owner_id IN (SELECT value FROM json_each(?)) "
+                "ORDER BY conversation_id", (json.dumps(owners),))]
+
     def purge_groups_owned_by(self, owner_id):
         """Close and thoroughly purge all data of every group owned by a departing actor."""
         _identifier(owner_id)

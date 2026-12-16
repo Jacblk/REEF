@@ -26,12 +26,16 @@
     "dev": "vite",
     "dev:electron": "npm run build:electron && concurrently -k \"vite\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
     "build:renderer": "vite build",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --external:ssh2 --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
     "build": "npm run build:renderer && npm run build:electron",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "package": "npm run build && node scripts/package.cjs --publish never",
+    "package:remote": "npm run build && node scripts/package.cjs --remote --publish never",
+    "package:mac": "npm run package:remote -- --mac",
+    "package:win": "npm run package:remote -- --win",
+    "package:remote:linux": "npm run package:remote -- --linux",
     "package:linux": "npm run package -- --linux --x64"
   },
   "overrides": {
@@ -42,7 +46,8 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-markdown": "^9.0.1",
-    "remark-gfm": "^4.0.0"
+    "remark-gfm": "^4.0.0",
+    "ssh2": "^1.17.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.9",
@@ -52,6 +57,7 @@
     "@types/node": "^22.13.5",
     "@types/react": "^19.0.6",
     "@types/react-dom": "^19.0.4",
+    "@types/ssh2": "^1.15.6",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.3",

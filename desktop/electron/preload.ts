@@ -4,6 +4,7 @@ import type {
   ConnectionProfile,
   DesktopPreferences,
   LinuxDesktopAPI,
+  LoginCredentials,
   ProfileStoreData,
   RequestLane,
   ServiceReply,
@@ -11,19 +12,22 @@ import type {
 
 export interface ReefDesktopAPI {
   platform: string;
+  passwordLogin?: boolean;
+  remoteOnly?: boolean;
   linuxDesktop?: LinuxDesktopAPI;
   createLocalReef?: () => Promise<BridgeStateEvent>;
   getProfiles: () => Promise<ProfileStoreData>;
   saveProfiles: (data: ProfileStoreData) => Promise<ProfileStoreData>;
   updatePreferences: (prefs: DesktopPreferences) => Promise<ProfileStoreData>;
-  connectProfile: (profileId: string) => Promise<BridgeStateEvent>;
+  connectProfile: (profileId: string, credentials?: LoginCredentials) => Promise<BridgeStateEvent>;
   disconnect: () => Promise<BridgeStateEvent>;
   testProfile: (profile: ConnectionProfile) => Promise<ServiceReply>;
   getConnectionState: () => Promise<BridgeStateEvent>;
   request: <T = Record<string, unknown>>(
     action: string,
     args?: Record<string, unknown>,
-    lane?: RequestLane
+    lane?: RequestLane,
+    sessionId?: string
   ) => Promise<ServiceReply<T>>;
   openDevicePage: (url: string) => Promise<boolean>;
   copyToClipboard: (text: string) => Promise<void>;
@@ -32,6 +36,8 @@ export interface ReefDesktopAPI {
 
 const api: ReefDesktopAPI = {
   platform: process.platform,
+  passwordLogin: true,
+  remoteOnly: process.argv.includes("--reef-remote-only"),
   ...(process.platform === "linux" && process.argv.includes("--reef-linux-desktop") && {
     linuxDesktop: {
       check: first => ipcRenderer.invoke("reef:desktop:check", first),
@@ -40,18 +46,18 @@ const api: ReefDesktopAPI = {
       install: choice => ipcRenderer.invoke("reef:desktop:install", choice),
     } satisfies LinuxDesktopAPI,
   }),
-  ...(process.platform === "linux" && process.arch === "x64" && {
+  ...(!process.argv.includes("--reef-remote-only") && process.platform === "linux" && process.arch === "x64" && {
     createLocalReef: () => ipcRenderer.invoke("reef:local:create"),
   }),
   getProfiles: () => ipcRenderer.invoke("reef:profiles:get"),
   saveProfiles: (data) => ipcRenderer.invoke("reef:profiles:save", data),
   updatePreferences: (prefs) => ipcRenderer.invoke("reef:preferences:update", prefs),
-  connectProfile: (profileId) => ipcRenderer.invoke("reef:bridge:connect", profileId),
+  connectProfile: (profileId, credentials) => ipcRenderer.invoke("reef:bridge:connect", profileId, credentials),
   disconnect: () => ipcRenderer.invoke("reef:bridge:disconnect"),
   testProfile: (profile) => ipcRenderer.invoke("reef:bridge:test", profile),
   getConnectionState: () => ipcRenderer.invoke("reef:bridge:state"),
-  request: (action, args = {}, lane = "normal") =>
-    ipcRenderer.invoke("reef:bridge:request", { action, args, lane }),
+  request: (action, args = {}, lane = "normal", sessionId) =>
+    ipcRenderer.invoke("reef:bridge:request", { action, args, lane, sessionId }),
   openDevicePage: (url) => ipcRenderer.invoke("reef:device:open", url),
   copyToClipboard: (text) => ipcRenderer.invoke("reef:clipboard:write", text),
   onConnectionState: (listener) => {

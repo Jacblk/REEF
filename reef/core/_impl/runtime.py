@@ -32,6 +32,7 @@ from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, api_key_
                            preset_catalog, protocol_for, validate_catalog)
 from . import context_policies
 from .humans import HumanRegistry
+from .access import ManagedAccounts
 from .profile_store import FORMAT, LEGACY, POLICIES, ProfileStore, validate_routes
 from .guest import GuestChannel, GuestWorkspaceAdapter
 from .member_habitat import MemberHabitatAdapter, disk_request_allowed
@@ -237,6 +238,7 @@ class Core:
             principal=principal,
             clock=self._decision_clock,
         )
+        self.access = ManagedAccounts(self.humans)
         self._memory_disclosure = memory_disclosure
         self._memory_store_loss = None
         self.memory_keys = RevisionKeys(self.root.parent / (".reef-keys-" + identifier(self.profile["profile_id"])),
@@ -637,12 +639,30 @@ class Core:
             return self._resources.purge(selected, profile=self.profile["profile_id"],
                 confirmation=confirmation)
 
-    def resource_snapshot(self, member_id=None):
+    def resource_snapshot(self, member_id=None, *, actor_human_id=None):
         """Read authoritative scoped facts without inference or credential I/O."""
         self._current()
         if member_id is not None and not self._member_available(member_id):
             raise PermissionError("Registered member unavailable")
-        result = self._resources.snapshot(member_id=member_id)
+        owner = self._resolve_human(actor_human_id)
+        personal = not self.humans.is_admin(owner)
+        owned = set(self.humans.members_for_creator(owner)) if personal else None
+        if owned is not None and member_id is not None and member_id not in owned:
+            raise PermissionError("Member creator required")
+        result = self._resources.snapshot(member_id=member_id, visible_members=owned)
+        if owned is not None:
+            routes = {a["account_id"] for a in self._accounts.read()["accounts"].values()
+                      if self._account_owner(a) == owner}
+            result["observations"] = [row for row in result["observations"] if row.get("route_id") in routes]
+            retained = result["retained_storage"]
+            births = self.birth_request_status(actor={"kind": "human", "human_id": owner})
+            request_ids = {r["request_id"] for r in (births.get("result") or {}).get("requests", ())}
+            retained["obligations"] = [
+                item for item in retained["obligations"]
+                if item["kind"] in {"sealed_member", "removed_member"} and item["reference"] in owned
+                or item["kind"] == "birth_record" and item["reference"] in request_ids
+            ]
+            result["decision"] = {"state": result.get("decision", {}).get("state")}
         if member_id is not None:
             binding = self.member_account(member_id)
             own_reference = binding.get("account_ref")
@@ -671,7 +691,7 @@ class Core:
             except ConversationStoreMalformed:
                 result["history"]["state"] = "unavailable"
             else:
-                usage = conversations.snapshot_usage(member_id or conversations.human_id)
+                usage = conversations.snapshot_usage(member_id or owner)
                 if usage["status"] == "known":
                     result["history"].update(usage["result"], state="available")
         if self.profile.get("ordinary_memory") is not None:
@@ -1071,6 +1091,8 @@ class Core:
 
     def _wake_block(self, member, operation_id, *, require_guest):
         """Check member access and current supply without making a reservation."""
+        if self.humans.activity_paused(member):
+            return "human_suspended"
         from .activity import api_key_ready
         brain = self._read_brain(member)
         if brain["status"] != "known":
@@ -3552,6 +3574,8 @@ class Core:
     def brain(self, member_id, action, *, operation_id=None, objective=None, cursor=0,
               generation=None, wait_seconds=None, target_operation_id=None):
         """Use the shared admission ledger for member brain activity."""
+        if action in {"run", "resume"} and self.humans.activity_paused(member_id):
+            return account_reply("rejected", reason="human_suspended")
         if action == "run" and not self._execution.owned:
             # A foreground caller must prove exclusive startup ownership before
             # retiring a dead worker. Keep ordinary execution on the shared lock.
@@ -3743,7 +3767,34 @@ class Core:
         self._current()
         caller = self._resolve_human(actor_human_id)
         created = self.humans.members_for_creator(caller)
-        return self.humans.request_leave(caller, member_ids=created)
+        if self.humans.is_admin(caller):
+            return account_reply("rejected", reason="admin_cannot_leave")
+        impact = self._departure_preview(caller, created)
+        result = self.humans.request_leave(caller, member_ids=created, impact=impact)
+        if result["status"] == "known":
+            result["result"].update(impact)
+        return result
+
+    def _departure_preview(self, human_id, members):
+        store = self._conversations_for_purge()
+        groups = store.groups_owned_by([human_id, *members]) if store else []
+        human = self.humans.get(human_id)
+        return {"login_name": human.get("login_name"), "group_ids": groups,
+                "connection_count": sum(entry.get("owner_human_id") == human_id
+                                        for entry in self.profile.get("connections", {}).values()),
+                "account_count": sum(entry.get("owner_human_id") == human_id
+                                     for entry in self._accounts.read().get("accounts", {}).values())}
+
+    def preview_human_removal(self, human_id, *, actor_human_id):
+        if not self.humans.is_admin(actor_human_id):
+            return account_reply("rejected", reason="admin_required")
+        human = self.humans.get(human_id)
+        if not human or human["role"] == "admin" or human["state"] not in ("active", "suspended"):
+            return account_reply("rejected", reason="human_not_removable")
+        members = self.humans.members_for_creator(human_id)
+        preview = dict(human_id=human_id, member_ids=members, member_count=len(members),
+                       **self._departure_preview(human_id, members))
+        return account_reply("known", {**preview, "confirmation": digest(["remove", preview])})
 
     @owned_mutation
     def confirm_human_leave(self, confirmation, operation_id, *, actor_human_id):
@@ -3756,6 +3807,7 @@ class Core:
         started = self.humans.confirm_leave(
             caller,
             confirmation=confirmation,
+            impact=self._departure_preview(caller, created) if self.humans.is_active(caller) else None,
             member_ids=created,
             operation_id=operation_id,
         )
@@ -3766,11 +3818,18 @@ class Core:
         return account_reply("known", {"human_id": caller, "state": state, "departure": job})
 
     @owned_mutation
-    def remove_human(self, human_id, operation_id, *, actor_human_id=None):
+    def remove_human(self, human_id, operation_id, *, actor_human_id=None, confirmation=None):
         """Admin-only removal of a regular human, triggering durable Core deletion of their members and assets."""
         self._current(exact=True)
         caller = self._resolve_human(actor_human_id)
-        created = self.humans.members_for_creator(human_id) if self.humans.get(human_id) else []
+        human = self.humans.get(human_id)
+        if human and human["role"] == "member" and human["state"] in ("active", "suspended"):
+            preview = self.preview_human_removal(human_id, actor_human_id=caller)
+            if preview["status"] != "known":
+                return preview
+            if confirmation != preview["result"]["confirmation"]:
+                return account_reply("rejected", reason="removal_confirmation_mismatch")
+        created = self.humans.members_for_creator(human_id) if human else []
         started = self.humans.remove_human(
             caller,
             human_id=human_id,
@@ -3818,6 +3877,8 @@ class Core:
             raise ValueError("Unknown departure job")
         if job["phase"] == "completed":
             return job
+        if job["phase"] == "removing_linux_account":
+            return self._finish_departure(job, job["details"])
         details = dict(job.get("details") or {})
         purged_groups = list(details.get("groups_purged") or [])
 
@@ -3924,6 +3985,18 @@ class Core:
             if removed_conns:
                 updated["connections"] = {cid: entry for cid, entry in existing_conns.items()
                                           if cid not in removed_conns}
+                # Publish the complete removal atomically. Orphan policies and
+                # creation intents would make the profile impossible to reopen.
+                for section in ("request_policies", "context_policies", "context_windows"):
+                    for cid in removed_conns:
+                        updated.get(section, {}).pop(cid, None)
+                for op, intent in list(updated.get("creation_intents", {}).items()):
+                    if intent["connection_id"] in removed_conns:
+                        del updated["creation_intents"][op]
+                        updated.get("binding_reservations", {}).pop(op, None)
+                for model in list(updated.get("unresolved_context", {})):
+                    if sum(c["model"] == model for c in updated["connections"].values()) < 2:
+                        del updated["unresolved_context"][model]
             if "member_connections" in updated:
                 updated["member_connections"] = {
                     mid: cid for mid, cid in updated["member_connections"].items()
@@ -3959,6 +4032,18 @@ class Core:
                 shutil.rmtree(human_dir)
 
         details["human_assets_purged"] = True
+        return self._finish_departure(job, details)
+
+    def _finish_departure(self, job, details):
+        human_id = job["human_id"]
+        human = self.humans.get(human_id)
+        if human.get("login_name"):
+            self.humans.update_departure_phase(human_id, "removing_linux_account", details=details)
+            reply = self.access.remove(human, job["operation_id"])
+            if reply["status"] != "known":
+                return self.humans.update_departure_phase(
+                    human_id, "removing_linux_account", details={"linux_error": reply["reason"]})
+            details.update(linux_account_removed=True, linux_error=None)
         return self.humans.complete_departure(human_id, details=details)
 
     @owned_mutation

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
+from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
     _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard, _refusal_error)
 from reef.brains._impl.protocol_convert import chat_to_responses, responses_to_chat
@@ -226,6 +227,9 @@ class ChatToolsModel:
         self.max_output_tokens = max_output_tokens
         self.reasoning_effort = reasoning_effort
         self.transport = transport
+
+    def catalog(self):
+        return catalog(self, "/chat/completions", authenticated=self.auth_method != "none")
 
     def step(
         self,

@@ -6,9 +6,10 @@ import type {
   RequestLane,
   ServiceReply,
 } from "../../electron/shared";
+import { DemoGroups, DemoOperations, demoOwner, known, rejected } from "./demoOperations";
 import { demoPresets } from "./demoPresets";
 import { acceptsCodingModel, deviceLoginPages } from "../../electron/shared";
-import { generateOperationId, type AccountBinding } from "../types/reef";
+import { generateOperationId, type Human, type AccountBinding } from "../types/reef";
 
 const nowNs = () => Date.now() * 1_000_000;
 const minsAgo = (m: number) => (Date.now() - m * 60_000) * 1_000_000;
@@ -20,6 +21,8 @@ const daysFromNow = (d: number) => (Date.now() + d * 86_400_000) * 1_000_000;
  * tests, or when a user explicitly selects the "Interactive Preview" profile.
  */
 export class DemoCoreBackend {
+  private people: Human[] = [{ human_id: demoOwner, display_name: "Reef Admin", role: "admin",
+    state: "active", linux_uid: 1000 }];
   private members = [
     {
       member_id: "11111111111111111111111111111111",
@@ -264,7 +267,7 @@ export class DemoCoreBackend {
       {
         message_id: "m001",
         conversation_id: "cccc0000000000000000000000000001",
-        author_id: "human",
+        author_id: demoOwner,
         author_name: "You",
         is_human: true,
         body: "Hey Fern, could you summarize what changed in the Debian 13 guest image script?",
@@ -304,7 +307,7 @@ export class DemoCoreBackend {
       {
         message_id: "m101",
         conversation_id: "cccc0000000000000000000000000002",
-        author_id: "human",
+        author_id: demoOwner,
         author_name: "You",
         is_human: true,
         body: "@Linden can you compare the disk throughput numbers after the kernel update?",
@@ -429,7 +432,48 @@ export class DemoCoreBackend {
     });
   }
 
-  private receipts = new Map<string, Record<string, unknown>>();
+  private operations = new DemoOperations();
+  private receipts = this.operations.receipts;
+  private groups = new DemoGroups();
+  private departures = new Map<string, Record<string, unknown>>();
+
+  private createMember(memberId: string, displayName: string | null, routeId: string | null) {
+    const route = this.connections.find(c => c.connection_id === routeId);
+    this.members.push({
+      member_id: memberId,
+      name: displayName || "Unnamed Member",
+      identity_state: "registered",
+      brain_state: "idle",
+      habitat_state: "unavailable",
+      autonomy: { state: "resting", reason: null },
+      connection: { connection_id: route?.connection_id || "", provider: route?.provider || "", model: route?.model || "", auth_method: route?.auth_method || "" },
+      activity: null,
+      model_hold_reason: null,
+      lifecycle: {
+        admissions_closed: false,
+        active_control_count: 0,
+        termination_stage: null,
+        stage_a_id: null,
+        b55_suspended: false,
+        deletion_states: {},
+        state_loss: {
+          disclosure_count: 0,
+          continued_after_total_state_loss: false,
+          continuation_state: null,
+          latest_detected_at_ns: null,
+        },
+      },
+      habitat: {
+        state: "unavailable",
+        vcpus: 1,
+        memory_mb: 1024,
+        disk_bytes: 20480 * 1048576,
+        data_disk_bytes: [],
+        port_range: [40000, 42047],
+      },
+    });
+  }
+
   private signedOut = new Set<string>();
   private loginAttempts = new Map<string, { account_id: string; state: string }>();
 
@@ -438,10 +482,71 @@ export class DemoCoreBackend {
     args: Record<string, unknown> = {},
     _lane: RequestLane = "normal"
   ): Promise<ServiceReply> {
+    return this.operations.execute(action, args, () => this.dispatch(action, args));
+  }
+
+  private async dispatch(action: string, args: Record<string, unknown>): Promise<ServiceReply> {
     if (action === "bridge_ping") {
       return { status: "known", result: { bridge_version: 1, mode: "demo" }, reason: null };
     }
 
+    if (action === "humans") return { status: "known", reason: null, result: { humans: structuredClone(this.people) } };
+    if (action === "human_provision" || action === "human_add") {
+      if (this.people.some(p => p.state !== "departed" &&
+        (args.login_name && p.login_name === args.login_name || p.linux_uid === args.linux_uid))) return rejected("linux_uid_in_use");
+      const human: Human = { human_id: generateOperationId(), login_name: args.login_name as string | undefined,
+        display_name: String(args.display_name), role: "member", state: "active", linux_uid: Number(args.linux_uid ?? 3000 + this.people.length) };
+      this.people.push(human);
+      return known({ human: { ...human }, initial_password: human.login_name ? "Preview-" + generateOperationId() : null });
+    }
+    if (["human_leave_request", "human_leave_confirm", "password_change"].includes(action)) return rejected("managed_member_required");
+    if (action.startsWith("human_")) {
+      const human = this.people.find(h => h.human_id === args.human_id);
+      if (!human || human.role === "admin") return rejected("admin_required");
+      if (action === "human_departure_status") return known({ departure: this.departures.get(human.human_id) });
+      if (human.state === "departed") return rejected("human_departed");
+      const confirmation = human.human_id.repeat(2);
+      if (action === "human_remove_preview") return known({
+        member_ids: [], group_ids: [], account_count: 0, connection_count: 0, confirmation, login_name: human.login_name });
+      if (action === "human_suspend") human.state = "suspended";
+      else if (action === "human_resume") human.state = "active";
+      else if (action === "human_remove") {
+        if (args.confirmation !== confirmation) return rejected("human_confirmation_changed");
+        human.state = "departed";
+        human.display_name = "Deleted account";
+        human.login_name = null;
+        human.linux_uid = null;
+        this.departures.set(human.human_id, { member_tasks: [], operation_id: args.operation_id, phase: "completed" });
+      } else if (action !== "human_reset_password" || !human.login_name || human.state !== "active") return rejected("managed_member_required");
+      return known({ human: { ...human }, state: human.state, departure: this.departures.get(human.human_id),
+        initial_password: action === "human_reset_password" ? "Preview-" + generateOperationId() : null });
+    }
+    if (action === "member_create") {
+      if (!this.connections.some(c => c.connection_id === args.connection_id)) return rejected("connection_not_found");
+      const member_id = generateOperationId();
+      this.createMember(member_id, String(args.display_name), String(args.connection_id));
+      return known({ member_id, operation_id: args.operation_id });
+    }
+    if (action === "preview_deployment") return this.operations.deployment(this.members);
+    if (["member_remove", "member_rename", "read", "run", "resume", "interrupt", "start", "stop", "habitat_snapshot",
+        "habitat_restore", "habitat_capacity", "habitat_apply_suggestion", "resume_allocation", "migrate_ports", "release_ports",
+        "migrate_deployment", "rollback_deployment", "model_recovery_check", "model_recovery_fence"].includes(action)) {
+      return this.operations.work(action, args, this.members.find(m => m.member_id === args.member_id));
+    }
+    if (["connection_policy", "connection_models", "connection_configure"].includes(action)) {
+      const route = this.connections.find(c => c.connection_id === args.connection_id);
+      return route ? this.operations.model(action, args, route.model) : rejected("connection_not_found");
+    }
+    if (action === "events" || action === "resource_events") return this.operations.history(action, args);
+    if (action === "snapshot_page" || action === "resources" || action === "accounts" || action === "recovery_status") {
+      const snapshot = (await this.dispatch("snapshot", {})).result!;
+      if (action === "snapshot_page") return this.operations.page(args, snapshot);
+      if (action === "accounts") return known({ accounts: snapshot.accounts, bindings: snapshot.account_bindings });
+      return known((action === "resources" ? snapshot.resources : snapshot.recovery) as Record<string, unknown>);
+    }
+    if (action.startsWith("collaboration_") && action !== "collaboration_lookup") {
+      return this.operations.collaborate(action, args);
+    }
     if (action === "snapshot" || action === "snapshot_bundle") {
       const stageA = this.members.filter((m) => m.lifecycle.termination_stage === "stage_a").length;
       const sealed = this.members.filter((m) => m.lifecycle.termination_stage === "sealed").length;
@@ -452,6 +557,8 @@ export class DemoCoreBackend {
         status: "known",
         reason: null,
         result: {
+          cursor: this.operations.cursor,
+          current_human: this.people[0],
           registered_members: this.members.length,
           totals: { members: this.members.length },
           default_connection: this.defaultConnection,
@@ -485,9 +592,7 @@ export class DemoCoreBackend {
             reminders: { mailbox_configured: this.mailbox.configured,
               state: this.mailbox.configured ? "configured" : "paused_unconfigured" },
             retained_storage: {
-              capacity_bytes: 10_737_418_240,
-              occupied_bytes: 540_000_000,
-              alert_remaining_bytes: 1_073_741_824,
+              ...this.operations.storage,
               alert: false,
               pressure: false,
               obligation_count: sealed,
@@ -517,6 +622,7 @@ export class DemoCoreBackend {
             recovery_readiness: "not_established",
           },
           resources: {
+            revision: this.operations.cursor.after,
             occupancy: { workers: this.members.filter((m) => m.activity !== null).length },
             capacity: { usable_slots: 4 },
             activities: this.members.flatMap((m) => m.activity ? [{
@@ -548,7 +654,7 @@ export class DemoCoreBackend {
       return {
         status: "known",
         reason: null,
-        result: { conversations: this.conversations, human_id: "human", next_cursor: null },
+        result: { conversations: this.conversations, human_id: demoOwner, next_cursor: null },
       };
     }
 
@@ -560,7 +666,7 @@ export class DemoCoreBackend {
         result: {
           conversation_id: id,
           messages: this.messages[id] ?? [],
-          human_id: "human",
+          human_id: demoOwner,
           next_cursor: 0,
         },
       };
@@ -569,13 +675,14 @@ export class DemoCoreBackend {
     if (action === "conversation_open") {
       const memberId = String(args.member_id ?? "");
       const member = this.members.find((m) => m.member_id === memberId);
-      if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      const peer = this.people.find(h => h.human_id === memberId && h.state === "active" && h.role === "member");
+      if (!member && !peer) return rejected("member_not_found");
       let conv = this.conversations.find((c) => c.kind === "private" && c.member_id === memberId);
       if (!conv) {
         conv = {
           conversation_id: generateOperationId(),
           kind: "private",
-          title: member.name,
+          title: member?.name ?? peer!.display_name,
           member_id: memberId,
           membership_id: null,
           version: null,
@@ -600,7 +707,7 @@ export class DemoCoreBackend {
       const msg = {
         message_id: generateOperationId(),
         conversation_id: convId,
-        author_id: "human",
+        author_id: demoOwner,
         author_name: "You",
         is_human: true,
         body,
@@ -622,7 +729,7 @@ export class DemoCoreBackend {
       return { status: "known", reason: null, result: receipt };
     }
 
-    if (action === "conversation_lookup" || action === "lookup") {
+    if (["conversation_lookup", "lookup", "collaboration_lookup", "recovery_lookup"].includes(action)) {
       const opId = String(args.operation_id ?? "");
       const found = this.receipts.get(opId);
       if (!found) {
@@ -650,47 +757,13 @@ export class DemoCoreBackend {
       return { status: "known", reason: null, result: { conversation_id: conv.conversation_id } };
     }
 
-    if (action === "group_read") {
-      const convId = String(args.conversation_id ?? "");
-      const conv = this.conversations.find((c) => c.conversation_id === convId);
-      return {
-        status: "known",
-        reason: null,
-        result: {
-          conversation_id: convId,
-          title: conv?.title ?? "Group",
-          membership_id: conv?.membership_id ?? generateOperationId(),
-          version: conv?.version ?? 1,
-          state: conv?.state ?? "open",
-          members: [
-            { member_id: "human", name: "You", role: "owner", is_human: true },
-            ...this.members.slice(0, 2).map((m) => ({
-              member_id: m.member_id,
-              name: m.name,
-              role: "member",
-              is_human: false,
-            })),
-          ],
-          invitations: [],
-        },
-      };
-    }
-
-    if (action === "group_manage") {
-      const convId = String(args.conversation_id ?? "");
-      const conv = this.conversations.find((c) => c.conversation_id === convId);
-      if (conv && args.command === "rename" && typeof args.title === "string") {
-        conv.title = args.title.trim() || conv.title;
-        conv.version = (conv.version ?? 1) + 1;
-      }
-      if (conv && args.command === "close") {
-        conv.state = "closed";
-      }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+    if (action === "group_read" || action === "group_manage") {
+      const group = this.conversations.find(c => c.kind === "group" && c.conversation_id === args.conversation_id);
+      return group ? this.groups.request(action, args, group, this.members) : rejected("group_not_found");
     }
 
     if (action === "invitations") {
-      return { status: "known", reason: null, result: { invitations: this.invitations, human_id: "human", next_cursor: null } };
+      return { status: "known", reason: null, result: { invitations: this.invitations, human_id: demoOwner, next_cursor: null } };
     }
 
     if (action === "invitation_respond") {
@@ -841,10 +914,13 @@ export class DemoCoreBackend {
     }
 
     if (action === "private_state_inspect") {
+      const member = this.members.find(m => m.member_id === args.member_id);
       return {
         status: "known",
         reason: null,
         result: {
+          loss_detected: !!member?.lifecycle.state_loss.disclosure_count && !member.lifecycle.state_loss.continued_after_total_state_loss,
+          continuation_permitted: member?.identity_state === "registered",
           integrity: "readable",
           inspected_at_ns: nowNs(),
           summary: "Non-private storage metadata verified.",
@@ -860,7 +936,7 @@ export class DemoCoreBackend {
       }
       member.lifecycle.state_loss.continued_after_total_state_loss = true;
       member.lifecycle.state_loss.continuation_state = "continued";
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return { status: "known", reason: null, result: { operation_id: args.operation_id, identity_preserved: true } };
     }
 
     if (action === "lifecycle_control") {
@@ -929,9 +1005,13 @@ export class DemoCoreBackend {
         member.lifecycle.deletion_states[scope] =
           action === "deletion_authorize" ? "authorized" : "scheduled";
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return { status: "known", reason: null, result: { operation_id: args.operation_id, state: "executed" } };
     }
 
+    if (action === "birth_status") {
+      const item = this.births.find(b => b.request_id === args.request_id);
+      return { status: "known", reason: null, result: { events: item?.events ?? [] } };
+    }
     if (action === "birth_submit") {
       const reqId = String(args.request_id ?? generateOperationId());
       const reviewerNote = typeof args.reviewer_note === "string" ? args.reviewer_note : "";
@@ -977,41 +1057,9 @@ export class DemoCoreBackend {
         item.member_id = memberId;
         item.updated_at_ns = nowNs();
         item.events.push({ stage: "committed", at_ns: nowNs(), detail: "Member identity created" });
-        this.members.push({
-          member_id: memberId,
-          name: item.display_name || "Unnamed Member",
-          identity_state: "registered",
-          brain_state: "idle",
-          habitat_state: "unavailable",
-          autonomy: { state: "resting", reason: null },
-          connection: { connection_id: "", provider: "", model: "", auth_method: "" },
-          activity: null,
-          model_hold_reason: null,
-          lifecycle: {
-            admissions_closed: false,
-            active_control_count: 0,
-            termination_stage: null,
-            stage_a_id: null,
-            b55_suspended: false,
-            deletion_states: {},
-            state_loss: {
-              disclosure_count: 0,
-              continued_after_total_state_loss: false,
-              continuation_state: null,
-              latest_detected_at_ns: null,
-            },
-          },
-          habitat: {
-            state: "unavailable",
-            vcpus: 1,
-            memory_mb: 1024,
-            disk_bytes: 20480 * 1048576,
-            data_disk_bytes: [],
-            port_range: [40000, 42047],
-          },
-        });
+        this.createMember(memberId, item.display_name, this.defaultConnection);
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return { status: "known", reason: null, result: { operation_id: args.operation_id, state: "executed", member_id: item?.member_id } };
     }
 
     if (action === "birth_withdraw" || action === "birth_reject") {
@@ -1028,6 +1076,11 @@ export class DemoCoreBackend {
       const item = this.births.find((b) => b.request_id === args.request_id);
       if (item && action === "birth_clock_stop") {
         item.reminder.clock_stopped = true;
+        item.events.push({ stage: "clock_stopped", at_ns: nowNs(), detail: "Timeout paused" });
+      } else if (action === "birth_reorder") {
+        if (item) this.births = [item, ...this.births.filter(b => b !== item)];
+        else this.births.sort((a, b) => a.created_at_ns - b.created_at_ns);
+        this.births.forEach((b, index) => { b.queue_position = index + 1; });
       }
       return { status: "known", reason: null, result: { operation_id: args.operation_id } };
     }
@@ -1286,7 +1339,7 @@ export class DemoCoreBackend {
         cancel_operation_id: args.operation_id, state: attempt.state } };
     }
 
-    return { status: "known", reason: null, result: {} };
+    return this.operations.admin(action, args);
   }
 }
 
