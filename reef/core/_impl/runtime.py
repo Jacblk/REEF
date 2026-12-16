@@ -28,9 +28,10 @@ from reef.members import MemberRegistry, MembersAdapter, retention_allows_activi
 from reef.memories import MemoryStore, RevisionKeys, MemoriesAdapter, SyntheticMemoryProfile, OrdinaryMemoryProfile
 from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, api_key_adapter,
                            build_adapter_factory, custom_endpoint_valid, effort_accepted,
-                           find_provider, find_service, model_accepted, preset_catalog,
-                           protocol_for, validate_catalog)
+                           find_provider, find_service, loopback_endpoint, model_accepted,
+                           preset_catalog, protocol_for, validate_catalog)
 from . import context_policies
+from .humans import HumanRegistry
 from .profile_store import FORMAT, LEGACY, POLICIES, ProfileStore, validate_routes
 from .guest import GuestChannel, GuestWorkspaceAdapter
 from .member_habitat import MemberHabitatAdapter, disk_request_allowed
@@ -230,6 +231,12 @@ class Core:
         self.members = MemberRegistry(self.root / "members", authorize=self._operator_authority,
             legacy_managed=True, closed_enrollments=lambda: self._decisions.sealed_identities())
         self.context = Context(principal, "members:" + self.members.config["registry_id"], host_boot)
+        self.humans = HumanRegistry(
+            self.root,
+            profile_id=self.profile["profile_id"],
+            principal=principal,
+            clock=self._decision_clock,
+        )
         self._memory_disclosure = memory_disclosure
         self._memory_store_loss = None
         self.memory_keys = RevisionKeys(self.root.parent / (".reef-keys-" + identifier(self.profile["profile_id"])),
@@ -276,6 +283,8 @@ class Core:
         from .autonomy import AutonomyStore
         self._autonomy = AutonomyStore(self.root, fresh_id=self._resources.fresh_id)
         self._startup_wakes = {}
+        from .mailbox_settings import HumanMailboxManager
+        self._mailboxes = HumanMailboxManager(self.root, admin_id=self.humans.admin_id)
         from .decision_execution import DecisionExecutor
         self._decisions = DecisionExecutor(
             self.root, decision_model, clock=self._decision_clock,
@@ -289,21 +298,27 @@ class Core:
             sealed_member=self._retain_sealed_member,
             release_sealed=self._release_sealed_member,
             birth_admission=self._resources.request_birth_admission,
+            admin_id=self.humans.admin_id,
+            member_creator=self.humans.member_creator,
+            reminder_sender_for=self._mailboxes.sender_for,
+            require_mailbox_for=self._mailboxes.has_configured_mailbox,
+            on_birth_committed=self._record_birth_creator,
         )
 
     @owned_mutation
-    def open_private(self, member_id, operation_id):
-        """Resolve the authenticated operator's continuing chat with one member."""
+    def open_private(self, member_id, operation_id, *, actor_human_id=None):
+        """Resolve an authenticated human's continuing chat with a member or another human."""
         from .chat import store
 
         self._current()
         identifier(member_id)
         identifier(operation_id)
-        if not self._member_available(member_id):
+        human_id = self._resolve_human(actor_human_id)
+        if member_id == human_id or not (self._member_available(member_id) or self.humans.is_active_human(member_id)):
             return account_reply("rejected", reason="member_unavailable")
         self.enable_conversations()
         conversations = store(self)
-        return conversations.open_private(conversations.human_id, member_id, operation_id)
+        return conversations.open_private(human_id, member_id, operation_id)
 
     def _memory_slots(self):
         """Keep the original memory plan independent from future enrollment changes."""
@@ -317,18 +332,19 @@ class Core:
                                                  for key, value in reference.items())
 
     @owned_mutation
-    def create_group(self, title, operation_id):
-        """Create the authenticated operator's group with ordinary custody."""
+    def create_group(self, title, operation_id, *, actor_human_id=None):
+        """Create an authenticated human's group with ordinary custody."""
         from .chat import store
 
         self._current()
         identifier(operation_id)
+        human_id = self._resolve_human(actor_human_id)
         if (type(title) is not str or not title.strip() or not title.isprintable()
                 or len(title.encode("utf-8")) > 128):
             raise ValueError("Invalid group title")
         self.enable_conversations()
         conversations = store(self)
-        return conversations.create_group(conversations.human_id, title, operation_id)
+        return conversations.create_group(human_id, title, operation_id)
 
     @property
     def memory_root(self):
@@ -1353,13 +1369,17 @@ class Core:
         self._current()
         return self._decisions.status(member_id)
 
+    def _record_birth_creator(self, member_id, creator_human_id):
+        resolved = self.humans.admin_id if creator_human_id in (None, self._principal) else creator_human_id
+        self.humans.record_member_creator(member_id, resolved)
+
     def _check_disclosure_actor(self, member_id, actor):
         identifier(member_id)
         if actor is None:
             return True
         normalized = self._decisions._actor(actor)
         if normalized["kind"] == "human":
-            return True
+            return self._decisions._can_act_on_member(normalized, member_id)
         if normalized["kind"] == "member":
             return normalized["member_id"] == member_id
         return False
@@ -2128,9 +2148,35 @@ class Core:
             endpoint=endpoint, auth_method="none",
         )
 
+    def _resolve_human(self, actor_human_id=None):
+        if actor_human_id is None:
+            return self.humans.admin_id
+        if not self.humans.is_active(actor_human_id):
+            raise PermissionError("human_not_authorized")
+        return actor_human_id
+
+    def _connection_owner(self, configured):
+        return configured.get("owner_human_id") or self.humans.admin_id
+
+    def _account_owner(self, account):
+        return account.get("owner_human_id") or self.humans.admin_id
+
+    def _account_dir(self, account):
+        owner = self._account_owner(account)
+        if self.humans.is_admin(owner):
+            return account_directory(self.root, account["account_id"])
+        return account_directory(self.root, account["account_id"], owner_human_id=owner)
+
+    def _credentials_root(self, connection_id, configured):
+        owner = self._connection_owner(configured)
+        if self.humans.is_admin(owner):
+            return self.root / "credentials" / connection_id
+        return self.root / "humans" / owner / "credentials" / connection_id
+
     @owned_mutation
     def register_api_key(self, connection_id, provider, *, model=None, reasoning_effort="max",
-                         endpoint=None, protocol=None, auth_method=None, allow_env=False):
+                         endpoint=None, protocol=None, auth_method=None, allow_env=False,
+                         actor_human_id=None):
         """Register one preset or Custom connection without reading a key or calling the provider.
 
         Built-in presets accept either their provider name or lowercase ``service_id``.
@@ -2138,16 +2184,24 @@ class Core:
         ``Custom`` connections require a validated HTTPS or loopback endpoint (loopback
         only when ``auth_method="none"``) and an explicit protocol.
         """
+        owner_id = self._resolve_human(actor_human_id)
+        is_admin = self.humans.is_admin(owner_id)
         if type(connection_id) is not str or _CONNECTION_ID.fullmatch(connection_id) is None:
             raise ValueError("Invalid core provider configuration")
         if type(allow_env) is not bool:
             raise ApiKeyRegistrationError("invalid_api_auth", "Invalid environment credential flag")
+        if not is_admin and allow_env:
+            raise ApiKeyRegistrationError("env_credential_not_permitted",
+                                          "Only the permanent administrator may enable environment credentials")
         if type(provider) is str and provider.strip().lower() == "custom":
             resolved_auth = "api_credentials" if auth_method is None else auth_method
             if resolved_auth not in {"api_credentials", "none"}:
                 raise ApiKeyRegistrationError("invalid_api_auth", "Invalid API authentication method")
             if resolved_auth == "none" and allow_env:
                 raise ApiKeyRegistrationError("invalid_api_auth", "Unauthenticated connections cannot enable env keys")
+            if not is_admin and (resolved_auth == "none" or (type(endpoint) is str and loopback_endpoint(endpoint))):
+                raise ApiKeyRegistrationError("loopback_endpoint_not_permitted",
+                                              "Only the permanent administrator may register local loopback endpoints")
             resolved_protocol = "openai-chat" if protocol is None else protocol
             if type(resolved_protocol) is not str or resolved_protocol not in _CUSTOM_PROTOCOLS:
                 raise ApiKeyRegistrationError("invalid_api_protocol", "Invalid custom connection protocol")
@@ -2173,6 +2227,9 @@ class Core:
                 raise ApiKeyRegistrationError("unknown_api_provider", "Unknown API provider")
             if auth_method is not None and auth_method != row.auth_method:
                 raise ApiKeyRegistrationError("invalid_api_auth", "Authentication method does not match preset")
+            if not is_admin and (row.auth_method == "none" or loopback_endpoint(row.endpoint)):
+                raise ApiKeyRegistrationError("loopback_endpoint_not_permitted",
+                                              "Only the permanent administrator may register local loopback endpoints")
             if row.auth_method == "none" and allow_env:
                 raise ApiKeyRegistrationError("invalid_api_auth", "Unauthenticated connections cannot enable env keys")
             if endpoint is not None and endpoint != row.endpoint:
@@ -2189,6 +2246,8 @@ class Core:
                 "endpoint": row.endpoint, "reasoning_effort": reasoning_effort}
             if allow_env:
                 configured["allow_env"] = True
+        if not is_admin:
+            configured["owner_human_id"] = owner_id
         with _configuration_lock(self.root):
             self._current()
             connections = dict(self.profile.get("connections", {}))
@@ -2198,16 +2257,27 @@ class Core:
             self._save_profile({**self.profile, "connections": connections})
         return {"connection_id": connection_id, **configured}
 
-    def _connection_ids(self, profile=None):
+    def _connection_ids(self, profile=None, *, owner_human_id=None):
         profile = self.profile if profile is None else profile
         configured = profile.get("connections", {})
         if type(configured) is not dict:
             raise ValueError("Invalid core provider configuration")
-        return list(configured.keys())
+        if owner_human_id is None:
+            return list(configured.keys())
+        return [cid for cid, route in configured.items() if self._connection_owner(route) == owner_human_id]
 
-    def _default_connection_id(self, profile=None):
+    def _default_connection_id(self, profile=None, *, owner_human_id=None):
         """Optional fallback connection used when a new member omits ``connection_id``."""
         profile = self.profile if profile is None else profile
+        if owner_human_id is not None and not self.humans.is_admin(owner_human_id):
+            defaults = profile.get("human_defaults", {})
+            explicit = defaults.get(owner_human_id)
+            if explicit is None:
+                return None
+            if (type(explicit) is not str or _CONNECTION_ID.fullmatch(explicit) is None
+                    or explicit not in profile.get("connections", {})):
+                raise ValueError("Invalid default model connection")
+            return explicit
         if "default_connection" not in profile:
             return None
         explicit = profile["default_connection"]
@@ -2216,29 +2286,45 @@ class Core:
             raise ValueError("Invalid default model connection")
         return explicit
 
-    def default_connection(self):
+    def default_connection(self, *, actor_human_id=None):
         """Id of the optional fallback connection, or None when none is configured."""
         self._current()
-        return self._default_connection_id()
+        owner_id = self._resolve_human(actor_human_id)
+        return self._default_connection_id(owner_human_id=owner_id)
 
-    def registered_connection_ids(self):
+    def registered_connection_ids(self, *, actor_human_id=None):
         """Registered connection ids in insertion order."""
         self._current()
-        return self._connection_ids()
+        if actor_human_id is None:
+            return self._connection_ids()
+        owner_id = self._resolve_human(actor_human_id)
+        return self._connection_ids(owner_human_id=owner_id)
 
     @owned_mutation
-    def set_default_connection(self, connection_id=None, *, clear=False):
+    def set_default_connection(self, connection_id=None, *, clear=False, actor_human_id=None):
         """Point new members at a registered fallback connection, or clear that choice."""
+        owner_id = self._resolve_human(actor_human_id)
+        is_admin = self.humans.is_admin(owner_id)
         if clear is not (connection_id is None):
             raise ValueError("Choose one default connection or clear it")
         with _configuration_lock(self.root):
             self._current(exact=True)
             if clear:
-                updated = {key: value for key, value in self.profile.items() if key != "default_connection"}
+                if is_admin:
+                    updated = {key: value for key, value in self.profile.items() if key != "default_connection"}
+                else:
+                    defaults = dict(self.profile.get("human_defaults", {}))
+                    defaults.pop(owner_id, None)
+                    updated = {**self.profile, "human_defaults": defaults}
                 self._save_profile(updated)
                 return {"state": "not_configured", "connection_id": None}
-            configured = self.connection(connection_id)
-            updated = {**self.profile, "default_connection": connection_id}
+            configured = self.connection(connection_id, actor_human_id=owner_id)
+            if is_admin:
+                updated = {**self.profile, "default_connection": connection_id}
+            else:
+                defaults = dict(self.profile.get("human_defaults", {}))
+                defaults[owner_id] = connection_id
+                updated = {**self.profile, "human_defaults": defaults}
             self._save_profile(updated)
         return {
             "state": "configured", "connection_id": connection_id,
@@ -2257,13 +2343,17 @@ class Core:
         except ModelNotConfigured:
             return None
 
-    def connection(self, connection_id):
+    def connection(self, connection_id, *, actor_human_id=None):
         self._current()
         if type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None:
             raise PermissionError("Registered model connection unavailable")
         configured = self.profile.get("connections", {}).get(connection_id)
         if not isinstance(configured, dict):
             raise PermissionError("Registered model connection unavailable")
+        if actor_human_id is not None:
+            owner_id = self._resolve_human(actor_human_id)
+            if self._connection_owner(configured) != owner_id:
+                raise PermissionError("Registered model connection unavailable")
         allow_env = configured.get("allow_env", False)
         if type(allow_env) is not bool:
             raise PermissionError("Registered model connection unavailable")
@@ -2291,37 +2381,42 @@ class Core:
             and configured.get("endpoint") == "" and valid_model_name(configured.get("model"))
             and not allow_env and not {"reasoning_effort", "protocol"}.intersection(configured))
         coding = (configured.get("provider") in CODING_PROVIDERS and subscription_route(configured)
-            and set(configured) == {"provider", "auth_method", "model", "endpoint"}
+            and set(configured) - {"owner_human_id"} == {"provider", "auth_method", "model", "endpoint"}
             and configured["endpoint"] == "" and accepts_model(configured["provider"], configured["model"]))
         if not (preset_ok or custom_ok or openai or copilot or coding):
             raise PermissionError("Registered model connection unavailable")
         return {"connection_id": connection_id, **configured}
 
-    def connections_snapshot(self):
+    def connections_snapshot(self, *, actor_human_id=None):
         """Non-secret overview of registered connections, readiness, and available presets."""
         self._current()
-        default_id = self._default_connection_id()
+        owner_id = self._resolve_human(actor_human_id)
+        is_admin = self.humans.is_admin(owner_id)
+        default_id = self._default_connection_id(owner_human_id=owner_id)
         # Connection readiness does not depend on listing every member binding.
-        oauth_accounts = self._accounts.read()["accounts"].values()
+        oauth_accounts = [item for item in self._accounts.read()["accounts"].values()
+                          if self._account_owner(item) == owner_id]
         codex_checks = []
         verified_providers = set()
         for item in oauth_accounts:
             provider = item.get("provider", "OpenAI")
             if self._codex.applies(item):
-                if item.get("codex_linked"):
+                if is_admin and item.get("codex_linked"):
                     codex_checks.append(self._codex.summary(item))
                 continue
             if item.get("state") != "verified" or provider in verified_providers:
                 continue
             # Signing out preserves the verified identity and member binding.
-            if provider in CODING_PROVIDERS and not ClientProfile.saved(
-                    self.root / "accounts" / item["account_id"] / CODING_PROVIDERS[provider].slug):
-                continue
+            if provider in CODING_PROVIDERS:
+                base = (self.root / "accounts" / item["account_id"] if is_admin
+                        else self.root / "humans" / owner_id / "accounts" / item["account_id"])
+                if not ClientProfile.saved(base / CODING_PROVIDERS[provider].slug):
+                    continue
             verified_providers.add(provider)
         items = []
-        for connection_id in self._connection_ids():
+        for connection_id in self._connection_ids(owner_human_id=owner_id):
             try:
-                configured = self.connection(connection_id)
+                configured = self.connection(connection_id, actor_human_id=owner_id)
             except (PermissionError, ModelNotConfigured):
                 continue
             auth_method = configured["auth_method"]
@@ -2370,45 +2465,61 @@ class Core:
                 "is_default_fallback": connection_id == default_id,
                 "credential": credential,
             })
+        presets = preset_catalog(self._api_key_providers, copilot=bool(self._copilot_python),
+                                 coding_clients=self._coding_clients,
+                                 codex=self._codex.available if is_admin else False)
+        if not is_admin:
+            presets = [p for p in presets if p.get("auth_method") != "none"]
         return {
             "connections": items,
             "default_connection": default_id,
-            "presets": preset_catalog(self._api_key_providers, copilot=bool(self._copilot_python),
-                                      coding_clients=self._coding_clients, codex=self._codex.available),
+            "presets": presets,
         }
 
-    def set_api_key(self, connection_id, value, *, create_only=False):
+    def set_api_key(self, connection_id, value, *, create_only=False, actor_human_id=None):
         """Install an operator-supplied API key for a registered API-key connection."""
-        configured = self.connection(connection_id)
+        owner_id = self._resolve_human(actor_human_id)
+        configured = self.connection(connection_id, actor_human_id=owner_id)
         if configured["auth_method"] != "api_credentials":
             raise ValueError("An API-key connection is required")
         access = self.model_access(connection_id)
         status = access.set_key(value, create_only=True) if create_only else access.set_key(value)
         return {**configured, **status}
 
-    def remove_api_key(self, connection_id):
+    def remove_api_key(self, connection_id, *, actor_human_id=None):
         """Remove the saved API key for a registered API-key connection."""
-        configured = self.connection(connection_id)
+        owner_id = self._resolve_human(actor_human_id)
+        configured = self.connection(connection_id, actor_human_id=owner_id)
         if configured["auth_method"] != "api_credentials":
             raise ValueError("An API-key connection is required")
         access = self.model_access(connection_id)
         status = access.remove_key()
         return {**configured, **status}
 
-    def check_codex(self, account_id, *, link=False):
+    def check_codex(self, account_id, *, link=False, actor_human_id=None):
         """Verify or explicitly link the Core operator's Codex CLI account."""
+        owner_id = self._resolve_human(actor_human_id)
+        if not self.humans.is_admin(owner_id):
+            raise PermissionError("codex_admin_only")
         return self._codex.check(account_id, link=link)
 
-    def logout_account(self, account_id):
+    def logout_account(self, account_id, *, actor_human_id=None):
         """Disconnect a registration. The host CLI keeps its own login."""
         self._current()
-        if self._codex.applies(self._accounts.account(self._accounts.read(), account_id)):
+        owner_id = self._resolve_human(actor_human_id)
+        account = self._accounts.account(self._accounts.read(), account_id)
+        if self._account_owner(account) != owner_id:
+            raise PermissionError("Registered account unavailable")
+        if self._codex.applies(account):
             return self._codex.disconnect(account_id)
         return self.account_access(account_id).logout()
 
     @owned_mutation
-    def register_openai(self, connection_id, *, model, reasoning_effort="max"):
+    def register_openai(self, connection_id, *, model, reasoning_effort="max", actor_human_id=None):
         """Register an immutable Codex CLI model selection. account availability is separate."""
+        owner_id = self._resolve_human(actor_human_id)
+        if not self.humans.is_admin(owner_id):
+            raise PermissionError("codex_admin_only")
         if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
                 or type(model) is not str
                 or not valid_model_name(model)
@@ -2419,24 +2530,30 @@ class Core:
             "model": model, "endpoint": "", "reasoning_effort": reasoning_effort})
 
     @owned_mutation
-    def register_copilot(self, connection_id, *, model):
+    def register_copilot(self, connection_id, *, model, actor_human_id=None):
         """Register a model served only by the optional host-side Copilot adapter."""
+        owner_id = self._resolve_human(actor_human_id)
         if not self._copilot_python:
             raise PermissionError("Copilot adapter unavailable")
         if (type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None
                 or not valid_model_name(model)):
             raise ValueError("Invalid Copilot model configuration")
-        return self._save_subscription(connection_id, {"provider": COPILOT, "auth_method": "oauth",
-                                                       "model": model, "endpoint": ""})
+        configured = {"provider": COPILOT, "auth_method": "oauth", "model": model, "endpoint": ""}
+        if not self.humans.is_admin(owner_id):
+            configured["owner_human_id"] = owner_id
+        return self._save_subscription(connection_id, configured)
 
     @owned_mutation
-    def register_coding_cli(self, connection_id, *, provider, model):
+    def register_coding_cli(self, connection_id, *, provider, model, actor_human_id=None):
         """A coding subscription selects one host client and an explicit model."""
+        owner_id = self._resolve_human(actor_human_id)
         if (type(connection_id) is not str or not _CONNECTION_ID.fullmatch(connection_id)
                 or not accepts_model(provider, model) or provider not in self._coding_clients):
             raise ValueError("Invalid coding subscription configuration")
-        return self._save_subscription(connection_id, {"provider": provider, "auth_method": "oauth",
-                                                       "model": model, "endpoint": ""})
+        configured = {"provider": provider, "auth_method": "oauth", "model": model, "endpoint": ""}
+        if not self.humans.is_admin(owner_id):
+            configured["owner_human_id"] = owner_id
+        return self._save_subscription(connection_id, configured)
 
     def _save_subscription(self, connection_id, configured):
         with _configuration_lock(self.root):
@@ -2449,17 +2566,23 @@ class Core:
         return {"connection_id": connection_id, **configured}
 
     @owned_mutation
-    def register_account(self, alias, operation_id, *, provider=None):
+    def register_account(self, alias, operation_id, *, provider=None, actor_human_id=None):
         """Create a credential-free registration; signing in is a separate action."""
+        owner_id = self._resolve_human(actor_human_id)
+        is_admin = self.humans.is_admin(owner_id)
         identifier(operation_id)
         if (type(alias) is not str or not 1 <= len(alias.strip()) <= 80
                 or alias != alias.strip() or not all(char.isprintable() for char in alias)):
             raise ValueError("An account alias must contain 1 to 80 printable characters")
         arguments = {"action": "register_account", "alias": alias}
+        if not is_admin:
+            arguments["owner_human_id"] = owner_id
         if provider is not None:
             if type(provider) is not str or provider not in SUBSCRIPTION_PROVIDERS:
                 raise ValueError("Unsupported subscription provider")
             arguments["provider"] = provider
+        if not is_admin and (provider is None or provider == "OpenAI"):
+            return account_reply("rejected", reason="codex_admin_only")
         with _configuration_lock(self.root):
             self._current()
             value = self._accounts.read()
@@ -2477,33 +2600,47 @@ class Core:
                        "account_ref": None, "canonical_account_id": account_id}
             if provider is not None:
                 account["provider"] = provider
+            if not is_admin:
+                account["owner_human_id"] = owner_id
             value["accounts"][account_id] = account
             response = account_reply("known", {"account": account})
             self._accounts.record(value, operation_id, arguments, response)
             self._accounts.write(value)
             return response
 
-    def account_access(self, account_id):
+    def account_access(self, account_id, *, actor_human_id=None):
         """Trusted access to a provider-managed device login."""
         self._current()
         account = self._accounts.account(self._accounts.read(), account_id)
+        if actor_human_id is not None:
+            owner_id = self._resolve_human(actor_human_id)
+            if self._account_owner(account) != owner_id:
+                raise PermissionError("Registered account unavailable")
         if account.get("provider") in CODING_PROVIDERS:
-            return self._coding_access(account["provider"], account_id, account["account_ref"], ())
+            return self._coding_access(account["provider"], account_id, account["account_ref"], (),
+                                       account_root=self._account_dir(account))
         if account.get("provider") == COPILOT:
             if not self._copilot_python:
                 raise PermissionError("Copilot adapter unavailable")
-            return CopilotAccess(account_directory(self.root, account_id), python=self._copilot_python,
+            return CopilotAccess(self._account_dir(account), python=self._copilot_python,
                 expected_ref=account["account_ref"], members=self.members, context=self.context, models=())
         if self._codex.applies(account):
             raise PermissionError("Use the registered Codex subscription check")
-        return self._model_access_factory(account_directory(self.root, account_id),
+        return self._model_access_factory(self._account_dir(account),
             members=self.members, context=self.context, models=(),
             timeout_seconds=self.profile["budgets"]["timeout_seconds"])
 
     @owned_mutation
-    def verify_account(self, account_id):
+    def verify_account(self, account_id, *, actor_human_id=None):
         """Associate a verified provider identity without copying any credentials."""
-        if self._codex.applies(self._accounts.account(self._accounts.read(), account_id)):
+        account_snapshot = self._accounts.account(self._accounts.read(), account_id)
+        if actor_human_id is not None:
+            owner_id = self._resolve_human(actor_human_id)
+            if self._account_owner(account_snapshot) != owner_id:
+                raise PermissionError("Registered account unavailable")
+        if self._codex.applies(account_snapshot):
+            if not self.humans.is_admin(self._account_owner(account_snapshot)):
+                raise PermissionError("codex_admin_only")
             linked = self._codex.check(account_id, link=True)
             if linked["status"] != "known":
                 raise PermissionError(linked["reason"])
@@ -2517,13 +2654,16 @@ class Core:
             self._current()
             value = self._accounts.read()
             account = self._accounts.account(value, account_id)
+            account_owner = self._account_owner(account)
             if identity["provider"] != SUBSCRIPTION_PROVIDERS[account.get("provider", "OpenAI")]:
                 raise PermissionError("Verified account provider differs")
             reference = identity["provider"] + ":" + identity["account_identity"]
             if account["account_ref"] not in (None, reference):
                 raise PermissionError("Verified account identity changed")
+            # Scope canonicalization strictly within the owning human to avoid cross-human inference.
             canonical_id = next((entry["canonical_account_id"] for entry in value["accounts"].values()
-                                 if entry["account_ref"] == reference), account_id)
+                                 if self._account_owner(entry) == account_owner
+                                 and entry["account_ref"] == reference), account_id)
             account.update(state="verified", account_ref=reference, canonical_account_id=canonical_id)
             value["accounts"][account_id] = account
             self._accounts.write(value)
@@ -2540,14 +2680,17 @@ class Core:
         return self._accounts.receipt(self._accounts.read(), operation_id) or account_reply(
             "unknown", reason="operation_not_found")
 
-    def _visible_members(self):
+    def _visible_members(self, *, actor_human_id=None):
         """Require a complete authorized directory before projecting any member counts."""
         directory, cursor = [], ""
         while True:
             page = self.execute("members", "list", {"cursor": cursor, "limit": 32})
             if page["status"] != "known":
                 raise PermissionError("Member directory unavailable")
-            directory.extend(page["result"]["members"])
+            for item in page["result"]["members"]:
+                enriched = {**item, **self.humans.member_creator_info(item["member_id"])}
+                if actor_human_id is None or self.humans.is_admin(actor_human_id) or enriched["creator_human_id"] == actor_human_id:
+                    directory.append(enriched)
             following = page["result"]["next_cursor"]
             if not following:
                 return directory
@@ -2555,40 +2698,47 @@ class Core:
                 raise ValueError("Member directory changed")
             cursor = following
 
-    def _registrations(self, members):
+    def _registrations(self, members, *, owner_human_id=None):
         self._current()
         value = self._accounts.read()
         accounts = []
         for item in value["accounts"].values():
+            if owner_human_id is not None and self._account_owner(item) != owner_human_id:
+                continue
             account = {key: field for key, field in item.items() if key != "subscription"}
             if self._codex.applies(item):
                 account["subscription"] = self._codex.summary(item)
             accounts.append(account)
+        if owner_human_id is not None:
+            members = [m for m in members if self.humans.member_creator(m["member_id"]) == owner_human_id]
         return {"accounts": accounts,
                 "bindings": [self._accounts.binding(value, member["member_id"]) for member in members]}
 
-    def accounts_snapshot(self):
+    def accounts_snapshot(self, *, actor_human_id=None):
         """Read local registration metadata without opening credentials or the network."""
-        return self._registrations(self._visible_members())
+        owner_id = self._resolve_human(actor_human_id)
+        return self._registrations(self._visible_members(actor_human_id=owner_id), owner_human_id=owner_id)
 
     @owned_mutation
-    def bind_account(self, member_id, account_id, expected_version, operation_id):
+    def bind_account(self, member_id, account_id, expected_version, operation_id, *, actor_human_id=None):
         """Bind or rebind an OAuth member and fence its old model generation.
 
         A pending intent blocks model dispatch until this same operation finishes.
         No uncertain task is resumed or replaced by this configuration action.
         """
+        owner_id = self._resolve_human(actor_human_id)
         identifier(operation_id)
         if type(expected_version) is not int or expected_version < 0:
             raise ValueError("A nonnegative binding version is required")
         arguments = {"action": "bind_account", "member_id": member_id,
                      "account_id": identifier(account_id), "expected_version": expected_version}
-        return self._apply_assignment(arguments, operation_id)
+        return self._apply_assignment(arguments, operation_id, actor_human_id=owner_id)
 
     @owned_mutation
     def assign_connection(self, member_id, connection_id, expected_generation, expected_version, operation_id,
-                          *, account_id=None):
+                          *, account_id=None, actor_human_id=None):
         """Select a settled member's route and credential together, without starting a turn."""
+        owner_id = self._resolve_human(actor_human_id)
         identifier(operation_id)
         if type(expected_version) is not int or expected_version < 0:
             raise ValueError("A nonnegative binding version is required")
@@ -2598,15 +2748,18 @@ class Core:
                      "expected_generation": expected_generation, "expected_version": expected_version}
         if account_id is not None:
             arguments["account_id"] = identifier(account_id)
-        return self._apply_assignment(arguments, operation_id)
+        return self._apply_assignment(arguments, operation_id, actor_human_id=owner_id)
 
-    def _apply_assignment(self, arguments, operation_id):
+    def _apply_assignment(self, arguments, operation_id, *, actor_human_id=None):
+        owner_id = self._resolve_human(actor_human_id)
         member_id = arguments["member_id"]
         account_id = arguments.get("account_id")
         expected_version = arguments["expected_version"]
         selecting = arguments["action"] == "assign_connection"
         if not self._member_available(member_id):
             raise PermissionError("Registered member unavailable")
+        if self.humans.member_creator(member_id) != owner_id:
+            raise PermissionError("member_creator_required")
         with self._brain_sessions_lock:
             if member_id in self._brain_sessions:
                 return account_reply("rejected", reason="member_busy")
@@ -2617,8 +2770,12 @@ class Core:
                 prior = self._accounts.receipt(value, operation_id, arguments)
                 if prior is not None and prior["status"] != "unknown":
                     return prior
-                if account_id is not None and self._accounts.account(value, account_id)["state"] != "verified":
-                    return account_reply("rejected", reason="account_not_verified")
+                if account_id is not None:
+                    target_account = self._accounts.account(value, account_id)
+                    if self._account_owner(target_account) != owner_id:
+                        raise PermissionError("Registered account unavailable")
+                    if target_account["state"] != "verified":
+                        return account_reply("rejected", reason="account_not_verified")
                 binding = self._accounts.binding(value, member_id)
                 observed = self._read_brain(member_id)
                 if observed["status"] != "known":
@@ -2645,7 +2802,7 @@ class Core:
                     if connection_id is None:
                         return account_reply("rejected", reason="model_not_configured")
                     try:
-                        configured = self.connection(connection_id)
+                        configured = self.connection(connection_id, actor_human_id=owner_id)
                     except ModelNotConfigured:
                         return account_reply("rejected", reason="model_not_configured")
                     if subscription_route(configured):
@@ -2657,6 +2814,8 @@ class Core:
                         if provider in CODING_PROVIDERS and provider not in self._coding_clients:
                             return account_reply("rejected", reason="coding_cli_unavailable")
                         account = self._accounts.account(value, account_id)
+                        if self._account_owner(account) != owner_id:
+                            raise PermissionError("Registered account unavailable")
                         if self._codex.applies(account) and provider == "OpenAI":
                             issue = self._codex.issue(self._codex.summary(account), configured)
                             if issue:
@@ -2724,25 +2883,37 @@ class Core:
                 self._accounts.write(value)
                 return response
 
-    def _coding_access(self, provider, account_id, expected_ref, models, **limits):
-        root = account_directory(self.root, account_id) if account_id is not None else None
+    def _coding_access(self, provider, account_id, expected_ref, models, *, account_root=None, **limits):
+        if account_root is not None:
+            root = account_root
+        elif account_id is not None:
+            account = self._accounts.account(self._accounts.read(), account_id)
+            root = self._account_dir(account)
+        else:
+            root = None
         return CodingAccess(root, provider=provider, executable=self._coding_clients.get(provider),
             expected_ref=expected_ref, members=self.members, context=self.context, models=models, **limits)
 
     def _member_model_access(self, member_id, connection_id):
         configured = self.connection(connection_id)
+        if self._connection_owner(configured) != self.humans.member_creator(member_id):
+            raise PermissionError("Member model connection owner mismatch")
         if configured["auth_method"] != "oauth":
             return self.model_access(connection_id), None
         binding = self.member_account(member_id)
         account_id = binding["account_id"]
         if not account_id or not matches_subscription(configured, binding):
             raise PermissionError("Member OAuth account binding required")
+        account = self._accounts.account(self._accounts.read(), account_id)
+        if self._account_owner(account) != self.humans.member_creator(member_id):
+            raise PermissionError("Member OAuth account owner mismatch")
         if configured["provider"] in CODING_PROVIDERS:
             access = self._coding_access(configured["provider"], account_id, binding["account_ref"],
-                (configured["model"],), **self._request_limits(connection_id))
+                (configured["model"],), account_root=self._account_dir(account),
+                **self._request_limits(connection_id))
             return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
         if configured["provider"] == COPILOT:
-            access = CopilotAccess(account_directory(self.root, account_id), python=self._copilot_python,
+            access = CopilotAccess(self._account_dir(account), python=self._copilot_python,
                 members=self.members, context=self.context, models=(configured["model"],),
                 expected_ref=binding["account_ref"], **self._request_limits(connection_id))
             return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
@@ -2750,12 +2921,13 @@ class Core:
         root = self.root
         if self._codex.enabled:
             def linked():
-                account = self._accounts.account(self._accounts.read(), account_id)
-                return (account.get("codex_linked") is True and account["account_ref"] == binding["account_ref"]
+                current_account = self._accounts.account(self._accounts.read(), account_id)
+                return (current_account.get("codex_linked") is True
+                        and current_account["account_ref"] == binding["account_ref"]
                         and self.member_account(member_id) == binding)
             options.update(client=self._codex.client, expected_ref=binding["account_ref"], linked=linked)
         else:
-            root = account_directory(self.root, account_id)
+            root = self._account_dir(account)
         access = self._model_access_factory(root,
             members=self.members, context=self.context, models=(configured["model"],),
             **self._request_limits(connection_id), **options)
@@ -2791,7 +2963,7 @@ class Core:
             arguments["api_key_env"] = row.api_key_env if row is not None else ""
             arguments["allow_env"] = bool(configured.get("allow_env", False))
             arguments["allowed_efforts"] = row.reasoning_efforts if row is not None else tuple(_VALID_EFFORTS)
-        access = self._api_model_access_factory(self.root / "credentials" / connection_id, **arguments)
+        access = self._api_model_access_factory(self._credentials_root(connection_id, configured), **arguments)
         if self._builtin_api_access:
             access.endpoint = configured["endpoint"]
         return access
@@ -2838,15 +3010,19 @@ class Core:
         assigned = self.profile.get("member_connections", {}).get(member_id)
         if assigned is not None and intended is not None and assigned != intended:
             raise PermissionError("Member connection differs from its original creation")
-        return assigned or intended or self._default_connection_id()
+        creator_id = self.humans.member_creator(member_id)
+        return assigned or intended or self._default_connection_id(owner_human_id=creator_id)
 
     @owned_mutation
-    def bind_model(self, member_id, connection_id):
+    def bind_model(self, member_id, connection_id, *, actor_human_id=None):
         """Assign a connection only before this member's first brain binding."""
+        owner_id = self._resolve_human(actor_human_id)
         with _configuration_lock(self.root):
-            configured = self.connection(connection_id)
+            configured = self.connection(connection_id, actor_human_id=owner_id)
             if not self._member_available(member_id):
                 raise PermissionError("Registered member unavailable")
+            if self.humans.member_creator(member_id) != owner_id:
+                raise PermissionError("member_creator_required")
             original, intended = self._creation_route(member_id)
             if intended is not None and intended != connection_id:
                 raise PermissionError("Original member creation selected another connection")
@@ -2869,7 +3045,8 @@ class Core:
         return {"member_id": member_id, **configured}
 
     @owned_mutation
-    def create_member(self, name, note, operation_id, *, connection_id=None):
+    def create_member(self, name, note, operation_id, *, connection_id=None, actor_human_id=None):
+        owner_id = self._resolve_human(actor_human_id)
         arguments = {"name": name, "initial_note": note, "storage_bytes": _BIRTH_BYTES}
         _validate_registration(arguments, operation_id)
         with self._direct_registration(arguments, operation_id) as reason, _configuration_lock(self.root):
@@ -2879,11 +3056,11 @@ class Core:
             intents = dict(self.profile.get("creation_intents", {}))
             if connection_id is None:
                 connection_id = (intents[operation_id]["connection_id"] if operation_id in intents
-                                 else self._default_connection_id())
+                                 else self._default_connection_id(owner_human_id=owner_id))
             if connection_id is None:
                 return {"status": "rejected", "reason": "model_not_configured", "operation": None, "result": None}
             try:
-                self.connection(connection_id)
+                self.connection(connection_id, actor_human_id=owner_id)
             except ModelNotConfigured:
                 return {"status": "rejected", "reason": "model_not_configured", "operation": None, "result": None}
             requests = tuple({"connection_id": connection_id, "arguments_hash": value}
@@ -2910,13 +3087,15 @@ class Core:
             if created["result"]["member"]["identity_state"] == "removed":
                 return created
             member_id = created["result"]["member"]["member_id"]
+            if not self.humans.is_admin(owner_id) or self.humans.path.exists():
+                self.humans.record_member_creator(member_id, owner_id)
             if known_member and operation_id not in intents and member_id not in self.profile.get("member_connections", {}):
                 observed = self.brain(member_id, "read")
                 if (observed["status"] == "known" and observed["result"]["brain"]["state"] != "unbound"
                         and (observed["result"]["brain"].get("connection") or {}).get("connection_id") == connection_id):
-                    created["result"]["model_connection"] = {"member_id": member_id, **self.connection(connection_id)}
+                    created["result"]["model_connection"] = {"member_id": member_id, **self.connection(connection_id, actor_human_id=owner_id)}
                     return created
-            created["result"]["model_connection"] = self.bind_model(member_id, connection_id)
+            created["result"]["model_connection"] = self.bind_model(member_id, connection_id, actor_human_id=owner_id)
         return created
 
     def _member_available(self, member_id):
@@ -3054,6 +3233,11 @@ class Core:
                    for item in records)
 
     def _memory_authority(self, context, capability, action, arguments, operation_id, *, generation=None):
+        if (action == "purge_member" and capability == "memories"
+                and self.memories is not None
+                and context.scope == self.context.scope
+                and context.principal == self.context.principal):
+            return True
         allowed = (self.memories is not None and context.scope == self.context.scope
                 and capability == "memories" and (action in {
                     "catalog", "read", "commit", "lookup", "source_snapshot", "admission", "capacity", "recall"}
@@ -3533,3 +3717,256 @@ class Core:
             except KeyboardInterrupt:
                 interrupt()
                 raise
+
+    # ── Multi-human management & Core departure deletion state machine ──
+
+    def list_humans(self, *, actor_human_id=None):
+        """Return registered humans visible to the caller (all for admin, self for regular human)."""
+        self._current()
+        caller = self._resolve_human(actor_human_id)
+        return self.humans.list_humans(caller_human_id=caller)
+
+    @owned_mutation
+    def add_human(self, display_name, linux_uid, operation_id, *, actor_human_id=None):
+        """Register a new regular human member bound to a dedicated Linux UID (admin only)."""
+        self._current(exact=True)
+        caller = self._resolve_human(actor_human_id)
+        return self.humans.add_human(
+            caller,
+            display_name=display_name,
+            linux_uid=linux_uid,
+            operation_id=operation_id,
+        )
+
+    def request_human_leave(self, *, actor_human_id):
+        """Step 1 of voluntary departure for a regular human: return members to be deleted and confirmation token."""
+        self._current()
+        caller = self._resolve_human(actor_human_id)
+        created = self.humans.members_for_creator(caller)
+        return self.humans.request_leave(caller, member_ids=created)
+
+    @owned_mutation
+    def confirm_human_leave(self, confirmation, operation_id, *, actor_human_id):
+        """Step 2 of voluntary departure: start durable Core deletion of the human's created members and assets."""
+        self._current(exact=True)
+        caller = self.humans.admin_id if actor_human_id is None else actor_human_id
+        if self.humans.get(caller) is None:
+            return account_reply("rejected", reason="human_not_authorized")
+        created = self.humans.members_for_creator(caller)
+        started = self.humans.confirm_leave(
+            caller,
+            confirmation=confirmation,
+            member_ids=created,
+            operation_id=operation_id,
+        )
+        if started["status"] != "known":
+            return started
+        job = self.execute_departure(caller)
+        state = "departed" if job["phase"] == "completed" else "departing"
+        return account_reply("known", {"human_id": caller, "state": state, "departure": job})
+
+    @owned_mutation
+    def remove_human(self, human_id, operation_id, *, actor_human_id=None):
+        """Admin-only removal of a regular human, triggering durable Core deletion of their members and assets."""
+        self._current(exact=True)
+        caller = self._resolve_human(actor_human_id)
+        created = self.humans.members_for_creator(human_id) if self.humans.get(human_id) else []
+        started = self.humans.remove_human(
+            caller,
+            human_id=human_id,
+            member_ids=created,
+            operation_id=operation_id,
+        )
+        if started["status"] != "known":
+            return started
+        job = self.execute_departure(human_id)
+        state = "departed" if job["phase"] == "completed" else "departing"
+        return account_reply("known", {"human_id": human_id, "state": state, "departure": job})
+
+    def departure_status(self, human_id=None, *, actor_human_id=None):
+        """Inspect departure cleanup progress (admin sees all; regular human sees own only)."""
+        self._current()
+        caller = self._resolve_human(actor_human_id)
+        if not self.humans.is_admin(caller):
+            if human_id is not None and human_id != caller:
+                return account_reply("rejected", reason="admin_required")
+            human_id = caller
+        if human_id is not None:
+            identifier(human_id)
+            job = self.humans.departure_status(human_id)
+            if job is None:
+                return account_reply("rejected", reason="departure_not_found")
+            return account_reply("known", {"departure": job})
+        return account_reply("known", {"departures": self.humans.departure_status()})
+
+    def _conversations_for_purge(self):
+        """Return the ConversationStore if conversations storage exists on disk."""
+        if not (self.root / "conversations" / "messages.sqlite3").exists():
+            return None
+        from .chat import store
+        return store(self)
+
+    @owned_mutation
+    def execute_departure(self, human_id):
+        """Idempotently drive one pending human-departure job to completion (crash-recoverable)."""
+        import shutil
+        identifier(human_id)
+        if self.humans.is_admin(human_id):
+            raise PermissionError("Permanent administrator cannot depart")
+        job = self.humans.departure_status(human_id)
+        if job is None:
+            raise ValueError("Unknown departure job")
+        if job["phase"] == "completed":
+            return job
+        details = dict(job.get("details") or {})
+        purged_groups = list(details.get("groups_purged") or [])
+
+        # Phase 1: Withdraw and wipe all pending birth requests for this human.
+        if not details.get("births_purged"):
+            job = self.humans.update_departure_phase(human_id, "purging_births")
+            withdrawn = self._decisions.births.withdraw_all_for_requester(human_id) or {}
+            withdrawn_ids = list(
+                withdrawn.get("withdrawn_request_ids")
+                or (withdrawn.get("result") or {}).get("withdrawn_request_ids")
+                or ()
+            )
+            for rid in withdrawn_ids:
+                self._sync_birth_retained(rid)
+            details["births_purged"] = True
+            details["withdrawn_births"] = withdrawn_ids
+            job = self.humans.update_departure_phase(human_id, "purging_births", details=details)
+
+        # Phase 2: Seal and thoroughly purge every member created by this human.
+        job = self.humans.update_departure_phase(human_id, "purging_members")
+        conversations = self._conversations_for_purge()
+        departed_members = [task["member_id"] for task in job["member_tasks"]]
+        all_members_purged = True
+        for task in job["member_tasks"]:
+            member_id = task["member_id"]
+            if task["state"] == "purged":
+                continue
+            seal_op = digest(["departure-seal", job["operation_id"], member_id])[:32]
+            sealed = self._decisions.seal_for_human_departure(
+                member_id, departing_human_id=human_id, operation_id=seal_op,
+            )
+            if sealed["status"] != "known":
+                self.humans.update_member_task(
+                    human_id, member_id, "failed", error=sealed.get("reason") or "seal_failed",
+                )
+                all_members_purged = False
+                continue
+            self.humans.update_member_task(human_id, member_id, "sealed")
+
+            # Close any live in-memory brain manager for this member.
+            with self._brain_sessions_lock:
+                live = self._brain_sessions.pop(member_id, None)
+            if live is not None:
+                try:
+                    live[0].close(wait=False)
+                except Exception:
+                    pass
+
+            # Stop VM, release ports, retire allocation, and wipe habitat disk directory.
+            habitat_out = self.habitats.purge_member(self.context, member_id)
+            stop_status = (habitat_out.result or {}).get("stop_status")
+            if habitat_out.status != "known":
+                self.humans.update_member_task(
+                    human_id, member_id, "failed",
+                    stop_status=stop_status or "stop_unconfirmed",
+                    error=habitat_out.reason or "habitat_purge_unconfirmed",
+                )
+                all_members_purged = False
+                continue
+
+            # Purge brain, harness, memory, and member private state (keeping minimal B17 tombstone).
+            BrainManager.purge_member(self.root / "brains", self.root / "harness", member_id)
+            if self.memories is not None:
+                self.memories.purge_member(self.context, member_id)
+            self.members.purge_member_private_state(self.context, member_id)
+            self._resources.release_retained("sealed_member", member_id)
+            self._resources.release_retained("removed_member", member_id)
+
+            # Close and thoroughly purge any groups owned by this deleted member, plus its chat copies.
+            if conversations is not None:
+                g_res = conversations.purge_groups_owned_by(member_id)
+                for gid in (g_res.get("result") or {}).get("purged_groups", ()):
+                    if gid not in purged_groups:
+                        purged_groups.append(gid)
+                conversations.purge_actor_data(member_id)
+
+            self.humans.update_member_task(
+                human_id, member_id, "purged", stop_status=stop_status, error=None,
+            )
+
+        if not all_members_purged:
+            return self.humans.departure_status(human_id)
+
+        # Phase 3: Close and thoroughly purge all groups owned by the departing human + their chat data.
+        job = self.humans.update_departure_phase(human_id, "purging_groups")
+        if conversations is not None:
+            g_res = conversations.purge_groups_owned_by(human_id)
+            for gid in (g_res.get("result") or {}).get("purged_groups", ()):
+                if gid not in purged_groups:
+                    purged_groups.append(gid)
+            conversations.purge_actor_data(human_id)
+        details["groups_purged"] = purged_groups
+        job = self.humans.update_departure_phase(human_id, "purging_groups", details=details)
+
+        # Phase 4: Purge human's accounts, connections, defaults, API keys, mailbox, and private folder.
+        job = self.humans.update_departure_phase(human_id, "purging_human_assets")
+        departed_set = set(departed_members)
+        with _configuration_lock(self.root):
+            self._current()
+            updated = json_copy(self.profile)
+            existing_conns = dict(updated.get("connections", {}))
+            removed_conns = {cid for cid, entry in existing_conns.items()
+                             if entry.get("owner_human_id") == human_id}
+            if removed_conns:
+                updated["connections"] = {cid: entry for cid, entry in existing_conns.items()
+                                          if cid not in removed_conns}
+            if "member_connections" in updated:
+                updated["member_connections"] = {
+                    mid: cid for mid, cid in updated["member_connections"].items()
+                    if mid not in departed_set and cid not in removed_conns
+                }
+            if "human_defaults" in updated:
+                updated["human_defaults"] = {
+                    hid: cid for hid, cid in updated["human_defaults"].items()
+                    if hid != human_id and cid not in removed_conns
+                }
+            self._save_profile(updated)
+
+            account_state = self._accounts.read()
+            removed_accounts = {aid for aid, entry in account_state.get("accounts", {}).items()
+                                if entry.get("owner_human_id") == human_id}
+            if removed_accounts or departed_set:
+                account_state["accounts"] = {
+                    aid: entry for aid, entry in account_state.get("accounts", {}).items()
+                    if aid not in removed_accounts
+                }
+                account_state["bindings"] = {
+                    mid: entry for mid, entry in account_state.get("bindings", {}).items()
+                    if mid not in departed_set and entry.get("account_id") not in removed_accounts
+                }
+                self._accounts.write(account_state)
+
+        self._mailboxes.purge(human_id)
+        human_dir = self.root / "humans" / human_id
+        if os.path.lexists(human_dir):
+            if human_dir.is_symlink():
+                raise PermissionError("Human state directory cannot be a symlink")
+            if human_dir.resolve().parent == (self.root / "humans").resolve():
+                shutil.rmtree(human_dir)
+
+        details["human_assets_purged"] = True
+        return self.humans.complete_departure(human_id, details=details)
+
+    @owned_mutation
+    def process_pending_departures(self):
+        """Resume any incomplete human-departure deletion jobs after startup or crash recovery."""
+        self._current(exact=True)
+        results = []
+        for job in self.humans.pending_departures():
+            results.append(self.execute_departure(job["human_id"]))
+        return results
+

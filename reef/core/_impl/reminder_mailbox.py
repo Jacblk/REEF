@@ -5,12 +5,14 @@ from email.parser import BytesParser
 from email import policy
 from email.utils import getaddresses
 import imaplib
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import smtplib
+import socket
 import ssl
 import stat
 import threading
@@ -41,6 +43,43 @@ class ReminderMailboxError(Exception):
 
 def _error(message="Reminder mailbox operation failed"):
     raise ReminderMailboxError(message)
+
+
+def _is_forbidden_ip(addr):
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return (not addr.is_global or addr.is_private or addr.is_loopback or addr.is_link_local
+            or addr.is_multicast or addr.is_reserved or addr.is_unspecified)
+
+
+def _validate_public_host(host, *, resolve=False, port=443):
+    lowered = host.lower().rstrip(".")
+    if lowered in {"localhost"} or lowered.endswith(".localhost") or lowered.endswith(".local"):
+        _error("Reminder mailbox host cannot target local or private networks")
+    try:
+        parsed = ip_address(host)
+    except ValueError:
+        parsed = None
+    if parsed is not None:
+        if _is_forbidden_ip(parsed):
+            _error("Reminder mailbox host cannot target local or private networks")
+        return
+    if resolve:
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError:
+            _error("Reminder mailbox host resolution failed")
+        if not infos:
+            _error("Reminder mailbox host resolution failed")
+        for info in infos:
+            raw_ip = info[4][0].split("%", 1)[0]
+            try:
+                addr = ip_address(raw_ip)
+            except ValueError:
+                _error("Reminder mailbox host resolution failed")
+            if _is_forbidden_ip(addr):
+                _error("Reminder mailbox host cannot target local or private networks")
 
 
 def _private_file(path, maximum):
@@ -197,11 +236,26 @@ def _validate_state(value):
 class ReminderMailbox:
     """Send allowlisted reminders and accept only correlated human clock stops."""
 
-    def __init__(self, config, *, state_root, smtp_factory=None, imap_factory=None):
+    def __init__(self, config, *, state_root, state_dir=None, owner_human_id=None,
+                 allow_private_hosts=True, smtp_factory=None, imap_factory=None):
         self._config = _validate_config(config)
-        self._root = safe_directory(state_root) / "decisions"
-        self._root.mkdir(mode=0o700, exist_ok=True)
-        self._root = safe_directory(self._root)
+        self._allow_private_hosts = allow_private_hosts is True
+        if not self._allow_private_hosts:
+            _validate_public_host(self._config["smtp"]["host"], resolve=False)
+            if "imap" in self._config:
+                _validate_public_host(self._config["imap"]["host"], resolve=False)
+        if owner_human_id is not None and (type(owner_human_id) is not str or _ID.fullmatch(owner_human_id) is None):
+            _error("Reminder mailbox owner identifier is invalid")
+        self._owner_human_id = owner_human_id
+        if state_dir is not None:
+            target_dir = Path(state_dir).absolute()
+            safe_directory(target_dir.parent)
+            target_dir.mkdir(mode=0o700, exist_ok=True)
+            self._root = safe_directory(target_dir)
+        else:
+            self._root = safe_directory(state_root) / "decisions"
+            self._root.mkdir(mode=0o700, exist_ok=True)
+            self._root = safe_directory(self._root)
         self._state_path = self._root / "reminder_mailbox_state.json"
         self._smtp_factory = smtp_factory
         self._imap_factory = imap_factory
@@ -292,6 +346,8 @@ class ReminderMailbox:
 
     def _smtp(self, password, message):
         settings = self._config["smtp"]
+        if not self._allow_private_hosts:
+            _validate_public_host(settings["host"], resolve=self._smtp_factory is None, port=settings["port"])
         context = ssl.create_default_context()
         try:
             if settings["security"] == "ssl":
@@ -343,6 +399,8 @@ class ReminderMailbox:
 
     def _imap(self):
         settings = self._config["imap"]
+        if not self._allow_private_hosts:
+            _validate_public_host(settings["host"], resolve=self._imap_factory is None, port=settings["port"])
         context = ssl.create_default_context()
         client = None
         try:
@@ -355,6 +413,13 @@ class ReminderMailbox:
                 client = factory(settings["host"], settings["port"], timeout=settings["timeout_seconds"])
                 client.starttls(ssl_context=context)
             return client
+        except ReminderMailboxError:
+            if client is not None:
+                try:
+                    client.logout()
+                except Exception:
+                    pass
+            raise
         except Exception:
             if client is not None:
                 try:
@@ -417,6 +482,8 @@ class ReminderMailbox:
                  "candidate_count": 0}
         if "imap" not in self._config:
             return {"state": "imap_not_configured", **empty}
+        actor = ({"kind": "human"} if self._owner_human_id is None
+                 else {"kind": "human", "human_id": self._owner_human_id})
         with self._lock:
             self._state = self._read_state()
             active = self._active_correlations(core)
@@ -478,12 +545,12 @@ class ReminderMailbox:
                                 if kind == "birth":
                                     outcome = core.stop_birth_clock(
                                         target, operation_id=operation_id,
-                                        actor={"kind": "human"}, channel="email_reply")
+                                        actor=actor, channel="email_reply")
                                 else:
                                     outcome = core.stop_termination_clock(
                                         target, operation_id=operation_id,
                                         stage_a_id=correlation["stage_a_id"],
-                                        actor={"kind": "human"}, channel="email_reply")
+                                        actor=actor, channel="email_reply")
                             except Exception:
                                 _error("Reminder reply clock stop failed")
                             if type(outcome) is dict and outcome.get("status") == "known":

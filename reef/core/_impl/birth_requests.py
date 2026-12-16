@@ -190,7 +190,8 @@ class BirthRequestStore:
 
     def __init__(self, root, model, *, clock, principal, commit_birth, check_capacity,
                  lock, actor_validator, reminder_sender=None, lookup_birth=None,
-                 resource_revision=None, birth_admission=None):
+                 resource_revision=None, birth_admission=None, admin_id=None,
+                 reminder_sender_for=None, require_mailbox_for=None, on_birth_committed=None):
         if (not callable(clock) or not callable(commit_birth) or not callable(check_capacity)
                 or not callable(actor_validator)):
             raise ValueError("Birth request store requires clock, callbacks, and actor validator")
@@ -207,16 +208,58 @@ class BirthRequestStore:
         self._model = model
         self._clock = clock
         self._principal = principal
+        self._admin_id = admin_id or principal
         self._commit_birth = commit_birth
         self._check_capacity = check_capacity
         self._lookup_birth = lookup_birth
         self._lock = lock
         self._actor = actor_validator
         self._reminder_sender = reminder_sender
+        self._reminder_sender_for = reminder_sender_for
+        self._require_mailbox_for = require_mailbox_for
+        self._on_birth_committed = on_birth_committed
         self._resource_revision = resource_revision or (lambda: 0)
         self._birth_admission = birth_admission
         self._last_snapshot = None
         self._ready = False
+
+    def _actor_requester_label(self, normalized_actor):
+        human_id = normalized_actor.get("human_id")
+        if human_id is None or human_id == self._admin_id:
+            return self._principal
+        return human_id
+
+    def _actor_human_id(self, normalized_actor):
+        return normalized_actor.get("human_id") or self._admin_id
+
+    def _is_admin_actor(self, normalized_actor):
+        return (normalized_actor.get("kind") == "human"
+                and self._actor_human_id(normalized_actor) in (self._admin_id, self._principal))
+
+    def _same_requester(self, normalized_actor, stored_requester):
+        if normalized_actor.get("kind") != "human":
+            return False
+        if self._is_admin_actor(normalized_actor):
+            return stored_requester in (self._principal, self._admin_id)
+        return stored_requester == self._actor_human_id(normalized_actor)
+
+    def _sender_for(self, stored_requester):
+        is_admin_req = stored_requester in (self._principal, self._admin_id)
+        if self._reminder_sender_for is not None:
+            lookup_id = self._admin_id if is_admin_req else stored_requester
+            sender = self._reminder_sender_for(lookup_id)
+            if sender is not None:
+                return sender
+        return self._reminder_sender if is_admin_req else None
+
+    def _mailbox_configured_for(self, normalized_actor=None):
+        if normalized_actor is not None and not self._is_admin_actor(normalized_actor):
+            return self._sender_for(self._actor_human_id(normalized_actor)) is not None
+        if self._reminder_sender is not None:
+            return True
+        if self._reminder_sender_for is not None:
+            return self._reminder_sender_for(self._admin_id) is not None
+        return False
 
     def _identifier(self, value, label):
         if type(value) is not str or _ID.fullmatch(value) is None:
@@ -609,15 +652,20 @@ class BirthRequestStore:
                     reviewer_sha = _sha256_text(raw_reviewer) if reviewer_present else None
 
                     rejection = None
-                    requester_label = self._principal
+                    requester_label = self._actor_requester_label(normalized_actor) if normalized_actor["kind"] == "human" else self._principal
                     if normalized_actor["kind"] != "human":
                         rejection = "human_creation_required"
                         if normalized_actor["kind"] == "member":
                             requester_label = "member:" + normalized_actor["member_id"]
                         elif normalized_actor["kind"] == "core":
                             requester_label = "core:" + normalized_actor["situation"]
-                    elif "requester" in copied and copied["requester"] != self._principal:
+                    elif ("requester" in copied
+                          and not self._same_requester(normalized_actor, copied["requester"])):
                         rejection = "requester_mismatch"
+                    elif (not self._is_admin_actor(normalized_actor)
+                          and self._require_mailbox_for is not None
+                          and not self._require_mailbox_for(self._actor_human_id(normalized_actor))):
+                        rejection = "reminder_mailbox_required"
                     elif copied.get("intent") != "create_member":
                         rejection = "birth_intent_required"
                     else:
@@ -664,14 +712,14 @@ class BirthRequestStore:
                             approved_at_ns, committed_at_ns, member_id, creator_rights_ended,
                             terminal_at_ns, terminal_reason
                         ) VALUES (?,?,?,NULL,'submitted',?,?,?,?,?,?,?,NULL,NULL,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL)""",
-                        (request_id, fingerprint, self._principal, safe_display,
+                        (request_id, fingerprint, requester_label, safe_display,
                          int(initial_present), initial_sha, int(reviewer_present), reviewer_sha,
                          int(not initial_present), int(not reviewer_present), now),
                     )
                     self._append_event(
                         db, request_id, "submitted", now, "named_human",
                         {
-                            "requester": self._principal,
+                            "requester": requester_label,
                             "submitted_at_ns": now,
                             "display_name": safe_display,
                             "initial_note_present": initial_present,
@@ -877,6 +925,11 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                if not self._same_requester(normalized_actor, row["requester"]):
+                    reply = _reply("rejected", reason="birth_request_owner_required")
+                    if operation_id is not None:
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
                 row = self._expire_if_due(db, row, self._clock())
                 if row["state"] != "submitted":
                     reply = _reply(
@@ -1014,6 +1067,12 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                if not self._same_requester(normalized_actor, row["requester"]):
+                    reply = _reply("rejected", reason="birth_request_owner_required")
+                    if operation_id is not None:
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
+                approver_label = self._actor_requester_label(normalized_actor)
                 if row["state"] == "committed":
                     reply = _reply("known", {
                         "state": "executed",
@@ -1045,11 +1104,11 @@ class BirthRequestStore:
                     db, request_id, "approved", approval_ns, "named_human",
                     {
                         "requester": row["requester"],
-                        "approver": self._principal,
+                        "approver": approver_label,
                         "approved_at_ns": approval_ns,
                     },
                 )
-                projection, _ = self._projection(db, row, action="birth_commit", approver=self._principal)
+                projection, _ = self._projection(db, row, action="birth_commit", approver=approver_label)
 
             if self._birth_admission is not None:
                 self._birth_admission(request_id)
@@ -1336,6 +1395,8 @@ class BirthRequestStore:
             birth_ns = member.get("created_at_ns")
             if type(birth_ns) is not int:
                 birth_ns = self._clock()
+            if self._on_birth_committed is not None:
+                self._on_birth_committed(member_id, self._actor_human_id(normalized_actor))
             with self._database(write=True) as db:
                 db.execute(
                     """UPDATE birth_requests SET
@@ -1343,13 +1404,13 @@ class BirthRequestStore:
                         member_id=?, creator_rights_ended=1, queue_order=NULL,
                         terminal_at_ns=?, terminal_reason='committed', initial_note_discarded=1
                        WHERE request_id=?""",
-                    (self._principal, approval_ns, birth_ns, member_id, birth_ns, request_id),
+                    (approver_label, approval_ns, birth_ns, member_id, birth_ns, request_id),
                 )
                 self._append_event(
                     db, request_id, "committed", birth_ns, "core",
                     {
                         "requester": row["requester"],
-                        "approver": self._principal,
+                        "approver": approver_label,
                         "approved_at_ns": approval_ns,
                         "recheck_outcome": "pass",
                         "fallback_used": fallback_used,
@@ -1403,6 +1464,11 @@ class BirthRequestStore:
                 row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
                 if row is None:
                     reply = _reply("rejected", reason="birth_request_not_found")
+                    if operation_id is not None:
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
+                if not self._same_requester(normalized_actor, row["requester"]):
+                    reply = _reply("rejected", reason="birth_request_owner_required")
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
@@ -1505,6 +1571,11 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                if not self._same_requester(normalized_actor, row["requester"]):
+                    reply = _reply("rejected", reason="birth_request_owner_required")
+                    if operation_id is not None:
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
                 now = self._clock()
                 row = self._expire_if_due(db, row, now)
                 if row["state"] == "rejected" and row["terminal_reason"] == rejection_reason:
@@ -1598,6 +1669,11 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                if not self._same_requester(normalized_actor, row["requester"]):
+                    reply = _reply("rejected", reason="birth_request_owner_required")
+                    if operation_id is not None:
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
                 now = self._clock()
                 row = self._expire_if_due(db, row, now, email_reply=channel == "email_reply")
                 if row["state"] != "queued":
@@ -1653,6 +1729,7 @@ class BirthRequestStore:
             ready_ids = []
             sent_ids = []
             timed_out_ids = []
+            any_mailbox = self._mailbox_configured_for()
             with self._database(write=True) as db:
                 for row in self._queued_rows(db):
                     request_id = row["request_id"]
@@ -1666,60 +1743,63 @@ class BirthRequestStore:
                     if ready_since is not None and now - ready_since >= BIRTH_REMINDER_WAIT_NS:
                         ready_ids.append(request_id)
                         if not retries.waiting(db, ("birth", request_id, ready_since), now):
-                            ready_candidates.append((request_id, ready_since))
+                            ready_candidates.append((request_id, ready_since, row["requester"]))
 
-            if self._reminder_sender is not None:
-                for request_id, ready_since in ready_candidates:
-                    if headroom(self.path)["admission_closed"]:
-                        break
-                    payload = {
-                        "template_id": BIRTH_REMINDER_TEMPLATE_ID,
-                        "request_id": request_id,
-                        "state": "queued",
-                        "ready_since_ns": ready_since,
-                        "sent_at_ns": now,
-                    }
-                    try:
-                        self._reminder_sender(payload)
-                    except Exception:
-                        with self._database(write=True) as db:
-                            if not db.execute("SELECT 1 FROM birth_requests WHERE request_id=? AND state='queued' "
-                                              "AND ready_since_ns=? AND reminder_sent_at_ns IS NULL",
-                                              (request_id, ready_since)).fetchone():
-                                continue
-                            if not retries.first_failure(db, ("birth", request_id, ready_since), self._clock()):
-                                continue
-                            self._append_event(
-                                db, request_id, "reminder_failed", now, "core",
-                                {
-                                    "attempted_at_ns": now,
-                                    "template_id": BIRTH_REMINDER_TEMPLATE_ID,
-                                    "reason": "reminder_delivery_failed",
-                                },
-                            )
-                        continue
-                    sent_at = self._clock()
-                    payload["sent_at_ns"] = sent_at
+            for request_id, ready_since, requester in ready_candidates:
+                sender = self._sender_for(requester)
+                if sender is None:
+                    continue
+                any_mailbox = True
+                if headroom(self.path)["admission_closed"]:
+                    break
+                payload = {
+                    "template_id": BIRTH_REMINDER_TEMPLATE_ID,
+                    "request_id": request_id,
+                    "state": "queued",
+                    "ready_since_ns": ready_since,
+                    "sent_at_ns": now,
+                }
+                try:
+                    sender(payload)
+                except Exception:
                     with self._database(write=True) as db:
-                        updated = db.execute(
-                            "UPDATE birth_requests SET reminder_sent_at_ns=?, reminder_template_id=? "
-                            "WHERE request_id=? AND state='queued' AND ready_since_ns=? AND reminder_sent_at_ns IS NULL",
-                            (sent_at, BIRTH_REMINDER_TEMPLATE_ID, request_id, ready_since),
-                        ).rowcount
-                        if not updated:
+                        if not db.execute("SELECT 1 FROM birth_requests WHERE request_id=? AND state='queued' "
+                                          "AND ready_since_ns=? AND reminder_sent_at_ns IS NULL",
+                                          (request_id, ready_since)).fetchone():
+                            continue
+                        if not retries.first_failure(db, ("birth", request_id, ready_since), self._clock()):
                             continue
                         self._append_event(
-                            db, request_id, "reminder_sent", sent_at, "core",
+                            db, request_id, "reminder_failed", now, "core",
                             {
-                                "reminder_sent_at_ns": sent_at,
+                                "attempted_at_ns": now,
                                 "template_id": BIRTH_REMINDER_TEMPLATE_ID,
-                                "timeout_deadline_ns": sent_at + BIRTH_TIMEOUT_WAIT_NS,
+                                "reason": "reminder_delivery_failed",
                             },
                         )
-                    sent_ids.append(request_id)
+                    continue
+                sent_at = self._clock()
+                payload["sent_at_ns"] = sent_at
+                with self._database(write=True) as db:
+                    updated = db.execute(
+                        "UPDATE birth_requests SET reminder_sent_at_ns=?, reminder_template_id=? "
+                        "WHERE request_id=? AND state='queued' AND ready_since_ns=? AND reminder_sent_at_ns IS NULL",
+                        (sent_at, BIRTH_REMINDER_TEMPLATE_ID, request_id, ready_since),
+                    ).rowcount
+                    if not updated:
+                        continue
+                    self._append_event(
+                        db, request_id, "reminder_sent", sent_at, "core",
+                        {
+                            "reminder_sent_at_ns": sent_at,
+                            "template_id": BIRTH_REMINDER_TEMPLATE_ID,
+                            "timeout_deadline_ns": sent_at + BIRTH_TIMEOUT_WAIT_NS,
+                        },
+                    )
+                sent_ids.append(request_id)
 
             return _reply("known", {
-                "mailbox_configured": self._reminder_sender is not None,
+                "mailbox_configured": any_mailbox,
                 "ready_request_ids": ready_ids,
                 "sent_request_ids": sent_ids,
                 "timed_out_request_ids": timed_out_ids,
@@ -1764,13 +1844,29 @@ class BirthRequestStore:
                         reply = _reply("rejected", reason="birth_request_not_found")
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                         return reply
+                    is_admin = self._is_admin_actor(normalized_actor)
+                    if not is_admin and not self._same_requester(normalized_actor, target["requester"]):
+                        reply = _reply("rejected", reason="requester_mismatch")
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                        return reply
                     if target["state"] != "queued":
                         reason = ("birth_not_queued" if target["state"] == "submitted"
                                   else "birth_already_" + target["state"])
                         reply = _reply("rejected", reason=reason)
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                         return reply
-                    new_order = [request_id] + [item for item in current_order if item != request_id]
+                    if is_admin:
+                        new_order = [request_id] + [item for item in current_order if item != request_id]
+                        visible_queue = new_order
+                    else:
+                        own_slots = [idx for idx, row in enumerate(queued)
+                                     if self._same_requester(normalized_actor, row["requester"])]
+                        own_ids = [queued[idx]["request_id"] for idx in own_slots]
+                        new_own = [request_id] + [item for item in own_ids if item != request_id]
+                        new_order = list(current_order)
+                        for slot, item_id in zip(own_slots, new_own):
+                            new_order[slot] = item_id
+                        visible_queue = new_own
                     for idx, item_id in enumerate(new_order, 1):
                         db.execute("UPDATE birth_requests SET queue_order=? WHERE request_id=?",
                                    (idx, item_id))
@@ -1778,18 +1874,23 @@ class BirthRequestStore:
                         db, request_id, "queue_selected", now, "named_human",
                         {
                             "selected_request_id": request_id,
-                            "queue_order": new_order,
+                            "queue_order": visible_queue,
                             "reordered": new_order != current_order,
                         },
                     )
                     reply = _reply("known", {
                         "state": "executed",
                         "action": "reorder_birth_queue",
-                        "queue": new_order,
+                        "queue": visible_queue,
                         "reordered": new_order != current_order,
                         "fallback_used": False,
                     })
                     self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
+
+                if normalized_actor["kind"] == "human" and not self._is_admin_actor(normalized_actor):
+                    reply = _reply("rejected", reason="admin_required")
+                    self._record_operation(db, operation_id, op_fingerprint, None, True, reply)
                     return reply
 
                 if len(queued) < 2:
@@ -1895,18 +1996,20 @@ class BirthRequestStore:
 
     def status(self, request_id=None, *, actor=None):
         """Read non-private birth-request state and stage events."""
+        normalized = None
         if actor is not None:
             normalized = self._actor(actor)
             if normalized["kind"] != "human":
                 return _reply("rejected", reason="birth_request_access_denied")
         if request_id is not None:
             request_id = self._identifier(request_id, "request")
+        filter_non_admin = normalized is not None and not self._is_admin_actor(normalized)
         with self._lock:
             if not self.path.exists():
                 if request_id is not None:
                     return _reply("unknown", reason="birth_request_not_found")
                 return _reply("known", {
-                    "mailbox_configured": self._reminder_sender is not None,
+                    "mailbox_configured": self._mailbox_configured_for(normalized),
                     "queue": [],
                     "requests": [],
                 })
@@ -1916,18 +2019,22 @@ class BirthRequestStore:
                 if request_id is not None:
                     row = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
                                      (request_id,)).fetchone()
-                    if row is None:
+                    if row is None or (filter_non_admin and not self._same_requester(normalized, row["requester"])):
                         return _reply("unknown", reason="birth_request_not_found")
                     return _reply("known", {
                         "request": self._state_view(row, now=now),
                         "events": self._events_view(db, request_id),
                     })
-                queued = [item["request_id"] for item in self._queued_rows(db)]
+                queued_rows = self._queued_rows(db)
                 all_rows = db.execute(
                     "SELECT * FROM birth_requests ORDER BY submitted_at_ns ASC, request_id ASC"
                 ).fetchall()
+                if filter_non_admin:
+                    queued_rows = [item for item in queued_rows if self._same_requester(normalized, item["requester"])]
+                    all_rows = [item for item in all_rows if self._same_requester(normalized, item["requester"])]
+                queued = [item["request_id"] for item in queued_rows]
                 return _reply("known", {
-                    "mailbox_configured": self._reminder_sender is not None,
+                    "mailbox_configured": self._mailbox_configured_for(normalized),
                     "queue": queued,
                     "requests": [self._state_view(item, now=now) for item in all_rows],
                 })
@@ -1947,6 +2054,8 @@ class BirthRequestStore:
                                  (request_id,)).fetchone()
                 if row is None:
                     return _reply("unknown", reason="birth_request_not_found")
+                if not self._same_requester(normalized_actor, row["requester"]):
+                    return _reply("rejected", reason="reviewer_note_owner_required")
                 body = None
                 if row["reviewer_note_present"] and not row["reviewer_note_discarded"]:
                     body = _read_note_file(
@@ -1984,6 +2093,10 @@ class BirthRequestStore:
                 row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
                 if row is None:
                     reply = _reply("unknown", reason="birth_request_not_found")
+                    self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
+                if not self._same_requester(normalized_actor, row["requester"]):
+                    reply = _reply("rejected", reason="reviewer_note_owner_required")
                     self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
                 if row["state"] in {"submitted", "queued"}:
@@ -2049,6 +2162,10 @@ class BirthRequestStore:
                     reply = _reply("unknown", reason="birth_request_not_found")
                     self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                if not self._same_requester(normalized_actor, row["requester"]):
+                    reply = _reply("rejected", reason="birth_request_owner_required")
+                    self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
                 if row["state"] not in TERMINAL_BIRTH_STATES:
                     reply = _reply("rejected", reason="birth_request_in_progress")
                     self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
@@ -2068,3 +2185,54 @@ class BirthRequestStore:
                 })
                 self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                 return reply
+
+    def withdraw_all_for_requester(self, requester_human_id, *, reason="creator_departed"):
+        """Withdraw uncommitted requests and wipe all private notes for a departing human."""
+        if requester_human_id in (self._principal, self._admin_id):
+            raise ValueError("Cannot purge permanent administrator birth requests")
+        with self._lock:
+            if not self.path.exists():
+                return {"withdrawn_request_ids": [], "wiped_reviewer_note_ids": []}
+            self._ensure()
+            withdrawn_ids = []
+            wiped_notes = []
+            now = self._clock()
+            with self._database(write=True) as db:
+                rows = db.execute(
+                    "SELECT * FROM birth_requests WHERE requester=?", (requester_human_id,)
+                ).fetchall()
+                for row in rows:
+                    req_id = row["request_id"]
+                    _wipe_file(self.initial_notes_dir / (req_id + ".json"))
+                    _wipe_file(self.reviewer_notes_dir / (req_id + ".json"))
+                    if row["state"] not in TERMINAL_BIRTH_STATES:
+                        db.execute(
+                            """UPDATE birth_requests SET
+                                state='withdrawn', queue_order=NULL,
+                                initial_note_discarded=1, reviewer_note_discarded=1,
+                                reviewer_note_deleted_at_ns=COALESCE(reviewer_note_deleted_at_ns, ?),
+                                terminal_at_ns=?, terminal_reason=?
+                               WHERE request_id=?""",
+                            (now, now, reason, req_id),
+                        )
+                        self._append_event(
+                            db, req_id, "withdrawn", now, "core",
+                            {
+                                "category": "withdrawn",
+                                "reason": reason,
+                                "effective_at_ns": now,
+                                "left_queue_uncommitted": True,
+                                "initial_note_discarded": True,
+                                "reviewer_note_discarded": True,
+                            },
+                        )
+                        withdrawn_ids.append(req_id)
+                    elif row["reviewer_note_present"] and not row["reviewer_note_discarded"]:
+                        db.execute(
+                            """UPDATE birth_requests SET
+                                reviewer_note_discarded=1, reviewer_note_deleted_at_ns=?
+                               WHERE request_id=?""",
+                            (now, req_id),
+                        )
+                        wiped_notes.append(req_id)
+            return {"withdrawn_request_ids": withdrawn_ids, "wiped_reviewer_note_ids": wiped_notes}

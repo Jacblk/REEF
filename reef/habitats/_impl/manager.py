@@ -1002,3 +1002,65 @@ class QemuManager:
         value = self._observe(value)
         finished = value.state == ("running" if operation["action"] == "start" else "stopped")
         return Outcome("known", {"habitat": value.public(), "operation_state": "completed" if finished else "unknown"})
+
+    def purge_member(self, context, member_id):
+        """Stop, release ports, retire allocation, and delete disks for a departed human's member."""
+        import shutil
+        if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
+            raise ValueError("A stable member identifier is required")
+        if context.principal == member_id or not self._allowed(context, "stop", {"member_id": member_id}, None):
+            return Outcome("rejected", reason="not_authorized")
+        row, instance = self._rows(member_id)
+        stop_status = "not_allocated"
+        if row is not None and row["scope"] != context.scope:
+            return Outcome("rejected", reason="not_authorized")
+        if row is not None and row["state"] != "retired":
+            if instance is not None:
+                allocation = self._observe(self._object(row, instance))
+                if allocation.state == "running":
+                    try:
+                        self.driver.stop(
+                            allocation,
+                            authorize=lambda: self._allowed(context, "stop", {"member_id": member_id}, None),
+                        )
+                    except Exception:
+                        return Outcome("unknown", {"member_id": member_id, "stop_status": "stop_unconfirmed"},
+                                       reason="original_qemu_unconfirmed")
+                    allocation = self._observe(self._object(row, instance))
+                    if allocation.state != "stopped":
+                        return Outcome("unknown", {"member_id": member_id, "stop_status": "stop_unconfirmed"},
+                                       reason="original_qemu_unconfirmed")
+                    stop_status = "stopped"
+                else:
+                    stop_status = allocation.state
+            else:
+                stop_status = "never_started"
+            profile = json.loads(row["profile"]) if row["profile"] else None
+            has_ports = isinstance(profile, dict) and profile.get("host_port_start") is not None
+            with self._db(write=True, ports=has_ports) as db:
+                fresh = db.execute("SELECT * FROM allocations WHERE member_id=?", (member_id,)).fetchone()
+                if fresh is not None and fresh["state"] != "retired":
+                    if has_ports:
+                        try:
+                            port_ledger.change(db, self.root, fresh, {"expected_first": profile["host_port_start"]})
+                        except port_ledger.PortError:
+                            pass
+                    db.execute("UPDATE allocations SET state='retired', active_start=NULL WHERE member_id=?",
+                               (member_id,))
+        elif row is not None:
+            stop_status = "retired"
+        directory = self.root / member_id
+        disk_purged = False
+        if os.path.lexists(directory):
+            if directory.is_symlink():
+                raise PermissionError("Habitat member directory cannot be a symlink")
+            if directory.resolve().parent != self.root.resolve():
+                raise PermissionError("Habitat member directory escapes root")
+            shutil.rmtree(directory)
+            disk_purged = True
+        return Outcome("known", {
+            "member_id": member_id,
+            "purged": True,
+            "stop_status": stop_status,
+            "disk_purged": disk_purged,
+        })

@@ -55,7 +55,7 @@ class CoreSignIn:
     """
 
     def __init__(self, root, *, access_for_account, on_success, clock=time.time_ns,
-                 timeout_seconds=300):
+                 timeout_seconds=300, default_owner_id=None):
         if (not callable(access_for_account) or not callable(on_success) or not callable(clock)
                 or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                 or not .01 <= timeout_seconds <= 600):
@@ -73,6 +73,7 @@ class CoreSignIn:
             os.close(descriptor)
         self._access, self._success, self._clock = access_for_account, on_success, clock
         self._timeout = timeout_seconds
+        self._default_owner_id = default_owner_id
         self._lock = threading.RLock()
         self._live, self._workers = {}, {}
         self._closed = False
@@ -88,6 +89,8 @@ class CoreSignIn:
                 operation_id TEXT PRIMARY KEY, account_id TEXT NOT NULL,
                 state TEXT NOT NULL, reason TEXT, created_at_ns INTEGER NOT NULL,
                 updated_at_ns INTEGER NOT NULL, expires_at_ns INTEGER NOT NULL) WITHOUT ROWID""")
+            db.execute("""CREATE TABLE IF NOT EXISTS attempt_owners (
+                operation_id TEXT PRIMARY KEY, owner_human_id TEXT NOT NULL)""")
             db.execute("CREATE TABLE IF NOT EXISTS status_revision (revision INTEGER NOT NULL)")
             db.execute("INSERT INTO status_revision SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM status_revision)")
             db.execute("CREATE INDEX IF NOT EXISTS open_logins ON attempts(account_id) "
@@ -124,6 +127,20 @@ class CoreSignIn:
         return db.execute("SELECT * FROM attempts WHERE operation_id=? UNION ALL "
                           "SELECT * FROM login_receipts WHERE operation_id=?", (operation_id, operation_id)).fetchone()
 
+    @staticmethod
+    def _owner_of(db, operation_id):
+        row = db.execute("SELECT owner_human_id FROM attempt_owners WHERE operation_id=?",
+                         (operation_id,)).fetchone()
+        return None if row is None else row["owner_human_id"]
+
+    def _owned_by(self, db, operation_id, owner_human_id, default_owner_id=None):
+        if owner_human_id is None:
+            return True
+        fallback = self._default_owner_id if default_owner_id is None else default_owner_id
+        actual = self._owner_of(db, operation_id)
+        effective = actual if actual is not None else fallback
+        return effective == owner_human_id
+
     @contextmanager
     def _database(self):
         _private(self._path)
@@ -144,28 +161,38 @@ class CoreSignIn:
             result.update(device_code=live.device_code, verification_uri=live.verification_uri)
         return result
 
-    def lookup(self, operation_id, *, include_url=False):
+    def lookup(self, operation_id, *, include_url=False, owner_human_id=None, default_owner_id=None):
         if not _identifier(operation_id):
             return _reply("rejected", reason="invalid_operation_id")
         with self._lock, self._database() as db:
             row = self._attempt(db, operation_id)
-            return (_reply("known", self._view(row, include_url=include_url)) if row else
-                    _reply("unknown", reason="login_attempt_not_found"))
+            if row is None or not self._owned_by(db, operation_id, owner_human_id, default_owner_id):
+                return _reply("unknown", reason="login_attempt_not_found")
+            return _reply("known", self._view(row, include_url=include_url))
 
-    def status_window(self, *, start=0, limit=128, target=None):
+    def status_window(self, *, start=0, limit=128, target=None, owner_human_id=None, default_owner_id=None):
         with self._lock, self._database() as db:
             db.execute("BEGIN")
             if target:
                 item = self._attempt(db, target)
-                rows = [dict(item)] if item else []
+                rows = ([dict(item)]
+                        if item and self._owned_by(db, target, owner_human_id, default_owner_id) else [])
                 total = len(rows)
-            else:
+            elif owner_human_id is None:
                 total = db.execute("SELECT (SELECT count(*) FROM attempts)+"
                                    "(SELECT count(*) FROM login_receipts)").fetchone()[0]
                 rows = [dict(row) for row in db.execute(
                     "SELECT * FROM (SELECT * FROM attempts UNION ALL SELECT * FROM login_receipts) "
                     "ORDER BY state IN ('starting','waiting') DESC,state='unknown' DESC,"
                     "created_at_ns DESC,operation_id LIMIT ? OFFSET ?", (limit, start))]
+            else:
+                all_rows = [dict(row) for row in db.execute(
+                    "SELECT * FROM (SELECT * FROM attempts UNION ALL SELECT * FROM login_receipts) "
+                    "ORDER BY state IN ('starting','waiting') DESC,state='unknown' DESC,"
+                    "created_at_ns DESC,operation_id")
+                    if self._owned_by(db, row["operation_id"], owner_human_id, default_owner_id)]
+                total = len(all_rows)
+                rows = all_rows[start:start + limit]
             return rows, total, db.execute("SELECT revision FROM status_revision").fetchone()[0]
 
     def snapshot(self):
@@ -176,14 +203,18 @@ class CoreSignIn:
         with self._lock:
             return any(item["account_id"] == account_id for item in self._workers.values())
 
-    def begin(self, operation_id, account_id, *, allow_plaintext=False):
+    def begin(self, operation_id, account_id, *, allow_plaintext=False, owner_human_id=None):
         if not _identifier(operation_id) or not _identifier(account_id):
+            return _reply("rejected", reason="invalid_identifier")
+        if owner_human_id is not None and not _identifier(owner_human_id):
             return _reply("rejected", reason="invalid_identifier")
         with self._lock:
             with self._database() as db:
                 prior = self._attempt(db, operation_id)
                 if prior:
-                    if prior["account_id"] != account_id:
+                    existing_owner = self._owner_of(db, operation_id)
+                    if prior["account_id"] != account_id or (
+                            owner_human_id is not None and existing_owner not in (None, owner_human_id)):
                         return _reply("rejected", reason="operation_id_conflict")
                     return _reply("known", self._view(prior, include_url=True))
                 if db.execute("SELECT 1 FROM cancellations WHERE operation_id=?", (operation_id,)).fetchone():
@@ -199,7 +230,10 @@ class CoreSignIn:
                 now = self._clock()
                 db.execute("UPDATE status_revision SET revision=revision+1")
                 db.execute("INSERT INTO attempts VALUES (?,?,'starting',NULL,?,?,?)",
-                           (operation_id, account_id, now, now, now + int(self._timeout * 1_000_000_000)))
+                           (operation_id, account_id, now, now,
+                            now + int(self._timeout * 1_000_000_000)))
+                if owner_human_id is not None:
+                    db.execute("INSERT INTO attempt_owners VALUES (?,?)", (operation_id, owner_human_id))
             worker = threading.Thread(target=self._run, args=(operation_id, account_id, allow_plaintext),
                                       name="reef-sign-in", daemon=True)
             self._workers[operation_id] = {"thread": worker, "account_id": account_id}
@@ -223,7 +257,7 @@ class CoreSignIn:
                 return row["target_operation_id"], self._cancel_receipt(row)
             return None
 
-    def cancel(self, operation_id, target_operation_id):
+    def cancel(self, operation_id, target_operation_id, *, owner_human_id=None, default_owner_id=None):
         if not _identifier(operation_id) or not _identifier(target_operation_id):
             return _reply("rejected", reason="invalid_identifier")
         with self._lock:
@@ -232,11 +266,13 @@ class CoreSignIn:
                 if prior:
                     if prior["target_operation_id"] != target_operation_id:
                         return _reply("rejected", reason="operation_id_conflict")
+                    if not self._owned_by(db, target_operation_id, owner_human_id, default_owner_id):
+                        return _reply("unknown", reason="login_attempt_not_found")
                     return self._cancel_receipt(prior)
                 if self._attempt(db, operation_id):
                     return _reply("rejected", reason="operation_id_conflict")
                 row = self._attempt(db, target_operation_id)
-                if row is None:
+                if row is None or not self._owned_by(db, target_operation_id, owner_human_id, default_owner_id):
                     return _reply("unknown", reason="login_attempt_not_found")
                 # Record the cancellation identity before making its live effect.
                 provisional = _reply("unknown", reason="cancellation_unconfirmed")

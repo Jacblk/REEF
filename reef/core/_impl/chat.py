@@ -29,9 +29,10 @@ def store(core):
             raise ConversationStoreMalformed(fault.get("detail"))
         current = getattr(core, "_conversations", None)
         if current is None:
-            human_id = digest([core.profile["profile_id"], core.context.principal, "human"])[:32]
+            human_id = core.humans.admin_id
             try:
                 current = ConversationStore(core.root, human_id=human_id,
+                                            human_available=core.humans.is_active_human,
                                             member_available=core._member_available,
                                             fresh_id=core._resources.fresh_id,
                                             external_reserve=lambda: storage_reserve(core, core.root / "conversations"))
@@ -49,21 +50,21 @@ def outcome(value):
     return Outcome(value["status"], value.get("result"), value.get("reason"))
 
 
-def public_receipt(core, value):
+def public_receipt(core, value, *, human_id=None):
     """The desktop sees both custody results, without a second copy of the body."""
     if value.get("result") is None:
         return value
     result = dict(value["result"])
     recipients = result.get("recipients")
     if recipients is not None:
-        human_id = store(core).human_id
+        actor_id = store(core).human_id if human_id is None else human_id
         retained = {}
         for recipient in recipients:
             key = (recipient["member_id"] if result.get("kind") == "group" else
-                   "human" if recipient["member_id"] == human_id else "target")
+                   "human" if recipient["member_id"] == actor_id else "target")
             retained[key] = {"state": recipient["retention"], "reason": recipient.get("reason")}
         result["retention"] = retained
-        result["saved"] = result.get("author_retained", any(item["member_id"] == human_id
+        result["saved"] = result.get("author_retained", any(item["member_id"] == actor_id
             and item["retention"] == "accepted" for item in recipients))
     return {**value, "result": result}
 
@@ -99,17 +100,17 @@ def _activity_states(service, human, messages):
             wake["reason"] = result.get("reason") or wake.get("reason")
 
 
-def handle(service, action, arguments):
+def handle(service, action, arguments, *, actor_human_id=None):
     """Called under the service lock, which orders send with activity admission."""
     core = service.core
     if not core.conversations_enabled:
         return {"status": "rejected", "result": None, "reason": "ordinary_chat_unavailable"}
     conversations = store(core)
-    human = conversations.human_id
+    human = conversations.human_id if actor_human_id is None else actor_human_id
     if action == "conversation_open":
-        return core.open_private(arguments["member_id"], arguments["operation_id"])
+        return core.open_private(arguments["member_id"], arguments["operation_id"], actor_human_id=human)
     if action == "group_create":
-        return core.create_group(arguments["title"], arguments["operation_id"])
+        return core.create_group(arguments["title"], arguments["operation_id"], actor_human_id=human)
     if action.startswith("collaboration_"):
         from .collaboration import execute
         args = dict(arguments)
@@ -146,7 +147,7 @@ def handle(service, action, arguments):
             value["result"]["usage"] = (conversations.snapshot_usage(human).get("result") or {})
         return value
     if action == "conversation_lookup":
-        return public_receipt(core, conversations.lookup(human, **arguments))
+        return public_receipt(core, conversations.lookup(human, **arguments), human_id=human)
     if action == "conversation_part":
         value = conversations.read_part(human, **arguments)
         if value.get("result"):
@@ -156,12 +157,12 @@ def handle(service, action, arguments):
         return conversations.stage(human, **arguments)
     if action == "conversation_publish":
         value = conversations.publish(human, **arguments)
-        return public_receipt(core, dispatch_wakes(service, conversations, human, value))
+        return public_receipt(core, dispatch_wakes(service, conversations, human, value), human_id=human)
     value = conversations.send(human, arguments["conversation_id"],
                                arguments["body"], arguments["operation_id"],
                                mentions=arguments.get("mentions", ()),
                                membership_id=arguments.get("membership_id"))
-    return public_receipt(core, dispatch_wakes(service, conversations, human, value))
+    return public_receipt(core, dispatch_wakes(service, conversations, human, value), human_id=human)
 
 
 def dispatch_wakes(service, conversations, actor, value):
@@ -175,7 +176,7 @@ def dispatch_wakes(service, conversations, actor, value):
             if claimed["status"] != "known" or not (claimed.get("result") or {}).get("claimed"):
                 continue
             trigger = "mentioned you in a group message" if result.get("kind") == "group" else "sent a private message"
-            author = "A human " if actor == conversations.human_id else "Another member "
+            author = "A human " if conversations.is_human(actor) else "Another member "
             objective = (author + trigger + " in conversation " + result["conversation_id"]
                 + ", message " + message_id + ". Read it through conversations.history or conversations.read. "
                 "Continue with part=next_part while present. "
@@ -215,11 +216,12 @@ class ConversationAdapter:
             "cursor": Field(str, required=False, max_length=32)}),
         "list": CommandSpec("List your authorized private conversations and groups.", {
             "cursor": Field(str, required=False, max_length=32)}),
-        "open_private": CommandSpec("Open a continuing private chat with another member or the human.", {
+        "open_private": CommandSpec("Open a continuing private chat with another member or a human.", {
             "member_id": Field(str, pattern="[0-9a-f]{32}")}, mutating=True, effects=("conversation",)),
         "human_visibility": CommandSpec("Both peers must allow human read-only access to future messages. Either may withdraw.", {
             "conversation_id": Field(str, pattern="[0-9a-f]{32}"),
-            "decision": Field(str, choices=("allow", "withdraw"))}, mutating=True, effects=("visibility",)),
+            "decision": Field(str, choices=("allow", "withdraw")),
+            "target_human_id": Field(str, required=False, pattern="[0-9a-f]{32}")}, mutating=True, effects=("visibility",)),
         "history": CommandSpec("Read your retained messages, at most seven days old.", {
             "conversation_id": Field(str, pattern="[0-9a-f]{32}"),
             "before": Field(int, required=False, minimum=0),
@@ -269,9 +271,25 @@ class ConversationAdapter:
             page = self.core.execute("members", "list", {"cursor": arguments.get("cursor", ""), "limit": 32})
             if page["status"] != "known":
                 return outcome(page)
-            members = [{"member_id": conversations.human_id, "display_name": "Human", "kind": "human"}]
-            members.extend({"member_id": item["member_id"], "display_name": item["name"], "kind": "agent"}
-                           for item in page["result"]["members"] if item["identity_state"] == "registered")
+            members = [
+                {
+                    "member_id": item["human_id"],
+                    "display_name": "Human" if item["human_id"] == conversations.human_id and item["display_name"] == "Admin" else item["display_name"],
+                    "kind": "human",
+                    "role": item["role"],
+                }
+                for item in self.core.humans.active_humans()
+            ]
+            for item in page["result"]["members"]:
+                if item["identity_state"] == "registered":
+                    creator_info = self.core.humans.member_creator_info(item["member_id"])
+                    members.append({
+                        "member_id": item["member_id"],
+                        "display_name": item["name"],
+                        "kind": "agent",
+                        "creator_human_id": creator_info["creator_human_id"],
+                        "creator_label": creator_info["creator_label"],
+                    })
             published = conversations.published_contacts(item["member_id"] for item in members)
             for item in members:
                 item["offers_published"] = item["member_id"] in published
@@ -282,8 +300,10 @@ class ConversationAdapter:
         if action == "open_private":
             return outcome(conversations.open_private(actor, arguments["member_id"], operation_id))
         if action == "human_visibility":
-            return outcome(conversations.human_visibility(actor, arguments["conversation_id"],
-                                                         arguments["decision"], operation_id))
+            return outcome(conversations.human_visibility(
+                actor, arguments["conversation_id"], arguments["decision"], operation_id,
+                target_human_id=arguments.get("target_human_id"),
+            ))
         if action == "history":
             return outcome(conversations.history(actor, arguments["conversation_id"],
                 before=arguments.get("before") or None, limit=arguments.get("limit", 32)))

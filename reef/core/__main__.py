@@ -38,7 +38,7 @@ def _habitat_options(command, *, birth=False, configure=False):
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--root", type=Path, required=True, help="Private core profile; keep the path short for UNIX sockets")
+    result.add_argument("--root", type=Path, help="Private core profile; keep the path short for UNIX sockets")
     commands = result.add_subparsers(dest="action", required=True)
     restore = commands.add_parser("recovery-stage", help="Stage a verified bundle as an inert read-only archive")
     restore.add_argument("--bundle", type=Path, required=True)
@@ -54,6 +54,10 @@ def parser():
     serve = commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
     serve.add_argument("--manual-model-recovery", action="store_true",
                        help="Require operator confirmation before isolating an uncertain model request")
+    serve.add_argument("--socket", type=Path, default=None,
+                       help="Optional UNIX socket path (e.g. a shared group socket for multi-human SSH access)")
+    serve.add_argument("--socket-mode", choices=("0600", "0660"), default="0600",
+                       help="UNIX socket permission mode when --socket is set (default 0600)")
     serve.add_argument("--pressure-memory-mb", type=int, default=256,
                        help="Minimum available host memory in MiB")
     serve.add_argument("--pressure-storage-mb", type=int, default=256,
@@ -73,6 +77,8 @@ def parser():
     service = commands.add_parser("service", help="Connect to the existing Core service without taking ownership",
         epilog="snapshot reads desktop metadata. habitat_snapshot and habitat_restore stop a running QEMU "
                "and replace its saved or working boot disk respectively. Data disks are unaffected.")
+    service.add_argument("--socket", type=Path, default=None,
+                         help="Shared UNIX socket path for non-admin Linux users without access to --root")
     service.add_argument("command", choices=(
         "snapshot", "snapshot_page", "events", "lookup", "read", "habitat",
         "run", "resume", "interrupt", "allocate", "start", "stop", "habitat_snapshot", "habitat_restore",
@@ -97,15 +103,19 @@ def parser():
         "deletion_authorize", "deletion_schedule",
         "retained_storage_configure", "retained_storage_release", "resource_admissions_restore",
         "governance_change",
-        "private_state_inspect", "state_loss_disclosures", "state_loss_continue"))
+        "private_state_inspect", "state_loss_disclosures", "state_loss_continue",
+        "humans", "human_add", "human_remove", "human_leave_request", "human_leave_confirm",
+        "human_departure_status"))
     service.add_argument("--member", dest="member_id")
+    service.add_argument("--human", dest="human_id", help="32-char lowercase hex human ID")
+    service.add_argument("--linux-uid", dest="linux_uid", type=int, help="Non-root Linux UID for human_add")
     _habitat_options(service, birth=True, configure=True)
     service.add_argument("--expected-first", type=int)
     service.add_argument("--target-first", type=int)
     service.add_argument("--destination", help="New private local recovery staging directory")
     service.add_argument("--operation-id")
     service.add_argument("--target-operation-id", help="Original activity for interruption or review")
-    service.add_argument("--confirmation", help="Exact model_recovery_check confirmation for isolation")
+    service.add_argument("--confirmation", help="Exact model_recovery_check or human_leave_request confirmation")
     service.add_argument("--objective")
     service.add_argument("--account", dest="account_id")
     service.add_argument("--alias")
@@ -134,7 +144,7 @@ def parser():
     service.add_argument("--request-id", dest="request_id", help="32-char lowercase hex birth request ID")
     service.add_argument("--stage-a-id", help="Original Stage A operation ID required to confirm, withdraw, or stop its clock")
     service.add_argument("--intent", help="Explicit intent (create_member, approve_birth, or terminate)")
-    service.add_argument("--display-name", dest="display_name", help="Optional display name for birth_submit")
+    service.add_argument("--display-name", dest="display_name", help="Optional display name for birth_submit or human_add")
     service.add_argument("--initial-note", dest="initial_note", help="Optional non-binding initial note for birth_submit")
     service.add_argument("--initial-note-file", dest="initial_note_file", type=Path,
                          help="UTF-8 file containing the optional initial note for birth_submit")
@@ -399,16 +409,20 @@ def _read_utf8_file(path, limit, label):
 
 
 def run(options):
+    if options.action != "service" and options.root is None:
+        raise ValueError("A --root Core profile directory is required")
     if options.action == "recovery-stage":
         return {"status": "known", "result": RecoveryView.stage(options.bundle, options.root,
             options.operation_id, expected_digest=options.digest)}
     if options.action == "recovery-view":
         return {"status": "known", "result": RecoveryView(options.root).status()}
     if options.action == "service":
+        if options.root is None and getattr(options, "socket", None) is None:
+            raise ValueError("Either --root or --socket is required for service commands")
         arguments = {name: getattr(options, name) for name in (
             "section", "item_id", "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb", "expected_first", "target_first",
             "target_version", "verified_runtime",
-            "member_id", "operation_id", "target_operation_id", "confirmation", "objective", "account_id", "alias", "expected_version",
+            "member_id", "human_id", "linux_uid", "operation_id", "target_operation_id", "confirmation", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
             "request_id", "stage_a_id", "intent", "display_name", "reason", "scope", "expires_at_ns",
             "terms_hash", "withdrawal_seconds", "evidence_until_ns",
@@ -465,9 +479,11 @@ def run(options):
                 arguments[field] = json.loads(_read_utf8_file(file_path, limit, label))
             elif inline is not None:
                 arguments[field] = json.loads(inline)
-        if options.command == "habitat_suggest":
-            return CoreServiceClient(options.root, timeout_seconds=30).request(options.command, **arguments)
-        return CoreServiceClient(options.root).request(options.command, **arguments)
+        socket_path = getattr(options, "socket", None)
+        if options.command in {"habitat_suggest", "human_remove", "human_leave_confirm"}:
+            return CoreServiceClient(options.root, socket_path=socket_path, timeout_seconds=30).request(
+                options.command, **arguments)
+        return CoreServiceClient(options.root, socket_path=socket_path).request(options.command, **arguments)
     if options.action == "serve":
         stop = threading.Event()
         previous = {}
@@ -491,14 +507,18 @@ def run(options):
             if options.manual_model_recovery:
                 service_options["auto_isolate_models"] = False
             core = Core(options.root, decision_model=adapter, birth_reminder_sender=mailbox, **core_options)
+            serve_kwargs = {}
+            if options.socket is not None:
+                serve_kwargs["socket_path"] = options.socket
+                serve_kwargs["socket_mode"] = int(options.socket_mode, 8)
             with CoreService(core, reminder_reply_poller=mailbox, **service_options,
                              pressure_memory_mb=options.pressure_memory_mb,
                              pressure_storage_mb=options.pressure_storage_mb,
                              pressure_stop_members=options.pressure_stop_member) as service:
                 if managed is None:
-                    service.serve_forever(stop_event=stop)
+                    service.serve_forever(stop_event=stop, **serve_kwargs)
                 else:
-                    service.serve_forever(stop_event=stop, on_stable=managed.finish)
+                    service.serve_forever(stop_event=stop, on_stable=managed.finish, **serve_kwargs)
             if managed is not None:
                 managed.finish()
             return {"status": "known", "result": {"service_stopped": True}}

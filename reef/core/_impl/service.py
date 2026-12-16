@@ -87,6 +87,27 @@ _LIFECYCLE_MUTATIONS = {
 _LIFECYCLE_ACTIONS = _LIFECYCLE_READS | _LIFECYCLE_MUTATIONS
 _LIFECYCLE_CONTROL_ACTIONS = frozenset({"emergency_stop", "suspend", "isolate"})
 _GOVERNANCE_ACTIONS = frozenset({"set_public_rule", "grant_authority", "transfer_role", "expand_authority"})
+_HUMAN_ACTIONS = frozenset({
+    "humans", "human_add", "human_remove",
+    "human_leave_request", "human_leave_confirm", "human_departure_status",
+})
+_ADMIN_ONLY_ACTIONS = frozenset({
+    "retained_storage_configure", "retained_storage_release", "resource_admissions_restore",
+    "recovery_export_metadata", "recovery_status", "recovery_lookup",
+    "preview_deployment", "migrate_deployment", "rollback_deployment",
+    "migrate_ports", "release_ports",
+    "model_recovery_check", "model_recovery_fence",
+})
+_CREATOR_ONLY_MEMBER_ACTIONS = frozenset({
+    "run", "resume", "allocate", "start", "habitat_configure",
+    "habitat_apply_suggestion", "habitat_snapshot", "habitat_restore",
+    "resume_allocation", "connection_bind_member", "account_bind",
+    "connection_assign", "state_loss_continue",
+})
+_CREATOR_OR_ADMIN_MEMBER_ACTIONS = frozenset({
+    "stop", "interrupt", "activity_stop", "read", "habitat",
+    "habitat_suggest",
+})
 
 _STARTUP_INVITATION = (
     "Core has started. This is your one-time wake notice, with no assigned task. "
@@ -183,6 +204,10 @@ class CoreService:
         self._reminder_gate = threading.Lock()
         self._mailbox_settings = None
         self._reminder_status = {"state": "not_checked", "reason": None}
+        self._human_reminder_status = {}
+        self._human_reminder_next_at = {}
+        self._human_reminder_backoff = {}
+        self._human_reminder_workers = {}
         self._next_reminder_at = 0.0
         self._reminder_stop = threading.Event()
         self._reminder_worker = None
@@ -233,6 +258,8 @@ class CoreService:
                     action TEXT NOT NULL, member_id TEXT NOT NULL, state TEXT NOT NULL,
                     created_ns INTEGER NOT NULL, updated_ns INTEGER NOT NULL,
                     outcome TEXT NOT NULL)""")
+                db.execute("""CREATE TABLE IF NOT EXISTS receipt_owners (
+                    operation_id TEXT PRIMARY KEY, owner_human_id TEXT NOT NULL)""")
                 db.execute("""CREATE TABLE IF NOT EXISTS events (
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL,
                     member_id TEXT NOT NULL, state TEXT NOT NULL, at_ns INTEGER NOT NULL)""")
@@ -270,7 +297,8 @@ class CoreService:
             self._closing = False
             from .sign_in import CoreSignIn
             self._sign_in = CoreSignIn(folder / "sign_in", access_for_account=self.core.account_access,
-                                       on_success=self.core.verify_account)
+                                       on_success=self.core.verify_account,
+                                       default_owner_id=self.core.humans.admin_id)
             if (self.root / "conversations").exists():
                 from .chat import store
                 try:
@@ -287,6 +315,7 @@ class CoreService:
                 self._retention = {"state": "unavailable", "reason": error.reason}
             self._pressure.start()
             pending = self._recover_habitat_operations()
+            self.core.process_pending_departures()
             self.core._startup_wakes = self._startup_invitations()
             self._recovery = model_recovery.AutomaticRecovery(self)
             model_recovery.reconcile(self)
@@ -295,8 +324,7 @@ class CoreService:
             self._opened = True
             self.core._chat_service = self
             if self.core._decisions.reminder_sender is None and self._reminder_reply_poller is None:
-                self._mailbox_settings = MailboxSettings(self.root)
-                self._mailbox_settings.load()
+                self._mailbox_settings = self.core._mailboxes.settings_for(self.core.humans.admin_id)
                 self._apply_mailbox(self._mailbox_settings.mailbox)
             self._subscriptions.start()
             self._reminder_stop.clear()
@@ -331,6 +359,12 @@ class CoreService:
             if reminder_worker is not None and reminder_worker.ident is not None:
                 reminder_worker.join()
             self._reminder_worker = None
+            with self._lock:
+                human_workers = list(self._human_reminder_workers.values())
+                self._human_reminder_workers.clear()
+            for worker in human_workers:
+                if worker.ident is not None:
+                    worker.join()
             sign_in = getattr(self, "_sign_in", None)
             try:
                 if sign_in is not None:
@@ -353,6 +387,12 @@ class CoreService:
         self._restart_recovery = {}
         if self._reminder_worker is not None:
             self._reminder_worker.join()
+        with self._lock:
+            human_workers = list(self._human_reminder_workers.values())
+            self._human_reminder_workers.clear()
+        for worker in human_workers:
+            if worker.ident is not None:
+                worker.join()
         if self._autonomy_worker is not None:
             self._autonomy_worker.join()
         with self._lock:
@@ -525,7 +565,13 @@ class CoreService:
             "governance_change": {"action", "operation_id", "value"},
             "private_state_inspect": {"member_id"},
             "state_loss_disclosures": {"member_id"},
-            "state_loss_continue": {"member_id", "operation_id"}}
+            "state_loss_continue": {"member_id", "operation_id"},
+            "humans": set(),
+            "human_add": {"display_name", "linux_uid", "operation_id"},
+            "human_remove": {"human_id", "operation_id"},
+            "human_leave_request": set(),
+            "human_leave_confirm": {"confirmation", "operation_id"},
+            "human_departure_status": set()}
         optional_fields = {
             "conversation_lookup": {"cursor"}, "group_read": {"cursor"},
             "conversation_stage": {"mentions", "membership_id", "previous_id"},
@@ -541,6 +587,7 @@ class CoreService:
             "birth_reorder": {"request_id"},
             "birth_status": {"request_id"},
             "lifecycle_status": {"member_id"},
+            "human_departure_status": {"human_id"},
         }
         if action in {"resources", "resource_events"}:
             allowed = {"member_id"} | ({"cursor"} if action == "resource_events" else set())
@@ -596,6 +643,11 @@ class CoreService:
         if "confirmation" in arguments and (type(arguments["confirmation"]) is not str
                 or re.fullmatch(r"[0-9a-f]{64}", arguments["confirmation"]) is None):
             raise ValueError("Invalid recovery confirmation")
+        if action == "human_add":
+            if not _text(arguments["display_name"], 64):
+                raise ValueError("Invalid human display name")
+            if type(arguments["linux_uid"]) is not int or not 1 <= arguments["linux_uid"] <= 2**31 - 1:
+                raise ValueError("Invalid Linux UID")
         if "allow_plaintext" in arguments and arguments["allow_plaintext"] is not True:
             raise ValueError("Explicit consent required")
         if action == "connection_set_default":
@@ -621,7 +673,7 @@ class CoreService:
             raise ValueError("Invalid recovery destination")
         for name in ("member_id", "account_id", "operation_id", "target_operation_id", "stage_a_id",
                      "conversation_id", "invitation_id", "membership_id", "request_id", "reference",
-                     "message_id", "previous_id", "last_part_id"):
+                     "message_id", "previous_id", "last_part_id", "human_id"):
             if name in arguments and (type(arguments[name]) is not str or not _ID.fullmatch(arguments[name])):
                 raise ValueError("Invalid identifier")
         if action in {"conversations", "invitations"} and (type(arguments["cursor"]) is not str
@@ -704,19 +756,82 @@ class CoreService:
                 raise ValueError("Invalid governance change")
 
     def request(self, action, /, **arguments):
+        return self.request_as(self.core.humans.admin_id, action, **arguments)
+
+    def _human_actor(self, actor_human_id):
+        if self.core.humans.is_admin(actor_human_id):
+            return dict(_HUMAN_ACTOR)
+        return {"kind": "human", "human_id": actor_human_id}
+
+    def _receipt_visible(self, db, row, actor_human_id):
+        if self.core.humans.is_admin(actor_human_id):
+            return True
+        owner_row = db.execute(
+            "SELECT owner_human_id FROM receipt_owners WHERE operation_id=?", (row["operation_id"],)
+        ).fetchone()
+        if owner_row is not None:
+            return owner_row["owner_human_id"] == actor_human_id
+        member_id = row["member_id"]
+        if member_id and _ID.fullmatch(member_id):
+            return self.core.humans.member_creator(member_id) == actor_human_id
+        return False
+
+    def _human_request(self, action, arguments, *, actor_human_id):
+        mutating = action in {"human_add", "human_remove", "human_leave_confirm"}
+        with self._track_lifecycle(mutating=mutating) as active:
+            if not active:
+                return _reply("rejected", reason="service_stopping")
+            if action == "humans":
+                return self.core.list_humans(actor_human_id=actor_human_id)
+            if action == "human_add":
+                return self.core.add_human(
+                    arguments["display_name"], arguments["linux_uid"], arguments["operation_id"],
+                    actor_human_id=actor_human_id,
+                )
+            if action == "human_remove":
+                return self.core.remove_human(
+                    arguments["human_id"], arguments["operation_id"],
+                    actor_human_id=actor_human_id,
+                )
+            if action == "human_leave_request":
+                return self.core.request_human_leave(actor_human_id=actor_human_id)
+            if action == "human_leave_confirm":
+                return self.core.confirm_human_leave(
+                    arguments["confirmation"], arguments["operation_id"],
+                    actor_human_id=actor_human_id,
+                )
+            return self.core.departure_status(arguments.get("human_id"), actor_human_id=actor_human_id)
+
+    def request_as(self, actor_human_id, action, /, **arguments):
         if not self._opened:
             raise RuntimeError("Service is not open")
         try:
+            if not self.core.humans.is_active(actor_human_id):
+                if action == "human_leave_confirm" and self.core.humans.get(actor_human_id) is not None:
+                    self._validate(action, arguments)
+                    return self._human_request(action, arguments, actor_human_id=actor_human_id)
+                return _reply("rejected", reason="human_not_authorized")
+            is_admin = self.core.humans.is_admin(actor_human_id)
             self._validate(action, arguments)
+            if action in _HUMAN_ACTIONS:
+                return self._human_request(action, arguments, actor_human_id=actor_human_id)
+            if action in _ADMIN_ONLY_ACTIONS and not is_admin:
+                return _reply("rejected", reason="admin_required")
+            if action in _CREATOR_ONLY_MEMBER_ACTIONS and "member_id" in arguments:
+                if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
+                    return _reply("rejected", reason="member_creator_required")
+            if action in _CREATOR_OR_ADMIN_MEMBER_ACTIONS and "member_id" in arguments and not is_admin:
+                if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
+                    return _reply("rejected", reason="member_creator_required")
             if action in _MUTATIONS:
-                return self._submit(action, arguments)
+                return self._submit(action, arguments, owner_human_id=actor_human_id)
             if action in _LIFECYCLE_ACTIONS:
-                return self._lifecycle_request(action, arguments)
+                return self._lifecycle_request(action, arguments, actor_human_id=actor_human_id)
             if action in {"mailbox_status", "mailbox_configure", "mailbox_disable"}:
                 with self._track_lifecycle(mutating=action != "mailbox_status") as active:
                     if not active:
                         return _reply("rejected", reason="service_stopping")
-                    return self._mailbox_request(action, arguments)
+                    return self._mailbox_request(action, arguments, actor_human_id=actor_human_id)
             if action == "account_status":
                 # Only this explicit check opens the credential store. Never project
                 # a provider's raw status (which may include email and client ID).
@@ -725,12 +840,14 @@ class CoreService:
                     try:
                         store = self.core._accounts
                         account = store.account(store.read(), account_id)
+                        if self.core._account_owner(account) != actor_human_id:
+                            return _reply("rejected", reason="account_unavailable")
                         if self.core._codex.applies(account):
                             check = self.core._codex.summary(account)
                             return _reply("known", {"account_id": account_id, "state": (
                                 "ready" if check["eligible"] else "auth_required" if not account.get("codex_linked")
                                 else "unknown"), "reason": check["reason"]})
-                        access = self.core.account_access(account_id)
+                        access = self.core.account_access(account_id, actor_human_id=actor_human_id)
                         result = None if self._sign_in.busy(account_id) else access.status()
                         state = result.get("state") if type(result) is dict else "unknown"
                     except (AuthRequired, RefreshUnknown):
@@ -739,14 +856,21 @@ class CoreService:
                         "state": state if state in ("ready", "auth_required") else "unknown"})
             if action == "subscription_check":
                 with self._track_lifecycle(mutating=True) as active:
-                    return (self._subscriptions.check(arguments["account_id"]) if active else
-                            _reply("rejected", reason="service_stopping"))
+                    if not active:
+                        return _reply("rejected", reason="service_stopping")
+                    account = self.core._accounts.account(self.core._accounts.read(), arguments["account_id"])
+                    if self.core._account_owner(account) != actor_human_id:
+                        return _reply("rejected", reason="account_unavailable")
+                    return self._subscriptions.check(arguments["account_id"])
             if action == "resume_allocation":
                 with self._track_lifecycle(mutating=True) as active:
                     if not active:
                         return _reply("rejected", reason="service_stopping")
                     return self._resume_allocation(arguments["member_id"], arguments["operation_id"])
             if action in {"preview_deployment", "habitat_capacity"}:
+                if action == "habitat_capacity" and "member_id" in arguments and not is_admin:
+                    if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
+                        return _reply("rejected", reason="member_creator_required")
                 with self._track_lifecycle(mutating=False):
                     read = self.core.preview_deployment if action == "preview_deployment" else self.core.habitat_capacity
                     return _reply("known", read(**arguments))
@@ -762,14 +886,24 @@ class CoreService:
             if action in {"snapshot", "snapshot_page", "accounts", "resources"}:
                 with self._track_lifecycle(mutating=False):
                     if action == "accounts":
-                        return self._accounts_page(arguments.get("cursor", ""))
+                        return self._accounts_page(arguments.get("cursor", ""), actor_human_id=actor_human_id)
                     if action == "resources":
+                        if "member_id" in arguments and not is_admin:
+                            if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
+                                return _reply("rejected", reason="member_creator_required")
                         data = self.core.resource_snapshot(arguments.get("member_id"))
                         if "member_id" not in arguments:
+                            if not is_admin:
+                                owned = set(self.core.humans.members_for_creator(actor_human_id))
+                                data["activities"] = [a for a in data.get("activities", [])
+                                                      if a.get("member_id") in owned]
+                                data["observations"] = [o for o in data.get("observations", [])
+                                                        if o.get("member_id") in owned]
                             data["section_versions"] = {"observations": status_pages.section_version(
                                 self._epoch, "observations", data["observations"])}
                         return _reply("known", self._resource_projection(data))
-                    return self._snapshot(arguments if action == "snapshot_page" else None)
+                    return self._snapshot(arguments if action == "snapshot_page" else None,
+                                          actor_human_id=actor_human_id)
             with self._lock:
                 if action in {"events", "login_start", "login_cancel"}:
                     self._sync_sign_ins()
@@ -785,18 +919,19 @@ class CoreService:
                     return self.core.lookup_recovery(arguments["operation_id"])
                 if action in _CONVERSATIONS:
                     from .chat import handle
-                    return handle(self, action, arguments)
+                    return handle(self, action, arguments, actor_human_id=actor_human_id)
                 if action in _ACCOUNT_MUTATIONS:
-                    return self._account_command(action, arguments)
+                    return self._account_command(action, arguments, actor_human_id=actor_human_id)
                 if action == "connections":
-                    return _reply("known", self.core.connections_snapshot())
+                    return _reply("known", self.core.connections_snapshot(actor_human_id=actor_human_id))
                 if action == "connection_set_default":
-                    if self.core.default_connection() != arguments["expected_default"]:
+                    if self.core.default_connection(actor_human_id=actor_human_id) != arguments["expected_default"]:
                         return _reply("rejected", reason="stale_default_connection")
                     return _reply("known", self.core.set_default_connection(
-                        arguments.get("connection_id"), clear=arguments.get("clear", False)))
+                        arguments.get("connection_id"), clear=arguments.get("clear", False),
+                        actor_human_id=actor_human_id))
                 if action == "connection_origin":
-                    route = self.core.connection(arguments["connection_id"])
+                    route = self.core.connection(arguments["connection_id"], actor_human_id=actor_human_id)
                     if route["provider"] != "Custom":
                         return _reply("rejected", reason="invalid_service_request")
                     endpoint = urlsplit(route["endpoint"])
@@ -814,19 +949,25 @@ class CoreService:
                             if provider == COPILOT:
                                 if not self.core._copilot_python:
                                     return _reply("rejected", reason="copilot_adapter_unavailable")
-                                registered = self.core.register_copilot(arguments["connection_id"], model=arguments["model"])
+                                registered = self.core.register_copilot(
+                                    arguments["connection_id"], model=arguments["model"],
+                                    actor_human_id=actor_human_id)
                             else:
                                 if provider not in self.core._coding_clients:
                                     return _reply("rejected", reason="coding_cli_unavailable")
-                                registered = self.core.register_coding_cli(arguments["connection_id"],
-                                    provider=provider, model=arguments["model"])
+                                registered = self.core.register_coding_cli(
+                                    arguments["connection_id"], provider=provider, model=arguments["model"],
+                                    actor_human_id=actor_human_id)
                         elif subscription_route(arguments):
+                            if not is_admin:
+                                return _reply("rejected", reason="codex_admin_only")
                             if set(arguments) - {"provider", "auth_method", "connection_id", "model", "reasoning_effort"}:
                                 raise ValueError("Invalid Codex subscription route")
                             registered = self.core.register_openai(
                                 arguments["connection_id"],
                                 model=arguments.get("model"),
                                 reasoning_effort=arguments.get("reasoning_effort", "max"),
+                                actor_human_id=actor_human_id,
                             )
                         else:
                             registered = self.core.register_api_key(
@@ -838,6 +979,7 @@ class CoreService:
                                 protocol=arguments.get("protocol"),
                                 auth_method=arguments.get("auth_method"),
                                 allow_env=arguments.get("allow_env", False),
+                                actor_human_id=actor_human_id,
                             )
                     except ApiKeyRegistrationError as error:
                         return _reply("rejected", reason=error.reason)
@@ -848,7 +990,8 @@ class CoreService:
                     # Never persist or echo the raw key in receipts, events, or replies.
                     try:
                         outcome = self.core.set_api_key(arguments["connection_id"], arguments["api_key"],
-                                                        create_only=arguments.get("create_only", False))
+                                                        create_only=arguments.get("create_only", False),
+                                                        actor_human_id=actor_human_id)
                     except FileExistsError:
                         return _reply("rejected", reason="connection_key_changed")
                     return _reply("known", {
@@ -857,7 +1000,7 @@ class CoreService:
                         "state": outcome["state"],
                     })
                 if action == "connection_remove_key":
-                    outcome = self.core.remove_api_key(arguments["connection_id"])
+                    outcome = self.core.remove_api_key(arguments["connection_id"], actor_human_id=actor_human_id)
                     return _reply("known", {
                         "connection_id": outcome["connection_id"],
                         "provider": outcome["provider"],
@@ -866,25 +1009,37 @@ class CoreService:
                     })
                 if action == "connection_bind_member":
                     return _reply("known", self.core.bind_model(
-                        arguments["member_id"], arguments["connection_id"]))
+                        arguments["member_id"], arguments["connection_id"], actor_human_id=actor_human_id))
                 if action == "resource_events":
+                    if "member_id" in arguments and not is_admin:
+                        if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
+                            return _reply("rejected", reason="member_creator_required")
+                    if "member_id" not in arguments and not is_admin:
+                        return _reply("rejected", reason="admin_required")
                     return self.core.resource_events(arguments["cursor"], arguments.get("member_id"))
                 if action == "login_status":
-                    return self._sign_in.lookup(arguments["operation_id"], include_url=True)
+                    return self._sign_in.lookup(
+                        arguments["operation_id"], include_url=True,
+                        owner_human_id=actor_human_id,
+                    )
                 if action == "lookup":
                     with self._database() as db:
                         self._reconcile_assignments(db, arguments["operation_id"])
                         row = db.execute("SELECT * FROM receipts WHERE operation_id=?",
                                          (arguments["operation_id"],)).fetchone()
+                        if row is not None and not self._receipt_visible(db, row, actor_human_id):
+                            row = None
                     if row and row["action"] == "model_recovery_fence" and row["state"] == "unknown":
                         model_recovery.reconcile(self, row)
                         with self._database() as db:
                             row = db.execute("SELECT * FROM receipts WHERE operation_id=?",
                                              (arguments["operation_id"],)).fetchone()
+                            if row is not None and not self._receipt_visible(db, row, actor_human_id):
+                                row = None
                     return (_reply("known", self._view(row)) if row else
                             _reply("unknown", reason="operation_not_found"))
                 if action == "events":
-                    return self._events(arguments["cursor"])
+                    return self._events(arguments["cursor"], actor_human_id=actor_human_id)
                 if action == "read":
                     outcome = self.core.brain(arguments["member_id"], "read")
                     return _reply(outcome["status"], _summary(outcome), outcome.get("reason"))
@@ -912,10 +1067,10 @@ class CoreService:
         except (OSError, sqlite3.Error):
             return _reply("unknown", reason="service_storage_unavailable")
 
-    def _lifecycle_request(self, action, arguments):
+    def _lifecycle_request(self, action, arguments, *, actor_human_id=None):
         """Dispatch named-human lifecycle, storage, governance, and state-loss RPCs.
 
-        Requests always run as the authenticated named human (never caller-supplied
+        Requests always run as the authenticated human (never caller-supplied
         actors). Private birth notes never enter service receipts, events, or
         snapshots; Core's own durable stores own three-way privacy and idempotency.
         """
@@ -923,7 +1078,8 @@ class CoreService:
         with self._track_lifecycle(mutating=mutating) as admitted:
             if not admitted:
                 return _reply("rejected", reason="service_stopping")
-            actor = dict(_HUMAN_ACTOR)
+            resolved_id = self.core.humans.admin_id if actor_human_id is None else actor_human_id
+            actor = self._human_actor(resolved_id)
             if action == "birth_submit":
                 return self.core.submit_birth_request(dict(arguments), actor=actor)
             if action == "birth_precheck":
@@ -957,7 +1113,23 @@ class CoreService:
                 return self.core.delete_birth_record(
                     arguments["request_id"], arguments["operation_id"], actor=actor)
             if action == "lifecycle_status":
-                return self.core.decision_status(arguments.get("member_id"))
+                target = arguments.get("member_id")
+                if not self.core.humans.is_admin(resolved_id):
+                    if target is not None and self.core.humans.member_creator(target) != resolved_id:
+                        return _reply("rejected", reason="member_creator_required")
+                status = self.core.decision_status(target)
+                if (target is None and not self.core.humans.is_admin(resolved_id)
+                        and status.get("status") == "known" and isinstance(status.get("result"), dict)):
+                    owned = set(self.core.humans.members_for_creator(resolved_id))
+                    result = dict(status["result"])
+                    if "controls" in result:
+                        result["controls"] = [c for c in result["controls"] if c.get("member_id") in owned]
+                    if "terminations" in result and isinstance(result["terminations"], dict):
+                        result["terminations"] = {m: v for m, v in result["terminations"].items() if m in owned}
+                    elif "terminations" in result and isinstance(result["terminations"], list):
+                        result["terminations"] = [t for t in result["terminations"] if t.get("member_id") in owned]
+                    return _reply("known", result)
+                return status
             if action == "lifecycle_control":
                 return self.core.execute_decision(
                     arguments["action"], arguments["operation_id"], actor=actor,
@@ -1006,8 +1178,8 @@ class CoreService:
             return self.core.continue_after_private_state_loss(
                 arguments["member_id"], operation_id=arguments["operation_id"])
 
-    def _accounts_page(self, cursor):
-        snapshot = status_pages.registrations(self.core.accounts_snapshot())
+    def _accounts_page(self, cursor, *, actor_human_id=None):
+        snapshot = status_pages.registrations(self.core.accounts_snapshot(actor_human_id=actor_human_id))
         accounts = sorted(snapshot["accounts"], key=lambda item: item["account_id"])
         bindings = sorted(snapshot["bindings"], key=lambda item: item["member_id"])
         version = digest([self._epoch, accounts, bindings])
@@ -1090,9 +1262,12 @@ class CoreService:
                 if row["state"] != state or json.loads(row["outcome"]) != outcome:
                     self._update(db, row["operation_id"], "", state, outcome)
 
-    def _recorded_account(self, action, arguments):
+    def _recorded_account(self, action, arguments, *, actor_human_id=None):
         request = {"action": _LOCAL_ACCOUNT_ACTIONS[action],
                    **{key: value for key, value in arguments.items() if key != "operation_id"}}
+        if (action == "account_register" and actor_human_id is not None
+                and not self.core.humans.is_admin(actor_human_id)):
+            request["owner_human_id"] = actor_human_id
         accounts = self.core._accounts
         return accounts.receipt(accounts.read(), arguments["operation_id"], request)
 
@@ -1129,13 +1304,14 @@ class CoreService:
                 continue
             self._update(db, row["operation_id"], member, "settled", outcome)
 
-    def _local_account(self, action, arguments, *, recovering=False):
+    def _local_account(self, action, arguments, *, recovering=False, actor_human_id=None):
         """Only a confirmed local binding intent permits continuation after an interruption."""
         op = arguments["operation_id"]
         uncertain = _reply("unknown", {"operation_id": op}, "account_action_unconfirmed")
 
         def recorded():
-            return self._recorded_account(action, arguments) or _reply("unknown", reason="operation_not_found")
+            return (self._recorded_account(action, arguments, actor_human_id=actor_human_id)
+                    or _reply("unknown", reason="operation_not_found"))
 
         try:
             if recovering:
@@ -1145,11 +1321,11 @@ class CoreService:
                 if action not in {"account_bind", "connection_assign"} or original["reason"] != "account_binding_unresolved":
                     return uncertain
             if action == "account_register":
-                return self.core.register_account(**arguments)
+                return self.core.register_account(**arguments, actor_human_id=actor_human_id)
             if action == "connection_assign":
-                outcome = self.core.assign_connection(**arguments)
+                outcome = self.core.assign_connection(**arguments, actor_human_id=actor_human_id)
             else:
-                outcome = self.core.bind_account(**arguments)
+                outcome = self.core.bind_account(**arguments, actor_human_id=actor_human_id)
             if recovering and outcome["status"] == "rejected":
                 # A transient refusal before the binding transaction cannot
                 # resolve an earlier durable intent. Only the registry can.
@@ -1168,24 +1344,37 @@ class CoreService:
                 return _reply("rejected", reason="account_action_unavailable")
             return uncertain
 
-    def _account_command(self, action, arguments):
+    def _account_command(self, action, arguments, *, actor_human_id=None):
         """Reserve a global operation identity before local account effects."""
+        owner = self.core.humans.admin_id if actor_human_id is None else actor_human_id
+        is_admin = self.core.humans.is_admin(owner)
         op, member = arguments["operation_id"], arguments.get("member_id", "")
         fingerprint = digest([action, arguments])
         # Only the strict, non-secret connection_assign schema may be retained.
         pending = {"pending_assignment": arguments} if action == "connection_assign" else {}
+        if action == "account_register" and not is_admin and arguments.get("provider", "OpenAI") == "OpenAI":
+            return _reply("rejected", reason="codex_admin_only")
+        if action in {"account_refresh", "account_verify", "account_logout", "login_start"}:
+            try:
+                account = self.core._accounts.account(self.core._accounts.read(), arguments["account_id"])
+            except ValueError:
+                return _reply("rejected", reason="account_unavailable")
+            if self.core._account_owner(account) != owner:
+                return _reply("rejected", reason="account_unavailable")
         with self._database() as db:
             if pending:
                 self._reconcile_assignments(db, op)
             row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
             if row:
+                if not self._receipt_visible(db, row, owner):
+                    return _reply("rejected", reason="operation_conflict")
                 if row["request_hash"] != fingerprint:
                     return _reply("rejected", reason="operation_conflict")
                 prior = json.loads(row["outcome"])
                 if action in _LOCAL_ACCOUNT_ACTIONS and (
                         row["state"] in {"unknown", "accepted"} or prior.get("reason") == "account_action_unavailable"
                         and self.core.account_lookup(op)["reason"] == "account_binding_unresolved"):
-                    outcome = self._local_account(action, arguments, recovering=True)
+                    outcome = self._local_account(action, arguments, recovering=True, actor_human_id=owner)
                     if outcome["status"] == "unknown":
                         self._update(db, op, member, "unknown", {**outcome, **pending})
                     else:
@@ -1197,7 +1386,7 @@ class CoreService:
                 if row["state"] == "settled" and prior.get("status") == "rejected":
                     return prior
                 if action == "login_start":
-                    return self._sign_in.lookup(op, include_url=True)
+                    return self._sign_in.lookup(op, include_url=True, owner_human_id=owner)
                 if row["state"] == "settled":
                     return json.loads(row["outcome"])
                 return _reply("unknown", {"operation_id": op}, "original_operation_unresolved")
@@ -1214,9 +1403,10 @@ class CoreService:
             now = time.time_ns()
             db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
                        (op, fingerprint, action, member, "accepted", now, now, canonical({})))
+            db.execute("INSERT OR IGNORE INTO receipt_owners VALUES (?,?)", (op, owner))
             self._update(db, op, member, "accepted", pending, now)
         if action in {"account_refresh", "account_verify", "account_logout"}:
-            worker = threading.Thread(target=self._maintain_account, args=(action, op, arguments["account_id"]),
+            worker = threading.Thread(target=self._maintain_account, args=(action, op, arguments["account_id"], owner),
                                       name="reef-account-maintenance-" + op, daemon=False)
             self._workers[op] = worker
             try:
@@ -1230,7 +1420,7 @@ class CoreService:
                     "SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()))
         try:
             if action in _LOCAL_ACCOUNT_ACTIONS:
-                outcome = self._local_account(action, arguments)
+                outcome = self._local_account(action, arguments, actor_human_id=owner)
             elif action == "login_start":
                 store = self.core._accounts
                 account = store.account(store.read(), arguments["account_id"])
@@ -1243,9 +1433,11 @@ class CoreService:
                     reason = "copilot_storage_consent_required" if provider == COPILOT else "coding_cli_storage_consent_required"
                     outcome = _reply("rejected", reason=reason)
                 else:
-                    outcome = self._sign_in.begin(op, arguments["account_id"], allow_plaintext=True)
+                    outcome = self._sign_in.begin(op, arguments["account_id"], allow_plaintext=True,
+                                                  owner_human_id=owner)
             else:
-                outcome = self._sign_in.cancel(op, arguments["target_operation_id"])
+                outcome = self._sign_in.cancel(op, arguments["target_operation_id"],
+                                               owner_human_id=owner)
         except (ValueError, PermissionError):
             outcome = _reply("rejected", reason="account_action_unavailable")
         except Exception:
@@ -1263,27 +1455,30 @@ class CoreService:
             self._update(db, op, member, state, safe)
         return outcome
 
-    def _maintain_account(self, action, operation_id, account_id):
+    def _maintain_account(self, action, operation_id, account_id, actor_human_id=None):
+        owner = self.core.humans.admin_id if actor_human_id is None else actor_human_id
         try:
             with self._lock, self._database() as db:
                 self._update(db, operation_id, "", "running", {})
             store = self.core._accounts
             account = store.account(store.read(), account_id)
+            if self.core._account_owner(account) != owner:
+                raise PermissionError("Account belongs to another human")
             if action != "account_logout" and self.core._codex.applies(account):
-                outcome = self.core.check_codex(account_id, link=action == "account_verify")
+                outcome = self.core.check_codex(account_id, link=action == "account_verify", actor_human_id=owner)
                 if action == "account_refresh" and outcome["status"] == "known":
                     check = outcome["result"]
                     outcome = _reply("known", {"account_id": account_id, "authorization": {
                         "state": "ready" if check["eligible"] else "unknown", "reason": check["reason"]}})
             elif action == "account_verify":
-                outcome = _reply("known", {"account": self.core.verify_account(account_id)})
+                outcome = _reply("known", {"account": self.core.verify_account(account_id, actor_human_id=owner)})
             elif action == "account_logout":
-                result = self.core.logout_account(account_id)
+                result = self.core.logout_account(account_id, actor_human_id=owner)
                 if type(result) is not dict or result.get("state") != "auth_required":
                     raise RefreshUnknown("logout_unconfirmed")
                 outcome = _reply("known", {"account_id": account_id, "revoked": result.get("revoked") is True})
             else:
-                result = self.core.account_access(account_id).refresh()
+                result = self.core.account_access(account_id, actor_human_id=owner).refresh()
                 state = result.get("state")
                 if state not in {"ready", "auth_required", "unknown"}:
                     raise ValueError("Invalid authorization observation")
@@ -1390,46 +1585,83 @@ class CoreService:
             row["unavailable"] = unavailable
         return row
 
-    def _operation_window(self, *, start, limit, target):
+    def _operation_window(self, *, start, limit, target, actor_human_id=None):
         with self._database() as db:
             db.execute("BEGIN")
+            if actor_human_id is None or self.core.humans.is_admin(actor_human_id):
+                scope, args = (" WHERE operation_id=?", (target,)) if target else ("", ())
+                total = db.execute("SELECT count(*) FROM receipts" + scope, args).fetchone()[0]
+                rows = db.execute("SELECT operation_id,member_id,action,state,created_ns AS created_at_ns,"
+                                  "updated_ns AS updated_at_ns FROM receipts" + scope +
+                                  " ORDER BY state='unknown' DESC,state IN ('accepted','running') DESC,"
+                                  "updated_ns DESC,operation_id LIMIT ? OFFSET ?", (*args, limit, start))
+                return [dict(row) for row in rows], total, self._event_end(db)
             scope, args = (" WHERE operation_id=?", (target,)) if target else ("", ())
-            total = db.execute("SELECT count(*) FROM receipts" + scope, args).fetchone()[0]
-            rows = db.execute("SELECT operation_id,member_id,action,state,created_ns AS created_at_ns,"
-                              "updated_ns AS updated_at_ns FROM receipts" + scope +
-                              " ORDER BY state='unknown' DESC,state IN ('accepted','running') DESC,"
-                              "updated_ns DESC,operation_id LIMIT ? OFFSET ?", (*args, limit, start))
-            return [dict(row) for row in rows], total, self._event_end(db)
+            all_rows = db.execute(
+                "SELECT operation_id,member_id,action,state,created_ns AS created_at_ns,"
+                "updated_ns AS updated_at_ns FROM receipts" + scope +
+                " ORDER BY state='unknown' DESC,state IN ('accepted','running') DESC,"
+                "updated_ns DESC,operation_id", args,
+            ).fetchall()
+            visible = [dict(row) for row in all_rows if self._receipt_visible(db, row, actor_human_id)]
+            return visible[start:start + limit], len(visible), self._event_end(db)
 
-    def _operation_status(self):
-        rows, total, sequence = self._operation_window(start=0, limit=50, target=None)
+    def _operation_status(self, *, actor_human_id=None):
+        rows, total, sequence = self._operation_window(start=0, limit=50, target=None, actor_human_id=actor_human_id)
         with self._database() as db:
-            unresolved = {row[0] for row in db.execute("SELECT DISTINCT member_id FROM receipts "
-                          "WHERE state IN ('unknown','accepted','running')")}
+            if actor_human_id is None or self.core.humans.is_admin(actor_human_id):
+                unresolved = {row[0] for row in db.execute("SELECT DISTINCT member_id FROM receipts "
+                              "WHERE state IN ('unknown','accepted','running')")}
+            else:
+                unresolved = {
+                    row["member_id"] for row in db.execute(
+                        "SELECT operation_id, member_id FROM receipts WHERE state IN ('unknown','accepted','running')"
+                    ).fetchall() if self._receipt_visible(db, row, actor_human_id)
+                }
         return rows, total, sequence, unresolved
 
-    def _snapshot(self, page_request=None):
+    def _snapshot(self, page_request=None, *, actor_human_id=None):
         self.core._current()
+        owner = self.core.humans.admin_id if actor_human_id is None else actor_human_id
+        is_admin = self.core.humans.is_admin(owner)
+        actor = self._human_actor(owner)
         sections = status_pages.Sections()
         if not page_request or page_request["section"] in {"login_attempts", "operations"}:
             sections.read("login_attempts", self._sync_sign_ins, None)
         if page_request:
             section = page_request["section"]
             if section == "connections":
-                return status_pages.page(self._epoch, page_request, self.core.connections_snapshot()["connections"])
+                return status_pages.page(
+                    self._epoch, page_request,
+                    self.core.connections_snapshot(actor_human_id=owner)["connections"],
+                )
             if section in {"accounts", "account_bindings"}:
-                snapshot = self.core._registrations(()) if section == "accounts" else self.core.accounts_snapshot()
+                snapshot = (self.core._registrations((), owner_human_id=owner) if section == "accounts"
+                            else self.core.accounts_snapshot(actor_human_id=owner))
                 data = status_pages.registrations(snapshot)
                 return status_pages.page(self._epoch, page_request,
                                          data["bindings" if section == "account_bindings" else "accounts"])
-            loaders = {"activities": self.core._resources.activity_window,
-                       "operations": self._operation_window, "login_attempts": self._sign_in.status_window}
-            loader = loaders.get(page_request["section"])
-            if loader:
-                rows, total, revision = loader(**status_pages.window(page_request))
+            if section == "operations":
+                rows, total, revision = self._operation_window(
+                    **status_pages.window(page_request), actor_human_id=owner)
                 return status_pages.page(self._epoch, page_request, rows, total=total, revision=revision)
+            if section == "login_attempts":
+                rows, total, revision = self._sign_in.status_window(
+                    **status_pages.window(page_request), owner_human_id=owner)
+                return status_pages.page(self._epoch, page_request, rows, total=total, revision=revision)
+            if section == "activities":
+                if is_admin:
+                    rows, total, revision = self.core._resources.activity_window(**status_pages.window(page_request))
+                    return status_pages.page(self._epoch, page_request, rows, total=total, revision=revision)
+                owned = set(self.core.humans.members_for_creator(owner))
+                activities = [r for r in self.core._resources.snapshot()["activities"]
+                              if r.get("member_id") in owned]
+                return status_pages.page(self._epoch, page_request, activities)
             if page_request["section"] == "observations":
                 observations = self.core._resources.snapshot()["observations"]
+                if not is_admin:
+                    owned = set(self.core.humans.members_for_creator(owner))
+                    observations = [o for o in observations if o.get("member_id") in owned]
                 return status_pages.page(self._epoch, page_request, observations)
         members = []
         now_decision = self.core._decision_clock()
@@ -1443,10 +1675,24 @@ class CoreService:
             sections.unavailable.update(("lifecycle", "account_bindings"))
             if page_request and page_request["section"] == "members":
                 return _reply("unknown", reason="status_section_unavailable")
+        visible_lifecycle_ids = [
+            item["member_id"] for item in directory
+            if is_admin or item.get("creator_human_id") == owner
+        ]
         decisions = sections.read("lifecycle", lambda: self.core._decisions.visible_status(
-            item["member_id"] for item in directory), {})
+            visible_lifecycle_ids), {})
         for item in directory:
             member = item["member_id"]
+            can_inspect_lifecycle = is_admin or item.get("creator_human_id") == owner
+            if not can_inspect_lifecycle:
+                row = {"member_id": member, "display_name": item["name"],
+                       "identity_state": item["identity_state"],
+                       "creator_human_id": item.get("creator_human_id"),
+                       "creator_label": item.get("creator_label"),
+                       "restart_recovery": None,
+                       "lifecycle": None}
+                members.append(row)
+                continue
             decision = decisions.get(member, {})
             termination = decision.get("termination") or {}
             term_stage = termination.get("stage")
@@ -1483,6 +1729,8 @@ class CoreService:
                 total_state_loss_disclosures += disclosure_count
             row = {"member_id": member, "display_name": item["name"],
                 "identity_state": item["identity_state"],
+                "creator_human_id": item.get("creator_human_id"),
+                "creator_label": item.get("creator_label"),
                 "restart_recovery": dict(self._restart_recovery.get(member, {})) or None,
                 "lifecycle": {
                     "admissions_closed": bool(decision.get("admissions_closed")),
@@ -1503,10 +1751,13 @@ class CoreService:
                 row.update(lifecycle=None, unavailable=["lifecycle"])
             members.append(row)
         rows, operation_total, sequence, unresolved = sections.read(
-            "operations", self._operation_status, ([], 0, None, set()))
+            "operations", lambda: self._operation_status(actor_human_id=owner), ([], 0, None, set()))
 
-        accounts = sections.read("accounts", lambda: status_pages.registrations(self.core._registrations(directory)),
-                                 {"accounts": [], "bindings": []})
+        accounts = sections.read(
+            "accounts",
+            lambda: status_pages.registrations(self.core._registrations(directory, owner_human_id=owner)),
+            {"accounts": [], "bindings": []},
+        )
         if "accounts" in sections.unavailable:
             sections.unavailable.add("account_bindings")
         resources = sections.read("resources", self.core.resource_snapshot, {
@@ -1516,12 +1767,18 @@ class CoreService:
             "capacity_bytes": None, "alert_remaining_bytes": 0,
             "occupied_bytes": 0, "pressure": False, "alert": False, "obligations": [],
         }
-        birth_reply = sections.read("births", lambda: self.core.birth_request_status(actor=dict(_HUMAN_ACTOR)), {})
+        birth_reply = sections.read("births", lambda: self.core.birth_request_status(actor=actor), {})
         if birth_reply.get("status") != "known":
             sections.unavailable.add("births")
         birth_data = (birth_reply.get("result") or {}) if birth_reply.get("status") == "known" else {}
         birth_items = [self._birth_snapshot_item(item) for item in birth_data.get("requests", [])]
-        mailbox_configured = bool(birth_data.get("mailbox_configured"))
+        mailbox_configured = (bool(birth_data.get("mailbox_configured")) if is_admin
+                              else self.core._mailboxes.has_configured_mailbox(owner))
+        with self._lock:
+            reminder_eval = (
+                dict(self._reminder_status) if is_admin
+                else dict(self._human_reminder_status.get(owner, {"state": "not_checked", "reason": None}))
+            )
         birth_clock_active_count = sum(1 for item in birth_items if item["reminder"]["clock_active"])
         births_summary = {
             "mailbox_configured": mailbox_configured,
@@ -1568,7 +1825,7 @@ class CoreService:
                 "timeout_clock_started": (birth_clock_active_count + termination_clock_active_count) > 0,
                 "birth_clock_active_count": birth_clock_active_count,
                 "termination_clock_active_count": termination_clock_active_count,
-                "last_evaluation": dict(self._reminder_status),
+                "last_evaluation": dict(reminder_eval),
             },
             "state_loss": {
                 "affected_member_count": len(state_loss_members),
@@ -1577,16 +1834,20 @@ class CoreService:
             },
         }
         fault = getattr(self.core, "_conversations_fault", None)
-        connections_overview = sections.read("connections", self.core.connections_snapshot,
-                                             {"connections": [], "default_connection": None})
+        connections_overview = sections.read(
+            "connections", lambda: self.core.connections_snapshot(actor_human_id=owner),
+            {"connections": [], "default_connection": None},
+        )
         # Only project existing evidence. A model pause never changes lifecycle
         # state and does not authorize a provider probe, login or new turn.
         bindings = {item["member_id"]: item for item in accounts["bindings"]}
         evidence = {(item["account_ref"], item.get("route_id")): item for item in resources["observations"]}
         keys = {item["connection_id"]: item["credential"]["ready"] for item in connections_overview["connections"]}
+        visible_member_set = set(visible_lifecycle_ids)
         priority = unresolved | set(state_loss_members) | set(b55_members) | set(stage_a_members)
         priority.update(row["member_id"] for row in active_controls)
-        priority.update(row["member_id"] for row in resources["activities"] if row["state"] != "ended")
+        priority.update(row["member_id"] for row in resources["activities"]
+                        if row["state"] != "ended" and (is_admin or row.get("member_id") in visible_member_set))
         for member, binding in bindings.items():
             if binding["state"] == "pending" or (binding["state"] == "bound"
                     and self.core._resources.provider_reason(evidence.get((binding["account_ref"], binding["account_id"])))):
@@ -1602,21 +1863,31 @@ class CoreService:
         subscriptions = {a["account_id"]: a["subscription"] for a in accounts["accounts"] if "subscription" in a}
 
         def enrich(item):
+            if not is_admin and item.get("creator_human_id") != owner:
+                return item
             return self._member_status(item, bindings, evidence, keys, subscriptions)
 
         if page_request:
             section = page_request["section"]
             if section == "members":
                 return status_pages.page(self._epoch, page_request, members, project=enrich)
+            obligations = (retained["obligations"] if is_admin else [
+                item for item in retained["obligations"]
+                if item.get("member_id") in visible_member_set
+            ])
             collections = {"births": ("births", birth_items), "active_controls": ("lifecycle", active_controls),
-                           "obligations": ("resources", retained["obligations"])}
+                           "obligations": ("resources", obligations)}
             if section in collections:
                 source, items = collections[section]
                 if source in sections.unavailable:
                     return _reply("unknown", reason="status_section_unavailable")
                 return status_pages.page(self._epoch, page_request, items)
             return _reply("rejected", reason="invalid_service_request")
-        login_attempts, login_total, _ = sections.read("login_attempts", self._sign_in.status_window, ([], 0, None))
+        login_attempts, login_total, _ = sections.read(
+            "login_attempts",
+            lambda: self._sign_in.status_window(owner_human_id=owner),
+            ([], 0, None),
+        )
         member_total = len(members)
         registered = sum(item["identity_state"] == "registered" for item in members)
         member_version = status_pages.section_version(self._epoch, "members", members)
@@ -1636,7 +1907,8 @@ class CoreService:
                       "control_storage": headroom(self._path),
                       "chat_storage": {key: flag for key, flag in resources.get("history", {}).get("physical", {}).items()
                                        if key in {"alert", "admission_closed"}},
-                      "reminders": dict(self._reminder_status)},
+                      "reminders": dict(reminder_eval)},
+                      "current_human": self.core.humans.get(owner),
                       "members": members, "conversations": [], "conversations_available": fault is None,
                       "registered_members": registered, "status_pages": 1, "member_version": member_version,
                       "section_versions": versions,
@@ -1654,7 +1926,7 @@ class CoreService:
                       "births": births_summary,
                       "host_pressure": dict(self._pressure.status),
                       "lifecycle": lifecycle_summary,
-                      "recovery": sections.read("recovery", self.core.recovery_status, {}),
+                      "recovery": sections.read("recovery", self.core.recovery_status, {}) if is_admin else {},
                       "snapshot_unavailable": sorted(sections.unavailable),
                       "login_attempts": login_attempts,
                       "operations": rows,
@@ -1725,9 +1997,11 @@ class CoreService:
             else:
                 raise ValueError("Service snapshot metadata exceeds its frame")
 
-    def _events(self, cursor):
+    def _events(self, cursor, *, actor_human_id=None):
         if cursor["epoch"] != self._epoch:
             return _reply("unknown", reason="snapshot_required")
+        owner = self.core.humans.admin_id if actor_human_id is None else actor_human_id
+        is_admin = self.core.humans.is_admin(owner)
         with self._database() as db:
             oldest = db.execute("SELECT MIN(sequence) FROM events").fetchone()[0]
             newest = self._event_end(db)
@@ -1736,7 +2010,11 @@ class CoreService:
                 return _reply("unknown", reason="snapshot_required")
             rows = db.execute("SELECT * FROM events WHERE sequence>? ORDER BY sequence LIMIT 100",
                               (cursor["after"],)).fetchall()
-        return _reply("known", {"events": [dict(row) for row in rows],
+            if is_admin:
+                events = [dict(row) for row in rows]
+            else:
+                events = [dict(row) for row in rows if self._receipt_visible(db, row, owner)]
+        return _reply("known", {"events": events,
             "cursor": {"epoch": self._epoch, "after": rows[-1]["sequence"] if rows else cursor["after"]}})
 
     @staticmethod
@@ -1753,8 +2031,9 @@ class CoreService:
         with self._lock:
             return self._recovery.pending(member)
 
-    def _submit(self, action, arguments, *, expected_target=None, startup=False):
+    def _submit(self, action, arguments, *, expected_target=None, startup=False, owner_human_id=None):
         op, member = arguments["operation_id"], arguments["member_id"]
+        receipt_owner = owner_human_id or self.core.humans.member_creator(member)
         fingerprint = digest([action, arguments])
         account = None
         target = arguments.get("target_operation_id")
@@ -1766,6 +2045,8 @@ class CoreService:
             with self._database() as db:
                 row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
                 if row:
+                    if not self._receipt_visible(db, row, receipt_owner):
+                        return _reply("rejected", reason="operation_conflict")
                     if row["request_hash"] == fingerprint and row["state"] == "refused":
                         view = self._view(row)
                         return _reply("rejected", view, view["outcome"]["reason"])
@@ -1782,6 +2063,7 @@ class CoreService:
                     now = time.time_ns()
                     db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
                         (op, fingerprint, action, member, "refused", now, now, canonical({})))
+                    db.execute("INSERT OR IGNORE INTO receipt_owners VALUES (?,?)", (op, receipt_owner))
                     self._update(db, op, member, "refused", {"status": "rejected", "reason": reason}, now)
                     row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
                     return _reply("rejected", self._view(row), reason)
@@ -1853,6 +2135,7 @@ class CoreService:
                 now = time.time_ns()
                 db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
                     (op, fingerprint, action, member, "accepted", now, now, canonical({})))
+                db.execute("INSERT OR IGNORE INTO receipt_owners VALUES (?,?)", (op, receipt_owner))
                 accepted = {"account_binding": account} if account else {}
                 if target is not None:
                     accepted["target_operation_id"] = target
@@ -2139,15 +2422,20 @@ class CoreService:
             self._apply_mailbox(None)
             self._mailbox_settings = None
 
-    def _mailbox_request(self, action, arguments):
-        settings = self._mailbox_settings
-        if settings is None:
-            if action != "mailbox_status":
-                return _reply("rejected", reason="mailbox_managed_externally")
-            poller = self._reminder_reply_poller
-            return _reply("known", {"source": "external", "revision": None,
-                "configured": self.core._decisions.reminder_sender is not None,
-                "imap": bool(poller and getattr(poller, "has_imap", True)), "cleanup_pending": False})
+    def _mailbox_request(self, action, arguments, *, actor_human_id=None):
+        owner = self.core.humans.admin_id if actor_human_id is None else actor_human_id
+        is_admin = self.core.humans.is_admin(owner)
+        if is_admin:
+            settings = self._mailbox_settings
+            if settings is None:
+                if action != "mailbox_status":
+                    return _reply("rejected", reason="mailbox_managed_externally")
+                poller = self._reminder_reply_poller
+                return _reply("known", {"source": "external", "revision": None,
+                    "configured": self.core._decisions.reminder_sender is not None,
+                    "imap": bool(poller and getattr(poller, "has_imap", True)), "cleanup_pending": False})
+        else:
+            settings = self.core._mailboxes.settings_for(owner)
         if settings.unavailable:
             return _reply("rejected", reason="mailbox_storage_unavailable")
         if action == "mailbox_status":
@@ -2160,7 +2448,10 @@ class CoreService:
                 reason = settings.replace(**arguments)
                 if reason:
                     return _reply("rejected", reason=reason)
-                self._apply_mailbox(settings.mailbox)
+                if is_admin:
+                    self._apply_mailbox(settings.mailbox)
+                else:
+                    self._next_reminder_at = 0.0
                 return _reply("known", settings.status())
         finally:
             self._reminder_gate.release()
@@ -2186,6 +2477,77 @@ class CoreService:
             value = result.get(name) if isinstance(result, dict) else 0
             summary[name] = value if type(value) is int and value >= 0 else 0
         return summary
+
+    def _poll_human_imap(self, human_id, poller):
+        try:
+            summary = self._reply_poll_summary(poller.poll_replies(self.core))
+            ok = summary["reply_poll_state"] != "unavailable"
+        except Exception:
+            summary = {
+                "reply_poll_state": "unavailable",
+                "birth_clock_stopped_count": 0,
+                "termination_clock_stopped_count": 0,
+            }
+            ok = False
+        now_mono = time.monotonic()
+        with self._lock:
+            self._human_reminder_workers.pop(human_id, None)
+            if ok:
+                self._human_reminder_backoff[human_id] = 60.0
+                self._human_reminder_next_at[human_id] = now_mono + 60.0
+                self._human_reminder_status[human_id] = {
+                    "state": "evaluated",
+                    "reason": None,
+                    "observed_at_ns": time.time_ns(),
+                    **summary,
+                }
+            else:
+                delay = self._human_reminder_backoff.get(human_id, 60.0)
+                self._human_reminder_next_at[human_id] = now_mono + delay
+                self._human_reminder_backoff[human_id] = min(delay * 2.0, 900.0)
+                self._human_reminder_status[human_id] = {
+                    "state": "unavailable",
+                    "reason": "imap_poll_unavailable",
+                    "observed_at_ns": time.time_ns(),
+                    **summary,
+                }
+
+    def _dispatch_human_imap_polls(self):
+        now_mono = time.monotonic()
+        active_ids = set()
+        for human in self.core.humans.active_humans():
+            hid = human["human_id"]
+            if hid == self.core.humans.admin_id:
+                continue
+            active_ids.add(hid)
+            poller = self.core._mailboxes.sender_for(hid)
+            if poller is None or not getattr(poller, "has_imap", False):
+                continue
+            with self._lock:
+                if self._closing:
+                    return
+                if now_mono < self._human_reminder_next_at.get(hid, 0.0):
+                    continue
+                existing = self._human_reminder_workers.get(hid)
+                if existing is not None and existing.is_alive():
+                    continue
+                worker = threading.Thread(
+                    target=self._poll_human_imap,
+                    args=(hid, poller),
+                    name="reef-human-imap-" + hid[:8],
+                    daemon=False,
+                )
+                self._human_reminder_workers[hid] = worker
+            try:
+                worker.start()
+            except RuntimeError:
+                with self._lock:
+                    self._human_reminder_workers.pop(hid, None)
+        with self._lock:
+            for stale in [hid for hid in self._human_reminder_status if hid not in active_ids]:
+                self._human_reminder_status.pop(stale, None)
+                self._human_reminder_next_at.pop(stale, None)
+                self._human_reminder_backoff.pop(stale, None)
 
     def poll_reminders(self):
         """Evaluate birth and termination reminders without breaking execution ownership.
@@ -2216,6 +2578,7 @@ class CoreService:
                         self._reminder_reply_poller.poll_replies(self.core))
                 except Exception:
                     reply_summary["reply_poll_state"] = "unavailable"
+            self._dispatch_human_imap_polls()
             try:
                 birth_outcome = self.core.evaluate_birth_reminders()
                 if isinstance(birth_outcome, dict) and birth_outcome.get("status") == "known":
@@ -2572,10 +2935,11 @@ class CoreService:
         finally:
             self._autonomy_gate.release()
 
-    def _serve_review(self, peer, request):
+    def _serve_review(self, peer, request, actor_human_id=None):
         """Finish a model re-check even if the original client disconnects."""
+        resolved = self.core.humans.admin_id if actor_human_id is None else actor_human_id
         with peer:
-            result = self.request(request["action"], **request["arguments"])
+            result = self.request_as(resolved, request["action"], **request["arguments"])
             try:
                 _send(peer, {"request_id": request["request_id"], **result})
             except (OSError, ValueError):
@@ -2595,16 +2959,33 @@ class CoreService:
         except (OSError, ValueError, sqlite3.Error):
             self._retention = {"state": "unavailable", "reason": "retention_storage_unavailable"}
 
-    def serve_forever(self, *, stop_event=None, on_stable=None):
-        """Serve same-UID Linux peers; one bounded JSON exchange per connection."""
+    def _resolve_peer_human(self, uid):
+        """Map SO_PEERCRED Linux UID to an active REEF human_id (installer UID is permanent admin)."""
+        if uid == os.geteuid():
+            return self.core.humans.admin_id
+        record = self.core.humans.resolve_uid(uid)
+        if record is None or record["state"] != "active":
+            return None
+        return record["human_id"]
+
+    def serve_forever(self, *, stop_event=None, on_stable=None, socket_path=None, socket_mode=0o600):
+        """Serve SO_PEERCRED-authenticated Linux peers; one bounded JSON exchange per connection."""
         if not self._opened:
             raise RuntimeError("Service is not open")
         if not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED"):
             raise OSError("The protected service transport requires Linux")
         if os.geteuid() == 0:
             raise PermissionError("The service requires a non-root owner")
+        if socket_mode not in (0o600, 0o660):
+            raise ValueError("Socket mode must be 0o600 or 0o660")
         stop_event = stop_event or threading.Event()
-        path = self.root / "control.sock"
+        if socket_path is None:
+            path = self.root / "control.sock"
+            effective_mode = 0o600
+        else:
+            path = Path(socket_path).absolute()
+            safe_directory(path.parent)
+            effective_mode = socket_mode
         if path.exists() or path.is_symlink():
             info = path.lstat()
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
@@ -2618,7 +2999,7 @@ class CoreService:
         try:
             with unix_socket_address(path) as address:
                 listener.bind(address)
-            path.chmod(0o600)
+            path.chmod(effective_mode)
             identity = (path.stat().st_dev, path.stat().st_ino)
             listener.listen(16)
             listener.settimeout(.2)
@@ -2644,7 +3025,8 @@ class CoreService:
                     peer.settimeout(3)
                     try:
                         _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                        if uid != os.geteuid():
+                        actor_human_id = self._resolve_peer_human(uid)
+                        if actor_human_id is None:
                             continue
                         request = _receive(peer)
                         if (type(request) is not dict or set(request) != {"version", "request_id", "action", "arguments"}
@@ -2663,7 +3045,8 @@ class CoreService:
                             if len(reviews) < limit:
                                 channel = peer.dup()
                                 worker = threading.Thread(target=self._serve_review,
-                                                          args=(channel, request), name="reef-" + action)
+                                                          args=(channel, request, actor_human_id),
+                                                          name="reef-" + action)
                                 try:
                                     worker.start()
                                 except RuntimeError:
@@ -2675,7 +3058,7 @@ class CoreService:
                                       "habitat_suggest": "habitat_suggestion_busy"}.get(action, "status_read_busy")
                             result = _reply("unknown", reason=reason)
                         else:
-                            result = self.request(request["action"], **request["arguments"])
+                            result = self.request_as(actor_human_id, request["action"], **request["arguments"])
                         _send(peer, {"request_id": request["request_id"], **result})
                     except (OSError, ValueError, TypeError, KeyError, RecursionError):
                         continue
@@ -2720,8 +3103,14 @@ def _send(peer, value):
 class CoreServiceClient:
     """A local GUI/CLI client. A failed reply never implies a cancelled command."""
 
-    def __init__(self, root, *, timeout_seconds=3):
-        self.root = Path(root).absolute()
+    def __init__(self, root=None, *, socket_path=None, expected_core_uid=None, timeout_seconds=3):
+        if root is None and socket_path is None:
+            raise ValueError("Either root or socket_path is required")
+        self.root = Path(root).absolute() if root is not None else None
+        self.socket_path = Path(socket_path).absolute() if socket_path is not None else None
+        if expected_core_uid is not None and (type(expected_core_uid) is not int or expected_core_uid < 1):
+            raise ValueError("Invalid expected core UID")
+        self.expected_core_uid = expected_core_uid
         if (type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                 or not .1 <= timeout_seconds <= 30):
             raise ValueError("Invalid client wait")
@@ -2736,12 +3125,27 @@ class CoreServiceClient:
     def _exchange(self, action, /, **arguments):
         if not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED"):
             raise OSError("The protected service transport requires Linux")
-        safe_directory(self.root)
-        _private(self.root, directory=True)
-        path = self.root / "control.sock"
-        info = path.lstat()
-        if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077):
-            raise PermissionError("Untrusted local service socket")
+        if self.socket_path is None:
+            safe_directory(self.root)
+            _private(self.root, directory=True)
+            path = self.root / "control.sock"
+            info = path.lstat()
+            if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+                raise PermissionError("Untrusted local service socket")
+            expected_uid = os.geteuid()
+        else:
+            path = self.socket_path
+            safe_directory(path.parent)
+            parent_info = path.parent.lstat()
+            if parent_info.st_mode & 0o002:
+                raise PermissionError("Untrusted shared service socket directory")
+            info = path.lstat()
+            if (path.is_symlink() or not stat.S_ISSOCK(info.st_mode)
+                    or info.st_uid == 0 or info.st_mode & 0o007):
+                raise PermissionError("Untrusted shared service socket")
+            expected_uid = info.st_uid if self.expected_core_uid is None else self.expected_core_uid
+            if info.st_uid != expected_uid:
+                raise PermissionError("Untrusted service owner")
         request_id = uuid4().hex
         sent = False
         try:
@@ -2750,7 +3154,7 @@ class CoreServiceClient:
                 with unix_socket_address(path) as address:
                     peer.connect(address)
                 _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                if uid != os.geteuid():
+                if uid != expected_uid:
                     raise PermissionError("Untrusted service owner")
                 sent = True
                 _send(peer, {"version": 1, "request_id": request_id, "action": action, "arguments": arguments})
