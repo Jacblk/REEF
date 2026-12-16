@@ -167,15 +167,26 @@ On service startup, exclusive execution ownership establishes that no previous
 local service worker is still active. A grant is provably unused only when the
 original brain lookup reports `operation_not_found`, no executor or turn was
 attached, and no dispatch exists. That grant can end without replay. A confirmed
-terminal brain with all dispatches settled can also end. Known holds, including
-lost authorization, still require explicit recovery. Before consulting the
-decision model, Core can [isolate a locally settled, uncertain inference](desktop-service.md#recover-an-interrupted-model-request)
+terminal brain with all dispatches settled can also end. Core rediscovers
+[recoverable pauses](desktop-service.md#continue-a-paused-activity) on the
+original service turn. A confirmed access denial still requires explicit
+recovery. Before consulting the decision model, Core can [isolate a locally settled, uncertain inference](desktop-service.md#recover-an-interrupted-model-request)
 and release its account. The original timer or wake is spent. A pending startup
 invitation for the same member is blocked for that startup. Other unresolved
 activities keep their account after the local worker releases its permit.
 
-At each service start, Core seeks at most one effective decision from the
-configured decision model for each eligible interrupted turn, including
+By default, a matching original journal can continue directly before the
+first dispatch, after a recorded result lost its local acknowledgement, or
+when only an original tool lookup remains. Core checks the current grant,
+brain generation, effects, member, creator and stop state again before
+submission. A startup invitation blocked by that turn stays blocked even
+when recovery finishes before the first scheduler poll. If a suspended creator,
+a frozen host or a busy worker pool temporarily prevents submission, the
+scheduler rechecks admission with increasing delays before the first decision.
+A completed decision is never repeated by the scheduler.
+
+For remaining interrupted turns, Core seeks at most one effective decision
+from the configured decision model at each service start. This covers
 human and autonomous requests. The model sees the request kind, brain state and outstanding model,
 compaction and tool counts. It receives no member identities, objectives, tool
 data or outputs. Core binds its choice to the original grant, brain generation

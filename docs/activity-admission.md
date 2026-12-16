@@ -555,8 +555,9 @@ Custom clients must refresh the prefix before issuing new work.
 Existing receipts and grants remain available under their original IDs.
 The desktop, chat and autonomous issuers use the current prefix for new
 commands. A pending autonomous source still needs its original custody check
-and claim. A held turn needs an explicit fresh resume command targeting the
-same original turn. Switching prefixes does not authorize another invocation.
+and claim. A held turn needs a fresh resume command targeting the same
+original turn. The creator or [Core's recovery scheduler](desktop-service.md#continue-a-paused-activity)
+can issue this control. Switching prefixes does not authorize another invocation.
 
 ## Verification boundary
 

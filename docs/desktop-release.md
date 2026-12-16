@@ -1,4 +1,25 @@
-# Reef Desktop 0.2.1
+# Reef Desktop 0.2.2
+
+## Choose a package
+
+The [multi-user release](https://github.com/Jacblk/REEF/releases/latest)
+provides three client installers and one server package. Use the same
+client for daily work and account administration.
+
+| Install on | Package |
+| --- | --- |
+| macOS on Apple silicon or Intel | Reef Remote universal DMG |
+| Windows x64 | Reef Remote EXE |
+| Linux x86-64 workstation | Reef Remote AppImage |
+| Debian 12+ or Ubuntu 24.04+ amd64 server | Reef Core DEB |
+
+Verify each download against the release's `SHA256SUMS`. Install the server
+once. Follow the package guide in `/usr/share/reef-core/README.Debian` and
+the [managed SSH instructions](managed-ssh.md). Run `reef-core-init` only
+for a fresh profile. For upgrades, let active work and guests settle, stop
+Core cleanly and preserve its owner, profile, keys and service options.
+Review the installed bridge and broker before restarting Core. Update each
+client for [automatic recovery and manual controls](desktop-service.md#continue-a-paused-activity).
 
 ## Reef Remote
 
@@ -53,9 +74,7 @@ compressed Debian 13 guest template. Setup runs only after you choose
 **Create local Reef**. No guest boots and no model or backup is connected
 during installation.
 
-## Choose a package
-
-Download one installer from [GitHub Releases](https://github.com/Jacblk/REEF/releases).
+Download a combined desktop installer from the [Linux desktop 0.2.1 release](https://github.com/Jacblk/REEF/releases/tag/v0.2.1).
 These builds are unsigned. Compare its SHA-256 with a trusted record or
 the matching entry in `SHA256SUMS`. A checksum alone cannot establish
 publisher identity. The separate Debian source archive is for redistribution
@@ -231,7 +250,8 @@ npm audit --omit=dev
 npm run package:linux
 cd release
 cp ../build/Reef-Debian-sources.tar .
-sha256sum Reef-0.2.1.AppImage reef-desktop_0.2.1_amd64.deb Reef-Debian-sources.tar > SHA256SUMS
+version="$(node -p 'require("../package.json").version')"
+sha256sum "Reef-$version.AppImage" "reef-desktop_${version}_amd64.deb" Reef-Debian-sources.tar > SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
 

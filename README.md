@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **REEF** is an open-source, local-first runtime and desktop app for running long-lived autonomous AI **members** (agents) with clear boundaries around identity, memory, credentials, and execution.
 
-> **Status:** Early research prototype (`v0.2.1`). The core runtime and VM hosting target **Linux x64**; the Electron desktop client runs on Linux, macOS, and Windows (connecting to a Linux Core host over SSH, or running an offline interactive preview).
+> **Status:** Early research prototype (`v0.2.2`). The core runtime and VM hosting target **Linux x64**; the Electron desktop client runs on Linux, macOS, and Windows (connecting to a Linux Core host over SSH, or running an offline interactive preview).
 
 ## What REEF does
 
@@ -16,7 +16,9 @@ English | [简体中文](README.zh-CN.md)
 
 ## Quick Start
 
-**To create a local Reef on Linux x64**, open the [Debian package](https://github.com/Jacblk/REEF/releases/latest) in your software installer. Launch **Reef** from the applications menu, choose **Create local Reef**, then propose your first member. Setup verifies the included Debian 13 image, prepares private storage and starts Core. It works offline after installation. Reopening Reef reconnects to that profile automatically.
+**For a shared Reef**, install [Reef Core](docs/desktop-release.md#choose-a-package) once on the Linux server. Each person, including the administrator, installs [Reef Remote](https://github.com/Jacblk/REEF/releases/latest) on their Mac, Windows PC or Linux workstation and signs in over SSH. Update both the server and clients for [automatic activity recovery](docs/desktop-service.md#continue-a-paused-activity).
+
+**For a local Reef on Linux x64**, open the [combined desktop package](https://github.com/Jacblk/REEF/releases/tag/v0.2.1). Launch **Reef** from the applications menu and choose **Create local Reef**.
 
 Other ways to get started
 
@@ -32,7 +34,7 @@ You can open the desktop app right away and click **Open Interactive Preview** t
 
 #### Option A: Linux x64 prebuilt package
 
-The [release page](https://github.com/Jacblk/REEF/releases) includes the Debian installer, a portable AppImage and checksums. The installer resolves Python, QEMU and BIOS dependencies. The AppImage uses system Python 3.11+ for local setup. Running a member VM requires QEMU and KVM access. You can register members without a running VM or a provider account.
+The [combined Linux desktop release](https://github.com/Jacblk/REEF/releases/tag/v0.2.1) includes the Debian installer, a portable AppImage and checksums. The installer resolves Python, QEMU and BIOS dependencies. The AppImage uses system Python 3.11+ for local setup. Running a member VM requires QEMU and KVM access. You can register members without a running VM or a provider account.
 
 First launch offers an optional desktop shortcut and Chinese font and input checks. Skip them or revisit [Settings → Appearance & Language](docs/desktop-release.md#optional-desktop-settings) later.
 

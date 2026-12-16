@@ -198,8 +198,13 @@ An expired login, explicit refusal or changed account cannot authorize retry.
 
 The harness records retry intent, the safe reason and possible duplicate
 billing under the original dispatch. It does not estimate unreported usage.
-Tool effects are never repeated by this loop. A restart, lookup or explicit
-resume cannot replenish an exhausted or uncertain inference.
+Tool effects are never repeated by this loop. If every attempt stopped
+before handoff, Core records a resumable pause for temporary connection
+failures and eligible client checks. The service can [continue that step
+automatically](desktop-service.md#continue-a-paused-activity) on the original
+turn. A zero retry limit prevents automatic inference retries. A restart,
+lookup or explicit resume cannot replenish a turn budget or replay an
+uncertain inference.
 [Automatic session isolation](desktop-service.md#recover-an-interrupted-model-request)
 can allow later, independent work while preserving the unknown outcome.
 

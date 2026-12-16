@@ -327,10 +327,8 @@ class RestartRecoveryTests(unittest.TestCase):
         self.assertEqual(self.judgments, [])
         self.assertEqual(len(self.model_requests), 1)
 
-    def test_autonomous_result_reconciles_the_original_service_receipt_without_resending(self):
-        member = self.member()
-        autonomous.AutonomousServiceTests.configure(self, member, wake_at_ns=time.time_ns())
-        self.steps.append(self.final("A saved result"))
+    @staticmethod
+    def lose_model_acknowledgement():
         constructor = ReefAgentBackend.__init__
 
         def lose_confirmation(backend, *args, **options):
@@ -343,7 +341,45 @@ class RestartRecoveryTests(unittest.TestCase):
 
             constructor(backend, *args, **{**options, "dispatch_result": report})
 
-        with patch.object(ReefAgentBackend, "__init__", lose_confirmation), CoreService(self.core) as service:
+        return patch.object(ReefAgentBackend, "__init__", lose_confirmation)
+
+    def test_running_service_finishes_a_recorded_answer_after_losing_the_local_acknowledgement(self):
+        original = uuid4().hex
+        self.steps.append(self.final("One answer."))
+        with CoreService(self.core) as service:
+            member = self.member()
+            with self.lose_model_acknowledgement():
+                service.request("run", member_id=member, operation_id=original, objective="Reply once.")
+                self.wait_receipt(service, original, "unknown")
+            retry = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+            self.assertIsNotNone(retry)
+            self.assertEqual(retry["operation_id"], original)
+            self.wait_receipt(service, original, "settled")
+            outcome = self.core.brain(member, "lookup", operation_id=original)["result"]
+            self.assertEqual(outcome["operation_state"], "completed")
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
+            self.assertEqual(len(self.model_requests), 1)
+
+    def test_restart_uses_a_saved_model_result_if_the_dispatch_callback_never_started(self):
+        member, original = self.member(), uuid4().hex
+        self.steps.append(self.final("Saved once."))
+        with patch.object(ReefAgentBackend, "_dispatch_finished", side_effect=TimeoutError), CoreService(self.core) as service:
+            service.request("run", member_id=member, operation_id=original, objective="Use the saved response.")
+            self.wait_receipt(service, original, "unknown")
+        self.core = self.reopen()
+        with CoreService(self.core) as service:
+            review = self.review(service)
+            self.assertEqual(review["state"], "submitted", review)
+            receipt = self.wait_receipt(service, review["resume_operation_id"], "settled")
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed")
+            self.assertEqual(receipt["outcome"]["target_operation_id"], original)
+            self.assertEqual(len(self.model_requests), 1)
+
+    def test_autonomous_result_reconciles_the_original_service_receipt_without_resending(self):
+        member = self.member()
+        autonomous.AutonomousServiceTests.configure(self, member, wake_at_ns=time.time_ns())
+        self.steps.append(self.final("A saved result"))
+        with self.lose_model_acknowledgement(), CoreService(self.core) as service:
             original = service.poll_autonomy()["result"]["operation_id"]
             self.wait_receipt(service, original, "unknown")
         with self.restart("resume") as service:
@@ -352,7 +388,7 @@ class RestartRecoveryTests(unittest.TestCase):
             receipt = self.wait_receipt(service, original, "settled")
             self.assertEqual(receipt["outcome"]["turn_id"], original)
             self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
-            self.assertEqual(self.judgments[0][0]["request_kind"], "autonomous")
+            self.assertEqual(self.judgments, [])
         self.assertEqual(len(self.model_requests), 1)
 
     def test_durable_turn_created_before_first_dispatch_can_be_recovered(self):
@@ -371,11 +407,15 @@ class RestartRecoveryTests(unittest.TestCase):
             self.wait_receipt(service, original, "unknown")
         self.assertEqual(self.model_requests, [])
         self.steps.append(self.final("First and only request"))
-        with self.restart("resume") as service:
+        with self.restart("leave_pending") as service:
             review = self.review(service)
             self.assertEqual(review["state"], "submitted", review)
+            self.assertEqual(self.judgments, [])
             receipt = self.wait_receipt(service, original, "settled")
             self.assertEqual(receipt["outcome"]["turn_id"], original)
+            service.poll_startup_wakes()
+            runs = [r for r in service.request("snapshot")["result"]["operations"] if r["action"] == "run"]
+            self.assertEqual([r["operation_id"] for r in runs], [original])
         self.assertEqual(len(self.model_requests), 1)
 
     def test_late_judgment_cannot_override_a_stop_and_does_not_hold_the_service_lock(self):
@@ -399,6 +439,52 @@ class RestartRecoveryTests(unittest.TestCase):
             actions = {item["action"] for item in service.request("snapshot")["result"]["operations"]}
             self.assertEqual(actions, {"run", "activity_stop"})
         self.assertEqual(len(self.model_requests), 1)
+
+    def test_restart_rechecks_the_same_interrupted_turn_when_worker_capacity_returns(self):
+        member, original = recovery.ActivityRecoveryTests.lost_commit(self)
+        self.steps.append(self.final("Continue with the saved result"))
+        self.core = self.reopen()
+
+        def reserve(slots):
+            supply = {"worker_slots": 1, "reserve_slots": slots, "source": "offline_fixture",
+                      "observed_at_ns": time.time_ns()}
+            self.assertEqual(self.core.configure_resources(supply, uuid4().hex)["status"], "known")
+
+        reserve(1)
+        with CoreService(self.core) as service:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                current = service.request("snapshot")["result"]["members"][0]["restart_recovery"]
+                if current and (current["state"] != "pending" or current.get("reason")):
+                    break
+                time.sleep(.05)
+            self.assertEqual(current["state"], "pending", current)
+            self.assertEqual(current["reason"], "local_capacity_busy")
+            retry = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+            self.assertEqual(retry, {"operation_id": original, "attempt": 1,
+                                     "next_check_ns": current["next_check_ns"]})
+            self.assertEqual(len(self.model_requests), 2)
+            reserve(0)
+            review = self.review(service)
+            self.assertEqual(review["state"], "submitted", review)
+            receipt = self.wait_receipt(service, review["resume_operation_id"], "settled")
+            self.assertEqual(receipt["outcome"]["target_operation_id"], original)
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed")
+            self.assertEqual(len(self.model_requests), 3)
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
+
+    def test_restart_reconciles_a_tool_receipt_without_review_or_repeating_the_effect(self):
+        member, original = recovery.ActivityRecoveryTests.lost_commit(self)
+        self.steps.append(self.final("Continue with the saved result"))
+        self.core = self.reopen()
+        with CoreService(self.core) as service:
+            review = self.review(service)
+            self.assertEqual(review["state"], "submitted", review)
+            receipt = self.wait_receipt(service, review["resume_operation_id"], "settled")
+            self.assertEqual(receipt["outcome"]["target_operation_id"], original)
+            self.assertEqual(receipt["outcome"]["operation_state"], "completed")
+            self.assertEqual(len(self.model_requests), 3)
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
 
     def test_recovered_tool_receipt_continues_original_and_later_identical_objective_is_independent(self):
         member, original = recovery.ActivityRecoveryTests.lost_commit(self)

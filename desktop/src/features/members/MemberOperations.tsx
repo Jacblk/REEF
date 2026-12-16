@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Play, Square, Terminal } from "lucide-react";
+import { translateReason } from "../../i18n/translations";
 import { useApp } from "../../state/AppContext";
 import type { ServiceReply } from "../../../electron/shared";
 import { generateOperationId, validId, type HabitatDetail, type MemberSummary } from "../../types/reef";
@@ -9,15 +10,22 @@ import { OperationReport } from "../../components/ui/OperationReport";
 
 type GuestAction = "start" | "stop" | "habitat_snapshot" | "habitat_restore" | "habitat_apply_suggestion" |
   "migrate_ports" | "release_ports" | "migrate_deployment" | "rollback_deployment";
-type Work = GuestAction | "run" | "resume" | "interrupt";
+type Work = GuestAction | "run" | "resume" | "interrupt" | "activity_stop";
 type Job = { action: Work; operationId: string; reply: ServiceReply };
 
+type JobKind = "execution" | "power" | "interrupt" | "stop";
+
+function usePendingJob(memberId: string, kind: JobKind) {
+  const { uncertainOps, connection } = useApp();
+  return uncertainOps.find(op => op.kind === kind && op.profileId === connection.profileId && op.targetId === memberId);
+}
+
 // A service receipt can acknowledge a worker long before the work settles.
-function useMemberJob(memberId: string, kind: "execution" | "power" | "interrupt", reload?: () => Promise<void>) {
-  const { lang, request, snapshot, refreshSnapshot, uncertainOps, recordUncertainOp, clearUncertainOp, connection } = useApp();
+function useMemberJob(memberId: string, kind: JobKind, reload?: () => Promise<void>) {
+  const { lang, t, request, snapshot, refreshSnapshot, recordUncertainOp, clearUncertainOp, connection } = useApp();
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<Job>();
-  const pending = uncertainOps.find(op => op.kind === kind && op.profileId === connection.profileId && op.targetId === memberId);
+  const pending = usePendingJob(memberId, kind);
 
   const update = useCallback(async (action: Work, operationId: string, reply: ServiceReply) => {
     const receipt = reply.result;
@@ -57,18 +65,101 @@ function useMemberJob(memberId: string, kind: "execution" | "power" | "interrupt
     const prefix = kind === "power" ? "" : snapshot?.resources?.operation_prefix ?? "";
     const operationId = prefix + generateOperationId().slice(prefix.length);
     setBusy(true);
+    if (kind === "stop") {
+      recordUncertainOp({ kind, operationId, targetId: memberId, profileId: connection.profileId, action });
+    }
     try {
       const reply = await request(action, { ...args, member_id: memberId, operation_id: operationId },
-        action === "interrupt" || action === "stop" ? "priority" : "normal");
+        action === "interrupt" || action === "stop" || action === "activity_stop" ? "priority" : "normal");
       await update(action, operationId, reply);
     } finally { setBusy(false); }
   };
-  return { submit, blocked: busy || !!pending, status: <>
+  const lookup = pending && <Button size="sm" disabled={busy} onClick={() => void check()}>
+    {kind === "stop" ? t.settings.lookupAction : `${lang === "zh" ? "查询原回执" : "Check original receipt"} · ${pending.operationId.slice(-8)}`}
+  </Button>;
+  const outcome = job?.reply.result?.outcome as Record<string, unknown> | undefined;
+  const reason = job?.reply.reason || (outcome?.status === "rejected" && String(outcome.reason));
+  const compact = <>{lookup}{reason && <span className="text-xs">{translateReason(reason, lang)}</span>}</>;
+  return { submit, blocked: busy || !!pending, compact, status: <>
     {job && <OperationReport reply={job.reply} operationId={job.operationId}/>}
-    {pending && <Button size="sm" disabled={busy} onClick={() => void check()}>
-      {lang === "zh" ? "查询原回执" : "Check original receipt"} · {pending.operationId.slice(-8)}
-    </Button>}
+    {lookup}
   </> };
+}
+
+function admissionClosed(member: MemberSummary) {
+  return member.lifecycle.admissions_closed || member.identity_state !== "registered" || member.unavailable.includes("lifecycle");
+}
+
+function canResume(member: MemberSummary) {
+  if (member.active_operation_id) {
+    return validId(member.active_operation_id) && member.activity_worker === false &&
+      !["requested", "stopping", "ended"].includes(member.activity_stop_state ?? "") &&
+      ["held", "unknown"].includes(member.activity_state ?? "");
+  }
+  return ["held", "unknown", "auth_required", "waiting_permission"].includes(member.brain_state);
+}
+
+function ResumeTask({ member, work }: { member: MemberSummary; work: ReturnType<typeof useMemberJob> }) {
+  const { lang } = useApp();
+  const target = member.active_operation_id;
+  const stopping = usePendingJob(member.member_id, "stop");
+  return <Button disabled={work.blocked || !!stopping || admissionClosed(member) || !canResume(member)}
+    onClick={() => void work.submit("resume", target ? { target_operation_id: target } : {})}>
+    {lang === "zh" ? "继续原任务" : "Resume task"}
+  </Button>;
+}
+
+export function RecoveryNotice({ member }: { member: MemberSummary }) {
+  const { lang, t } = useApp();
+  const next = member.activity_recovery;
+  const stopping = usePendingJob(member.member_id, "stop");
+  if (!next || stopping || !canResume(member)) return null;
+  const time = new Date(next.next_check_ns / 1e6).toLocaleTimeString(lang);
+  return <span className="text-xs font-medium text-[var(--accent-fg)]"
+    title={lang === "zh" ? `第 ${next.attempt} 次尝试，预计 ${time} 检查` : `Attempt ${next.attempt}, next check around ${time}`}>
+    {member.activity_state === "unknown" ? t.chat.autoLookup : t.chat.autoRetry}
+  </span>;
+}
+
+export function StopActivity({ member, reload }: { member: MemberSummary; reload?: () => Promise<void> }) {
+  const { t, snapshot } = useApp();
+  const [target, setTarget] = useState<string | null>(null);
+  const stop = useMemberJob(member.member_id, "stop", reload);
+  const current = member.active_operation_id;
+  const human = snapshot?.current_human;
+  const allowed = !member.creator_human_id || member.creator_human_id === human?.human_id || human?.role === "admin";
+  const available = allowed && !stop.blocked && member.can_stop && current && validId(current);
+  const matches = !!available && target === current;
+  useEffect(() => {
+    if (!matches) setTarget(null);
+  }, [matches]);
+  return <>
+    {available && <Button variant="danger" size="sm" onClick={() => setTarget(current)}>
+      <Square size={14}/>{t.members.stopActivity}
+    </Button>}
+    {stop.compact}
+    <ConfirmDialog open={matches} onClose={() => setTarget(null)}
+      onConfirm={() => {
+        if (!matches) return;
+        setTarget(null);
+        void stop.submit("activity_stop", { target_operation_id: current });
+      }}
+      title={t.members.stopActivityConfirmTitle} body={t.members.stopActivityConfirmBody}
+      confirmLabel={t.members.stopActivity} cancelLabel={t.app.cancel} danger />
+  </>;
+}
+
+export function ChatRecovery({ member, reload }: { member: MemberSummary; reload?: () => Promise<void> }) {
+  const { snapshot } = useApp();
+  const work = useMemberJob(member.member_id, "execution", reload);
+  const creator = !member.creator_human_id || member.creator_human_id === snapshot?.current_human?.human_id;
+  if (!creator && snapshot?.current_human?.role !== "admin") return null;
+  return <>
+    <RecoveryNotice member={member} />
+    {creator && canResume(member) && member.can_stop && <ResumeTask member={member} work={work} />}
+    {work.compact}
+    <StopActivity member={member} reload={reload} />
+  </>;
 }
 
 export function ActivityPanel({ member, canManage }: { member: MemberSummary; canManage: boolean }) {
@@ -81,15 +172,14 @@ export function ActivityPanel({ member, canManage }: { member: MemberSummary; ca
   const stop = useMemberJob(member.member_id, "interrupt");
   const active = member.active_operation_id;
   const id = target.trim() || active || "";
-  const blocked = work.blocked || member.lifecycle.admissions_closed || member.identity_state !== "registered" ||
-    member.unavailable.includes("lifecycle");
-  const resumable = member.activity_worker === false && ["held", "unknown"].includes(member.activity_state ?? "");
+  const blocked = work.blocked || admissionClosed(member);
   return <Card className="space-y-3 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="flex items-center gap-2 text-sm font-semibold"><Terminal size={15}/>{zh ? "任务执行" : "Task execution"}</h3>
       <Button size="sm" onClick={async () => setBrain(await request("read", { member_id: member.member_id }))}>
         {zh ? "读取当前状态" : "Read brain state"}</Button>
     </div>
+    <RecoveryNotice member={member} />
     <OperationReport reply={brain} expanded/>
     {canManage && <>
       <Label title={zh ? "任务目标" : "Task objective"}>
@@ -99,7 +189,7 @@ export function ActivityPanel({ member, canManage }: { member: MemberSummary; ca
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="primary" disabled={blocked || !!active || !objective.trim()} onClick={() => void work.submit("run", { objective })}>
           <Play size={14}/>{zh ? "执行任务" : "Run task"}</Button>
-        <Button disabled={blocked || (!!active && !resumable)} onClick={() => void work.submit("resume")}>{zh ? "继续原任务" : "Resume task"}</Button>
+        <ResumeTask member={member} work={work} />
         <span className="text-xs text-[var(--text-muted)]">{zh ? "执行和继续可能消耗模型额度。" : "Running or resuming can use model quota."}</span>
       </div>
     </>}
@@ -107,7 +197,7 @@ export function ActivityPanel({ member, canManage }: { member: MemberSummary; ca
     <div className="flex flex-wrap items-end gap-2">
       <div className="min-w-0 flex-1"><Field label={zh ? "要中断的操作 ID" : "Operation to interrupt"} value={target}
         placeholder={active ?? (zh ? "当前任务的完整 ID" : "Full active task ID")} onValue={setTarget}/></div>
-      <Button variant="danger" disabled={!validId(id) || stop.blocked} onClick={() => void stop.submit("interrupt", { target_operation_id: id })}>
+      <Button variant="danger" disabled={!validId(id) || stop.blocked || member.activity_worker === false} onClick={() => void stop.submit("interrupt", { target_operation_id: id })}>
         <Square size={14}/>{zh ? "中断任务" : "Interrupt task"}</Button>
     </div>
     {stop.status}

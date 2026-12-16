@@ -68,7 +68,7 @@ def _service_review(service, member_id, original, *, repair):
     # An explicit foreground claim predates the service. A missing service
     # receipt by itself never authorizes recovery of a service-owned worker.
     foreground = _foreground_claim(grant) and receipt is None
-    if not foreground and not _matches_receipt(receipt, member_id, original, brain["generation"]):
+    if not foreground and not matches_receipt(receipt, member_id, original, brain["generation"]):
         return _reject("original_turn_unavailable")
     cause = grant.get("reason") if foreground else receipt["outcome"].get("reason")
     lost = (cause == "service_execution_interrupted"
@@ -95,7 +95,7 @@ def _recover_worker(core, member, brain, grant, receipt):
     if not core._execution.owned:
         return False
     original = brain["turn_id"]
-    connection = _matched_connection(core, member, brain, grant, receipt)
+    connection = matched_connection(core, member, brain, grant, receipt)
     if connection is None:
         return False
     recorded = _inference(core, member, brain, connection, allow_active=True)
@@ -120,7 +120,7 @@ def _recover_worker(core, member, brain, grant, receipt):
             manager.close()
 
 
-def _matches_receipt(receipt, member, original, generation):
+def matches_receipt(receipt, member, original, generation):
     if (not receipt or receipt["member_id"] != member or receipt["state"] != "unknown"
             or not isinstance(receipt["outcome"], dict)):
         return False
@@ -140,7 +140,7 @@ def _matches_receipt(receipt, member, original, generation):
             and all(outcome.get(key) == value for key, value in required.items()))
 
 
-def _matched_connection(core, member, brain, grant, receipt):
+def matched_connection(core, member, brain, grant, receipt):
     route = core._route(member, brain)
     if not route:
         return None
@@ -176,7 +176,7 @@ def _review(core, member_id, original, brain, grant, receipt=None):
             or previous.get("member_id") != member_id or previous.get("connection") != brain.get("connection")
             or (previous.get("generation") != brain.get("generation") and brain.get("state") != "bound")):
         return _reject("original_turn_unavailable")
-    connection = _matched_connection(core, member_id, previous, grant, receipt)
+    connection = matched_connection(core, member_id, previous, grant, receipt)
     if connection is None:
         return _reject("model_recovery_unavailable")
     effect = _inference(core, member_id, previous, connection)

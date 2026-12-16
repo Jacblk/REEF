@@ -4,7 +4,7 @@
 
 **REEF** 是一个开源、本地优先（local-first）的自主 AI **成员（Member）** 运行时与桌面端应用。它为长期存在的 AI Agent 提供清晰的身份、记忆、凭据与执行隔离边界。
 
-> **当前状态：** 早期研究原型（`v0.2.1`）。核心服务与虚拟机托管面向 **Linux x64**；Electron 桌面端支持 Linux、macOS 和 Windows（可通过 SSH 连接远程 Linux 核心主机，或直接打开离线交互预览体验界面）。
+> **当前状态：** 早期研究原型（`v0.2.2`）。核心服务与虚拟机托管面向 **Linux x64**；Electron 桌面端支持 Linux、macOS 和 Windows（可通过 SSH 连接远程 Linux 核心主机，或直接打开离线交互预览体验界面）。
 
 ## REEF 能做什么
 
@@ -16,7 +16,9 @@
 
 ## 快速开始
 
-**Linux x64** · [`.deb` 安装包](https://github.com/Jacblk/REEF/releases/latest) → **Reef** → **创建本地 Reef** → **申请新成员** · [安装指南](docs/desktop-release.md#first-launch)
+**Reef Remote** · [macOS / Windows / Linux](https://github.com/Jacblk/REEF/releases/latest) · **Reef Core** · [Linux amd64 DEB](docs/desktop-release.md#choose-a-package) · [SSH](docs/managed-ssh.md)
+
+**Linux x64** · [Reef Desktop 0.2.1 `.deb` 安装包](https://github.com/Jacblk/REEF/releases/tag/v0.2.1) → **Reef** → **创建本地 Reef** → **申请新成员** · [安装指南](docs/desktop-release.md#first-launch)
 
 根据你的目的，选择最合适的一条上手路径：
 
@@ -32,7 +34,7 @@
 
 #### 方式 A：下载 Linux x64 预构建安装包
 
-[GitHub Releases](https://github.com/Jacblk/REEF/releases) · [`.deb` / AppImage / SHA256SUMS](docs/desktop-release.md#choose-a-package)
+[Reef Desktop 0.2.1](https://github.com/Jacblk/REEF/releases/tag/v0.2.1) · [`.deb` / AppImage / SHA256SUMS](docs/desktop-release.md#linux-x64-with-local-core)
 
 > 当前早期版本尚未进行代码签名。关于无 FUSE 环境下的运行方式、卸载命令与本地打包流程，请查看 [Linux 桌面端发布指南](docs/desktop-release.md)。
 

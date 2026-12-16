@@ -1,19 +1,18 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Activity, Cpu, MessageSquare, Search, Shield, Square, Users } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { Activity, Cpu, MessageSquare, Search, Shield, Users } from "lucide-react";
 import { useApp } from "../../state/AppContext";
 import { translateReason, translateState } from "../../i18n/translations";
-import { formatElapsed, generateOperationId } from "../../types/reef";
+import { formatElapsed } from "../../types/reef";
 import {
   Avatar,
   Button,
   Card,
-  ConfirmDialog,
   EmptyState,
   StatusPill,
   TechnicalDetails,
 } from "../../components/ui/Primitives";
 import { MemberEnvironmentTab } from "./MemberEnvironmentTab";
-import { ActivityPanel } from "./MemberOperations";
+import { ActivityPanel, StopActivity } from "./MemberOperations";
 import { MemberIdentity } from "./MemberIdentity";
 import { MemberConnection } from "./MemberConnection";
 import { ModelRecovery } from "./ModelRecovery";
@@ -32,19 +31,13 @@ export const MembersView: React.FC = () => {
     setSelectedMemberTab,
     openPrivateChat,
     refreshSnapshot,
-    request,
-    pushToast,
     copyText,
     connection,
     uncertainOps,
-    recordUncertainOp,
-    clearUncertainOp,
   } = useApp();
 
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterMode>("all");
-  const [stopTarget, setStopTarget] = useState<{ member: string; operation: string } | null>(null);
-  const [stopping, setStopping] = useState(false);
 
   const members = snapshot?.members ?? [];
 
@@ -53,7 +46,7 @@ export const MembersView: React.FC = () => {
       if (filter === "active" && m.brain_state !== "running" && m.habitat_state !== "running") return false;
       if (
         filter === "attention" &&
-        m.activity_state !== "unknown" &&
+        m.activity_state !== "unknown" && m.activity_state !== "held" &&
         m.lifecycle.termination_stage !== "stage_a" &&
         m.lifecycle.active_control_count === 0 &&
         !(m.lifecycle.state_loss.disclosure_count > 0 && !m.lifecycle.state_loss.continued_after_total_state_loss)
@@ -83,60 +76,6 @@ export const MembersView: React.FC = () => {
   const canManage = !selected?.creator_human_id || selected.creator_human_id === snapshot?.current_human?.human_id;
   const pendingStop = uncertainOps.find((op) => op.kind === "stop" && op.profileId === connection.profileId
     && op.targetId === selected?.member_id);
-
-  const checkStop = async () => {
-    if (!pendingStop || !selected) return;
-    const reply = await request("lookup", { operation_id: pendingStop.operationId }, "priority");
-    const receipt = reply.result;
-    const outcome = receipt?.outcome as Record<string, unknown> | undefined;
-    if (reply.status === "known" && receipt?.operation_id === pendingStop.operationId &&
-        receipt.action === "activity_stop" && receipt.member_id === selected.member_id &&
-        (receipt.state === "settled" || receipt.state === "refused") &&
-        (outcome?.status === "rejected" || outcome?.status === "known")) {
-      clearUncertainOp(pendingStop.operationId);
-      if (outcome.status === "rejected") pushToast("warning", translateReason(String(outcome.reason), lang));
-      await refreshSnapshot();
-    } else {
-      pushToast("info", translateReason(reply.reason ?? "service_reply_unknown", lang));
-    }
-  };
-
-  const stopMatches = !pendingStop && !!stopTarget && !!selected?.can_stop &&
-    stopTarget.member === selected.member_id && stopTarget.operation === selected.active_operation_id;
-
-  useEffect(() => {
-    if (!stopMatches) setStopTarget(null);
-  }, [stopMatches]);
-
-  const handleStopActivity = async () => {
-    if (!stopTarget || !stopMatches || stopping) return;
-    const prefix = snapshot?.resources?.operation_prefix ?? "";
-    const operationId = prefix + generateOperationId().slice(prefix.length);
-    setStopping(true);
-    try {
-      const reply = await request(
-        "activity_stop",
-        {
-          member_id: stopTarget.member,
-          operation_id: operationId,
-          target_operation_id: stopTarget.operation,
-        },
-        "priority"
-      );
-      setStopTarget(null);
-      if (reply.status !== "rejected") {
-        recordUncertainOp({ kind: "stop", operationId, profileId: connection.profileId, targetId: stopTarget.member });
-      }
-      if (reply.status === "known") {
-        pushToast("info", lang === "zh" ? "已发送停止当前活动的请求。" : "Stop request submitted.");
-        await refreshSnapshot();
-      } else {
-        pushToast("warning", translateReason(reply.reason, lang));
-      }
-    } finally {
-      setStopping(false);
-    }
-  };
 
   return (
     <div className="flex h-full w-full overflow-hidden">
@@ -317,18 +256,7 @@ export const MembersView: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
-                {pendingStop ? (
-                  <Button size="sm" variant="secondary" onClick={() => void checkStop()}>
-                    {t.settings.lookupAction}
-                  </Button>
-                ) : selected.can_stop && selected.active_operation_id && (
-                  <Button variant="danger" size="sm" onClick={() => setStopTarget({
-                    member: selected.member_id, operation: selected.active_operation_id!,
-                  })}>
-                    <Square className="h-3.5 w-3.5" />
-                    <span>{t.members.stopActivity}</span>
-                  </Button>
-                )}
+                <StopActivity key={selected.member_id} member={selected} />
                 <Button variant="primary" size="sm" onClick={() => void openPrivateChat(selected.member_id)}>
                   <MessageSquare className="h-3.5 w-3.5" />
                   <span>{t.members.openChat}</span>
@@ -450,17 +378,6 @@ export const MembersView: React.FC = () => {
         )}
       </section>
 
-      <ConfirmDialog
-        open={stopMatches}
-        onClose={() => setStopTarget(null)}
-        onConfirm={() => void handleStopActivity()}
-        title={t.members.stopActivityConfirmTitle}
-        body={t.members.stopActivityConfirmBody}
-        confirmLabel={t.members.stopActivity}
-        cancelLabel={t.app.cancel}
-        danger
-        busy={stopping}
-      />
     </div>
   );
 };

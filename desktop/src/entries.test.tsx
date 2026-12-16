@@ -233,6 +233,137 @@ it("checks a missing group creation reply before allowing another creation", asy
   expect(request.mock.calls.filter(c => c[0] === "group_create")).toHaveLength(1);
 });
 
+function recoveryChat({ state = "held", current = id("5"), creator = "viewer", role = "member",
+  automatic = false, worker = false, stop = "none", offPage = false } = {}) {
+  const member_id = id("7");
+  return workspace((action, args) => {
+    const member = { member_id, name: "Ivy", creator_human_id: creator, brain_state: current ? undefined : state,
+      lifecycle: { admissions_closed: false },
+      activity_recovery: { operation_id: id("5"), attempt: 1, next_check_ns: (Date.now() + 3000) * 1e6 } };
+    const activity = { member_id, operation_id: current, worker, state, stop_state: stop };
+    if (action === "snapshot_bundle") return known({
+      current_human: { human_id: "viewer", role },
+      members: offPage ? [{ member_id: id("b"), name: "Pine" }] : [member],
+      resources: { activities: offPage || !current ? [] : [activity] },
+    });
+    if (action === "snapshot_page" && args.section === "activities" && args.item_id === current)
+      return known({ section: "activities", items: [activity] });
+    if (action === "snapshot_page" && args.section === "members" && args.item_id === member_id)
+      return known({ section: "members", items: [member] });
+    if (action === "conversations") return known({ human_id: "viewer",
+      conversations: [{ kind: "private", member_id, conversation_id: "chat" }] });
+    if (action === "conversation_history") return known({ conversation_id: "chat", human_id: "viewer", messages: [{
+      conversation_id: "chat", author_id: "viewer", message_id: "one", body: "Inspect my workspace",
+      accepted_ns: Date.now() * 1e6, expires_ns: (Date.now() + 60000) * 1e6,
+      wake: { member_id, operation_id: id("5"), state: "admitted", activity_state: state, automatic,
+        reason: state === "held" ? "codex_cli_check_failed" : null },
+    }] });
+    if (action === "resume" || action === "activity_stop") return known({ member_id, action,
+      operation_id: args.operation_id, state: "settled", outcome: { status: "known" } });
+  });
+}
+
+it("resumes only the exact paused chat turn and shows the automatic retry on both pages", async () => {
+  const user = userEvent.setup();
+  const request = recoveryChat();
+  expect(await screen.findByText(/Core will retry automatically/)).toBeInTheDocument();
+  expect(request.mock.calls.some(([action]) => action === "resume")).toBe(false);
+  expect(screen.getByRole("button", { name: /Ivy.*Paused/ })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Resume task" }));
+  expect(request).toHaveBeenCalledWith("resume", { member_id: id("7"), operation_id: expect.any(String),
+    target_operation_id: id("5") }, "normal");
+  await user.click(await screen.findByRole("button", { name: /^Members/ }));
+  await user.click(await screen.findByRole("button", { name: t.members.filterAttention }));
+  expect(await screen.findByText(/Core will retry automatically/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Resume task" })).toBeEnabled();
+});
+
+it("confirms a stop in chat, then checks the same operation in Members after losing its reply", async () => {
+  const user = userEvent.setup();
+  const request = recoveryChat();
+  const stop = await screen.findByRole("button", { name: t.members.stopActivity });
+  await user.click(stop);
+  expect(request.mock.calls.some(([action]) => action === "activity_stop")).toBe(false);
+  const confirm = screen.getAllByRole("button", { name: t.members.stopActivity }).at(-1)!;
+  request.mockResolvedValueOnce({ status: "unknown", reason: "service_reply_unknown", result: null });
+  await user.click(confirm);
+  const command = request.mock.calls.filter(([action]) => action === "activity_stop");
+  expect(command).toHaveLength(1);
+  expect(request).toHaveBeenCalledWith("activity_stop", { member_id: id("7"), operation_id: expect.any(String),
+    target_operation_id: id("5") }, "priority");
+  expect(screen.queryByRole("button", { name: t.members.stopActivity })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Resume task" })).toBeDisabled();
+  expect(screen.queryByText(/Core will retry automatically/)).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /^Members/ }));
+  expect(await screen.findByRole("button", { name: "Resume task" })).toBeDisabled();
+  await user.click(await screen.findByRole("button", { name: t.settings.lookupAction }));
+  expect(request).toHaveBeenCalledWith("lookup", { operation_id: command[0][1]?.operation_id }, "priority");
+  expect(request.mock.calls.filter(([action]) => action === "activity_stop")).toHaveLength(1);
+});
+
+it.each([
+  { current: id("6") }, { creator: "another" }, { stop: "requested" },
+])("hides recovery controls on a stale, unauthorized or stopping chat turn %j", async options => {
+  recoveryChat(options);
+  expect(await screen.findByText("Inspect my workspace")).toBeInTheDocument();
+  expect(screen.getAllByText(t.chat.paused).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/Core will retry automatically/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Resume task" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: t.members.stopActivity })).not.toBeInTheDocument();
+});
+
+it.each(["requested", "stopping"])("disables member recovery while a stop is %s", async stop => {
+  const user = userEvent.setup();
+  recoveryChat({ stop });
+  await user.click(await screen.findByRole("button", { name: /^Members/ }));
+  expect(await screen.findByRole("button", { name: "Resume task" })).toBeDisabled();
+});
+
+it("lets an administrator stop another creator's activity but cannot resume it", async () => {
+  recoveryChat({ creator: "another", role: "admin" });
+  expect(await screen.findByRole("button", { name: t.members.stopActivity })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Resume task" })).not.toBeInTheDocument();
+});
+
+it("labels automatic completion without issuing any client recovery request", async () => {
+  const user = userEvent.setup();
+  const request = recoveryChat({ state: "completed", current: "", automatic: true });
+  expect(await screen.findByText("Automatically resumed and completed")).toBeInTheDocument();
+  expect(screen.getByText("Completed")).toBeInTheDocument();
+  await user.click(screen.getByLabelText("Toggle language"));
+  expect(await screen.findByText("已自动恢复并完成")).toBeInTheDocument();
+  expect(screen.getByText("已完成")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "继续原任务" })).not.toBeInTheDocument();
+  expect(request.mock.calls.some(([action]) => ["resume", "conversation_send", "run"].includes(action))).toBe(false);
+});
+
+it("offers the text of a failed chat for editing without resending or overwriting a draft", async () => {
+  const user = userEvent.setup();
+  const request = recoveryChat({ state: "failed", current: "" });
+  const edit = await screen.findByRole("button", { name: "Edit and resend" });
+  const composer = screen.getByPlaceholderText(t.chat.composerPlaceholder);
+  await user.type(composer, "My other draft");
+  expect(edit).toBeDisabled();
+  expect(composer).toHaveValue("My other draft");
+  await user.clear(composer);
+  await user.click(edit);
+  expect(composer).toHaveFocus();
+  expect(composer).toHaveValue("Inspect my workspace");
+  expect(request.mock.calls.some(([action]) => ["resume", "conversation_send", "run"].includes(action))).toBe(false);
+});
+
+it("targets the original activity even when the member and resource pages show other entries", async () => {
+  const user = userEvent.setup();
+  const request = recoveryChat({ offPage: true });
+  expect(await screen.findByText(/Core will retry automatically/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: t.members.stopActivity })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Resume task" }));
+  expect(request).toHaveBeenCalledWith("resume", { member_id: id("7"), operation_id: expect.any(String),
+    target_operation_id: id("5") }, "normal");
+  expect(request.mock.calls.filter(([action]) => action === "snapshot_bundle")
+    .every(([, args]) => !args?.member_item_id)).toBe(true);
+});
+
 it.each(["held", "unknown"])("permits explicit recovery of a %s activity only when the worker is idle", async state => {
   const user = userEvent.setup();
   const member_id = id("7");
@@ -244,8 +375,10 @@ it.each(["held", "unknown"])("permits explicit recovery of a %s activity only wh
   await user.click(await screen.findByRole("button", { name: /^Members/ }));
   await user.type(await screen.findByLabelText("Task objective"), "New plan");
   expect(screen.getByRole("button", { name: "Run task" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Interrupt task" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Resume task" }));
-  expect(request).toHaveBeenCalledWith("resume", { member_id, operation_id: expect.any(String) }, "normal");
+  expect(request).toHaveBeenCalledWith("resume", { member_id, operation_id: expect.any(String),
+    target_operation_id: id("5") }, "normal");
 });
 
 it("requires known lifecycle evidence before running a task", async () => {

@@ -54,7 +54,7 @@ copying or forking a member.
 | Schedule a deletion | Backend, only after a human authorization | Records the schedule. Does not delete bytes |
 | Order non-terminal work | Backend selects `order` | Records the order. Does not dispatch a brain turn |
 | [QEMU hardware](desktop-service.md#qemu-console) | Human edits directly, or a configured backend selects one offered proposal | Preview only for `habitat_suggest`. Explicit `habitat_apply_suggestion` lets Core apply a fresh selection to the same offline guest or its initial allocation |
-| [Interrupted activity at startup](autonomous-activity.md#interrupted-activities-at-startup) | Backend selects `resume` or `leave_pending` | Rechecks the exact turn and effects before issuing a resume control. No automatic fallback or replay |
+| [Interrupted activity at startup](autonomous-activity.md#interrupted-activities-at-startup) | Core continues an eligible original directly. The backend selects `resume` or `leave_pending` for remaining interrupted turns | Rechecks the exact turn and effects before issuing a resume control. No replay after a decline or abstention |
 
 Only a human actor can submit, withdraw, reject, or commit a birth or move a
 termination. A member cannot apply to end itself, or to end another member.

@@ -8,7 +8,9 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from reef.brains import AuthRequired, ModelStepError, ReefAgentBackend
+from reef.core import CoreService
 from tests.core import test_runtime as fixtures
+from tests.core import test_private_chat as chat
 
 
 class ActivityRecoveryTests(unittest.TestCase):
@@ -20,7 +22,7 @@ class ActivityRecoveryTests(unittest.TestCase):
     choose = staticmethod(fixtures.CoreRuntimeTests.choose)
     final = staticmethod(fixtures.CoreRuntimeTests.final)
 
-    def lost_commit(self):
+    def prepare_commit(self):
         self.enable_memories()
         member = self.member()
         record = {"record_id": "3" * 32, "kind": "experience", "body": "Retain the original effect.",
@@ -37,6 +39,10 @@ class ActivityRecoveryTests(unittest.TestCase):
                 raise TimeoutError("Lost acknowledgement after durable commit")
 
         self.core.memories.checkpoint = lost
+        return member, commits
+
+    def lost_commit(self):
+        member, commits = ActivityRecoveryTests.prepare_commit(self)
         original = uuid4().hex
         result = self.core.brain(member, "run", operation_id=original,
                                 objective="Commit one memory.", wait_seconds=10)
@@ -44,6 +50,24 @@ class ActivityRecoveryTests(unittest.TestCase):
         self.assertEqual(commits, ["memory_committed"])
         self.assertEqual(len(self.model_requests), 2)
         return member, original
+
+    def test_running_service_looks_up_lost_tool_acknowledgement_and_continues_once(self):
+        member, commits = self.prepare_commit()
+        self.steps.append(self.final("Used the original receipt."))
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            service.request("run", member_id=member, operation_id=original, objective="Commit one memory.")
+            lost = chat.PrivateChatTests.completed(self, service, original)["result"]
+            self.assertEqual(lost["outcome"]["reason"], "tool_outcome_unknown", lost)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                state = self.core.brain(member, "lookup", operation_id=original)["result"]["operation_state"]
+                if state == "completed":
+                    break
+                time.sleep(.05)
+            self.assertEqual(state, "completed")
+            self.assertEqual(commits, ["memory_committed"])
+            self.assertEqual(len(self.model_requests), 3)
 
     def test_stopped_unknown_tool_reconciles_without_new_model_or_duplicate_effect(self):
         member, original = self.lost_commit()
@@ -62,14 +86,37 @@ class ActivityRecoveryTests(unittest.TestCase):
                                objective="Start a new activity.", wait_seconds=10)
         self.assertEqual(later["result"]["operation_state"], "completed", later)
 
-    def test_no_allowance_does_not_block_original_tool_lookup_or_enable_new_inference(self):
-        member, original = self.lost_commit()
+    def mark_allowance_exhausted(self):
         from tests.core._resource_fixture import default_account_id
         self.core.observe_resources(default_account_id(self.core), {
             "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns(),
             "valid_for_seconds": 3600, "authorization": "authorized", "availability": "limited",
             "included_only": "verified", "experiment": {"configured_fraction": .15,
                 "enforcement": "verified", "measured_fraction": .15}}, uuid4().hex)
+
+    def test_automatic_tool_lookup_needs_neither_inference_retries_nor_remaining_allowance(self):
+        member, commits = self.prepare_commit()
+        self.core.configure_request("reef-core", max_retries=0)
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            service.request("run", member_id=member, operation_id=original, objective="Commit one memory.")
+            lost = chat.PrivateChatTests.completed(self, service, original)["result"]
+            self.assertEqual(lost["outcome"]["reason"], "tool_outcome_unknown", lost)
+            self.mark_allowance_exhausted()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                state = self.core.brain(member, "lookup", operation_id=original)["result"]["operation_state"]
+                if state == "held":
+                    break
+                time.sleep(.05)
+            self.assertEqual(state, "held")
+            self.assertEqual(commits, ["memory_committed"])
+            self.assertEqual(len(self.model_requests), 2)
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+
+    def test_no_allowance_does_not_block_original_tool_lookup_or_enable_new_inference(self):
+        member, original = self.lost_commit()
+        self.mark_allowance_exhausted()
         self.core = self.reopen()
         result = self.core.brain(member, "resume", operation_id=uuid4().hex, wait_seconds=10)
         self.assertEqual(result["result"]["operation_state"], "held", result)

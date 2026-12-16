@@ -80,7 +80,11 @@ def _activity_states(service, human, messages):
                 requested[wake["operation_id"]] = wake
     if not requested:
         return
-    for original, receipt in service._activity_receipts(requested).items():
+    receipts = service._activity_receipts(requested)
+    pauses = {"held", "auth_required", "waiting_permission"}
+    ended = service.core._resources.ended_activities([original for original, receipt in receipts.items()
+        if receipt["outcome"].get("operation_state") in pauses])
+    for original, receipt in receipts.items():
         wake = requested[original]
         if receipt["member_id"] != wake["member_id"]:
             continue
@@ -89,12 +93,22 @@ def _activity_states(service, human, messages):
         if phase == "settled":
             phase = result.get("operation_state") or (
                 "failed" if result.get("status") == "rejected" else "ended")
+        if phase in pauses:
+            # Older services recorded the stop separately and left the last run
+            # receipt paused. Only a confirmed end of this exact owner overrides it.
+            grant = ended.get(original, {})
+            if (grant.get("member_id") == wake["member_id"] and grant.get("operation_id") == original
+                    and grant.get("state") == "ended" and grant.get("stop_state") == "ended"
+                    and not grant.get("fenced_by")):
+                phase = "cancelled" if grant.get("reason") == "interrupted" else "ended"
+                wake["state"] = "ended"
+                wake["reason"] = None
         if wake["state"] == "ended" and phase not in {"completed", "failed", "cancelled"}:
             phase = "ended"
         wake["activity_state"] = "isolated" if result.get("fenced_by") else phase
-        if result.get("fenced_by") and result.get("automatic"):
+        if result.get("automatic") and phase not in {"cancelled", "ended"}:
             wake["automatic"] = True
-        if phase in {"accepted", "running", "completed"}:
+        if phase in {"accepted", "running", "completed", "cancelled"}:
             wake["reason"] = None
         elif phase != "ended":
             wake["reason"] = result.get("reason") or wake.get("reason")

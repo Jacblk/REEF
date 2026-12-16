@@ -1,15 +1,17 @@
 """Public Core and service contract for a native ChatGPT login on the Core host."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from reef.brains import agent
+from reef.brains import agent, ReefAgentBackend
 from reef.core import Core, CoreService
 from tests.core import test_runtime as fixtures
 from tests.core import test_private_chat as chat
@@ -331,6 +333,320 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(receipt["outcome"]["reason"], "codex_cli_check_failed")
             self.assertNotIn("turn/start", (self.control / "requests").read_text())
             self.assertNotIn("fenced_by", receipt["outcome"])
+
+    def paused_chat(self, service, *, retries=1, failure="offline"):
+        member, account = self.connected(service)
+        self.core.configure_request("native", max_retries=retries, backoff_seconds=.05)
+        conversation = service.request("conversation_open", member_id=member,
+                                       operation_id=uuid4().hex)["result"]["conversation_id"]
+        self.mode(failure)
+        sent = service.request("conversation_send", conversation_id=conversation,
+                               body="Inspect the workspace once", operation_id=uuid4().hex)
+        original = sent["result"]["wake"]["operation_id"]
+        receipt = self.completed(service, original)["result"]
+        self.assertEqual(receipt["outcome"]["operation_state"], "held", receipt)
+        self.assertEqual(receipt["outcome"]["reason"], "codex_cli_check_failed")
+        self.assertNotIn("turn/start", (self.control / "requests").read_text())
+        return member, account, conversation, original
+
+    def chat_wake(self, service, conversation):
+        messages = service.request("conversation_history", conversation_id=conversation,
+                                   before=0, limit=32)["result"]["messages"]
+        self.assertEqual(len(messages), 1)
+        return messages[0]["wake"]
+
+    def wait_for_wake(self, service, conversation, expected):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            wake = self.chat_wake(service, conversation)
+            if wake.get("activity_state") == expected:
+                return wake
+            time.sleep(.05)
+        self.fail(f"Expected {expected}, got {wake}")
+
+    def test_chat_continues_the_same_turn_after_cli_preflight_retries_run_out(self):
+        with CoreService(self.core) as service:
+            member, _, conversation, original = self.paused_chat(service)
+            self.mode("")
+            wake = self.wait_for_wake(service, conversation, "completed")
+            self.assertEqual(wake["operation_id"], original)
+            self.assertTrue(wake["automatic"])
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+            first = service.request("lookup", operation_id=original)["result"]
+            self.assertEqual(first["outcome"]["operation_state"], "held")
+            resumes = [row for row in service.request("snapshot")["result"]["operations"]
+                       if row["action"] == "resume"]
+            self.assertEqual(len(resumes), 1)
+            outcome = service.request("lookup", operation_id=resumes[0]["operation_id"])["result"]["outcome"]
+            self.assertEqual(outcome["target_operation_id"], original)
+            self.assertTrue(outcome["automatic"])
+
+    def test_service_restart_rediscovers_a_paused_cli_without_a_decision_model(self):
+        with CoreService(self.core) as service:
+            member, _, conversation, original = self.paused_chat(service)
+        self.mode("")
+        self.core = self.native_core()
+        with CoreService(self.core) as service:
+            wake = self.wait_for_wake(service, conversation, "completed")
+            self.assertEqual(wake["operation_id"], original)
+            self.assertTrue(wake["automatic"])
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+
+    def test_stopping_a_paused_chat_cancels_automatic_recovery_and_updates_history(self):
+        with CoreService(self.core) as service:
+            member, _, conversation, original = self.paused_chat(service)
+            pending = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+            self.assertEqual(pending["operation_id"], original)
+            stop = uuid4().hex
+            service.request("activity_stop", member_id=member, operation_id=stop, target_operation_id=original)
+            stopped = self.completed(service, stop)["result"]["outcome"]
+            self.assertEqual(stopped["operation_state"], "cancelled")
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+            self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "cancelled")
+            self.mode("")
+            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+        with CoreService(self.native_core()) as service:
+            self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "cancelled")
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+
+    def test_a_temporary_subscription_check_failure_refreshes_access_before_continuing(self):
+        with CoreService(self.core) as service:
+            _, account, conversation, original = self.paused_chat(service, failure="failure")
+            self.assertFalse(service.request("accounts")["result"]["accounts"][0]["subscription"]["eligible"])
+            self.mode("")
+            wake = self.wait_for_wake(service, conversation, "completed")
+            self.assertEqual(wake["operation_id"], original)
+            self.assertTrue(wake["automatic"])
+            self.assertTrue(service.request("accounts")["result"]["accounts"][0]["subscription"]["eligible"])
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+
+    def test_resume_from_a_chat_cannot_act_on_a_newer_paused_turn(self):
+        with CoreService(self.core) as service:
+            member, _, conversation, original = self.paused_chat(service)
+            self.mode("")
+            stale = service.request("resume", member_id=member, operation_id=uuid4().hex,
+                                    target_operation_id=uuid4().hex)
+            self.assertEqual(stale["reason"], "target_activity_changed", stale)
+            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            request = dict(member_id=member, operation_id=uuid4().hex, target_operation_id=original)
+            self.assertEqual(service.request("resume", **request)["status"], "known")
+            result = self.completed(service, request["operation_id"])["result"]
+            self.assertEqual(result["outcome"]["operation_state"], "completed")
+            self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "completed")
+            self.assertEqual(service.request("resume", **request)["result"], result)
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+
+    def check_manual_resume(self, *, manual=False, retries=1):
+        with CoreService(self.core, auto_isolate_models=not manual) as service:
+            member, _, conversation, original = self.paused_chat(service, retries=retries)
+            self.mode("")
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+            operation = uuid4().hex
+            service.request("resume", member_id=member, operation_id=operation, target_operation_id=original)
+            self.assertEqual(self.completed(service, operation)["result"]["outcome"]["operation_state"], "completed")
+            self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "completed")
+
+    def test_operator_can_disable_background_recovery_and_still_resume_manually(self):
+        self.check_manual_resume(manual=True)
+
+    def test_disabled_inference_retries_do_not_become_automatic_resumes(self):
+        self.check_manual_resume(retries=0)
+
+    def test_repeated_outage_preserves_the_backoff_and_turn_across_restart(self):
+        with CoreService(self.core) as service:
+            member, _, conversation, original = self.paused_chat(service)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                retry = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+                if retry and retry["attempt"] == 2:
+                    break
+                time.sleep(.1)
+            self.assertIsNotNone(retry)
+            self.assertEqual(retry["attempt"], 2)
+            self.assertGreater(retry["next_check_ns"], time.time_ns() + 2_000_000_000)
+            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+        self.mode("")
+        self.core = self.native_core()
+        with CoreService(self.core) as service:
+            self.assertEqual(service.request("snapshot")["result"]["members"][0]["activity_recovery"], retry)
+            wake = self.wait_for_wake(service, conversation, "completed")
+            self.assertEqual(wake["operation_id"], original)
+            self.assertTrue(wake["automatic"])
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+
+    def test_restart_recovers_a_pause_even_when_core_died_before_writing_the_service_reply(self):
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            member, _ = self.connected(service)
+            self.core.configure_request("native", max_retries=1, backoff_seconds=.05)
+        self.mode("offline")
+        child = os.fork()
+        if child == 0:
+            try:
+                core = self.native_core()
+                brain = core.brain
+
+                def lose_service(*args, **kwargs):
+                    reply = brain(*args, **kwargs)
+                    if (kwargs.get("operation_id") == original
+                            and (reply.get("result") or {}).get("operation_state") == "held"):
+                        os._exit(42)
+                    return reply
+
+                with patch.object(core, "brain", lose_service), CoreService(core) as service:
+                    service.request("run", member_id=member, operation_id=original, objective="Show my tools.")
+                os._exit(1)
+            except BaseException:
+                os._exit(2)
+        _, code = os.waitpid(child, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(code), 42)
+        self.assertNotIn("turn/start", (self.control / "requests").read_text())
+        self.mode("")
+        self.core = self.native_core()
+        with CoreService(self.core) as service:
+            retry = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+            self.assertIsNotNone(retry)
+            self.assertEqual(retry["operation_id"], original)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                outcome = self.core.brain(member, "lookup", operation_id=original)["result"]
+                if outcome["operation_state"] == "completed":
+                    break
+                time.sleep(.05)
+            self.assertEqual(outcome["operation_state"], "completed")
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+
+    def test_losing_worker_capacity_during_resume_preserves_the_pending_chat_across_restart(self):
+        def reserve(slots):
+            supply = {"worker_slots": 1, "reserve_slots": slots, "source": "offline_fixture",
+                      "observed_at_ns": time.time_ns()}
+            self.assertEqual(self.core.configure_resources(supply, uuid4().hex)["status"], "known")
+
+        with CoreService(self.core) as service:
+            member, _, conversation, original = self.paused_chat(service)
+            reserve(1)
+            command = uuid4().hex
+            service.request("resume", member_id=member, operation_id=command, target_operation_id=original)
+            refused = self.completed(service, command)["result"]["outcome"]
+            self.assertEqual(refused["reason"], "local_capacity_busy", refused)
+            self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "held")
+            self.assertEqual(service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+                             ["operation_id"], original)
+            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+        self.mode("")
+        self.core = self.native_core()
+        with CoreService(self.core) as service:
+            reserve(0)
+            wake = self.wait_for_wake(service, conversation, "completed")
+            self.assertEqual(wake["operation_id"], original)
+            self.assertTrue(wake["automatic"])
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+
+    def crash_before_control_claim(self, action, *, stage="service"):
+        with CoreService(self.core) as service:
+            member, _, conversation, original = self.paused_chat(service)
+        command = uuid4().hex
+        child = os.fork()
+        if child == 0:
+            try:
+                core = self.native_core()
+                if stage == "refused":
+                    core.configure_resources({"worker_slots": 1, "reserve_slots": 1, "source": "offline_fixture",
+                                              "observed_at_ns": time.time_ns()}, uuid4().hex)
+                target, name = {"service": (core, "brain"), "admitted": (core._resources, "begin"),
+                                "claimed": (core, "_operate_brain"), "refused": (core, "brain")}[stage]
+                original_call = getattr(target, name)
+
+                def before_claim(*args, **kwargs):
+                    if command in (kwargs.get("operation_id"), kwargs.get("service_resume")):
+                        if stage == "refused" and original_call(*args, **kwargs).get("reason") != "local_capacity_busy":
+                            os._exit(3)
+                        os._exit(42)
+                    return original_call(*args, **kwargs)
+
+                with patch.object(target, name, before_claim), CoreService(core) as service:
+                    service.request(action, member_id=member, operation_id=command, target_operation_id=original)
+                os._exit(1)
+            except BaseException:
+                os._exit(2)
+        _, code = os.waitpid(child, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(code), 42)
+        self.mode("")
+        self.core = self.native_core()
+        return member, conversation, original, command
+
+    def test_restart_finishes_an_accepted_stop_before_recovering_the_paused_chat(self):
+        member, conversation, original, stop = self.crash_before_control_claim("activity_stop")
+        with CoreService(self.core) as service:
+            receipt = service.request("lookup", operation_id=stop)["result"]
+            self.assertEqual(receipt["state"], "settled")
+            self.assertEqual(receipt["outcome"]["target_operation_id"], original)
+            self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "cancelled")
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+
+    def test_restart_keeps_original_pause_if_resume_was_accepted_but_never_claimed(self):
+        self.assert_unstarted_resume_recovers("service")
+
+    def test_restart_keeps_pause_if_resume_acquired_capacity_before_exit(self):
+        self.assert_unstarted_resume_recovers("admitted")
+
+    def test_restart_keeps_pause_if_resume_claimed_capacity_before_exit(self):
+        self.assert_unstarted_resume_recovers("claimed")
+
+    def test_restart_reconciles_a_capacity_refusal_before_the_resume_reply(self):
+        self.assert_unstarted_resume_recovers("refused", reason="local_capacity_busy")
+
+    def assert_unstarted_resume_recovers(self, stage, *, reason="resume_not_started"):
+        _, conversation, original, command = self.crash_before_control_claim("resume", stage=stage)
+        if stage == "refused":
+            self.core.configure_resources({"worker_slots": 1, "reserve_slots": 0, "source": "offline_fixture",
+                                           "observed_at_ns": time.time_ns()}, uuid4().hex)
+        with CoreService(self.core) as service:
+            self.assertEqual(service.request("lookup", operation_id=command)["result"]["outcome"]
+                             ["reason"], reason)
+            retry = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+            self.assertIsNotNone(retry)
+            self.assertEqual(retry["operation_id"], original)
+            wake = self.wait_for_wake(service, conversation, "completed")
+            self.assertEqual(wake["operation_id"], original)
+            self.assertTrue(wake["automatic"])
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+
+    def test_operator_can_stop_while_core_is_reading_the_paused_turn_journal(self):
+        entered, release = threading.Event(), threading.Event()
+        read = ReefAgentBackend.resumable_inference
+
+        def slow_read(*args, **kwargs):
+            entered.set()
+            release.wait(10)
+            return read(*args, **kwargs)
+
+        with CoreService(self.core) as service, ThreadPoolExecutor(max_workers=1) as pool:
+            member, _ = self.connected(service)
+            self.core.configure_request("native", max_retries=1, backoff_seconds=.05)
+            self.mode("offline")
+            original, stop = uuid4().hex, uuid4().hex
+            with patch.object(ReefAgentBackend, "resumable_inference", slow_read):
+                service.request("run", member_id=member, operation_id=original, objective="Pause here.")
+                try:
+                    self.assertTrue(entered.wait(8))
+                    request = pool.submit(service.request, "activity_stop", member_id=member,
+                                          operation_id=stop, target_operation_id=original)
+                    self.assertEqual(request.result(2)["status"], "known")
+                    self.assertEqual(self.completed(service, stop)["result"]["outcome"]["operation_state"], "cancelled")
+                finally:
+                    release.set()
+            self.completed(service, original)
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+            self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
+            self.assertNotIn("turn/start", (self.control / "requests").read_text())
 
     def test_lost_reply_releases_the_shared_account_without_another_turn_or_login(self):
         with CoreService(self.core) as service:

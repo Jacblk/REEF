@@ -49,6 +49,8 @@ export interface MemberSummary {
   active_started_at_ns: number | null;
   activity_state?: string;
   activity_worker?: boolean;
+  activity_stop_state?: string;
+  activity_recovery?: { operation_id: string; attempt: number; next_check_ns: number };
   activity_reason?: string;
   restart_recovery: string | { operation_id?: string; state?: string } | null;
   lifecycle: MemberLifecycleSummary;
@@ -500,6 +502,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       const connMeta = connId ? connById.get(connId) : undefined;
       const current = activities.filter((item) => item.member_id === m.member_id && item.state !== "ended");
       const activity = current.length === 1 ? current[0] : {};
+      const recovery = m.activity_recovery as Record<string, unknown> | null;
       const autonomy = (m.autonomy && typeof m.autonomy === "object" ? m.autonomy : {}) as Record<string, unknown>;
 
       return {
@@ -538,6 +541,13 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
         active_started_at_ns: numberOrNull(activity.created_at_ns),
         activity_worker: typeof activity.worker === "boolean" ? activity.worker : undefined,
         activity_state: typeof activity.state === "string" ? activity.state : undefined,
+        activity_stop_state: typeof activity.stop_state === "string" ? activity.stop_state : undefined,
+        activity_recovery: recovery && typeof recovery.operation_id === "string" &&
+          recovery.operation_id === activity.operation_id && activity.worker === false && activity.stop_state === "none" &&
+          typeof recovery.attempt === "number" && Number.isSafeInteger(recovery.attempt) && recovery.attempt > 0 &&
+          typeof recovery.next_check_ns === "number" && Number.isFinite(recovery.next_check_ns)
+          ? { operation_id: recovery.operation_id, attempt: recovery.attempt, next_check_ns: recovery.next_check_ns }
+          : undefined,
         activity_reason: typeof activity.reason === "string" ? activity.reason : undefined,
         can_stop: activity.stop_state === "none" && typeof activity.operation_id === "string",
         restart_recovery: typeof m.restart_recovery === "string" ? m.restart_recovery :

@@ -596,8 +596,10 @@ active member session, preserving its worker identity.
 The public `CoreService` and `CoreServiceClient` expose authenticated local
 snapshots, bounded receipt events and explicitly admitted operations. Receipt
 identity and argument hashes precede dispatch; unknown results do not authorize
-replacement operations. Restart marks interrupted receipts unresolved and does
-not replay them. Service summaries exclude private content and credentials.
+replacement operations. Restart marks interrupted receipts unresolved. Core
+can [resume an eligible original turn](desktop-service.md#continue-a-paused-activity)
+using an independent control receipt. Service summaries exclude private content
+and credentials.
 The read-only member `list` capability pages only metadata visible to the caller.
 The desktop is a separate optional tool. It shows resource evidence and supports
 stopping a selected original activity, private chats and authorized group chats.
