@@ -1,0 +1,107 @@
+name: Attach four verified packages to the multi-user release draft
+on:
+  push:
+    branches: [release/multiuser-v0.2.1-6ebb44f]
+    paths: [.github/workflows/attach-multiuser.yml]
+
+permissions: {}
+
+concurrency:
+  group: attach-484376800
+  cancel-in-progress: false
+
+jobs:
+  attach:
+    if: github.repository == 'Jacblk/REEF' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # No checkout, product execution or installation in this job.
+      - name: Verify the read-only build runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          verify_build() {
+            gh api "repos/Jacblk/REEF/actions/runs/$1" | jq -e --arg commit "$2" '
+              .event == "push" and .head_sha == $commit and
+              .head_branch == "release/multiuser-v0.2.1-6ebb44f" and
+              .head_repository.full_name == "Jacblk/REEF" and .conclusion == "success"'
+          }
+          verify_build 49739501827 0aa7896e2c128b038ee81a2a9a3195f8d7d98689
+          verify_build 49739563164 3f3acd619f88984c3250eded1de30df074505f62
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49739563164
+          name: checked-macOS
+          path: mac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49739563164
+          name: checked-Windows
+          path: win
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49739501827
+          name: checked-Linux
+          path: linux
+      - name: Check each published filename against the reviewed digest
+        shell: bash
+        run: |
+          mkdir upload
+          files=(mac/Reef-Remote-0.2.1-mac-universal.dmg win/Reef-Remote-0.2.1-win-x64.exe
+                 linux/Reef-Remote-0.2.1-linux-x86_64.AppImage linux/reef-core_0.2.1-1_amd64.deb)
+          for file in "${files[@]}"; do
+            test -f "$file" && test ! -L "$file" || exit 1
+            install -m 0644 "$file" upload/
+          done
+          cd upload
+          cat > SHA256SUMS <<'SUMS'
+          e35819529d146f01b56b4c67d076fef9483b1bc76ee15b51634a5a8b7bedd6d7  Reef-Remote-0.2.1-mac-universal.dmg
+          03be689287399d74531d6a4277d53c533ac86fdfc6ed70b103d1ac1226a55dff  Reef-Remote-0.2.1-win-x64.exe
+          0238c6dac28998e2e18ed80c7da6783a21aa30e9d3a145a6adf03202ad822717  Reef-Remote-0.2.1-linux-x86_64.AppImage
+          9b02ba9cdb84d39b159fbc8efe0dcb7d8c6438f331f325454ca682010952b8b4  reef-core_0.2.1-1_amd64.deb
+          SUMS
+          sha256sum --check --strict SHA256SUMS
+          sha256sum SHA256SUMS
+      - name: Attach to the matching draft without replacing assets or publishing
+        working-directory: upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=multiuser-v0.2.1
+          commit=6ebb44f26b37b782cd0852d80c1035d909af5137
+          repo=repos/Jacblk/REEF
+          release="$repo/releases/484376800"
+          test "$(gh api "$repo/commits/refs/tags/$tag" --jq .sha)" = "$commit"
+          test "$(gh api "$repo/compare/$commit...main" --jq .merge_base_commit.sha)" = "$commit"
+          wanted='{}'
+          files=(Reef-Remote-0.2.1-mac-universal.dmg Reef-Remote-0.2.1-win-x64.exe
+                 Reef-Remote-0.2.1-linux-x86_64.AppImage reef-core_0.2.1-1_amd64.deb SHA256SUMS)
+          for file in "${files[@]}"; do
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            wanted=$(jq --arg f "$file" --arg d "sha256:$hash" '.[$f] = $d' <<< "$wanted")
+          done
+          check_draft() {
+            gh api "$release" | jq -ce --arg tag "$tag" --arg commit "$commit" --argjson wanted "$wanted" '
+              select(.draft and (.prerelease | not) and .tag_name == $tag and .target_commitish == $commit)
+              | select(all(.assets[]; .state == "uploaded" and $wanted[.name] == .digest))
+              | .assets | map({key:.name, value:.digest}) | from_entries'
+          }
+          for file in "${files[@]}"; do
+            current=$(check_draft)
+            if jq -e --arg f "$file" 'has($f)' <<< "$current" >/dev/null; then continue; fi
+            echo "Attaching $file"
+            curl --fail-with-body -sS -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Content-Type: application/octet-stream' --data-binary "@$file" \
+              "https://uploads.github.com/$release/assets?name=$file" |
+              jq -e --arg f "$file" --argjson w "$wanted" '.name == $f and .state == "uploaded" and .digest == $w[$f]'
+          done
+          current=$(check_draft)
+          jq -e --argjson wanted "$wanted" '. == $wanted' <<< "$current"
