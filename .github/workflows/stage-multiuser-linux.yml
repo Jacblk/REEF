@@ -1,0 +1,103 @@
+name: Stage Linux Remote and Core for the multi-user release
+on:
+  push:
+    branches: [release/multiuser-v0.2.1-6ebb44f]
+    paths:
+      - .github/workflows/stage-multiuser-linux.yml
+      - .github/reef-release/package_core.py
+      - .github/reef-release/init_server.py
+      - .github/reef-release/README.Debian
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.repository == 'Jacblk/REEF' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 6ebb44f26b37b782cd0852d80c1035d909af5137
+          path: product
+          persist-credentials: false
+      - name: Get the release packaging scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: staging
+          persist-credentials: false
+          sparse-checkout: .github/reef-release
+      - name: Fetch the published v0.2.1 template for byte-identical redistribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.2.1 --repo Jacblk/REEF --pattern reef-desktop_0.2.1_amd64.deb
+          echo 'f1b7fc90efc28183180dcbc225565a6815b9cbf8796806d9c1fd00dd1a537228  reef-desktop_0.2.1_amd64.deb' | sha256sum -c -
+      - name: Package and check the Core server
+        shell: bash
+        run: |
+          mkdir packages
+          deb=packages/reef-core_0.2.1-1_amd64.deb
+          python3 -IB staging/.github/reef-release/package_core.py product reef-desktop_0.2.1_amd64.deb "$deb"
+          test "$(dpkg-deb -f "$deb" Package)" = reef-core
+          test "$(dpkg-deb -f "$deb" Version)" = 0.2.1-1
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          dpkg-deb -R "$deb" extracted
+          test "$(ls -A extracted/DEBIAN)" = control
+          test "$(cat extracted/usr/lib/reef-core/REVISION)" = "$(git -C product rev-parse HEAD)"
+          for tool in reef-core reef-core-init reef-core-serve reef-setup-access reef-maintenance; do
+            test -x "extracted/usr/bin/$tool"
+          done
+          for file in reef_desktop_bridge reef_maintenance setup_reef_access reef_account_service; do
+            cmp "extracted/usr/lib/reef-core/tools/$file.py" "product/tools/$file.py"
+          done
+          diff -qr --exclude='*.md' product/reef extracted/usr/lib/reef-core/reef
+          test -f extracted/usr/share/reef-core/README.Debian
+          grep -Fq '/usr/share/doc/grub-pc-bin/copyright' extracted/usr/share/doc/reef-core/copyright
+          python3 -IB extracted/usr/lib/reef-core/tools/setup_reef_access.py --owner "$(id -un)" | grep 'Preview only'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Build and inspect the Linux remote client
+        shell: bash
+        working-directory: product/desktop
+        run: |
+          ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
+          npm run typecheck
+          npm test
+          python3 -IB ../tools/check_desktop_access.py
+          npm run package:remote -- --linux AppImage --x64
+          image=Reef-Remote-0.2.1-linux-x86_64.AppImage
+          test -x "release/remote/$image"
+          "release/remote/$image" --appimage-extract 'resources/*' >/dev/null
+          cmp ../LICENSE squashfs-root/resources/LICENSE
+          cmp ../THIRD_PARTY_NOTICES.md squashfs-root/resources/THIRD_PARTY_NOTICES.md
+          for dir in reef tools guest; do
+            test ! -e "squashfs-root/resources/$dir"
+          done
+          node <<'CHECK'
+          const assert = require("node:assert/strict");
+          const asar = require("@electron/asar");
+          const fs = require("node:fs");
+          const file = "squashfs-root/resources/app.asar";
+          const paths = asar.listPackage(file);
+          assert(paths.includes("/node_modules/ssh2/lib/client.js"));
+          assert(!paths.some(path => /\.(pem|sqlite|node|py|raw)$/.test(path)));
+          for (const name of ["dist/index.html", "dist-electron/main.cjs", "dist-electron/preload.cjs",
+                              ...fs.readdirSync("dist/assets").map(path => "dist/assets/" + path)]) {
+            assert(asar.extractFile(file, name).equals(fs.readFileSync(name)), name);
+          }
+          CHECK
+          cp "release/remote/$image" ../../packages/
+          cd ../../packages
+          sha256sum *.deb *.AppImage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checked-Linux
+          path: packages/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
