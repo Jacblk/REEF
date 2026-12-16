@@ -256,7 +256,10 @@ Mutation IDs are 32 lowercase hexadecimal characters. A receipt is committed
 before a worker is started. Reusing its ID with different arguments conflicts;
 repeating identical arguments returns the original receipt. A client timeout,
 window close or lost reply does not interrupt the worker. Query the original
-operation ID after reconnecting instead of inventing a replacement ID.
+operation ID after reconnecting instead of inventing a replacement ID. The
+[client communication note](client-communication-recovery.md) records the
+deadlines in front of that receipt and what the desktop keeps when the reply
+does not arrive.
 
 The service calls `Core.brain(..., wait_seconds=None)` while holding execution
 ownership. This separates foreground waiting from cancellation. New Core turns
