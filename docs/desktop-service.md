@@ -286,9 +286,11 @@ older activity cannot target a newly admitted one. Acceptance of an interrupt is
 separate from its completion and from the original task's outcome. The service
 does not infer remote cancellation or free account occupancy from a local reply.
 Its ledger orders stopping against further normal, compaction and tool dispatch.
-Held-task repair and resume cannot bypass an effective stop. The desktop's
-Members page offers this control for the displayed original activity and recovers
-uncertain acknowledgements through `lookup`, without resending the mutation.
+Held-task repair and resume cannot bypass an effective stop. **Stop current
+activity** is available on the Members page and beside a paused message in
+chat. Confirm the stop to cancel automatic recovery for that activity. The
+desktop checks an uncertain acknowledgement through `lookup`. A confirmed
+cancellation changes the original message to **Stopped**.
 
 Receipts hold identifiers, request hashes and bounded state summaries.
 After 30 days Core compacts settled and refused receipts in batches and
@@ -315,8 +317,9 @@ further action. The [mailbox](reminder-mailbox.md) preserves formal events
 and backs off repeated delivery failures.
 
 After an interrupted service process, accepted or running receipts become
-`unknown`. Core reconciles provably unused or completed activities and asks
-Laya about [resuming an interrupted original turn](autonomous-activity.md#interrupted-activities-at-startup).
+`unknown`. Core reconciles provably unused or completed activities and can
+[resume an interrupted original turn](autonomous-activity.md#interrupted-activities-at-startup)
+from its journal. Laya can review the remaining cases.
 The recovery path never boots guests or replays an uncertain request.
 Unresolved effects retain custody even if recovery is declined or unavailable.
 Existing Habitat observations distinguish a confirmed host reboot from missing
@@ -335,6 +338,53 @@ The panel shows separate custody figures and warns about low chat storage,
 blocked local exports and unconfirmed export receipts. These warnings contain
 no message text. An unused chat store need not exist. Estimated headroom
 does not reserve hardware.
+
+## Continue a paused activity
+
+Core watches eligible service turns even with every desktop closed. When a
+temporary CLI preflight or connection failure exhausts the live retry policy,
+Core can resume the original turn if the journal proves no input was handed
+off. It checks the member, original operation, generation, connection, account
+binding, permissions, host capacity and outstanding effects again. A temporary
+Codex availability failure can trigger a fresh check of the linked account.
+An explicit authorization or allowance denial still requires
+[access recovery](model-authentication.md#model-access-interruptions).
+
+The first check is due after two seconds. Repeated failures double the delay
+up to five minutes. Core checks one due member per scheduler pass. It
+rediscovers paused turns on restart and derives the retry schedule from the
+latest worker receipt. If Core exits while handling a resume, it checks the
+exact control and the original brain before returning unused worker capacity.
+An accepted stop on a paused task takes precedence over recovery, including
+after a restart. A suspended creator, frozen host or pending control blocks
+new execution. Set the connection's `max_retries` to zero to disable
+automatic retries of unsent inference steps.
+
+Core can also reconcile a missing local acknowledgement for a saved model
+response or look up an outstanding tool by its original reference. It waits
+for the original effect to settle before continuing. A new control receipt
+identifies each resume. The task ID, prior work and resource limits stay
+with the original turn. A completed automatic continuation appears as
+**Automatically resumed and completed** in the sender's history.
+
+In **Chat** or **Members → Overview & Activity**, the creator can select
+**Resume task** before the next automatic check. The creator or administrator
+can stop the activity. A stale message cannot resume or stop a newer turn.
+**Edit and resend** copies a failed message to an empty composer. Review the
+text and select group mentions again before sending a new message.
+
+```sh
+python -B -m reef.core --root "$REEF_CORE_ROOT" service resume \
+  --member "$MEMBER_ID" --operation-id "$RESUME_OPERATION_ID" \
+  --target-operation-id "$RUN_OPERATION_ID"
+```
+
+Use a fresh resume ID and the original run ID. The target is optional for
+older clients. A supplied target must match the current activity and brain.
+The creator and administrator can see a scheduled check in
+`snapshot.members[].activity_recovery` with `operation_id`, `attempt` and
+`next_check_ns`. The time is an estimate. The command's receipt and the
+original message show the actual outcome.
 
 ## Recover an interrupted model request
 
@@ -392,7 +442,10 @@ the [live HTTP retry and billing policy](model-authentication.md#inference-timeo
 
 Use `serve --manual-model-recovery` or
 `CoreService(core, auto_isolate_models=False)` to require confirmation
-before a new isolation. The connection's live retry policy is independent.
+before a new isolation. This option also disables scheduled continuations
+and the direct startup continuation path. The existing decision model can
+still review interrupted turns at startup. The connection's live retry policy
+is independent.
 In the desktop open the affected member and select **Review original request**.
 Check the ID and potential billing consequences before choosing
 **Isolate and allow new work**. A current worker, conflicting IDs, an

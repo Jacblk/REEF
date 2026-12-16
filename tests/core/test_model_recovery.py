@@ -1,8 +1,11 @@
 """Core isolates an uncertain model turn without repeating it."""
 
 from contextlib import closing
+import errno
 from functools import partial, update_wrapper
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 import sqlite3
 import threading
 import time
@@ -16,6 +19,7 @@ from reef.core._impl.api_keys import CoreApiKeyAccess
 from reef.core._impl.api_providers import API_KEY_PROVIDERS, build_adapter_factory, protocol_for
 from tests.core import test_runtime as fixtures
 from tests.core import test_private_chat as chat
+from tests.core import test_multi_human_service as people
 
 
 class DirectRecoveryTests(unittest.TestCase):
@@ -23,6 +27,145 @@ class DirectRecoveryTests(unittest.TestCase):
     member = fixtures.CoreRuntimeTests.member
     reopen = fixtures.CoreRuntimeTests.reopen
     completed = chat.PrivateChatTests.completed
+
+    def test_local_connection_recovers_after_refusal_without_resubmitting_the_prompt(self):
+        sent = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                sent.append(self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'data: {"id":"ok","choices":[{"delta":{"content":"Done"}}]}\n\ndata: [DONE]\n\n')
+
+            def log_message(self, *args):
+                pass
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler, bind_and_activate=False))
+        server.server_bind()
+        member = self.member(bind_account=False)
+        self.core.register_api_key("local", "Custom", model="offline-test", auth_method="none",
+            endpoint=f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        self.core.configure_request("local", max_retries=1, backoff_seconds=.05)
+        self.core.bind_model(member, "local")
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            service.request("run", member_id=member, operation_id=original, objective="Answer once.")
+            outcome = self.completed(service, original)["result"]["outcome"]
+            self.assertEqual(outcome["operation_state"], "held", outcome)
+            self.assertEqual(outcome["reason"], "model_connection_unavailable")
+            server.server_activate()
+            threading.Thread(target=server.serve_forever, args=(.02,), daemon=True).start()
+            self.addCleanup(server.shutdown)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                result = self.core.brain(member, "lookup", operation_id=original)["result"]
+                if result["operation_state"] == "completed":
+                    break
+                time.sleep(.05)
+            self.assertEqual(result["operation_state"], "completed", result)
+            self.assertEqual(len(sent), 1)
+
+    def test_an_http_response_then_a_connect_failure_is_not_a_proven_unsent_step(self):
+        delivered = []
+
+        class Refusal(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                delivered.append(self.server.refusal)
+                self.server.server_close()
+                self.send_response(self.server.refusal)
+                self.send_header("Content-Length", "0")
+                self.send_header("Retry-After", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with CoreService(self.core) as service:
+            for status in (408, 503):
+                with self.subTest(status=status), ThreadingHTTPServer(("127.0.0.1", 0), Refusal) as server:
+                    server.refusal = status
+                    server.timeout = 5
+                    threading.Thread(target=server.handle_request, daemon=True).start()
+                    connection = f"local-{status}"
+                    member = self.member(name=f"User {status}", start=False, bind_account=False)
+                    self.core.register_api_key(connection, "Custom", model="offline", auth_method="none",
+                        endpoint=f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+                    self.core.configure_request(connection, max_retries=1, backoff_seconds=.05)
+                    self.core.bind_model(member, connection)
+                    original = uuid4().hex
+                    service.request("run", member_id=member, operation_id=original, objective="Respond once.")
+                    outcome = self.completed(service, original)["result"]["outcome"]
+                    self.assertEqual(outcome["reason"], "model_connection_unavailable")
+                    self.assertEqual(outcome["operation_state"], "failed")
+                    snapshot = service.request("snapshot")["result"]["members"]
+                    self.assertIsNone(next(m["activity_recovery"] for m in snapshot if m["member_id"] == member))
+        self.assertEqual(delivered, [408, 503])
+
+    def test_network_unreachable_before_connect_is_a_resumable_outage(self):
+        member = self.member(bind_account=False)
+        self.core.register_api_key("local", "Custom", model="offline-test", auth_method="none",
+            endpoint="http://127.0.0.1:11434/v1/chat/completions")
+        self.core.configure_request("local", max_retries=1, backoff_seconds=.05)
+        self.core.bind_model(member, "local")
+        original = uuid4().hex
+        with CoreService(self.core) as service, patch("socket.socket.connect", side_effect=OSError(
+                errno.ENETUNREACH, "Network unreachable")):
+            service.request("run", member_id=member, operation_id=original, objective="Answer once.")
+            outcome = self.completed(service, original)["result"]["outcome"]
+            self.assertEqual(outcome["operation_state"], "held", outcome)
+            self.assertEqual(outcome["reason"], "model_connection_unavailable")
+            retry = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+            self.assertEqual(retry["operation_id"], original)
+
+    def test_suspending_the_creator_defers_background_recovery_without_exposing_their_turn(self):
+        self.factories["decision_model"] = people._AllowAllDecisionModel()
+        self.core = self.reopen()
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            humans = people.MultiHumanServiceTests
+            creator = humans._add_human(self, service, "Alice", 2001)
+            other = humans._add_human(self, service, "Bob", 2002)
+            call = partial(service.request_as, creator)
+            humans._configure_human_mailbox(self, service, creator, "alice@example.com")
+            _, member = humans._birth_member(self, service, creator, "Personal")
+            self.assertEqual(call("connection_register", connection_id="personal", provider="Custom",
+                protocol="openai-chat", endpoint="https://offline.invalid/v1/chat/completions",
+                model="offline", auth_method="api_credentials")["status"], "known")
+            self.assertEqual(call("connection_set_key", connection_id="personal", api_key="offline-test-key")
+                             ["status"], "known")
+            self.assertEqual(call("connection_set_default", expected_default=None, connection_id="personal")
+                             ["status"], "known")
+            self.core.configure_request("personal", max_retries=1, backoff_seconds=.05)
+            with patch("socket.getaddrinfo", side_effect=socket.gaierror(socket.EAI_AGAIN, "Offline")):
+                self.assertEqual(call("run", member_id=member, operation_id=original, objective="Once.")
+                                 ["status"], "known")
+                self.assertEqual(self.completed(service, original)["result"]["outcome"]["operation_state"], "held")
+                current = call("snapshot")["result"]["members"][0]["activity_recovery"]
+                self.assertEqual(current["operation_id"], original)
+                self.assertNotIn(original, str(service.request_as(other, "snapshot")))
+                self.assertEqual(service.request_as(other, "resume", member_id=member,
+                    target_operation_id=original, operation_id=uuid4().hex)["reason"], "member_creator_required")
+                service.request("human_suspend", human_id=creator, operation_id=uuid4().hex)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    paused = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+                    if paused and paused["next_check_ns"] > current["next_check_ns"]:
+                        break
+                    time.sleep(.1)
+                self.assertGreater(paused["next_check_ns"], current["next_check_ns"])
+                self.assertFalse(any(op["action"] == "resume" for op in service.request("snapshot")["result"]["operations"]))
+                service.request("human_resume", human_id=creator, operation_id=uuid4().hex)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    retry = call("snapshot")["result"]["members"][0]["activity_recovery"]
+                    if retry and retry["attempt"] == 2:
+                        break
+                    time.sleep(.1)
+                self.assertEqual(retry["attempt"], 2)
+                self.assertEqual(retry["operation_id"], original)
+                self.assertNotIn(original, str(service.request_as(other, "snapshot")))
 
     def test_interrupted_direct_protocols_keep_the_selected_route_and_allow_new_work(self):
         requests = []

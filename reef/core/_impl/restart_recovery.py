@@ -6,8 +6,9 @@ from reef._foundation import digest
 from .decision import consult
 
 
-def evidence(core, member, original):
+def evidence(service, member, original):
     """Bind the choice to the exact live owner and brain, exposing counts only."""
+    core = service.core
     grant = core._resources.owner(member)
     if (not grant or grant["operation_id"] != original or grant["state"] != "unknown"
             or grant.get("turn_id") not in {original, None} or grant["worker"]):
@@ -16,6 +17,8 @@ def evidence(core, member, original):
         return None, "activity_stopped"
     if core._resources.host_frozen():
         return None, "host_exhaustion_admission_frozen"
+    if core.humans.activity_paused(member):
+        return None, "human_suspended"
     if not core._member_available(member) or core._decisions.blocks_admission(member):
         return None, "member_execution_held"
     private = core.inspect_private_state(member)
@@ -39,8 +42,11 @@ def evidence(core, member, original):
             unresolved[item["kind"]] += item["total"]
     projection = {"request_kind": grant["request_kind"], "outcome": "unknown",
                   "brain_state": brain["state"], "unresolved_effects": unresolved}
-    revision = digest([grant, brain["generation"], brain["state"], effects])
-    return (projection, revision), None
+    ready = (service._auto_isolate_models and brain["state"] in {"unknown", "running"}
+             and (not unresolved["model"] and not unresolved["compaction"]
+                  or service._pauses.recorded_result(grant, brain)))
+    revision = digest([grant, brain["generation"], brain["state"], effects, ready])
+    return (projection, revision, ready), None
 
 
 class StartupReview:
@@ -52,12 +58,16 @@ class StartupReview:
 
     def decide(self, member, original):
         model = self.model
-        if model is None:
-            return {"state": "abstained", "reason": "decision_model_not_configured"}, None
         snapshot, reason = self.snapshot(member, original)
         if snapshot is None:
             return {"state": "blocked", "reason": reason}, None
-        projection, revision = snapshot
+        projection, revision, ready = snapshot
+        if ready:
+            # Resume first looks up any dispatched tool by its original reference.
+            # The grant prevents new work until all outstanding effects settle.
+            return None, revision
+        if model is None:
+            return {"state": "abstained", "reason": "decision_model_not_configured"}, None
         candidates = [
             {"id": "resume", "description": "Resume the original activity from its journal. "
              "Check outstanding effects without repeating any dispatched action."},

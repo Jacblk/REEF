@@ -17,8 +17,9 @@ class Attempt:
 class Transient(ModelStepError):
     """A trusted HTTP attempt ended with no inference output and its socket closed."""
 
-    def __init__(self, reason, *, sent, retry_after=0):
-        super().__init__(reason, uncertain=sent)
+    def __init__(self, reason, *, sent, retry_after=0, refused=False):
+        super().__init__(reason, uncertain=sent and not refused)
+        self.sent = sent
         self.retry_after = retry_after
 
 
@@ -74,7 +75,7 @@ def check_transient_status(status, retry_after):
         delay = int(retry_after)
         if delay > 60:
             return
-    raise Transient(f"model_http_{status}", sent=status == 504, retry_after=delay)
+    raise Transient(f"model_http_{status}", sent=True, refused=status in {408, 503}, retry_after=delay)
 
 
 def wait(delay, stopped):
@@ -94,7 +95,7 @@ def infer(adapter, policy, *, remaining, record, refusals, **request):
     budgets = [item for item in (remaining, policy.total_seconds) if item is not None]
     deadline = time.monotonic() + min(budgets) if budgets else None
     attempt = Attempt(policy, deadline)
-    retries, unconfirmed = 0, False
+    retries, unconfirmed, handed_off = 0, False, False
     delay = policy.backoff_seconds
 
     def stopped():
@@ -110,11 +111,17 @@ def infer(adapter, policy, *, remaining, record, refusals, **request):
             return adapter.step(**request, attempt=attempt)
         except (Transient, ClientPreflightInterrupted) as error:
             unconfirmed |= error.uncertain
+            # An HTTP refusal permits a live retry but proves the request left Core.
+            handed_off |= isinstance(error, Transient) and error.sent
             pause = max(delay, error.retry_after) if isinstance(error, Transient) else delay
             if (retries >= policy.max_retries or deadline is not None and time.monotonic() + pause >= deadline
                     or not allowed() or not wait(pause, stopped) or not allowed()):
-                if isinstance(error, ClientPreflightInterrupted) and not unconfirmed:
-                    raise  # The caller can resume this known-unsent step after repair.
+                if not handed_off and not unconfirmed:
+                    if isinstance(error, ClientPreflightInterrupted):
+                        raise
+                    if error.reason in {"model_connection_unavailable", "model_first_response_timeout"}:
+                        # The socket never handed off input on any attempt.
+                        raise ClientPreflightInterrupted(error.reason) from None
                 raise ModelStepError(error.reason, uncertain=unconfirmed) from None
             retries += 1
             record(retries, error.reason, unconfirmed)

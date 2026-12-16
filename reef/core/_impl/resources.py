@@ -1053,6 +1053,15 @@ class CoreResources:
                 return _reply("rejected", reason="operation_retired")
             return _reply("unknown", reason="operation_unknown") if row is None else json.loads(row[0])
 
+    def ended_activities(self, originals):
+        """Look up historical end states for one bounded conversation page."""
+        if not originals:
+            return {}
+        with self._database() as db:
+            rows = db.execute("SELECT operation_id,data FROM grants WHERE state='ended' "
+                              "AND operation_id IN (SELECT value FROM json_each(?))", (canonical(originals),))
+            return {operation: json.loads(data) for operation, data in rows}
+
     def output_settled(self, member_id, operation_id):
         """Exclude active, unreconciled and shared handoffs from output cleanup."""
         with self._database() as db:
@@ -1079,14 +1088,14 @@ class CoreResources:
                              (member_id,)).fetchone()
             return None if row is None else json.loads(row[0])
 
-    def interrupted_activities(self):
+    def unfinished_activities(self):
         """Include grants committed before their service receipts were written.
 
         The startup owner still needs separate proof before releasing a grant.
         """
         with self._database() as db:
             return {(member, original) for member, original in db.execute(
-                "SELECT member_id,operation_id FROM grants WHERE state IN ('unknown','active')")}
+                "SELECT member_id,operation_id FROM grants WHERE state IN ('unknown','active','held')")}
 
     def _check(self, db, grant, *, kind="model"):
         if grant is None:
@@ -1325,6 +1334,40 @@ class CoreResources:
                             account_ref=grant["account_ref"], operation_id=operation_id)
                 response = _reply("known", grant)
             return self._record(db, command_id, request, response)
+
+    def prior_resume(self, operation_id, command_id):
+        """Look up the exact control, including a refusal before its service reply."""
+        request = {"action": "resume", "target_operation_id": operation_id}
+        with self._database() as db:
+            return self._prior(db, command_id, request)
+
+    def restore_unused_resume(self, operation_id, command_id, reason):
+        """Return capacity claimed for a resume that never reached the brain."""
+        request = {"action": "resume", "target_operation_id": operation_id}
+        with self._admission_gate.hold(), self._database(write=True) as db:
+            prior = self._prior(db, command_id, request)
+            admitted = (prior or {}).get("result")
+            if (not admitted or admitted["state"] != "active" or admitted["recovering"]
+                    or admitted["stop_state"] != "none" or admitted["turn_id"] != operation_id):
+                return None
+            grant = self._grant(db, operation_id)
+            if not grant or db.execute("SELECT 1 FROM dispatches WHERE operation_id=? AND state!='settled'",
+                                       (operation_id,)).fetchone():
+                return None
+            # Admission retains the prior resume ID. Only begin() can have
+            # replaced it. Never undo a later command, stop or changed grant.
+            claimed = dict(admitted, service_resume=command_id, execution_id=grant["execution_id"],
+                           updated_at_ns=grant["updated_at_ns"])
+            paused = dict(admitted, state="held", worker=False, reason=reason, updated_at_ns=grant["updated_at_ns"])
+            if grant == paused:
+                return grant
+            if grant != admitted and (grant != claimed or not grant["execution_id"]):
+                return None
+            paused["updated_at_ns"] = self._clock()
+            self._save_grant(db, paused)
+            self._event(db, "activity_held", member_id=paused["member_id"],
+                        account_ref=paused["account_ref"], operation_id=operation_id)
+            return paused
 
     def finish(self, operation_id, state, reason=None, *, worker_quiescent=False, unused_for=None):
         """End only with reconciled effect evidence; held/unknown retain the account."""

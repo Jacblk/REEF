@@ -57,6 +57,8 @@ class SubscriptionEvidence:
         self._stop = threading.Event()
         self._worker = None
         self._samples = {}
+        self._refresh_lock = threading.Lock()
+        self._refresh = set()
         self._external = {"state": "not_configured" if self.directory is None else "not_checked"}
 
     def status(self, subscriptions):
@@ -116,17 +118,24 @@ class SubscriptionEvidence:
         except (KeyError, ValueError, TypeError, OverflowError, OSError, RecursionError, sqlite3.Error):
             return {"status": "rejected", "result": None, "reason": "subscription_evidence_unavailable"}
 
+    def request_refresh(self, route):
+        """Coalesce local outages without running the CLI under the service lock."""
+        with self._refresh_lock:
+            self._refresh.add(route)
+
     def _run(self):
         while not self._stop.is_set():
             try:
                 accounts = self.core._accounts.read()["accounts"]
+                with self._refresh_lock:
+                    requested, self._refresh = self._refresh, set()
                 checked = unavailable = 0
                 for route, account in accounts.items():
                     if self._stop.is_set():
                         return
                     if self.core._codex.applies(account):
                         if account.get("codex_linked") and self.core._codex.available:
-                            if self.core._codex.summary(account).get("renewal_due", True):
+                            if route in requested or self.core._codex.summary(account).get("renewal_due", True):
                                 self.check(route, account)
                         continue
                     if self.directory is not None and account["state"] == "verified":

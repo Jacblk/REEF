@@ -112,6 +112,45 @@ class ReefAgentBackend:
         return {"planning": "member", "available_bytes": remaining}
 
     @classmethod
+    def resumable_inference(cls, root, call, *, reason=None, effect=None):
+        """Confirm an unsent step or a recorded response missing only local settlement."""
+        identity = cls._identity(call)
+        key = digest(identity)
+        with transcripts.database(root, "harness.sqlite") as db:
+            row = db.execute("SELECT identity,document FROM turns WHERE turn_key=? AND interrupted=0 "
+                             "AND NOT EXISTS (SELECT 1 FROM interruptions WHERE turn_key=?)",
+                             (key, key)).fetchone()
+        if not row or json.loads(row["identity"]) != identity:
+            return False
+        document = json.loads(row["document"])
+        steps = document["steps"]
+        expires = document.get("transcript_expires")
+        if (not steps or document.get("transcript_expired") or expires is not None and expires <= time.time()
+                or document.get("connection_hash") != digest(asdict(call.connection))
+                or not transcripts.settled({"steps": steps[:-1], "calls": document["calls"]})):
+            return False
+        step = steps[-1]
+        kind = step.get("kind", "model")
+        if (kind not in {"model", "compaction"} or step.get("dispatch_admitted") is not True
+                or step.get("dispatch_id") != digest([key, kind, len(steps)])[:32]
+                or step.get("resume_id", call.original_operation_id) != call.operation_id
+                or call.connection.auth_method == "oauth" and "client_group" not in step
+                or not group_exited(step.get("client_group", 0))):
+            return False
+        if effect is not None:
+            return (effect == {"dispatch_id": step["dispatch_id"], "kind": kind, "state": "active"}
+                    and document["state"] in {"completed", "running"} and step.get("phase") == "completed"
+                    and step.get("dispatch_state") in {None, "settled"}
+                    and not step.get("rejection_reason") and step.get("dispatch_reported") is None)
+        retries = document["settings"].get("request_policy", {}).get("max_retries")
+        return (type(retries) is int and retries > 0 and reason is not None and document["state"] == "held"
+                and step.get("dispatch_state") == "settled"
+                and document.get("reason") == reason and step.get("rejection_reason") == reason
+                and document["phase"] == ("ready" if kind == "model" else "compaction_ready")
+                and step.get("phase") == "not_sent" and not step.get("possible_duplicate_charge")
+                and all(item.get("phase") == "complete" for item in document["calls"]))
+
+    @classmethod
     def interrupted_inference(cls, root, call, *, allow_active=False):
         """Identify the one uncertain send without returning its prompt or opening a session."""
         identity = cls._identity(call)

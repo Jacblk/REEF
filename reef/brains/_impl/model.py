@@ -7,6 +7,7 @@ This adapter performs one request, without redirects, retries, or automatic logi
 """
 
 from contextlib import closing
+import errno
 import hashlib
 import http.client
 import ipaddress
@@ -242,6 +243,8 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 raise ModelStepError("model_response_timeout", uncertain=sent) from None
             raise inference.Transient("model_first_response_timeout", sent=sent) from None
         if not sent and (isinstance(error, (ConnectionRefusedError, ConnectionResetError))
+                         or isinstance(error, OSError) and error.errno in {
+                             errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH}
                          or isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN):
             raise inference.Transient("model_connection_unavailable", sent=False) from None
         raise

@@ -39,7 +39,7 @@ def parser():
     export.add_argument("--operation-id", required=True)
     serve = commands.add_parser("serve", help="Own Core execution and serve the protected local desktop interface")
     serve.add_argument("--manual-model-recovery", action="store_true",
-                       help="Require operator confirmation before isolating an uncertain model request")
+                       help="Disable scheduled resumes and direct startup continuation. Confirm uncertain model isolation manually")
     serve.add_argument("--account-socket", type=Path, help="Local Linux account broker socket")
     serve.add_argument("--socket", type=Path, default=None,
                        help="Optional UNIX socket path (e.g. a shared group socket for multi-human SSH access)")
@@ -103,7 +103,7 @@ def parser():
     service.add_argument("--target-first", type=int)
     service.add_argument("--destination", help="New private local recovery staging directory")
     service.add_argument("--operation-id")
-    service.add_argument("--target-operation-id", help="Original activity for interruption or review")
+    service.add_argument("--target-operation-id", help="Original activity for resume, interruption or review")
     service.add_argument("--confirmation", help="Exact model_recovery_check or human_leave_request confirmation")
     service.add_argument("--objective")
     service.add_argument("--account", dest="account_id")

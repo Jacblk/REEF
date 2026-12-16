@@ -234,6 +234,10 @@ export const ChatView: React.FC = () => {
     [request]
   );
 
+  const reloadChat = useCallback(async () => {
+    if (selectedConversationId) await loadHistory(selectedConversationId);
+  }, [loadHistory, selectedConversationId]);
+
   const loadGroupDetail = useCallback(
     async (convId: string) => {
       const revision = ++groupRevision.current;
@@ -580,7 +584,7 @@ export const ChatView: React.FC = () => {
                           </span>
                         </div>
                         <p className="truncate text-xs text-[var(--text-muted)]">
-                          {conv.last_preview || translateState(member?.autonomy_state, lang)}
+                          {conv.last_preview || translateState(member?.activity_state ?? member?.autonomy_state, lang)}
                         </p>
                       </div>
                     </button>
@@ -752,7 +756,7 @@ export const ChatView: React.FC = () => {
                   {savedReceipt?.conversation_id === activeConversation.conversation_id && (
                     <div className="text-right">
                       {t.chat.latestSaved}
-                      <WakeStatus message={savedReceipt} displayName={displayName} />
+                      <WakeStatus message={savedReceipt} displayName={displayName} reload={reloadChat} />
                     </div>
                   )}
                 </div>
@@ -792,7 +796,18 @@ export const ChatView: React.FC = () => {
                           <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.body}</ReactMarkdown>
                         </div>
                       </div>
-                      {msg.is_human && <WakeStatus message={msg} displayName={displayName} />}
+                      {msg.is_human && <WakeStatus message={msg} displayName={displayName} reload={reloadChat} />}
+                      {msg.is_human && canSend && (msg.wakes ?? [msg.wake]).some(wake =>
+                        (wake?.activity_state ?? wake?.state) === "failed") && (
+                        <button type="button" className="mt-1 px-1 text-xs text-[var(--accent-fg)] underline disabled:opacity-50"
+                          disabled={!!draft || !!mentions.length || sending || !!uncertainSendOp}
+                          title={t.chat.editHint} onClick={() => {
+                            setDraft(msg.body);
+                            setMentionQuery(null);
+                            composerRef.current?.focus();
+                            pushToast("info", t.chat.editHint);
+                          }}>{t.chat.editResend}</button>
+                      )}
                     </div>
                   </div>
                 ))
