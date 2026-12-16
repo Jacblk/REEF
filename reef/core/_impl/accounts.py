@@ -49,10 +49,17 @@ def reply(status, result=None, reason=None):
     return {"status": status, "result": result, "reason": reason, "operation": None}
 
 
-def account_directory(root, account_id):
+def account_directory(root, account_id, *, owner_human_id=None):
     """Create each credential-directory component with private permissions."""
     identifier(account_id)
-    for path in (root / "accounts", root / "accounts" / account_id):
+    if owner_human_id is not None:
+        identifier(owner_human_id)
+        parts = (root / "humans", root / "humans" / owner_human_id,
+                 root / "humans" / owner_human_id / "accounts",
+                 root / "humans" / owner_human_id / "accounts" / account_id)
+    else:
+        parts = (root / "accounts", root / "accounts" / account_id)
+    for path in parts:
         path.mkdir(mode=0o700, exist_ok=True)
         safe_directory(path)
         if os.name == "posix":
@@ -181,6 +188,8 @@ class AccountStore:
                     or account.get("state") not in {"unverified", "verified"}
                     or account.get("canonical_account_id") not in value["accounts"]):
                 raise ValueError("Invalid account registration")
+            if "owner_human_id" in account:
+                identifier(account["owner_human_id"])
             reference = account.get("account_ref")
             provider = account.get("provider", "OpenAI")
             # Historical OpenAI identities remain readable but never match a Codex route.

@@ -54,6 +54,8 @@ SLOW_ACTIONS = frozenset({
     "subscription_check",
     "account_verify",
     "account_refresh",
+    "human_remove",
+    "human_leave_confirm",
 })
 
 CORE_ALLOWED_ACTIONS = frozenset({
@@ -117,10 +119,17 @@ CORE_ALLOWED_ACTIONS = frozenset({
     "login_start",
     "login_status",
     "login_cancel",
-    # Owner-only reminder mailbox
+    # Per-human reminder mailbox
     "mailbox_status",
     "mailbox_configure",
     "mailbox_disable",
+    # Multi-human management & voluntary departure
+    "humans",
+    "human_add",
+    "human_remove",
+    "human_leave_request",
+    "human_leave_confirm",
+    "human_departure_status",
     # Birth queue & two-step approval
     "birth_submit",
     "birth_precheck",
@@ -166,11 +175,11 @@ SENSITIVE_ARG_KEYS = frozenset({
 })
 
 
-def _make_client(core_root: Path, timeout_seconds: float):
+def _make_client(core_root: Path | None, timeout_seconds: float, *, socket_path: Path | None = None):
     from reef.core import CoreServiceClient
 
     clamped = max(0.1, min(30.0, float(timeout_seconds)))
-    return CoreServiceClient(core_root, timeout_seconds=clamped)
+    return CoreServiceClient(core_root, socket_path=socket_path, timeout_seconds=clamped)
 
 
 def _collect_pages(client, section: str, version: str | None) -> list:
@@ -313,15 +322,19 @@ class DesktopBridge:
 
     def __init__(
         self,
-        core_root: Path,
+        core_root: Path | None = None,
         *,
+        socket_path: Path | None = None,
         client_factory=_make_client,
         input_stream=None,
         output_stream=None,
         priority_workers: int = 4,
         normal_workers: int = 6,
     ):
-        self.core_root = Path(core_root).expanduser()
+        if core_root is None and socket_path is None:
+            raise ValueError("Either core_root or socket_path is required")
+        self.core_root = Path(core_root).expanduser() if core_root is not None else None
+        self.socket_path = Path(socket_path).expanduser() if socket_path is not None else None
         self.client_factory = client_factory
         self.input_stream = input_stream if input_stream is not None else sys.stdin.buffer
         self.output_stream = output_stream if output_stream is not None else sys.stdout.buffer
@@ -364,7 +377,10 @@ class DesktopBridge:
             }
         timeout = SLOW_TIMEOUT_SECONDS if action in SLOW_ACTIONS else DEFAULT_TIMEOUT_SECONDS
         try:
-            client = self.client_factory(self.core_root, timeout)
+            if self.socket_path is not None:
+                client = self.client_factory(self.core_root, timeout, socket_path=self.socket_path)
+            else:
+                client = self.client_factory(self.core_root, timeout)
             if action == "snapshot_bundle":
                 return fetch_snapshot_bundle(client, arguments)
             return client.request(action, **arguments)
@@ -454,10 +470,14 @@ class DesktopBridge:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Owner-private NDJSON stdio bridge for REEF Desktop")
-    parser.add_argument("--root", type=Path, required=True, help="Private Core profile root directory")
+    parser.add_argument("--root", type=Path, default=None, help="Private Core profile root directory")
+    parser.add_argument("--socket", type=Path, default=None,
+                        help="Shared Core control socket path for non-admin SSH clients")
     args = parser.parse_args(argv)
+    if args.root is None and args.socket is None:
+        parser.error("either --root or --socket is required")
 
-    bridge = DesktopBridge(args.root)
+    bridge = DesktopBridge(args.root, socket_path=args.socket)
 
     def _stop(_signum, _frame):
         bridge._stopping.set()

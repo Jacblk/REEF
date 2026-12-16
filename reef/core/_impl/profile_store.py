@@ -16,7 +16,8 @@ from .accounts import identifier, replace_metadata
 LEGACY = "reef-core-v1"
 FORMAT = "reef-core-v2"
 POLICIES = frozenset({"context_policies", "context_windows", "unresolved_context", "request_policies"})
-_RECORDS = POLICIES | {"connections", "member_connections", "creation_intents", "binding_reservations"}
+_RECORDS = POLICIES | {"connections", "member_connections", "creation_intents", "binding_reservations",
+                       "human_defaults"}
 _INDEX = "connection_store"
 
 
@@ -25,7 +26,8 @@ def validate_routes(profile):
     if any(type(profile[key]) is not dict for key in _RECORDS if key in profile):
         raise ValueError("Invalid Core connection section")
     connections = profile.get("connections", {})
-    fields = {"provider", "model", "auth_method", "endpoint", "reasoning_effort", "protocol", "allow_env"}
+    fields = {"provider", "model", "auth_method", "endpoint", "reasoning_effort", "protocol", "allow_env",
+              "owner_human_id"}
     required = {"provider", "model", "auth_method", "endpoint"}
     for name, route in connections.items():
         if (type(name) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name) is None
@@ -34,6 +36,14 @@ def validate_routes(profile):
                 or any(not route[field] for field in required - {"endpoint"})
                 or type(route.get("allow_env", False)) is not bool):
             raise ValueError("Invalid stored connection")
+        if "owner_human_id" in route:
+            identifier(route["owner_human_id"])
+    for human_id, route in profile.get("human_defaults", {}).items():
+        identifier(human_id)
+        if type(route) is not str or route not in connections:
+            raise ValueError("Invalid human default model connection")
+        if connections[route].get("owner_human_id") != human_id:
+            raise ValueError("Human default connection owner mismatch")
     for member, route in profile.get("member_connections", {}).items():
         identifier(member)
         if type(route) is not str or route not in connections:

@@ -1022,3 +1022,24 @@ class MemoryStore:
             original = self._operation(db, context.principal, operation_id)
             return bool(original and json.loads(original["receipt"]) == result
                         and result.get("operation_state") == "completed")
+
+    def purge_member(self, context, member_id):
+        """Securely delete all retained memory records and indexes for a departed human's member."""
+        if type(member_id) is not str or ID.fullmatch(member_id) is None:
+            raise ValueError("A stable member identifier is required")
+        if (not isinstance(context, Context) or context.scope != self.config["scope"]
+                or context.principal == member_id
+                or self.authorize(context, "memories", "purge_member", {"member_id": member_id}, None) is not True):
+            return Outcome("rejected", reason="not_authorized")
+        with self._connect(write=True) as db:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("records", "operations", "sources", "source_epochs", "collections"):
+                if table in tables:
+                    db.execute(f"DELETE FROM {table} WHERE member_id=?", (member_id,))
+            if "memory_terms" in tables:
+                db.execute("DELETE FROM memory_terms WHERE member_id=?", (member_id,))
+            if "memory_usage" in tables:
+                db.execute("DELETE FROM memory_usage WHERE member_id=?", (member_id,))
+            if "growth" in tables:
+                db.execute("DELETE FROM growth WHERE owner=?", (member_id,))
+        return Outcome("known", {"member_id": member_id, "purged": True})

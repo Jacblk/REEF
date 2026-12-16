@@ -137,18 +137,22 @@ class ConversationStore:
     """
 
     def __init__(self, root, *, human_id, member_available, clock=time.time_ns,
-                 history_bytes=HISTORY_BYTES, disk_free=None, fresh_id=None, external_reserve=None):
+                 history_bytes=HISTORY_BYTES, disk_free=None, fresh_id=None, external_reserve=None,
+                 human_available=None):
 
         self.root = safe_directory(root)
         self.human_id = _identifier(human_id)
         if not callable(member_available) or not callable(clock):
             raise ValueError("Conversation authority and clock are required")
+        if human_available is not None and not callable(human_available):
+            raise ValueError("Invalid human availability predicate")
         if fresh_id is not None and not callable(fresh_id):
             raise ValueError("Invalid wake operation ID issuer")
         self._fresh_id = fresh_id
         if type(history_bytes) is not int or history_bytes < 1:
             raise ValueError("Invalid conversation capacity")
         self.member_available, self.clock = member_available, clock
+        self._human_available = human_available
         self._local = threading.local()
         self.history_bytes = history_bytes
         self._external_reserve = external_reserve
@@ -181,6 +185,10 @@ class ConversationStore:
                 conversation_id TEXT PRIMARY KEY, first_id TEXT NOT NULL, second_id TEXT NOT NULL,
                 created_ns INTEGER NOT NULL, first_allows INTEGER NOT NULL DEFAULT 0,
                 second_allows INTEGER NOT NULL DEFAULT 0, UNIQUE(first_id,second_id))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS peer_chat_human_visibility (
+                conversation_id TEXT NOT NULL, target_human_id TEXT NOT NULL,
+                first_allows INTEGER NOT NULL DEFAULT 0, second_allows INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(conversation_id, target_human_id))""")
             db.execute("""CREATE TABLE IF NOT EXISTS receipts (
                 operation_id TEXT PRIMARY KEY, actor TEXT NOT NULL, kind TEXT NOT NULL,
                 fingerprint TEXT NOT NULL, response TEXT NOT NULL, created_ns INTEGER NOT NULL)""")
@@ -279,9 +287,17 @@ class ConversationStore:
             self._prune(db)
             yield
 
+    def is_human(self, actor):
+        return actor == self.human_id or (
+            self._human_available is not None and bool(self._human_available(actor))
+        )
+
+    def _is_human(self, actor):
+        return self.is_human(actor)
+
     def _actor(self, actor):
         _identifier(actor)
-        return actor == self.human_id or self.member_available(actor)
+        return self._is_human(actor) or self.member_available(actor)
 
     def _conversation(self, db, actor, conversation_id):
         _identifier(conversation_id)
@@ -290,7 +306,7 @@ class ConversationStore:
             return row
         peer = db.execute("SELECT * FROM peer_chats WHERE conversation_id=?", (conversation_id,)).fetchone()
         if peer is not None:
-            return self._peer_view(peer, actor)
+            return self._peer_view(db, peer, actor)
         group = db.execute("SELECT * FROM groups WHERE conversation_id=?", (conversation_id,)).fetchone()
         member = self._membership(db, conversation_id, actor)
         if group is None or member is None:
@@ -299,17 +315,31 @@ class ConversationStore:
                 "membership_id": member["membership_id"], "membership_generation": member["generation"],
                 "joined_sequence": member["joined_sequence"]}
 
-    def _peer_view(self, row, actor):
+    def _peer_view(self, db, row, actor):
         parties = [row["first_id"], row["second_id"]]
-        visible = bool(row["first_allows"] and row["second_allows"])
         observer = actor not in parties
-        if observer and (actor != self.human_id or not visible):
-            return None
+        if observer:
+            if not self._is_human(actor):
+                return None
+            if actor == self.human_id:
+                visible = bool(row["first_allows"] and row["second_allows"])
+            else:
+                vis = db.execute(
+                    "SELECT first_allows, second_allows FROM peer_chat_human_visibility "
+                    "WHERE conversation_id=? AND target_human_id=?",
+                    (row["conversation_id"], actor),
+                ).fetchone()
+                visible = bool(vis is not None and vis["first_allows"] and vis["second_allows"])
+            if not visible:
+                return None
+            return {"conversation_id": row["conversation_id"], "kind": "private",
+                    "participant_ids": parties, "created_ns": row["created_ns"],
+                    "human_visible": True, "read_only": True}
+        visible = bool(row["first_allows"] and row["second_allows"])
         result = {"conversation_id": row["conversation_id"], "kind": "private",
                   "participant_ids": parties, "created_ns": row["created_ns"],
-                  "human_visible": visible, "read_only": observer}
-        if not observer:
-            result["your_consent"] = bool(row["first_allows"] if actor == parties[0] else row["second_allows"])
+                  "human_visible": visible, "read_only": False,
+                  "your_consent": bool(row["first_allows"] if actor == parties[0] else row["second_allows"])}
         return result
 
     @staticmethod
@@ -449,12 +479,13 @@ class ConversationStore:
             else:
                 named = json.loads(row["legacy_mentions"])[start:start + _DETAIL_ROWS + 1]
             item["mentions"] = named[:_DETAIL_ROWS]
-            # Only the human sender may correlate a mention with its service receipt.
-            identity = ",operation_id" if actor == self.human_id == row["author_id"] else ""
+            # Only a human sender may correlate a mention with its service receipt.
+            is_human = self._is_human(actor)
+            identity = ",operation_id" if is_human and actor == row["author_id"] else ""
             wakes = db.execute(f"SELECT target_id AS member_id,state,reason{identity} FROM wakes "
                 "WHERE message_id=? AND operation_id IS NOT NULL AND (? OR target_id=?) "
                 "ORDER BY target_id LIMIT ? OFFSET ?",
-                (row["message_id"], actor == self.human_id, actor, _DETAIL_ROWS + 1, start)).fetchall()
+                (row["message_id"], is_human, actor, _DETAIL_ROWS + 1, start)).fetchall()
             item["wakes"] = [dict(wake) for wake in wakes[:_DETAIL_ROWS]]
             more_details = max(len(named), len(wakes)) > _DETAIL_ROWS
         else:
@@ -862,30 +893,32 @@ class ConversationStore:
         _identifier(operation_id)
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_access_unavailable")
-        if actor == member_id:
+        if actor == member_id or not self._actor(member_id):
             return _reply("rejected", reason="member_unavailable")
-        if member_id == self.human_id:
-            member_id = actor
-        if member_id == self.human_id or not self.member_available(member_id):
-            return _reply("rejected", reason="member_unavailable")
-        fingerprint = digest(["open_private", actor, member_id])
+        legacy_admin_agent = (
+            (actor == self.human_id and not self._is_human(member_id))
+            or (member_id == self.human_id and not self._is_human(actor))
+        )
+        fp_target = actor if (legacy_admin_agent and member_id == self.human_id) else member_id
+        fingerprint = digest(["open_private", actor, fp_target])
         with self._database() as db:
             original = self._original(db, actor, operation_id, fingerprint)
             if original is not None:
                 return original
             if reason := self._storage_block(db, 8192, 2):
                 return _reply("rejected", reason=reason)
-            if actor != self.human_id and actor != member_id:
+            if legacy_admin_agent:
+                agent_id = member_id if actor == self.human_id else actor
+                conversation = digest([self.human_id, agent_id, "private"])[0:32]
+                db.execute("INSERT OR IGNORE INTO conversations VALUES (?,?,?,?)",
+                    (conversation, self.human_id, agent_id, self.clock()))
+            else:
                 if collaboration.closed(db, actor, member_id):
                     return _reply("rejected", reason="contact_unavailable")
                 first, second = sorted((actor, member_id))
                 conversation = digest(["peer_private", first, second])[:32]
                 db.execute("INSERT OR IGNORE INTO peer_chats(conversation_id,first_id,second_id,created_ns) "
                            "VALUES (?,?,?,?)", (conversation, first, second, self.clock()))
-            else:
-                conversation = digest([self.human_id, member_id, "private"])[0:32]
-                db.execute("INSERT OR IGNORE INTO conversations VALUES (?,?,?,?)",
-                    (conversation, self.human_id, member_id, self.clock()))
             row = self._conversation(db, actor, conversation)
             result = _reply("known", {**self._view(row), "operation_id": operation_id,
                                       "actor_id": actor, "created": True})
@@ -893,35 +926,79 @@ class ConversationStore:
             return result
 
     @conversation_storage.admitted
-    def human_visibility(self, actor, conversation_id, decision, operation_id):
+    def human_visibility(self, actor, conversation_id, decision, operation_id, *, target_human_id=None):
         _identifier(conversation_id)
         _identifier(operation_id)
-        if not self._actor(actor) or decision not in ("allow", "withdraw"):
+        if target_human_id is not None:
+            _identifier(target_human_id)
+        resolved_target = self.human_id if target_human_id is None else target_human_id
+        if not self._actor(actor) or decision not in ("allow", "withdraw") or not self._is_human(resolved_target):
             return _reply("rejected", reason="conversation_access_unavailable")
-        fingerprint = digest(["human_visibility", actor, conversation_id, decision])
+        fingerprint = (digest(["human_visibility", actor, conversation_id, decision])
+                       if target_human_id is None
+                       else digest(["human_visibility", actor, conversation_id, decision, target_human_id]))
         with self._database() as db:
             original = self._original(db, actor, operation_id, fingerprint)
             if original is not None:
                 return original
             row = db.execute("SELECT * FROM peer_chats WHERE conversation_id=?", (conversation_id,)).fetchone()
-            if row is None or actor not in (row["first_id"], row["second_id"]):
+            if (row is None or actor not in (row["first_id"], row["second_id"])
+                    or self._is_human(row["first_id"]) or self._is_human(row["second_id"])):
                 return _reply("rejected", reason="conversation_access_unavailable")
-            if decision == "allow":
-                field = "first_allows" if actor == row["first_id"] else "second_allows"
-                if row[field]:
-                    return _reply("rejected", reason="visibility_unchanged")
-                if reason := self._storage_block(db, 8192, 2):
-                    return _reply("rejected", reason=reason)
-                db.execute("UPDATE peer_chats SET " + field + "=1 WHERE conversation_id=?", (conversation_id,))
+            field = "first_allows" if actor == row["first_id"] else "second_allows"
+            if resolved_target == self.human_id:
+                if decision == "allow":
+                    if row[field]:
+                        return _reply("rejected", reason="visibility_unchanged")
+                    if reason := self._storage_block(db, 8192, 2):
+                        return _reply("rejected", reason=reason)
+                    db.execute("UPDATE peer_chats SET " + field + "=1 WHERE conversation_id=?", (conversation_id,))
+                else:
+                    if not row["first_allows"] and not row["second_allows"]:
+                        return _reply("rejected", reason="visibility_unchanged")
+                    db.execute("UPDATE peer_chats SET first_allows=0,second_allows=0 WHERE conversation_id=?",
+                               (conversation_id,))
+                    db.execute("DELETE FROM retention WHERE member_id=? AND message_id IN "
+                               "(SELECT message_id FROM messages WHERE conversation_id=?)",
+                               (self.human_id, conversation_id))
+                view = dict(self._conversation(db, actor, conversation_id))
             else:
-                if not row["first_allows"] and not row["second_allows"]:
-                    return _reply("rejected", reason="visibility_unchanged")
-                db.execute("UPDATE peer_chats SET first_allows=0,second_allows=0 WHERE conversation_id=?",
-                           (conversation_id,))
-                db.execute("DELETE FROM retention WHERE member_id=? AND message_id IN "
-                           "(SELECT message_id FROM messages WHERE conversation_id=?)", (self.human_id, conversation_id))
-            response = _reply("known", {**self._conversation(db, actor, conversation_id),
-                              "actor_id": actor, "operation_id": operation_id})
+                vis = db.execute(
+                    "SELECT first_allows, second_allows FROM peer_chat_human_visibility "
+                    "WHERE conversation_id=? AND target_human_id=?",
+                    (conversation_id, resolved_target),
+                ).fetchone()
+                cur_first = int(vis["first_allows"]) if vis is not None else 0
+                cur_second = int(vis["second_allows"]) if vis is not None else 0
+                if decision == "allow":
+                    if (cur_first if field == "first_allows" else cur_second):
+                        return _reply("rejected", reason="visibility_unchanged")
+                    if reason := self._storage_block(db, 8192, 2):
+                        return _reply("rejected", reason=reason)
+                    new_first = 1 if field == "first_allows" else cur_first
+                    new_second = 1 if field == "second_allows" else cur_second
+                    db.execute(
+                        "INSERT INTO peer_chat_human_visibility(conversation_id,target_human_id,first_allows,second_allows) "
+                        "VALUES (?,?,?,?) ON CONFLICT(conversation_id,target_human_id) DO UPDATE SET "
+                        "first_allows=excluded.first_allows, second_allows=excluded.second_allows",
+                        (conversation_id, resolved_target, new_first, new_second),
+                    )
+                else:
+                    if not cur_first and not cur_second:
+                        return _reply("rejected", reason="visibility_unchanged")
+                    db.execute(
+                        "DELETE FROM peer_chat_human_visibility WHERE conversation_id=? AND target_human_id=?",
+                        (conversation_id, resolved_target),
+                    )
+                    db.execute("DELETE FROM retention WHERE member_id=? AND message_id IN "
+                               "(SELECT message_id FROM messages WHERE conversation_id=?)",
+                               (resolved_target, conversation_id))
+                    new_first, new_second = 0, 0
+                view = dict(self._conversation(db, actor, conversation_id))
+                view["target_human_id"] = resolved_target
+                view["human_visible"] = bool(new_first and new_second)
+                view["your_consent"] = bool(new_first if field == "first_allows" else new_second)
+            response = _reply("known", {**view, "actor_id": actor, "operation_id": operation_id})
             self._record(db, actor, "human_visibility", operation_id, fingerprint, response)
             return response
 
@@ -940,10 +1017,21 @@ class ConversationStore:
                 ON m.conversation_id=g.conversation_id WHERE m.member_id=? AND m.left_ns IS NULL
                 AND g.conversation_id>? ORDER BY g.conversation_id LIMIT 33""", (actor, cursor)).fetchall()
             views = [self._view(row) for row in rows]
-            peers = db.execute("""SELECT * FROM peer_chats WHERE conversation_id>? AND
-                (first_id=? OR second_id=? OR (? AND first_allows AND second_allows))
-                ORDER BY conversation_id LIMIT 33""", (cursor, actor, actor, actor == self.human_id))
-            views.extend(self._peer_view(row, actor) for row in peers)
+            if actor == self.human_id:
+                peers = db.execute("""SELECT * FROM peer_chats WHERE conversation_id>? AND
+                    (first_id=? OR second_id=? OR (first_allows AND second_allows))
+                    ORDER BY conversation_id LIMIT 33""", (cursor, actor, actor))
+            elif self._is_human(actor):
+                peers = db.execute("""SELECT * FROM peer_chats WHERE conversation_id>? AND
+                    (first_id=? OR second_id=? OR EXISTS (
+                        SELECT 1 FROM peer_chat_human_visibility v
+                        WHERE v.conversation_id=peer_chats.conversation_id
+                          AND v.target_human_id=? AND v.first_allows=1 AND v.second_allows=1
+                    )) ORDER BY conversation_id LIMIT 33""", (cursor, actor, actor, actor))
+            else:
+                peers = db.execute("""SELECT * FROM peer_chats WHERE conversation_id>? AND
+                    (first_id=? OR second_id=?) ORDER BY conversation_id LIMIT 33""", (cursor, actor, actor))
+            views.extend(self._peer_view(db, row, actor) for row in peers)
             views += [self._view(self._conversation(db, actor, row[0])) for row in groups]
             views.sort(key=lambda row: row["conversation_id"])
             visible = views[:32]
@@ -1048,7 +1136,7 @@ class ConversationStore:
                     return _reply("rejected", reason="membership_conflict")
                 participants = [row[0] for row in db.execute("SELECT member_id FROM group_members "
                     "WHERE conversation_id=? AND left_ns IS NULL ORDER BY member_id", (conversation_id,))]
-                targets = [member for member in mentions if member not in (actor, self.human_id)]
+                targets = [member for member in mentions if member != actor and not self._is_human(member)]
             else:
                 if mentions or membership_id is not None:
                     return _reply("rejected", reason="private_mentions_not_supported")
@@ -1056,13 +1144,26 @@ class ConversationStore:
                     if conversation["read_only"]:
                         return _reply("rejected", reason="conversation_read_only")
                     participants = list(conversation["participant_ids"])
+                    observers = []
                     if conversation["human_visible"]:
-                        participants.append(self.human_id)
+                        observers.append(self.human_id)
+                    for obs_row in db.execute(
+                        "SELECT target_human_id FROM peer_chat_human_visibility "
+                        "WHERE conversation_id=? AND first_allows=1 AND second_allows=1 ORDER BY target_human_id",
+                        (conversation_id,),
+                    ):
+                        obs_id = obs_row[0]
+                        if self._is_human(obs_id) and obs_id not in participants and obs_id not in observers:
+                            observers.append(obs_id)
+                    observer_set = set(observers)
+                    participants.extend(observers)
                 else:
+                    observer_set = set()
                     participants = [conversation["human_id"], conversation["member_id"]]
-                targets = [participant for participant in participants if participant not in (actor, self.human_id)]
-                if any(collaboration.closed(db, actor, peer) for peer in participants if peer != actor
-                       and not ("participant_ids" in conversation.keys() and peer == self.human_id)):
+                targets = [participant for participant in participants
+                           if participant != actor and not self._is_human(participant)]
+                if any(collaboration.closed(db, actor, peer) for peer in participants
+                       if peer != actor and peer not in observer_set):
                     return _reply("rejected", reason="contact_unavailable")
             accepted_ns = self.clock()
             message_id = digest(["message", actor, operation_id])[:32]
@@ -1315,7 +1416,7 @@ class ConversationStore:
     def context(self, member_id, wake_operation_id):
         """Resolve only the original directed wake's currently readable conversation."""
         _identifier(wake_operation_id)
-        if member_id == self.human_id or not self._actor(member_id):
+        if self._is_human(member_id) or not self._actor(member_id):
             return _reply("rejected", reason="conversation_source_unavailable")
         with self._database() as db:
             self._prune(db)
@@ -1394,7 +1495,7 @@ class ConversationStore:
         work for the same recipient. Unmentioned members can independently
         consider an ordinary group message under their adopted wake rules.
         """
-        if member_id == self.human_id or not self._actor(member_id):
+        if self._is_human(member_id) or not self._actor(member_id):
             return {"messages": [], "invitations": []}
         with self._database() as db:
             self._prune(db)
@@ -1422,7 +1523,7 @@ class ConversationStore:
 
     def autonomous_source_valid(self, member_id, source, *, admitted=False):
         """Recheck the exact source interval at each activity dispatch boundary."""
-        if (member_id == self.human_id or not self._actor(member_id) or type(source) is not dict
+        if (self._is_human(member_id) or not self._actor(member_id) or type(source) is not dict
                 or source.get("kind") not in {"message", "invitation"}):
             return False
         with self._database() as db:
@@ -1474,3 +1575,83 @@ class ConversationStore:
                 result["physical"] = conversation_storage.snapshot(db, self.disk_free, self._external_reserve)
 
             return _reply("known", result)
+
+    def purge_groups_owned_by(self, owner_id):
+        """Close and thoroughly purge all data of every group owned by a departing actor."""
+        _identifier(owner_id)
+        with self._database() as db:
+            groups = [row[0] for row in db.execute(
+                "SELECT conversation_id FROM groups WHERE owner_id=? ORDER BY conversation_id",
+                (owner_id,),
+            )]
+            purged_messages = 0
+            for gid in groups:
+                purged_messages += db.execute(
+                    "SELECT count(*) FROM messages WHERE conversation_id=?", (gid,)
+                ).fetchone()[0]
+                db.execute("DELETE FROM message_parts WHERE conversation_id=?", (gid,))
+                db.execute(
+                    "DELETE FROM group_delivery WHERE send_operation_id IN "
+                    "(SELECT operation_id FROM messages WHERE conversation_id=?)",
+                    (gid,),
+                )
+                db.execute(
+                    "DELETE FROM wakes WHERE message_id IN "
+                    "(SELECT message_id FROM messages WHERE conversation_id=?)",
+                    (gid,),
+                )
+                db.execute(
+                    "DELETE FROM retention WHERE message_id IN "
+                    "(SELECT message_id FROM messages WHERE conversation_id=?)",
+                    (gid,),
+                )
+                db.execute("DELETE FROM messages WHERE conversation_id=?", (gid,))
+                db.execute("DELETE FROM group_invitations WHERE conversation_id=?", (gid,))
+                db.execute("DELETE FROM group_members WHERE conversation_id=?", (gid,))
+                db.execute("DELETE FROM groups WHERE conversation_id=?", (gid,))
+                # Scrub receipts belonging to this purged group so titles/rosters leave no residue.
+                for receipt in db.execute(
+                    "SELECT operation_id, response FROM receipts WHERE response LIKE ?",
+                    (f'%{gid}%',),
+                ).fetchall():
+                    try:
+                        parsed = json.loads(receipt["response"])
+                    except Exception:
+                        continue
+                    res = parsed.get("result")
+                    if isinstance(res, dict) and res.get("conversation_id") == gid:
+                        db.execute("DELETE FROM receipts WHERE operation_id=?", (receipt["operation_id"],))
+            return _reply("known", {
+                "owner_id": owner_id,
+                "purged_groups": groups,
+                "purged_messages": purged_messages,
+            })
+
+    def purge_actor_data(self, actor_id):
+        """Remove a departing actor's memberships, retained copies, drafts, and pending offers."""
+        _identifier(actor_id)
+        now = self.clock()
+        with self._database() as db:
+            joined = [row[0] for row in db.execute(
+                "SELECT conversation_id FROM group_members WHERE member_id=? AND left_ns IS NULL",
+                (actor_id,),
+            )]
+            for gid in joined:
+                self._depart(db, gid, actor_id)
+                db.execute("UPDATE groups SET version=version+1 WHERE conversation_id=?", (gid,))
+            db.execute("UPDATE group_invitations SET state='revoked',decision_ns=? "
+                       "WHERE (inviter_id=? OR recipient_id=?) AND state='pending'",
+                       (now, actor_id, actor_id))
+            db.execute("UPDATE wakes SET state='refused',reason='member_unavailable',updated_ns=? "
+                       "WHERE target_id=? AND state='pending'", (now, actor_id))
+            db.execute("DELETE FROM peer_chat_human_visibility WHERE target_human_id=?", (actor_id,))
+            db.execute("DELETE FROM message_parts WHERE actor=?", (actor_id,))
+            db.execute("DELETE FROM retention WHERE member_id=?", (actor_id,))
+            db.execute("DELETE FROM messages WHERE NOT EXISTS "
+                       "(SELECT 1 FROM retention r WHERE r.message_id=messages.message_id)")
+            db.execute("DELETE FROM published_contacts WHERE member_id=?", (actor_id,))
+            db.execute("DELETE FROM closed_contacts WHERE actor_id=? OR peer_id=?", (actor_id, actor_id))
+            db.execute("UPDATE offers SET state='revoked',decision_ns=?,terms=NULL "
+                       "WHERE (inviter_id=? OR recipient_id=?) AND state='pending'",
+                       (now, actor_id, actor_id))
+            return _reply("known", {"actor_id": actor_id, "departed_groups": joined})

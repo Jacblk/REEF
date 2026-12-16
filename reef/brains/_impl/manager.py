@@ -835,3 +835,92 @@ class BrainManager:
     def _answer(db, key):
         return "".join(json.loads(row[0]).get("text", "") for row in db.execute(
             "SELECT payload FROM events WHERE operation_key=? ORDER BY sequence", (key,)))
+
+    @classmethod
+    def purge_member(cls, root, harness_root, member_id):
+        """Delete durable brain, harness, and opt-in session data for a departed human's member."""
+        import os
+        import re
+        import shutil
+        import stat
+        from reef._foundation import check_sqlite_sidecars
+        if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
+            raise ValueError("A stable member identifier is required")
+        root = safe_directory(root)
+        harness_root = safe_directory(harness_root)
+
+        def _verify_db(db_path):
+            info = db_path.lstat()
+            if (db_path.is_symlink() or db_path.resolve() != db_path
+                    or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+                raise PermissionError("Brain database is missing or redirected")
+            if os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
+                raise PermissionError("Brain database permissions differ")
+            check_sqlite_sidecars(db_path)
+
+        brains_db = root / "brains.sqlite"
+        if os.path.lexists(brains_db):
+            _verify_db(brains_db)
+            with closing(sqlite3.connect(brains_db.as_uri() + "?mode=rw", uri=True, timeout=5,
+                                         isolation_level=None)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("PRAGMA secure_delete=ON")
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    op_keys = [row[0] for row in db.execute(
+                        "SELECT operation_key FROM operations WHERE member_id=?", (member_id,))]
+                    tables = {row[0] for row in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'")}
+                    if "transcript_retention" in tables and op_keys:
+                        db.executemany("DELETE FROM transcript_retention WHERE operation_key=?",
+                                       [(key,) for key in op_keys])
+                    if "receipt_profiles" in tables and op_keys:
+                        db.executemany("DELETE FROM receipt_profiles WHERE operation_key=?",
+                                       [(key,) for key in op_keys])
+                    db.execute("DELETE FROM permissions WHERE member_id=?", (member_id,))
+                    db.execute("DELETE FROM events WHERE member_id=?", (member_id,))
+                    db.execute("DELETE FROM operations WHERE member_id=?", (member_id,))
+                    db.execute("DELETE FROM bindings WHERE member_id=?", (member_id,))
+                    db.commit()
+                except BaseException:
+                    db.rollback()
+                    raise
+        harness_db = harness_root / "harness.sqlite"
+        if os.path.lexists(harness_db):
+            _verify_db(harness_db)
+            with closing(sqlite3.connect(harness_db.as_uri() + "?mode=rw", uri=True, timeout=5,
+                                         isolation_level=None)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("PRAGMA secure_delete=ON")
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    turn_keys = []
+                    for row in db.execute("SELECT turn_key, identity FROM turns"):
+                        try:
+                            ident = json.loads(row["identity"])
+                        except Exception:
+                            continue
+                        if isinstance(ident, dict) and ident.get("member_id") == member_id:
+                            turn_keys.append((row["turn_key"],))
+                    tables = {row[0] for row in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'")}
+                    if turn_keys:
+                        db.executemany("DELETE FROM interruptions WHERE turn_key=?", turn_keys)
+                        if "turn_audit" in tables:
+                            db.executemany("DELETE FROM turn_audit WHERE turn_key=?", turn_keys)
+                        db.executemany("DELETE FROM turns WHERE turn_key=?", turn_keys)
+                    db.commit()
+                except BaseException:
+                    db.rollback()
+                    raise
+        session_dir = root.parent / "sessions" / member_id
+        if os.path.lexists(session_dir):
+            if session_dir.is_symlink():
+                raise PermissionError("Member session directory cannot be a symlink")
+            if session_dir.resolve().parent == (root.parent / "sessions").resolve():
+                shutil.rmtree(session_dir)
+        return {"member_id": member_id, "purged": True}

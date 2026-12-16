@@ -719,3 +719,33 @@ class MemberRegistry:
                 return Outcome("rejected", reason="not_authorized")
         self.checkpoint("activate_dispatched")
         return self._original(context, operation_id)
+
+    def purge_member_private_state(self, context, member_id):
+        """Remove a departed human's member private directory while keeping its minimal B17 tombstone."""
+        import os
+        import shutil
+        if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
+            raise ValueError("A stable member identifier is required")
+        with self._connect(write=True) as database:
+            configuration = self._configuration(database)
+            if (not self._capacity_operator(database, context, configuration)
+                    or not self._allowed(context, "remove", {"member_id": member_id}, None)):
+                return Outcome("rejected", reason="not_authorized")
+            row = self._member(database, member_id)
+            if row is not None and row["identity_state"] != "removed":
+                database.execute("UPDATE members SET identity_state='removed' WHERE member_id=?", (member_id,))
+        private_root = self.root / "private"
+        target = private_root / member_id
+        private_purged = False
+        if os.path.lexists(target):
+            if target.is_symlink():
+                raise PermissionError("Private member directory cannot be a symlink")
+            if target.resolve().parent != private_root.resolve():
+                raise PermissionError("Private member directory escapes registry")
+            shutil.rmtree(target)
+            private_purged = True
+        return Outcome("known", {
+            "member_id": member_id,
+            "identity_state": "removed" if row is not None else "absent",
+            "private_purged": private_purged,
+        })
