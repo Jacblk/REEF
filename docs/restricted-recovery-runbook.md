@@ -85,6 +85,70 @@ The two over-target flags describe this run only. The deployment drill's
 own timer starts with files already retrieved. Do not add overlapping
 intervals or substitute a small fixture measurement for operational evidence.
 
+## Verify an encrypted repository
+
+Use the opt-in [restic adapter](../tools/restic_recovery.py) on an independent
+POSIX custody host. Use a stable restic release with JSON integrity reports
+(0.18.0 or newer). The adapter checks the version before upload. The archive
+job pins 0.20.0. Run the adapter from a trusted checkout.
+It accepts an existing repository at a local or mounted absolute path. Use a
+separate failure domain for deployment. The adapter serializes cooperating
+writers on that filesystem. Choose one writer and storage with working file
+locks. Reserve enough space for a verified input copy and full restored copy.
+Protect and inventory scratch storage as plaintext, including after a crash.
+
+A custodian prepares the repository and independently records its **full**
+ID. Provide `RESTIC_PASSWORD_FILE` through the custodian's environment. Keep
+the regular password file at mode `0600`, never as a command-line value.
+Use separate owner-only directories at mode `0700` for the repository,
+scratch and authorized input. Obtain the exact REEF digest independently.
+Check current rights and disposal records before every publication or
+recovery. Authorization to retain the snapshot must still be valid.
+
+```sh
+python -B -m tools.restic_recovery --repository "$REPOSITORY" \
+  --repository-id "$PINNED_REPOSITORY_ID" --scratch "$SCRATCH" \
+  --digest "$TRUSTED_MANIFEST_SHA256" publish --bundle "$RECOVERY_BUNDLE"
+```
+
+The adapter verifies the authorized REEF projection, stages a private copy
+and supplies an explicit file list to restic. The original export ID tags
+the snapshot. A repeated publication checks an existing unique snapshot.
+Conflicting, partial or ambiguous evidence cannot establish success.
+The adapter runs `restic check --read-data`, materializes the exact snapshot
+with `restore --verify` and checks its REEF manifest and every part again.
+Keep the resulting JSON in an independently authenticated append-only
+inventory. Record the repository and snapshot IDs, profile and scope,
+original operation ID, capture time, REEF digest, verification time
+(`verified_at_ns`) and the observed `restic_version`.
+
+On an isolated recovery host, use the independent record and an unused
+private view location. Keep the same staging ID for a repeat check.
+
+```sh
+python -B -m tools.restic_recovery --repository "$REPOSITORY" \
+  --repository-id "$PINNED_REPOSITORY_ID" --scratch "$SCRATCH" \
+  --digest "$TRUSTED_MANIFEST_SHA256" restore --snapshot "$SNAPSHOT_ID" \
+  --destination "$RECOVERY_VIEW" --operation-id "$RESTORE_OPERATION_ID"
+```
+
+A failed command reports `unknown` and exits nonzero. Check for partial
+publication before taking any further action. A successful command proves
+one integrity check. It cannot authorize a read or certify the former
+owner has stopped. Apply the independent controls and fencing procedure
+below. Never activate the staged view as a Core profile.
+
+For an opted-in deployment, the independent operator owns the schedule.
+Run often enough that the most recent **verified** capture stays within
+one hour, including transfer and readback. Alarm on missing inventory,
+failed checks or stale age per profile and scope. Record the separate
+four-hour management and read-only recovery objective from availability of
+prerequisites. Track all 24 hourly, seven daily and four weekly retention
+slots, earlier rights deadlines, key custody, replicas and authorized
+disposal. The tool never initializes, schedules, rotates or deletes
+snapshots. The archive CI job tests it with synthetic data and a temporary
+repository on one machine.
+
 ## If the original host is lost
 
 This procedure defines a **restricted** recovery decision for an opted-in

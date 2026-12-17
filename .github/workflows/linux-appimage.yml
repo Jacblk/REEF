@@ -67,6 +67,11 @@ jobs:
           deb="reef-desktop_${TAG#v}_amd64.deb"
           test -x "$image"
           test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          app=$(realpath "$image")
+          (cd "$RUNNER_TEMP" && "$app" --appimage-extract 'resources/*' >/dev/null)
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/combined-deb"
+          python3 -IB ../../tools/release/check.py --combined-resources "$RUNNER_TEMP/squashfs-root/resources"
+          python3 -IB ../../tools/release/check.py --combined-resources "$RUNNER_TEMP/combined-deb/opt/Reef/resources"
           sha256sum "$image" "$deb" Reef-Debian-sources.tar > SHA256SUMS
           digest=$(sha256sum SHA256SUMS | cut -d' ' -f1)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"

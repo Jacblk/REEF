@@ -7,8 +7,10 @@ headers, name namespace tools, or map ChatGPT subscription error codes.
 import json
 import re
 
-from reef.brains.contracts import ModelStepError
-from reef.brains._impl.model import _invalid_number, _json_object, _refusal_error, _refusal_reason
+from reef.brains.contracts import ModelStepError, provider_diagnostic
+from reef.brains._impl.auth import AuthRequired
+from reef.brains._impl.model import (_check_direct_status, _invalid_number, _json_object,
+                                     _refusal_error, _refusal_reason)
 
 
 class StreamTerminalFailure(Exception):
@@ -48,8 +50,26 @@ def _contains_secret(value, secret):
     return False
 
 
-def direct_result(parse, data, secret):
+def direct_result(parse, data, secret, status, response_info):
     """Only authenticated endpoints can supply billing or authentication evidence."""
+    try:
+        _check_direct_status(status, data if secret else None)
+        return _direct_stream(parse, data, secret)
+    except (AuthRequired, ModelStepError) as error:
+        if secret:
+            diagnostic = provider_diagnostic({
+                "code": str(error), "phase": "response" if status == 200 else "http_admission",
+                "http_status": status, "request_id": response_info.get("request_id")})
+            if diagnostic is not None:
+                if secret in diagnostic.get("request_id", ""):
+                    del diagnostic["request_id"]
+                if "request_id" in diagnostic:
+                    error.request_id = diagnostic["request_id"]
+                error.provider_observation = diagnostic
+        raise
+
+
+def _direct_stream(parse, data, secret):
     echoed = bool(secret and secret.encode("ascii") in data)
     try:
         result = parse(data)

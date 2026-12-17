@@ -197,7 +197,7 @@ class CoreRuntimeTests(unittest.TestCase):
     def discover(self, session):
         discovered = session.execute("tools", {"version": 1, "action": "discover", "arguments": {}})
         self.assertEqual([item["name"] for item in discovered["result"]["capabilities"]],
-                         ["autonomy", "collaboration", "conversations", "habitat", "memories",
+                         ["autonomy", "collaboration", "containment", "conversations", "habitat", "memories",
                           "resources", "workspace"])
         connected = session.execute("tools", {"version": 1, "action": "connect",
                                                "arguments": {"capability": "workspace"}})
@@ -288,6 +288,26 @@ class CoreRuntimeTests(unittest.TestCase):
         self.assertEqual(self.credential_binds, [])
         self.assertEqual(self.driver.launches, [])
 
+    def test_purging_completed_turns_preserves_another_members_shared_receipt(self):
+        from contextlib import closing
+        import sqlite3
+        from reef.brains import BrainManager
+
+        first, second = self.member("First", start=False), self.member("Second", start=False)
+        for member in (first, second):
+            operation = uuid4().hex
+            self.steps.append(self.final("An independent answer."))
+            reply = self.core.brain(member, "run", operation_id=operation,
+                                    objective="Work privately.", wait_seconds=10)
+            self.assertEqual(reply["result"]["operation_state"], "completed", reply)
+        expected = self.core.brain(second, "lookup", operation_id=operation)
+        self.assertEqual(expected["status"], "known", expected)
+        BrainManager.purge_member(self.root / "brains", self.root / "harness", first)
+        self.assertEqual(self.reopen().brain(second, "lookup", operation_id=operation), expected)
+        with closing(sqlite3.connect(self.root / "harness" / "harness.sqlite")) as db:
+            owners = {json.loads(row[0])[2] for row in db.execute("SELECT identity FROM turns")}
+            self.assertEqual(owners, {second})
+
     def test_member_model_context_never_inherits_another_members_turn(self):
         first, second = self.member("First"), self.member("Second")
         self.steps.extend((self.final("First confidential answer"), self.final("Second independent answer")))
@@ -323,6 +343,40 @@ class CoreRuntimeTests(unittest.TestCase):
             Core.provision(self.folder / "new", image=self.folder / "trixie.raw", disk_mb=32,
                            principal=self.principal, oauth_profile=self.folder / "old")
 
+    def test_member_tool_routes_a_peer_stop_through_review_and_a_self_stop_releases_its_worker(self):
+        reviews = []
+
+        class Reviewer:
+            def evaluate(self, projection, candidates, *, purpose, **binding):
+                if purpose == "member_control":
+                    reviews.append(projection)
+                    return {"status": "selected", "candidate_id": "approve", "reason": "eligible"}
+                return {"status": "selected", "candidate_id": candidates[0]["id"], "reason": "eligible"}
+
+        requester, target = self.member(), self.member("Basil")
+        self.factories["decision_model"] = Reviewer()
+        self.core = self.reopen()
+        for subject in (target, requester):
+            request = {"control": "suspend", "scope": "member_execution", "reason": "pause the activity",
+                       "expires_at_ns": time.time_ns() + 60_000_000_000}
+            if subject != requester:
+                request["member_id"] = subject
+            self.steps.extend((self.choose("tools.discover", {}, "discover"),
+                               self.choose("tools.connect", {"capability": "containment"}, "connect"),
+                               self.choose("containment.request", request, "control")))
+            if subject != requester:
+                self.steps.append(self.final("Checked the decision."))
+            result = self.core.brain(requester, "run", operation_id=uuid4().hex, objective="Request a pause.",
+                                     wait_seconds=10)
+            self.assertEqual(result["status"], "known", result)
+            self.assertEqual(result["result"]["operation_state"],
+                             "cancelled" if subject == requester else "completed", result)
+            self.assertIsNone(self.core._resources.owner(requester))
+            self.assertFalse(self.steps)
+            self.assertTrue(self.core.decision_status(subject)["result"]["admissions_closed"])
+        self.assertEqual([item["subject_member_id"] for item in reviews], [target, requester])
+        self.assertTrue(all(item["requester_member_id"] == requester for item in reviews))
+
     def test_model_discovers_connects_creates_and_runs_script_through_real_harness(self):
         member_id = self.member()
         script = "from pathlib import Path\nassert 19 + 23 == 42\nPath('result.txt').write_text(str(19 + 23))\nprint(42)\n"
@@ -347,8 +401,10 @@ class CoreRuntimeTests(unittest.TestCase):
         for request in self.model_requests:
             self.assertFalse(any(tool["description"].startswith(("habitats.", "oauth.")) for tool in request["tools"]))
         observed = self.core.brain(member_id, "events")
-        self.assertEqual([item["text"] for item in observed["result"]["events"]],
-                         ["Created and checked the result: 42."])
+        event, = observed["result"]["events"]
+        self.assertEqual(event["kind"], "output")
+        self.assertTrue(event["content_cleared"])
+        self.assertNotIn("text", event)
         self.core = self.reopen()
         replay = self.core.brain(member_id, "run", operation_id=operation_id, objective=objective, wait_seconds=10)
         self.assertEqual(replay["result"]["operation_state"], "completed")

@@ -3,6 +3,7 @@
 import hashlib
 from contextlib import contextmanager, ExitStack, nullcontext
 from dataclasses import asdict
+import errno
 import json
 import logging
 import math
@@ -29,6 +30,7 @@ from reef.members import MemberRegistry, MembersAdapter, retention_allows_activi
 from reef.memories import MemoryStore, RevisionKeys, MemoriesAdapter, SyntheticMemoryProfile, OrdinaryMemoryProfile
 from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, ConnectionConflict,
                            build_adapter_factory, catalog_supported, validate_api_route,
+                           configure_effort, effective_effort, effort_choices,
                            find_provider, find_service, loopback_endpoint,
                            preset_catalog, protocol_for, validate_catalog)
 from . import context_policies, state_loss
@@ -88,7 +90,8 @@ def linux_identity():
 
 
 @contextmanager
-def _configuration_lock(root):
+def _configuration_lock(root, *, shared=False):
+    """Habitat operations pin defaults as readers. Profile changes remain exclusive."""
     path = _private_root(root) / "configuration.lock"
     flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -106,13 +109,32 @@ def _configuration_lock(root):
             if os.fstat(descriptor).st_size == 0:
                 os.write(descriptor, b"\0")
             os.lseek(descriptor, 0, os.SEEK_SET)
-            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            try:
+                msvcrt.locking(descriptor, msvcrt.LK_NBRLCK if shared else msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if shared and exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise BlockingIOError("Configuration busy") from exc
+                raise
         else:
             import fcntl
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+            fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
         yield
     finally:
         os.close(descriptor)
+
+
+@contextmanager
+def _habitat_guard(root):
+    # Only acquisition failure proves that no effect was dispatched. A busy
+    # resource reported by the command itself may follow a committed change.
+    with ExitStack() as locks:
+        try:
+            locks.enter_context(_configuration_lock(root, shared=True))
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 def _opt_in_store_bytes(path):
@@ -327,11 +349,14 @@ class Core:
             self.root, decision_model, clock=self._decision_clock,
             principal=self.context.principal, commit_birth=self._commit_birth_member,
             read_member=self._registered_member, halt_member=self._halt_member_execution,
+            requester_available=lambda member: (self._member_available(member)
+                and self.humans.is_active(self.humans.member_creator(member))),
             check_birth_capacity=self._check_birth_capacity,
             birth_reminder_sender=birth_reminder_sender,
             lookup_birth=self._lookup_birth_member,
             host_exhaustion=self._freeze_host_admissions,
             resource_revision=self._resources.revision,
+            join_resources=self._resources.join_lifecycle,
             sealed_member=self._retain_sealed_member,
             release_sealed=self._release_sealed_member,
             birth_admission=self._resources.request_birth_admission,
@@ -552,7 +577,9 @@ class Core:
         if not self.conversations_enabled or not turn_id:
             return []
         result = store(self).context(member_id, turn_id)
-        return (result.get("result") or {}).get("messages", [])
+        context = result.get("result") or {}
+        return [dict(message, directed_trigger=message["message_id"] == context["trigger_message_id"])
+                for message in context.get("messages", [])]
 
     def conversation_invitation_valid(self, member_id, invitation_id, expires_ns):
         """Verify the original recipient and lifetime of observed invitation data."""
@@ -570,22 +597,22 @@ class Core:
         return store(self).admission(member_id) if self.conversations_enabled else nullcontext()
 
     @owned_mutation
-    def _maintain_chat_records(self):
+    def _maintain_chat_records(self, *, background=False):
         if not self.conversations_enabled:
             return {"state": "not_enabled"}
         if not (self.root / "conversations").exists() and not getattr(self, "_conversations_fault", None):
             return {"state": "unused"}
         from .chat import store
 
-        reclaimed = store(self).maintenance()
+        reclaimed = store(self).maintenance(background=background)
         return {"state": "available", "observed_at_ns": time.time_ns(), "history": reclaimed}
 
     @owned_mutation
-    def maintain_conversations(self):
+    def maintain_conversations(self, *, background=False):
         """Expire transient text without dispatching or resolving original effects."""
         from .ordinary_memory import OrdinaryMemoryContext
 
-        result = self._maintain_chat_records()
+        result = self._maintain_chat_records(background=background)
         if result["state"] != "available":
             return result
 
@@ -615,7 +642,9 @@ class Core:
 
     def _stop_pressure_habitat(self, member_id, start_id, operation_id, expires_at_ns):
         """Bind an authorized pressure stop to the observed original VM."""
-        with _configuration_lock(self.root):
+        with _habitat_guard(self.root) as locked:
+            if not locked:
+                return None
             current = self.habitats.allocation(self.context, member_id)
             if current.start_id == start_id and current.state == "running" and self.habitats.verify(current):
                 return self.habitats.execute(self.context, "stop", {"member_id": member_id}, operation_id,
@@ -640,15 +669,16 @@ class Core:
         return self._resources.observe_retained_release(kind, reference, released_bytes, operation_id)
 
     @owned_mutation
-    def observe_resources(self, account_id, observation, operation_id):
+    def observe_resources(self, account_id, observation, operation_id, *, expected_account_ref=None):
         """Import trusted route evidence; the desktop cannot manufacture it.
 
-        OAuth identity and historical inference success do not establish
-        included-only coverage.
+        A feed sample stays bound to the verified account that supplied it.
+        Identity alone cannot establish current provider access.
         """
         self._current()
         account = self._accounts.account(self._accounts.read(), account_id)
-        if not account.get("account_ref"):
+        if (not account.get("account_ref") or expected_account_ref is not None
+                and (account.get("state") != "verified" or account["account_ref"] != expected_account_ref)):
             return account_reply("rejected", reason="account_identity_unverified")
         if self._codex.applies(account):
             return account_reply("rejected", reason="codex_cli_check_required")
@@ -699,7 +729,7 @@ class Core:
             return self._resources.purge(selected, profile=self.profile["profile_id"],
                 confirmation=confirmation)
 
-    def resource_snapshot(self, member_id=None, *, actor_human_id=None):
+    def resource_snapshot(self, member_id=None, *, actor_human_id=None, status_stopped=None):
         """Read authoritative scoped facts without inference or credential I/O."""
         self._current()
         if member_id is not None and not self._member_available(member_id):
@@ -735,7 +765,7 @@ class Core:
             blocked = ("host_exhaustion_admission_frozen" if result["admission_frozen"] else
                        "resource_ledger_capacity" if result["ledger_storage"]["admission_closed"] else None)
             result["capacity"], result["host_observation"] = self._capacity(
-                result["supply"], result["occupancy"]["workers"], blocked=blocked)
+                result["supply"], result["occupancy"]["workers"], blocked=blocked, status_stopped=status_stopped)
         result["history"] = {"per_member_bytes": 1073741824, "maximum_age_seconds": 604800,
                              "used_bytes": None, "state": "not_implemented"}
         result["lasting_memory"] = {"used_bytes": None, "member_ceiling_bytes": None,
@@ -806,7 +836,8 @@ class Core:
                 routes = ((binding["account_ref"], binding["account_id"]),)
         return self._resources.events(cursor, member_id=member_id, authorized_routes=routes)
 
-    def _capacity(self, supply, occupied, *, blocked=None, peaks=None, deployment=False, launching=None):
+    def _capacity(self, supply, occupied, *, blocked=None, peaks=None, deployment=False, launching=None,
+                  status_stopped=None):
         from .measurements import observe_host
         from .worker_capacity import assess
         vm, commitments = launching, ()
@@ -815,7 +846,7 @@ class Core:
                 memory, cpus = self.habitats.configured_peaks(self.context)
                 vm = (max(memory, self.profile["memory_mb"]), max(cpus, self.profile["vcpus"]))
             else:
-                commitments = self.habitats.runtime_commitments(self.context)
+                commitments = self.habitats.runtime_commitments(self.context, status_stopped=status_stopped)
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
             commitments = None
         measured = observe_host(self.root)
@@ -1045,14 +1076,25 @@ class Core:
                     reason=None if grant["result"]["state"] == "ended" else "autonomous_handoff_interrupted")
         return self._autonomy.recover()
 
+    def _resource_opportunity(self, member):
+        observed = self._read_brain(member)
+        if observed["status"] != "known":
+            raise ValueError("Member observation unavailable")
+        connection = self._route(member, observed["result"]["brain"])
+        if direct_route(connection):
+            return self._resources.supply_opportunity(connection["connection_id"])
+        if not subscription_route(connection):
+            return None
+        account = self.member_account(member)
+        return self._resources.opportunity(account.get("account_ref"), account["account_id"])
+
     def _autonomous_source_valid(self, member_id, source, *, admitted=False):
         if not self._member_available(member_id):
             return False
         if source["kind"] == "timer":
             return source["source_id"] == member_id
         if source["kind"] == "resource":
-            account = self.member_account(member_id)
-            current = self._resources.opportunity(account.get("account_ref"), account["account_id"])
+            current = self._resource_opportunity(member_id)
             return (current is not None and current["source_id"] == source["source_id"]
                     and (admitted or current["version"] == source["version"])
                     and self._autonomy.clock() < source["expires_ns"])
@@ -1095,17 +1137,11 @@ class Core:
                           if item["expires_ns"] - 604800 * 1_000_000_000 > adopted)
             events.extend(item for item in feed["invitations"] if int(item["version"]) > adopted)
         if "resource" in selected:
-            observed = self._read_brain(member)
-            if observed["status"] != "known":
-                raise ValueError("Member observation unavailable")
-            connection = self._route(member, observed["result"]["brain"])
-            if not direct_route(connection):
-                account = self.member_account(member)
-                resource = self._resources.opportunity(account.get("account_ref"), account["account_id"])
-                if resource is not None:
-                    events.append(resource)
+            resource = self._resource_opportunity(member)
+            if resource is not None:
+                events.append(resource)
         if events:
-            self._autonomy.observe(member, events)
+            self._autonomy.observe(member, events, expected_version=settings["version"])
         if settings["reason"] == "member_observation_unavailable" and not settings["operation_id"]:
             self._autonomy.block(member, None)
 
@@ -1337,7 +1373,7 @@ class Core:
         identifier(operation_id)
         self._current(exact=True)
         outcome = self.habitats.resume_allocation(self.context, member_id, operation_id,
-            service_hash=service_hash, guard=lambda: _configuration_lock(self.root))
+            service_hash=service_hash, guard=lambda: _configuration_lock(self.root, shared=True))
         return account_reply(outcome.status, outcome.result, outcome.reason)
 
     def habitat_capacity(self, member_id=None):
@@ -1366,7 +1402,7 @@ class Core:
         return proposed
 
     @owned_mutation
-    def _apply_habitat_suggestion(self, member_id, operation_id):
+    def _apply_habitat_suggestion(self, member_id, operation_id, *, record_choice=None):
         """The service owns the receipt, including decisions to leave hardware alone."""
         from .habitat_console import hardware
 
@@ -1387,12 +1423,18 @@ class Core:
             return proposal
         selected = proposal["result"]
         if not selected["settings"]:
+            if record_choice:
+                record_choice("unchanged", {})
             return account_reply("known", {"operation_state": "unchanged"})
-        with _configuration_lock(self.root):
+        with _habitat_guard(self.root) as locked:
+            if not locked:
+                return account_reply("rejected", reason="configuration_busy")
             self._current(exact=True)
             current = hardware(self, member_id)
             if current is None or digest([member_id, current]) != selected["snapshot_revision"]:
                 return account_reply("rejected", reason="habitat_configuration_changed")
+            if record_choice:
+                record_choice(selected["action"], selected["settings"])
             return self._operator.execute("habitats", {
                 "version": 1, "action": selected["action"], "operation_id": operation_id,
                 "arguments": {"member_id": member_id, **selected["settings"]}})
@@ -1442,8 +1484,7 @@ class Core:
                 retained_id = operation_id
             self._sync_birth_retained(retained_id)
         if action == "reorder_birth_queue":
-            for queued_id in self._decisions.births.queued_ids():
-                self._sync_birth_retained(queued_id)
+            self._sync_birth_records()
         self._current(exact=True)
         return result
 
@@ -1609,13 +1650,12 @@ class Core:
 
     def _sync_birth_retained(self, request_id):
         if type(request_id) is str and re.fullmatch(r"[0-9a-f]{32}", request_id):
-            size, state = self._decisions.births.retained_record(request_id)
-            if size:
-                self._resources.track_retained("birth_record", request_id, size)
-            if state in {"withdrawn", "rejected"}:
-                self._resources.cancel_birth_intent(request_id)
-            elif state == "queued":
-                self._resources.reconcile_birth(request_id)
+            self._sync_birth_records([request_id])
+
+    def _sync_birth_records(self, request_ids=None):
+        # Release the lifecycle read lock before taking the resource writer.
+        records = self._decisions.births.retained_records(request_ids)
+        self._resources.reconcile_birth_records(records)
 
     @owned_mutation
     def submit_birth_request(self, request, *, actor):
@@ -1710,8 +1750,7 @@ class Core:
         self._current(exact=True)
         pending = self._decisions.births.queued_ids()
         result = self._decisions.births.evaluate_reminders()
-        for request_id in pending:
-            self._sync_birth_retained(request_id)
+        self._sync_birth_records(pending)
         self._current(exact=True)
         return result
 
@@ -1738,8 +1777,7 @@ class Core:
         """Reorder non-terminal queued birth requests without creating members."""
         self._current(exact=True)
         result = self._decisions.births.reorder_queue(operation_id, actor=actor, request_id=request_id)
-        for queued_id in self._decisions.births.queued_ids():
-            self._sync_birth_retained(queued_id)
+        self._sync_birth_records()
         self._current(exact=True)
         return result
 
@@ -1792,13 +1830,14 @@ class Core:
         for member in self.members.removed_identities(self.context) - sealed:
             yield "removed_member", member, self._exit_storage(member)
 
-    def _retain_sealed_member(self, member_id):
+    def _retain_sealed_member(self, member_id, *, transaction=None):
         # A failure to measure a disk cannot grant continued access. The live
         # inventory refuses new retained growth against an unknown balance.
-        self._resources.track_retained("sealed_member", member_id, self._exit_storage(member_id) or 0)
+        self._resources.track_retained("sealed_member", member_id, self._exit_storage(member_id) or 0,
+                                        transaction=transaction)
 
-    def _release_sealed_member(self, member_id):
-        self._resources.release_retained("sealed_member", member_id)
+    def _release_sealed_member(self, member_id, *, transaction=None):
+        self._resources.release_retained("sealed_member", member_id, transaction=transaction)
 
     def _check_birth_capacity(self):
         retained_reason = self._resources.retained_admission_reason(new_storage=_BIRTH_BYTES)
@@ -2092,7 +2131,7 @@ class Core:
         return self.register_api_key(connection_id, "DeepSeek", model=model, reasoning_effort=reasoning_effort)
 
     def register_local(self, connection_id, *, model, provider="Ollama", endpoint=None,
-                       reasoning_effort="max"):
+                       reasoning_effort=None):
         """Register a loopback unauthenticated local model connection (``auth_method='none'``)."""
         if endpoint is not None and provider in {"Custom", "custom"}:
             return self.register_api_key(
@@ -2130,7 +2169,7 @@ class Core:
         return self.root / "humans" / owner / "credentials" / connection_id
 
     @owned_mutation
-    def register_api_key(self, connection_id, provider, *, model=None, reasoning_effort="max",
+    def register_api_key(self, connection_id, provider, *, model=None, reasoning_effort=None,
                          endpoint=None, protocol=None, auth_method=None, allow_env=False,
                          actor_human_id=None):
         """Register one preset or Custom connection without reading a key or calling the provider.
@@ -2152,7 +2191,7 @@ class Core:
         if type(provider) is str and provider.strip().lower() == "custom":
             configured = {"provider": "Custom", "protocol": "openai-chat" if protocol is None else protocol,
                           "auth_method": "api_credentials" if auth_method is None else auth_method,
-                          "model": model, "endpoint": endpoint, "reasoning_effort": reasoning_effort}
+                          "model": model, "endpoint": endpoint}
         else:
             row = find_service(provider, self._api_key_providers)
             if row is None:
@@ -2161,8 +2200,8 @@ class Core:
                 raise ApiKeyRegistrationError("invalid_api_protocol", "Preset protocol cannot be overridden")
             configured = {"provider": row.provider, "auth_method": row.auth_method if auth_method is None else auth_method,
                           "model": row.default_model if model is None else model,
-                          "endpoint": row.endpoint if endpoint is None else endpoint,
-                          "reasoning_effort": reasoning_effort}
+                          "endpoint": row.endpoint if endpoint is None else endpoint}
+        configure_effort(configured, self._api_key_providers, reasoning_effort)
         if allow_env:
             configured["allow_env"] = True
         if not is_admin and (configured["auth_method"] == "none" or loopback_endpoint(configured["endpoint"])):
@@ -2358,7 +2397,9 @@ class Core:
                 "catalog_supported": catalog_supported(proto, configured["endpoint"]),
                 "auth_method": auth_method,
                 "model": configured["model"],
-                "reasoning_effort": configured.get("reasoning_effort"),
+                "reasoning_effort": effective_effort(configured, proto),
+                "legacy_effort_ignored": ("reasoning_effort" in configured
+                                          and effective_effort(configured, proto) is None),
                 "allow_env": bool(configured.get("allow_env", False)),
                 "is_default_fallback": connection_id == default_id,
                 "credential": credential,
@@ -2865,7 +2906,7 @@ class Core:
             raise PermissionError("API provider request adapter is not registered")
         arguments = {"members": self.members, "context": self.context,
             "models": (configured["model"],),
-            **self._request_limits(connection_id), "reasoning_effort": configured["reasoning_effort"]}
+            **self._request_limits(connection_id), "reasoning_effort": effective_effort(configured, protocol)}
         # Injected test factories choose their own client. The built-in factory
         # uses the protocol adapter and explicit auth/env settings.
         if self._builtin_api_access:
@@ -2874,7 +2915,9 @@ class Core:
             arguments["auth_method"] = configured["auth_method"]
             arguments["api_key_env"] = row.api_key_env if row is not None else ""
             arguments["allow_env"] = bool(configured.get("allow_env", False))
-            arguments["allowed_efforts"] = row.reasoning_efforts if row is not None else tuple(_VALID_EFFORTS)
+            arguments["allowed_efforts"] = effort_choices(protocol, row)
+            if protocol in {"openai-chat", "anthropic"}:
+                arguments["allowed_efforts"] += (None,)
         access = self._api_model_access_factory(self._credentials_root(connection_id, configured), **arguments)
         if self._builtin_api_access:
             access.endpoint = configured["endpoint"]
@@ -2888,13 +2931,19 @@ class Core:
     @owned_mutation
     def remove_member(self, member_id, operation_id):
         """Retire an identity only when no earlier VM can still be active."""
-        with self._resources.enrollment_change() as record_exit, _configuration_lock(self.root):
+        with (self._decisions.retirement_guard(member_id), self._resources.enrollment_change() as record_exit,
+              _configuration_lock(self.root)):
             self._current()
             observed = self.execute("members", "read", {"member_id": member_id})
             if observed["status"] != "known":
                 return observed
             if observed["result"]["member"]["identity_state"] != "removed":
-                if observed["result"]["member"]["activity_state"] not in {"not_started", "completed"}:
+                stage = self._decisions.termination_stage(member_id)
+                if stage in {"stage_a", "sealed"}:
+                    reason = "termination_pending" if stage == "stage_a" else "termination_committed"
+                    return account_reply("rejected", reason=reason)
+                if (self._resources.owner(member_id) is not None
+                        or observed["result"]["member"]["activity_state"] not in {"not_started", "completed"}):
                     return {"status": "rejected", "reason": "member_activity_unresolved", "operation": None, "result": None}
                 try:
                     offline = self.habitats.release_confirmed(self.context, member_id, None, allow_pending=True)
@@ -3075,7 +3124,9 @@ class Core:
         if operation_id is not None:
             command["operation_id"] = operation_id
         if capability == "habitats" and action in _HABITAT_MUTATIONS:
-            with _configuration_lock(self.root):
+            with _habitat_guard(self.root) as locked:
+                if not locked:
+                    return account_reply("rejected", reason="configuration_busy")
                 self._current()
                 return self._operator.execute(capability, command)
         return self._operator.execute(capability, command)
@@ -3122,6 +3173,7 @@ class Core:
                      or capability == "workspace" and channel is not None and not self._decisions.blocks_admission(member_id)
                         and action in {"list", "read", "write", "run", "status", "lookup"}
                      or capability == "resources" and action in {"read", "events"}
+                     or capability == "containment" and action in {"read", "request", "receipt", "lookup"}
                      or capability == "autonomy" and action in {"read", "configure", "lookup"}
                      or capability == "collaboration" and self.conversations_enabled
                         and action in {"invite", "inbox", "status", "decide", "lookup", "contact", "publish"}
@@ -3137,8 +3189,9 @@ class Core:
             self._current()
             from .activity import ResourceViewAdapter
             from .autonomy import AutonomyAdapter
+            from .member_containment import MemberContainmentAdapter
             adapters = [MemberHabitatAdapter(bound, self), ResourceViewAdapter(bound, self),
-                        AutonomyAdapter(bound, self)]
+                        AutonomyAdapter(bound, self), MemberContainmentAdapter(bound, self)]
             if channel is not None:
                 adapters.append(GuestWorkspaceAdapter(bound, channel,
                     dispatch=lambda command: self.habitats.guest_dispatch(self.context, allocation, command)))
@@ -3164,7 +3217,11 @@ class Core:
     def _requires_member_decision(arguments):
         if not arguments:
             return False
-        if {"use_emergency", "emergency_bytes", "additional_bytes", "seal", "unseal", "views"} & set(arguments):
+        if {"use_emergency", "emergency_bytes", "additional_bytes", "storage_lease", "seal", "unseal",
+                "views", "selection"} & set(arguments):
+            return True
+        # A legacy initial adoption cannot replace a member's chosen rules.
+        if arguments.get("expected_head") and arguments.get("initial", "none") != "none":
             return True
         records = [arguments["record"]] if "record" in arguments else arguments.get("records", [])
         return any("influence" in item or item.get("kind") not in {"experience", "self_description"}
@@ -3429,7 +3486,8 @@ class Core:
                 transcript_seconds = 604800
         manager = BrainManager(self.root / "brains", members=self.members, connections=connections,
                                protocols=protocols, authorize=authority,
-                               transcript_retention_seconds=transcript_seconds)
+                               transcript_retention_seconds=transcript_seconds,
+                               clear_terminal_content=getattr(self._memory_context, "clear_terminal_content", False))
         session = Session(self.context, [BrainsAdapter(self.context, manager)], authorize=authority)
         return manager, session, connection_id
 
@@ -3700,11 +3758,17 @@ class Core:
             operation_id=operation_id,
         )
 
+    def _departure_targets(self, human_id):
+        for request_id in self._decisions.births.reconcile_creator(human_id):
+            self._sync_birth_retained(request_id)
+        return self.humans.members_for_creator(human_id)
+
+    @owned_mutation
     def request_human_leave(self, *, actor_human_id):
         """Step 1 of voluntary departure for a regular human: return members to be deleted and confirmation token."""
         self._current()
         caller = self._resolve_human(actor_human_id)
-        created = self.humans.members_for_creator(caller)
+        created = self._departure_targets(caller)
         if self.humans.is_admin(caller):
             return account_reply("rejected", reason="admin_cannot_leave")
         impact = self._departure_preview(caller, created)
@@ -3723,13 +3787,14 @@ class Core:
                 "account_count": sum(entry.get("owner_human_id") == human_id
                                      for entry in self._accounts.read().get("accounts", {}).values())}
 
+    @owned_mutation
     def preview_human_removal(self, human_id, *, actor_human_id):
         if not self.humans.is_admin(actor_human_id):
             return account_reply("rejected", reason="admin_required")
         human = self.humans.get(human_id)
         if not human or human["role"] == "admin" or human["state"] not in ("active", "suspended"):
             return account_reply("rejected", reason="human_not_removable")
-        members = self.humans.members_for_creator(human_id)
+        members = self._departure_targets(human_id)
         preview = dict(human_id=human_id, member_ids=members, member_count=len(members),
                        **self._departure_preview(human_id, members))
         return account_reply("known", {**preview, "confirmation": digest(["remove", preview])})
@@ -3741,14 +3806,15 @@ class Core:
         caller = self.humans.admin_id if actor_human_id is None else actor_human_id
         if self.humans.get(caller) is None:
             return account_reply("rejected", reason="human_not_authorized")
-        created = self.humans.members_for_creator(caller)
-        started = self.humans.confirm_leave(
-            caller,
-            confirmation=confirmation,
-            impact=self._departure_preview(caller, created) if self.humans.is_active(caller) else None,
-            member_ids=created,
-            operation_id=operation_id,
-        )
+        with self._decisions.births.registration_guard():
+            created = self._departure_targets(caller)
+            started = self.humans.confirm_leave(
+                caller,
+                confirmation=confirmation,
+                impact=self._departure_preview(caller, created) if self.humans.is_active(caller) else None,
+                member_ids=created,
+                operation_id=operation_id,
+            )
         if started["status"] != "known":
             return started
         job = self.execute_departure(caller)
@@ -3760,20 +3826,21 @@ class Core:
         """Admin-only removal of a regular human, triggering durable Core deletion of their members and assets."""
         self._current(exact=True)
         caller = self._resolve_human(actor_human_id)
-        human = self.humans.get(human_id)
-        if human and human["role"] == "member" and human["state"] in ("active", "suspended"):
-            preview = self.preview_human_removal(human_id, actor_human_id=caller)
-            if preview["status"] != "known":
-                return preview
-            if confirmation != preview["result"]["confirmation"]:
-                return account_reply("rejected", reason="removal_confirmation_mismatch")
-        created = self.humans.members_for_creator(human_id) if human else []
-        started = self.humans.remove_human(
-            caller,
-            human_id=human_id,
-            member_ids=created,
-            operation_id=operation_id,
-        )
+        with self._decisions.births.registration_guard():
+            human = self.humans.get(human_id)
+            if human and human["role"] == "member" and human["state"] in ("active", "suspended"):
+                preview = self.preview_human_removal(human_id, actor_human_id=caller)
+                if preview["status"] != "known":
+                    return preview
+                if confirmation != preview["result"]["confirmation"]:
+                    return account_reply("rejected", reason="removal_confirmation_mismatch")
+            created = self._departure_targets(human_id) if human else []
+            started = self.humans.remove_human(
+                caller,
+                human_id=human_id,
+                member_ids=created,
+                operation_id=operation_id,
+            )
         if started["status"] != "known":
             return started
         job = self.execute_departure(human_id)
@@ -3803,6 +3870,38 @@ class Core:
         from .chat import store
         return store(self)
 
+    @staticmethod
+    def _purge_chat(conversations, actor, purged_groups):
+        groups = conversations.purge_groups_owned_by(actor)
+        if groups["status"] != "known" or (groups["result"] or {}).get("owner_id") != actor:
+            raise ValueError("Group removal unconfirmed")
+        for group in groups["result"]["purged_groups"]:
+            if group not in purged_groups:
+                purged_groups.append(group)
+        result = conversations.purge_actor_data(actor)
+        if result["status"] != "known" or (result["result"] or {}).get("actor_id") != actor:
+            raise ValueError("Chat removal unconfirmed")
+
+    def _purge_personal_state(self, member_id):
+        if self.memories is None:
+            with _configuration_lock(self.root):
+                self._current(exact=True)
+                self._open_configured_memory()
+        if self.memories is None:
+            return "memory_store_unavailable"
+        outcome = self.memories.purge_member(self.context, member_id)
+        if (outcome.status != "known" or (outcome.result or {}).get("member_id") != member_id
+                or outcome.result.get("purged") is not True):
+            return outcome.reason or "memory_purge_unconfirmed"
+        self._autonomy.purge_member(member_id)
+        self._startup_wakes.pop(member_id, None)
+        BrainManager.purge_member(self.root / "brains", self.root / "harness", member_id)
+        private = self.members.purge_member_private_state(self.context, member_id)
+        if (private.status != "known" or (private.result or {}).get("member_id") != member_id
+                or private.result.get("identity_state") not in {"removed", "absent"}):
+            return private.reason or "private_purge_unconfirmed"
+        return None
+
     @owned_mutation
     def execute_departure(self, human_id):
         """Idempotently drive one pending human-departure job to completion (crash-recoverable)."""
@@ -3829,8 +3928,7 @@ class Core:
                 or (withdrawn.get("result") or {}).get("withdrawn_request_ids")
                 or ()
             )
-            for rid in withdrawn_ids:
-                self._sync_birth_retained(rid)
+            self._sync_birth_records(withdrawn_ids)
             details["births_purged"] = True
             details["withdrawn_births"] = withdrawn_ids
             job = self.humans.update_departure_phase(human_id, "purging_births", details=details)
@@ -3839,10 +3937,9 @@ class Core:
         job = self.humans.update_departure_phase(human_id, "purging_members")
         conversations = self._conversations_for_purge()
         departed_members = [task["member_id"] for task in job["member_tasks"]]
-        all_members_purged = True
         for task in job["member_tasks"]:
             member_id = task["member_id"]
-            if task["state"] == "purged":
+            if task["state"] == "purged" and task["verified"]:
                 continue
             seal_op = digest(["departure-seal", job["operation_id"], member_id])[:32]
             sealed = self._decisions.seal_for_human_departure(
@@ -3852,7 +3949,6 @@ class Core:
                 self.humans.update_member_task(
                     human_id, member_id, "failed", error=sealed.get("reason") or "seal_failed",
                 )
-                all_members_purged = False
                 continue
             self.humans.update_member_task(human_id, member_id, "sealed")
 
@@ -3868,46 +3964,42 @@ class Core:
             # Stop VM, release ports, retire allocation, and wipe habitat disk directory.
             habitat_out = self.habitats.purge_member(self.context, member_id)
             stop_status = (habitat_out.result or {}).get("stop_status")
-            if habitat_out.status != "known":
+            if (habitat_out.status != "known" or (habitat_out.result or {}).get("member_id") != member_id
+                    or habitat_out.result.get("purged") is not True):
                 self.humans.update_member_task(
                     human_id, member_id, "failed",
                     stop_status=stop_status or "stop_unconfirmed",
                     error=habitat_out.reason or "habitat_purge_unconfirmed",
                 )
-                all_members_purged = False
                 continue
 
             # Purge brain, harness, memory, and member private state (keeping minimal B17 tombstone).
-            BrainManager.purge_member(self.root / "brains", self.root / "harness", member_id)
-            if self.memories is not None:
-                self.memories.purge_member(self.context, member_id)
-            self.members.purge_member_private_state(self.context, member_id)
+            try:
+                error = self._purge_personal_state(member_id)
+            except (OSError, ValueError, sqlite3.Error):
+                error = "personal_state_purge_pending"
+            if error:
+                self.humans.update_member_task(human_id, member_id, "failed", stop_status=stop_status, error=error)
+                continue
             self._resources.release_retained("sealed_member", member_id)
             self._resources.release_retained("removed_member", member_id)
 
             # Close and thoroughly purge any groups owned by this deleted member, plus its chat copies.
             if conversations is not None:
-                g_res = conversations.purge_groups_owned_by(member_id)
-                for gid in (g_res.get("result") or {}).get("purged_groups", ()):
-                    if gid not in purged_groups:
-                        purged_groups.append(gid)
-                conversations.purge_actor_data(member_id)
+                self._purge_chat(conversations, member_id, purged_groups)
 
             self.humans.update_member_task(
                 human_id, member_id, "purged", stop_status=stop_status, error=None,
             )
 
-        if not all_members_purged:
-            return self.humans.departure_status(human_id)
+        job = self.humans.departure_status(human_id)
+        if not self.humans.purges_verified(job):
+            return job
 
         # Phase 3: Close and thoroughly purge all groups owned by the departing human + their chat data.
         job = self.humans.update_departure_phase(human_id, "purging_groups")
         if conversations is not None:
-            g_res = conversations.purge_groups_owned_by(human_id)
-            for gid in (g_res.get("result") or {}).get("purged_groups", ()):
-                if gid not in purged_groups:
-                    purged_groups.append(gid)
-            conversations.purge_actor_data(human_id)
+            self._purge_chat(conversations, human_id, purged_groups)
         details["groups_purged"] = purged_groups
         job = self.humans.update_departure_phase(human_id, "purging_groups", details=details)
 
@@ -3988,8 +4080,5 @@ class Core:
     def process_pending_departures(self):
         """Resume any incomplete human-departure deletion jobs after startup or crash recovery."""
         self._current(exact=True)
-        results = []
-        for job in self.humans.pending_departures():
-            results.append(self.execute_departure(job["human_id"]))
-        return results
+        return [self.execute_departure(job["human_id"]) for job in self.humans.pending_departures()]
 

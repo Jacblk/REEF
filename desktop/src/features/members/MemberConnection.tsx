@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { assignmentMatches } from "../../../electron/operationLedger";
 import { Button, Modal } from "../../components/ui/Primitives";
 import { translateReason } from "../../i18n/translations";
 import { useApp } from "../../state/AppContext";
@@ -13,7 +14,7 @@ interface AssignmentResult {
 
 export function MemberConnection({ member }: { member: MemberSummary }) {
   const { t, lang, snapshot, request, connection, refreshSnapshot, pushToast, setSettingsSection,
-    setRoute, uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest } = useApp();
+    setRoute, uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest, noteLookup } = useApp();
   const zh = lang === "zh";
   const [form, setForm] = useState<ConnectionAssignment | null>(null);
   const [busy, setBusy] = useState(false);
@@ -26,7 +27,7 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
   const binding = snapshot.account_bindings.find((b) => b.member_id === member_id);
   const bound = snapshot.accounts.find((a) => a.account_id === binding?.account_id);
   const pending = uncertainOps.find((op) => op.profileId === connection.profileId && op.kind === "assignment"
-    && op.targetId === member_id && op.phase !== "submitting");
+    && op.targetId === member_id && op.phase !== "submitting" && op.phase !== "settled");
   const operation = pending?.operationId ?? binding?.pending_operation_id;
   const original = pending ? pending.assignment : binding?.pending_assignment;
   const routes = snapshot.connections;
@@ -88,20 +89,31 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
     };
     try {
       const payload = { member_id, ...selection, operation_id: operationId };
-      const reply = await trackRequest<AssignmentResult>(
-        { kind: "assignment", profileId: connection.profileId, targetId: member_id, assignment: selection },
-        payload, () => request<AssignmentResult>("connection_assign", payload));
-      const applied = reply.result?.binding;
+      if (operation) {
+        const receipt = await request("lookup", { operation_id: operationId }, "priority");
+        const row = receipt.result;
+        if (pending && noteLookup(operationId, receipt)) return;
+        const saved = binding?.pending_assignment;
+        // Only the service can prove a durable, unfinished binding intent.
+        if (receipt.status !== "known" || row?.operation_id !== operationId || row.member_id !== member_id ||
+            row.action !== "connection_assign" || !["accepted", "unknown"].includes(String(row.state)) ||
+            binding?.state !== "pending" || binding.pending_operation_id !== operationId || !saved ||
+            saved.connection_id !== selection.connection_id || saved.account_id !== selection.account_id ||
+            saved.expected_generation !== selection.expected_generation || saved.expected_version !== selection.expected_version) {
+          pushToast("warning", translateReason("service_reply_unknown", lang));
+          return;
+        }
+      }
+      const send = () => request<AssignmentResult>("connection_assign", payload);
+      const reply = operation && pending ? await send() : await trackRequest<AssignmentResult>(
+        { kind: "assignment", action: "connection_assign", profileId: connection.profileId,
+          targetId: member_id, assignment: selection }, payload, send);
       if (reply.status === "rejected") {
         const message = translateReason(reply.reason, lang);
         if (operation) pushToast("warning", message);
         else setError(message);
         clearUncertainOp(operationId);
-      } else if (reply.status !== "known" || applied?.member_id !== member_id ||
-          applied.version !== selection.expected_version + 1 ||
-          applied.account_id !== (selection.account_id ?? null) ||
-          applied.state !== (selection.account_id ? "bound" : "unbound") ||
-          reply.result?.generation !== selection.expected_generation + 1) {
+      } else if (reply.status !== "known" || !assignmentMatches(member_id, selection, reply.result)) {
         unresolved();
       } else {
         clearUncertainOp(operationId);
@@ -175,7 +187,7 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
               (zh ? "请先在授权中心关联 Core 主机的 Codex CLI。" : "Link Codex CLI on the Core host in Authorization center first.")}
           </p>)}
           {route && !codex && <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-            {oauth ? (zh ? "后续活动将使用所选账号的订阅额度。" : "Future activities will use the selected account’s subscription.")
+            {oauth ? (zh ? "后续活动将使用所选订阅账号，费用以供应商规定为准。" : "Future activities use this account. Provider charges may apply.")
               : route.auth_method === "api_credentials"
                 ? (zh ? "后续活动将使用此连接的 API 密钥，可能产生费用。" : "Future activities use this connection’s API key and may incur charges.")
                 : (zh ? "后续活动将通过 Core 主机访问这个本地服务。" : "Future activities use this local service on the Core host.")}

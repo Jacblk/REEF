@@ -103,7 +103,8 @@ def _member(core, name):
 def _save(core, member, operation, head):
     return _known(core.memory_maintenance(member).execute("memories", {
         "version": 1, "operation_id": operation, "action": "commit",
-        "arguments": {"expected_head": head, "adopt": True, "initial": "required",
+        # The later write must leave the original member's starting rules alone.
+        "arguments": {"expected_head": head, "adopt": True, "initial": "none" if head else "required",
                       "record": {"record_id": uuid4().hex, "kind": "experience",
                                  "body": BODY, "source": None}}}))["record"]
 

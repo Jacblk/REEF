@@ -299,7 +299,7 @@ class CodingSubscriptionTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "Host CLI profiles use Linux locks")
     def test_members_require_evidence_and_reef_executes_their_tool_requests(self):
-        from tests.core._resource_fixture import observe
+        from tests.core._resource_fixture import assert_expiry_and_renewal
         service = self.clients()
         for provider, slug, model in _ROUTES:
             with self.subTest(provider=provider):
@@ -310,14 +310,17 @@ class CodingSubscriptionTests(unittest.TestCase):
                 denied = self.core.brain(member, "run", operation_id=uuid4().hex, **args)
                 self.assertEqual(denied["status"], "rejected", denied)
                 self.assertFalse(requests.exists())
-                self.assertEqual(observe(self.core, account_id)["status"], "known")
+                assert_expiry_and_renewal(self, account_id, member, **args)
                 outcome = self.core.brain(member, "run", operation_id=uuid4().hex, **args)
                 self.assertEqual(outcome["status"], "known", outcome)
                 self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
                 self.assertEqual(outcome["result"]["brain"]["usage"], {"input_tokens": 22, "output_tokens": 10})
                 self.assertEqual(requests.read_text().splitlines(), ["call", "call"])
                 events = self.core.brain(member, "events")["result"]["events"]
-                self.assertEqual([event["text"] for event in events], ["Verified REEF tools."])
+                self.assertEqual([event["kind"] for event in events], ["output"])
+                self.assertTrue(events[0]["content_cleared"])
+                self.assertNotIn("text", events[0])
+                self.assertNotIn("Verified REEF tools.", json.dumps(events))
                 self.assertNotIn("private thinking", json.dumps(events))
                 self.assert_no_transcript(account_id, "Offline discovery")
                 self.assertEqual(service.request("account_status", account_id=account_id)["result"]["state"], "ready")

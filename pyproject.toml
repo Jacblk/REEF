@@ -1,21 +1,21 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "reef"
 # Keep the installable version in sync with the desktop package and lockfile.
-version = "0.2.2"
+version = "0.2.3-dev.0"
 description = "Bounded prototype of autonomous members, controlled execution habitats, capability access, resource limits, and recovery."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Jacblk" }]
 requires-python = ">=3.11"
 # The core uses the standard library. Do not add runtime dependencies here.
 dependencies = []
 classifiers = [
   "Development Status :: 3 - Alpha",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",

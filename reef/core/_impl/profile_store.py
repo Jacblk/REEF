@@ -71,7 +71,7 @@ def validate_routes(profile):
     if any(type(profile[key]) is not dict for key in _RECORDS if key in profile):
         raise ValueError("Invalid Core connection section")
     connections = profile.get("connections", {})
-    fields = {"provider", "model", "auth_method", "endpoint", "reasoning_effort", "protocol", "allow_env",
+    fields = {"provider", "model", "auth_method", "endpoint", "reasoning_effort", "effort_mode", "protocol", "allow_env",
               "owner_human_id", "legacy_builtin"}
     required = {"provider", "model", "auth_method", "endpoint"}
     for name, route in connections.items():
@@ -81,6 +81,9 @@ def validate_routes(profile):
                 or any(not route[field] for field in required - {"endpoint"})
                 or type(route.get("allow_env", False)) is not bool):
             raise ValueError("Invalid stored connection")
+        if "effort_mode" in route and (route["effort_mode"] != "explicit" or route["auth_method"] == "oauth"
+                                       or "reasoning_effort" not in route):
+            raise ValueError("Invalid reasoning configuration")
         if "legacy_builtin" in route and not (name == "reef-core" and route.get("legacy_builtin") is True
                 and route["provider"] == "OpenAI" and route["auth_method"] == "oauth" and route["endpoint"] == ""
                 and set(route) == required | {"legacy_builtin"}):

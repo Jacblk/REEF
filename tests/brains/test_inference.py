@@ -9,10 +9,10 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
-from reef.brains import (BackendCall, BrainConnection, ChatToolsModel, ModelRequestPolicy,
+from reef.brains import (BackendCall, BrainConnection, ChatToolsModel, ModelRequestPolicy, ModelStepError,
                          ReefAgentBackend)
 from reef.capabilities import Context, Session
 from tests.brains.test_harness import CounterAdapter
@@ -250,6 +250,59 @@ class InferenceTests(unittest.TestCase):
         result = self.submit(lambda peer: self.stall(peer, b"data: {"))
         self.assertEqual(result.state, "unknown")
         self.assertEqual(len(self.requests), 1)
+
+    def test_dual_stack_fallback_within_one_attempt_preserves_one_http_request(self):
+        port = int(self.endpoint.rsplit(":", 1)[1].split("/")[0])
+        first = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0))
+        second = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))
+        self.model = ChatToolsModel(None, endpoint=f"http://localhost:{port}/chat", auth_method="none")
+        real = socket.socket
+
+        def sockets(family, *args, **kwargs):
+            if family == socket.AF_INET6:
+                raise OSError("IPv6 unavailable")
+            return real(family, *args, **kwargs)
+
+        with patch("socket.getaddrinfo", return_value=[first, second]), patch("socket.socket", sockets):
+            result = self.submit(max_retries=0)
+        self.assertEqual(result.state, "completed", result)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_address_order_and_loss_after_handoff_never_repeat_a_post(self):
+        v4 = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 81))
+        v6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 81, 0, 0))
+        outside = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 81))
+        for first, second in ((v4, v6), (v6, v4)):
+            with self.subTest(family=first[0]):
+                bad, good = MagicMock(), MagicMock()
+                bad.connect.side_effect = ConnectionRefusedError()
+                with (patch("socket.getaddrinfo", return_value=[outside, first, second, first]),
+                      patch("socket.socket", side_effect=[bad, good]) as opened,
+                      patch("http.client.HTTPConnection") as connection):
+                    connection.return_value.getresponse.side_effect = ConnectionResetError()
+                    with self.assertRaises(ModelStepError) as caught:
+                        self.model.step(model="local", input_items=[{"role": "user", "content": "hi"}],
+                                        tools=[], guard=lambda *args: True)
+                    self.assertTrue(caught.exception.uncertain)
+                    self.assertEqual(opened.call_count, 2)
+                    bad.connect.assert_called_once_with(first[4])
+                    self.assertTrue(bad.close.called)
+                    good.connect.assert_called_once_with(second[4])
+                    connection.return_value.request.assert_called_once()
+
+    def test_cancel_between_addresses_prevents_second_connection(self):
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 81)),
+                     (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 81, 0, 0))]
+        def cancel(_):
+            self.cancelled.set()
+            raise ConnectionRefusedError()
+
+        with patch("socket.getaddrinfo", return_value=addresses), patch("socket.socket") as opened:
+            opened.return_value.connect.side_effect = cancel
+            with self.assertRaisesRegex(ModelStepError, "model_interrupted"):
+                self.model.step(model="local", input_items=[{"role": "user", "content": "hi"}],
+                                tools=[], guard=lambda *args: True, interrupted=self.cancelled.is_set)
+            opened.assert_called_once()
 
     def test_temporary_resolver_failure_retries_before_any_transmission(self):
         original = socket.getaddrinfo

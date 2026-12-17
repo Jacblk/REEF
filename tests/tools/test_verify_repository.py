@@ -33,6 +33,39 @@ class RepositoryChecks(unittest.TestCase):
         self.write("reef/capabilities/current.py", "VALUE = 1\n")
         self.write_registry()
 
+        self.historical = self.git("commit-tree", self.tree, "-p", self.commit,
+                                   data=b"Implementation fixture\n").decode().strip()
+        self.implementation = {key: value for key, value in self.record.items() if key != "current_path"}
+        self.implementation["source_commit"] = self.historical
+        self.write_implementation()
+
+    def write_implementation(self):
+        self.write("docs/provenance/implementation-sources.json", json.dumps({
+            "format": "reef-implementation-sources-v1", "repository": MODULE.SOURCE_REPOSITORY,
+            "sources": [self.implementation]}))
+
+    def test_implementation_links_require_exact_blobs_and_real_line_ranges(self):
+        source = MODULE.SOURCE_REPOSITORY + "/blob/" + self.historical + "/original.md"
+        for fragment in ("", "#L3", "#L1-L3", "#L0", "#L4", "#L3-L1", "#L1-L4", "#other"):
+            with self.subTest(fragment=fragment):
+                self.write("README.md", f"[source]({source}{fragment})\n")
+                check = self.check("provenance")
+                check.markdown_links()
+                self.assertEqual(check.stats["verified_implementation_blobs"], 1)
+                self.assertEqual(bool(check.failures), fragment not in ("", "#L3", "#L1-L3"), check.failures)
+
+    def test_implementation_identity_cannot_substitute_a_missing_commit_or_tampered_content(self):
+        for field, value in (("sha256", "0" * 64), ("bytes", 1), ("source_commit", "1" * 40),
+                             ("source_path", "another.py"), ("git_blob", "f" * 40)):
+            with self.subTest(field=field):
+                old = self.implementation[field]
+                self.implementation[field] = value
+                self.write_implementation()
+                check = self.check("provenance")
+                self.assertEqual(check.stats["verified_implementation_blobs"], 0)
+                self.assertTrue(check.failures)
+                self.implementation[field] = old
+
     def git(self, *args, data=None):
         return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Verifier Fixture",
                                "-c", "user.email=fixture@example.invalid", *args], input=data,

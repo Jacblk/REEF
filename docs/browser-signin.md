@@ -30,7 +30,7 @@ renewal and requests. The desktop never handles its login credentials.
    use the login in that service context.
 3. In **Authorization center**, add a **Codex CLI** account label and link
    the CLI login. The account page shows the last check time, expiration,
-   any reported plan, usage windows, eligible models and reasoning efforts,
+   a recognized plan label if present, eligible models and reasoning efforts,
    or a reason access is blocked. Recheck after changing the login or plan.
 4. Add the subscription connection in **Model providers**. Under **Members
    → Change model**, choose the connection and registration together.
@@ -42,7 +42,7 @@ renewal and requests. The desktop never handles its login credentials.
    Use the official CLI separately to change its login.
 
 The client must support `app-server` with workspace identity, the first-party
-provider, ordinary usage evidence and explicit tool isolation. A local
+provider, a model catalog and explicit tool isolation. A local
 signed-out protocol check with `0.179.0-alpha.3` confirmed the catalog and
 isolated ephemeral thread. The `0.177.4` schema lacks the required isolation
 confirmation. A newer version also has to pass these checks. See the
@@ -69,7 +69,8 @@ This installation still uses the Core user's Codex login. If sign-in
 is needed, run `"$adapter/bin/codex" login` and select ChatGPT. Restart
 Core with the same `CODEX_HOME` and no conflicting `REEF_CODEX_CLI`.
 A successful version check only confirms the launcher works. Linking in
-Reef checks account identity, model support, isolation and usage evidence.
+Reef checks account identity, model support and isolation. The CLI check
+does not measure a balance or tell you whether a request will incur charges.
 
 ### Upgrade from the retired OpenAI sign-in
 
@@ -94,12 +95,20 @@ specific attempt and cannot undo an already committed login. A stopped or
 lost process never authorizes an automatic repeat. Look up the original ID
 if the result is uncertain.
 
+The desktop saves a cancellation ID with the account and original
+sign-in ID before sending `login_cancel`. If the reply is lost, select
+that account in the authorization center and use **Check cancellation**.
+The desktop queries `lookup` with the cancellation ID and independently
+checks the sign-in with `login_status`. A completed cancellation request
+can report a sign-in that had already succeeded. No device challenge is
+saved in the operation ledger.
+
 Verification, refresh and disconnect use background service receipts.
 For Codex, verification can link the current CLI identity. Refresh and
 `subscription_check` re-evaluate the existing link. Neither can substitute
 another user. The CLI handles its own sign-in renewal. Checking does not
 start a member turn. The [admission rules](activity-admission.md#subscription-evidence-during-service)
-explain the difference between an identity, usage evidence and actual
+explain the difference between verified identity, current access and actual
 dispatch. Expired or inconclusive evidence blocks inference.
 
 ## Account identity and routing

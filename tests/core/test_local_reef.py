@@ -160,6 +160,22 @@ class LocalReefTests(unittest.TestCase):
             self.assertFalse(private.exists())
             launch.assert_not_called()
 
+    def test_development_install_reads_the_prepared_bundle_then_reopens_without_it(self):
+        self.track_children()
+        desktop = self.parent / "desktop"
+        (desktop / "build").mkdir(parents=True)
+        staged = desktop / "build" / "guest"
+        self.bundle.rename(staged)
+        reef = LocalReef()
+        with self.assertRaises(LocalReefError) as caught:
+            reef.connect(create=True)
+        self.assertEqual(caught.exception.reason, "image_invalid")
+        (desktop / "package.json").write_text("{}")
+        first = reef.connect(create=True)["result"]["service"]
+        self.assertEqual(first["state"], "ready")
+        staged.rename(self.parent / "old")
+        self.assertEqual(LocalReef().connect()["result"]["service"]["instance_id"], first["instance_id"])
+
     def test_damaged_incomplete_or_redirected_bundle_never_becomes_a_profile(self):
         reef = LocalReef()
         with patch("subprocess.Popen") as launch:
@@ -222,6 +238,29 @@ class LocalReefTests(unittest.TestCase):
                 self.assertRaisesRegex(LocalReefError, "capacity_unavailable"):
             reef.connect(create=True)
         self.assertEqual(list(reef.root.parent.parent.iterdir()), [])
+
+    def test_older_core_uses_the_remaining_startup_budget_once_for_its_snapshot(self):
+        calls = []
+        ready = {"status": "known", "result": {"members": [], "service": {
+            "state": "ready", "pid": 1, "instance_id": "legacy"}}}
+
+        class OldClient:
+            def __init__(self, root, *, timeout_seconds=3):
+                self.timeout = timeout_seconds
+
+            def request(self, action, **args):
+                calls.append((action, args, self.timeout))
+                if args:
+                    return {"status": "rejected", "reason": "invalid_service_request"}
+                return ready
+
+        with patch.object(local, "CoreServiceClient", OldClient):
+            reply = LocalReef().connect(create=True)
+        self.assertEqual(reply, ready)
+        self.assertGreater(calls[1][2], local._START_SECONDS / 2)
+        self.assertLessEqual(calls[1][2], calls[0][2])
+        self.assertEqual([(action, args) for action, args, _ in calls],
+                         [("snapshot", {"health_only": True}), ("snapshot", {})])
 
     def test_failed_launch_and_live_execution_owner_cannot_reprovision_or_start_a_second_core(self):
         reef = LocalReef()

@@ -36,6 +36,67 @@ class PortCapacityTests(HabitatFixture):
         request["arguments"].update(expected_first=old, target_first=new)
         return self.session.execute("habitats", request)
 
+    def legacy_claim(self, width=1024):
+        import json
+        from reef._foundation import canonical, digest
+
+        self.allocate()
+        first = 31744
+        with self.manager._db(write=True, ports=True) as db:
+            original = db.execute("SELECT * FROM operations WHERE action='allocate'").fetchone()
+            profile = json.loads(db.execute("SELECT profile FROM allocations").fetchone()[0])
+            profile.pop("host_port_width", None)
+            profile["host_port_start"] = first
+            result = json.loads(original["result"])
+            result["habitat"].update(host_port_start=first, host_port_end=first + width - 1)
+            db.execute("UPDATE allocations SET profile=?,configuration=?", (canonical(profile), digest(profile)))
+            db.execute("UPDATE operations SET result=?", (canonical(result),))
+            identity = db.execute("SELECT owner FROM host.reservations").fetchone()[0]
+            db.execute("DROP TABLE host.reservations")
+            db.execute("CREATE TABLE host.reservations (first INTEGER NOT NULL, owner TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO host.reservations VALUES (?,?)", (first, identity))
+            db.execute("UPDATE host.catalog SET checksum=?", (digest([(first, identity)]),))
+        return original["operation_id"]
+
+    def test_mixed_width_import_preserves_forwarding_and_rolls_back_failed_moves(self):
+        from reef.habitats._impl.qemu import LinuxQemuDriver
+
+        op = self.legacy_claim()
+        # Even an unrelated profile opened first must protect all possible
+        # legacy ports until the owning journal can supply its receipt.
+        other = self.host("other")
+        new = self.make_session(other).execute("habitats", self.command("allocate", self.create_member()))
+        self.assertEqual(new["result"]["habitat"]["host_port_start"], 31616)
+        for _ in range(2):
+            reopened = self.make_manager()
+            current = reopened.allocation(self.context, self.member)
+            self.assertEqual(current.host_port_end, 32767)
+            self.assertEqual(reopened.port_capacity(self.context, self.member)["assigned_blocks"], 9)
+            self.assertEqual(reopened.lookup(self.context, op).result["habitat"]["host_port_end"], 32767)
+        with patch("reef.habitats._impl.network.bound_ports", return_value={32767}):
+            start = self.session.execute("habitats", self.command("start"))
+            self.assertEqual(start["reason"], "habitat_ports_in_use")
+        self.assertEqual(self.move(31744, 3200)["status"], "rejected")
+        with patch.object(self.manager, "checkpoint", side_effect=RuntimeError("lost commit")):
+            self.assertEqual(self.move(31744, 4096)["status"], "unknown")
+        self.assertEqual(self.make_manager().port_capacity(self.context)["assigned_blocks"], 9)
+        self.assertEqual(self.move(31744, 4096)["result"]["habitat"]["host_port_end"], 5119)
+        with patch("reef.habitats._impl.network.descriptor_limit", return_value=2175):
+            self.assertEqual(self.session.execute("habitats", self.command("start"))["reason"], "qemu_file_limit_too_low")
+        self.start()
+        command = LinuxQemuDriver().command(self.driver.launches[-1])
+        rules = command[command.index("-netdev") + 1].split(",")[2:]
+        self.assertEqual(len(rules), 2048)
+        self.assertIn("hostfwd=udp:0.0.0.0:5119-:5119", rules)
+        self.assertEqual(self.manager.port_capacity(self.context)["next_block"], 32640)
+
+    def test_an_aligned_narrow_claim_is_recognized_from_the_original_receipt(self):
+        self.legacy_claim(width=128)
+        reopened = self.make_manager()
+        self.assertEqual(reopened.allocation(self.context, self.member).host_port_end, 31871)
+        self.assertEqual(reopened.port_capacity(self.context)["assigned_blocks"], 1)
+        self.assertEqual(self.allocate(self.create_member())["result"]["habitat"]["host_port_start"], 32640)
+
     def test_no_partial_assignment_on_low_descriptors_or_finite_port_exhaustion(self):
         request = self.command("allocate")
         with patch("reef.habitats._impl.network.descriptor_limit", return_value=383):

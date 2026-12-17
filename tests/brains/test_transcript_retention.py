@@ -150,7 +150,8 @@ class HarnessTranscriptTests(unittest.TestCase):
                 return result
         counter = Counter(self.member_context)
         self.session = Session(self.member_context, [counter], authorize=lambda *args: True)
-        model = memory_fixtures.GuardedModel(harness_fixtures.choose("counter.add", {"amount": 7}))
+        model = memory_fixtures.GuardedModel(harness_fixtures.choose("counter.add", {"amount": 7},
+                                            call_id="untrusted-secret-829"))
         backend = self.backend(model)
         results = []
         worker = threading.Thread(target=lambda: results.append(self.submit(backend)))
@@ -168,6 +169,7 @@ class HarnessTranscriptTests(unittest.TestCase):
         self.assertEqual(effect["reference"]["operation_id"], counter.dispatches[0])
         self.assertEqual(effect["phase"], "complete")
         self.assertEqual(effect["arguments"], "{}")
+        self.assertNotIn("untrusted-secret-829", json.dumps(document))
         self.assertEqual(effect["result"], {"status": "known"})
         self.assertEqual(counter.total, 7)
         self.assertEqual(len(model.requests), 1)

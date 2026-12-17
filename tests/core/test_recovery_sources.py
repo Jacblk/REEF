@@ -166,9 +166,12 @@ class RecoverySourceTests(unittest.TestCase):
 
     def test_all_store_barriers_are_held_until_capture_exits(self):
         self.core.create_group("Private group", uuid4().hex)
+        self.core.humans._ensure()
+        self.core._decisions._ensure()
         with CoreService(self.core):
             pass
-        paths = [self.core._conversations.path, self.core._autonomy.path,
+        paths = [self.core.humans.path, self.core._decisions.path,
+                 self.core._conversations.path, self.core._autonomy.path,
                  self.core._resources.path, self.root / "service" / "receipts.sqlite3"]
         before = {path: path.read_bytes() for path in paths}
         with capture_sources(self.core):

@@ -5,7 +5,8 @@ import json
 import math
 import sqlite3
 
-from reef._foundation import canonical, check_sqlite_sidecars, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef.brains.contracts import provider_diagnostic
 from reef.brains._impl import operation_receipts
 
 
@@ -73,6 +74,17 @@ def deadline(value, created):
     return min(value, created + MAX_AGE_SECONDS)
 
 
+def _keep_uses(document, target):
+    """Review can count prior uses without retaining a summary or its text."""
+    used = set(document.get("memory_uses", ()))
+    for segment in document.get("context_segments", []):
+        for token in segment.get("dependencies", []):
+            if token.startswith(("record:", "current:")):
+                used.add(digest(token.partition(":")[2]))
+    if used:
+        target["memory_uses"] = sorted(used)
+
+
 def scrub(document, *, terminal=None, reason="transcript_expired"):
     """Retain only identities, observations and accounting; never a resumable body."""
     if document.get("transcript_expired"):
@@ -87,18 +99,63 @@ def scrub(document, *, terminal=None, reason="transcript_expired"):
                   transcript_terminal_state=terminal if terminal in TERMINAL else None)
     values["steps"] = [{key: item[key] for key in (
         "index", "kind", "phase", "dispatch_id", "dispatch_state", "dispatch_reported",
-        "dispatch_admitted", "payload_hash", "response_id", "retries", "retry_reason",
+        "dispatch_admitted", "payload_hash", "client_group", "resume_id", "retries", "retry_reason",
         "possible_duplicate_charge") if key in item} for item in document.get("steps", [])]
     values["calls"] = []
     for item in document.get("calls", []):
-        retained = {key: item[key] for key in ("call_id", "name", "binding", "operation_id", "reference",
+        retained = {key: item[key] for key in ("binding", "operation_id", "reference",
             "phase", "dispatch_state", "dispatch_reported", "dispatch_admitted", "invalidated") if key in item}
         retained["arguments"] = "{}"
         outcome = item.get("result")
         retained["result"] = {"status": outcome.get("status")} if isinstance(outcome, dict) else None
         values["calls"].append(retained)
+    _keep_uses(document, values)
     document.clear()
     document.update(values)
+
+
+def terminal_receipt(document):
+    """Rebuild the original effect record from allowed fields only.
+
+    In particular no provider message, response ID, model-generated call ID,
+    free-form tool name, request text, summary or adapter payload survives.
+    """
+    result = {name: document[name] for name in (
+        "state", "phase", "reason", "prompt_hash", "connection_hash", "usage", "created", "model_steps",
+        "tool_calls", "transcript_expired", "transcript_terminal_state") if name in document}
+    result.update(content_cleared=True, context=[], final="", steps=[], calls=[])
+    dispatch = ("phase", "dispatch_state", "dispatch_reported", "dispatch_admitted")
+    for step in document["steps"]:
+        kept = {key: step[key] for key in (*dispatch, "index", "kind", "dispatch_id", "resume_id",
+                "client_group", "delivery", "possible_duplicate_charge", "rejection_reason") if key in step}
+        if diagnostic := provider_diagnostic(step.get("provider_observation")):
+            kept["provider_observation"] = diagnostic
+        result["steps"].append(kept)
+    for item in document["calls"]:
+        kept = {key: item[key] for key in (*dispatch, "operation_id", "reference", "invalidated") if key in item}
+        outcome = item.get("result")
+        kept["result"] = {"status": outcome.get("status")} if isinstance(outcome, dict) else None
+        result["calls"].append(kept)
+    _keep_uses(document, result)
+    return result
+
+
+def report_after_clear(previous, current):
+    """The only writes still permitted are receipts for the original dispatches."""
+    if current.get("state") != previous["state"] or current.get("phase") != previous["phase"]:
+        return previous
+    for collection, identity in (("steps", "dispatch_id"), ("calls", "operation_id")):
+        reports = {entry[identity]: entry for entry in current.get(collection, []) if identity in entry}
+        for item in previous[collection]:
+            report = reports.get(item.get(identity))
+            if not report or item["phase"] != report.get("phase"):
+                continue
+            state = report.get("dispatch_state")
+            if state in {"unknown", "settled"} and item.get("dispatch_state") in {state, None}:
+                item["dispatch_state"] = state
+                if report.get("dispatch_reported") == state:
+                    item["dispatch_reported"] = state
+    return previous
 
 
 def settled(document):
@@ -122,6 +179,20 @@ def manager_schema(db):
 
 def manager_expired(db, key):
     return db.execute("SELECT 1 FROM transcript_retention WHERE operation_key=? AND expired=1", (key,)).fetchone() is not None
+
+
+def close_manager(db, key):
+    """Finish any pre-upgrade pause under the same writer as settlement."""
+    db.execute("UPDATE operations SET prompt=NULL,answer=NULL WHERE (operation_key=? OR target_key=?) "
+               "AND (prompt IS NOT NULL OR answer IS NOT NULL)", (key, key))
+    for event in db.execute("SELECT sequence,payload FROM events WHERE operation_key=?", (key,)).fetchall():
+        payload = json.loads(event["payload"])
+        kept = {name: payload[name] for name in ("kind", "item_id", "request_id") if name in payload}
+        kept["content_cleared"] = True
+        if kept != payload:
+            db.execute("UPDATE events SET payload=? WHERE sequence=?", (canonical(kept), event["sequence"]))
+    db.execute("UPDATE permissions SET options='[]',resolved=1 WHERE operation_key=?", (key,))
+    db.execute("DELETE FROM transcript_retention WHERE operation_key=?", (key,))
 
 
 def expire_manager(db, operations, now):

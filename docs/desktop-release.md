@@ -1,4 +1,9 @@
-# Reef Desktop 0.2.2
+# Reef Desktop
+
+The last published multi-user release covered here is
+[0.2.2](https://github.com/Jacblk/REEF/releases/tag/multiuser-v0.2.2) at `c24b689`.
+The development version has a separate identity. Python normalizes a suffix such
+as `-dev.0` to `.dev0` in a wheel. A Debian development package uses `~dev.0-1`.
 
 ## Choose a package
 
@@ -11,15 +16,30 @@ client for daily work and account administration.
 | macOS on Apple silicon or Intel | Reef Remote universal DMG |
 | Windows x64 | Reef Remote EXE |
 | Linux x86-64 workstation | Reef Remote AppImage |
-| Debian 12+ or Ubuntu 24.04+ amd64 server | Reef Core DEB |
+| Linux amd64 server with Debian packaging, Python 3.11+ and systemd 254+ for managed access | Reef Core DEB |
 
 Verify each download against the release's `SHA256SUMS`. Install the server
 once. Follow the package guide in `/usr/share/reef-core/README.Debian` and
 the [managed SSH instructions](managed-ssh.md). Run `reef-core-init` only
 for a fresh profile. For upgrades, let active work and guests settle, stop
 Core cleanly and preserve its owner, profile, keys and service options.
-Review the installed bridge and broker before restarting Core. Update each
-client for [automatic recovery and manual controls](desktop-service.md#continue-a-paused-activity).
+Installing a Core package leaves the separately installed copy of the
+broker and bridge in place. Review the [managed access preview and apply
+steps](managed-ssh.md#prepare-the-host), refresh that copy under the original
+owner, restart Core and reconnect with a matching client. Compare `reef-core
+--version` with the Desktop, Host bridge and Core entries under Settings →
+Preferences. Missing stamps, local changes or different revisions prevent a
+verified match. Preserve unresolved operation IDs throughout an upgrade.
+Read [automatic recovery and manual controls](desktop-service.md#continue-a-paused-activity)
+before restarting work.
+
+The version 1 bridge supports basic discovery across the 0.2.2 boundary.
+The offline compatibility check covers ping, a snapshot containing a pending
+birth, group creation and lookup by the same ID in both directions. Older
+interfaces can stop after the first detail page. Older services lack the new
+receipt and recovery guarantees. Use a matched build for operational work,
+including approvals, lifecycle actions and deletion. Review any newer profile
+schema before considering a downgrade.
 
 ## Reef Remote
 
@@ -227,7 +247,64 @@ storage and key custody separately and should follow [restricted recovery](restr
 before relying on that protection. A verified copy alone cannot establish
 restore readiness. Guest disks are outside this backup scope.
 
+## Stage the multi-user packages
+
+Use a clean checkout of one reviewed commit on each builder. The application,
+packaging sources and workflow now travel together. The staging scripts adapt
+the project's [0.2.2 packaging code](https://github.com/Jacblk/REEF/commit/8bac4ea27405db16a1eb619314a0636bfbb2bc91).
+The [manual staging job](../.github/workflows/stage-multiuser.yml) has read-only
+repository access. It creates temporary artifacts and a checksum inventory.
+Signing, publication, native installation and machine acceptance are separate.
+
+For the multi-user server, use a Linux amd64 builder with Python 3.11+,
+`dpkg-deb` and the GitHub CLI. The following commands leave the checkout clean.
+
+```sh
+stage="$(mktemp -d)"
+python3 -IB tools/release/manifest.py
+gh release download v0.2.1 --repo Jacblk/REEF --pattern reef-desktop_0.2.1_amd64.deb --dir "$stage"
+python3 -IB tools/release/package_core.py "$stage/reef-desktop_0.2.1_amd64.deb" "$stage/packages"
+python3 -IB tools/release/check.py --deb "$stage"/packages/*.deb
+python3 -m pip wheel --no-deps --wheel-dir "$stage/wheel" .
+python3 -IB tools/release/check.py --wheel "$stage"/wheel/reef-*.whl
+```
+
+The builder verifies the previous package, template, manifest and notice
+boundary before copying only the compressed disk, its manifest and Debian
+notices. Source references and the checksum of the corresponding Debian
+sources are recorded under `/usr/lib/reef-core/RELEASE.json`. Preserve the
+source archive with the distribution. The checkout supplies every line of
+Core code and the host tools. The build uses the commit timestamp and
+root-owned package entries. Check a repeated build with `sha256sum`.
+
+For clients use Node 22.12+ in the 22.x series. In `desktop/` run `npm ci`,
+`npm run typecheck` and `npm test`. Use the native packaging command below.
+
+| Target | Command |
+| --- | --- |
+| Linux x86-64 | `npm run package:remote -- --linux AppImage --x64` |
+| Windows x64 | `npm run package:remote -- --win nsis --x64` |
+| macOS universal | `npm run package:remote -- --mac dmg --universal --config.mac.identity=-` |
+
+Follow the workflow to extract each installer and run `python -IB
+../tools/release/check.py --remote-resources PATH` on its resources directory.
+The check compares the locked dependency inventory, installed licenses,
+notices, ASAR code and build stamp to the builder's files. An intentional
+renderer upgrade requires `npm run notices:update` and review of the changed
+attribution text. npm's CycloneDX inventory includes optional dependencies
+even on systems that omit their binaries. It covers the locked production
+graph. Electron, Chromium and the guest have separate notices.
+
+Collect exactly the four inspected packages in one external folder and
+run `python3 -IB tools/release/check.py --inventory FOLDER` from the same
+checkout. Verify `sha256sum --check SHA256SUMS` inside that folder. The report
+links the package hashes to the same revision, tree, lock, supported client
+matrix and guest source. Retain the independently reviewed digest. Packaging
+tools, platform signatures and installer metadata may vary between builds.
+
 ## Build from the repository root
+
+These steps build the separate combined Linux line.
 
 Use Node 22.12+ in the 22.x series, npm, Python 3.11+ and Docker with
 BuildKit on a Linux x64 build host. The first build downloads Electron,
@@ -267,7 +344,12 @@ Pushing a dedicated branch named `release/appimage-vX.Y.Z` triggers the
 `release/appimage-v0.2.1` selects `refs/tags/v0.2.1`.
 
 The read-only build job checks all three package versions, installs locked
-dependencies, runs the desktop checks and builds both packages.
+dependencies, runs the desktop checks and builds both packages. It extracts
+both distributions and runs `tools/release/check.py --combined-resources PATH`
+against each `resources` directory. This compares Python sources, the bridge
+and setup command, the client bundle, the runtime inventory and both sets
+of notices. It also streams the guest archive and checks the compressed
+and logical disk digests, size, boot signature and single-file layout.
 A separate job verifies the checksums, tag, commit and empty draft
 before uploading both packages, `Reef-Debian-sources.tar` and `SHA256SUMS`. It leaves
 the release in draft. Download the attachments, check their hashes, test

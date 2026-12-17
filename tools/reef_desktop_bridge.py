@@ -25,6 +25,15 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import reef
+
+
+def build_identity():
+    # Older host libraries have no stamp. Keep protocol-v1 discovery usable.
+    identity = getattr(reef, "build_identity", None)
+    return identity() if identity is not None else None
+
+
 BRIDGE_VERSION = 1
 MAX_INPUT_LINE_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling for multipart chat payloads
 DEFAULT_TIMEOUT_SECONDS = 8.0
@@ -262,10 +271,42 @@ def _fill_section(client, target: dict, section: str) -> None:
         return
 
 
+def _fill_member_activity(client, result, selected):
+    """Complete at most one authorized member's active turn outside the global window."""
+    resources = result.get("resources")
+    members = result.get("members") or []
+    if not isinstance(resources, dict) or not members or result.get("member_page_failed"):
+        return
+    if "activities" not in (resources.get("snapshot_truncated") or {}):
+        return
+    selected = selected or members[0].get("member_id")
+    member = next((row for row in members if row.get("member_id") == selected), None)
+    rows = resources.get("activities") or []
+    if not selected or member is None or any(
+            row.get("member_id") == selected and row.get("state") != "ended" for row in rows):
+        return
+    try:
+        reply = client.request("resources", member_id=selected)
+        scoped = reply.get("result") or {}
+        if reply.get("status") != "known" or not isinstance(scoped.get("activities"), list):
+            raise ValueError("Member activities unavailable")
+        active = [row for row in scoped["activities"] if row.get("member_id") == selected and row.get("state") != "ended"]
+        if len(active) > 1 or (not active and "activities" in scoped.get("snapshot_truncated", {})
+                              and not scoped["activities"]):
+            raise ValueError("Member activity unresolved")
+        resources["activities"] = rows + active
+        resources["activity_member_id"] = selected
+    except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
+        member["unavailable"] = sorted(set(member.get("unavailable", [])) | {"activities"})
+
+
 def fetch_snapshot_bundle(client, arguments: dict) -> dict:
     """Assemble snapshot + resources + truncated sections in one host round trip."""
     member_cursor = arguments.get("member_cursor")
     member_item_id = arguments.get("member_item_id")
+    resource_id = arguments.get("member_resource_id")
+    if resource_id is not None and (type(resource_id) is not str or len(resource_id) > 192):
+        return {"status": "rejected", "result": None, "reason": "invalid_bridge_request"}
     if member_cursor is not None and type(member_cursor) is not str:
         return {"status": "rejected", "result": None, "reason": "invalid_bridge_request"}
     if member_item_id is not None and (type(member_item_id) is not str or len(member_item_id) > 192):
@@ -276,6 +317,7 @@ def fetch_snapshot_bundle(client, arguments: dict) -> dict:
         return response
 
     result = dict(response["result"])
+    result["bridge_build"] = build_identity()
     if isinstance(result.get("snapshot_truncated"), dict):
         result["snapshot_truncated"] = dict(result["snapshot_truncated"])
 
@@ -308,6 +350,7 @@ def fetch_snapshot_bundle(client, arguments: dict) -> dict:
                     page.get("version") != result.get("member_version")
                     or page.get("returned") != len(page.get("items") or [])
                     or not page.get("items")
+                    or (member_item_id and (len(page["items"]) != 1 or page["items"][0].get("member_id") != member_item_id))
                 ):
                     raise ValueError("Member page changed")
                 result["members"] = page["items"]
@@ -316,6 +359,7 @@ def fetch_snapshot_bundle(client, arguments: dict) -> dict:
             except Exception:
                 result["member_page_failed"] = True
 
+        _fill_member_activity(client, result, member_item_id or resource_id)
         for section in ("accounts", "account_bindings", "connections"):
             _fill_section(client, result, section)
         if isinstance(result.get("resources"), dict):
@@ -448,6 +492,7 @@ class DesktopBridge:
                 "result": {
                     "bridge_version": BRIDGE_VERSION,
                     "platform": sys.platform,
+                    "build": build_identity(),
                     "managed_login": self._account is not None,
                     "pid": os.getpid(),
                 },

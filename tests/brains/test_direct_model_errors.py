@@ -22,6 +22,8 @@ class DirectModelErrorTests(unittest.TestCase):
 
     def transport(self, *args, read_error_body=False, **kwargs):
         self.calls += 1
+        if "response_info" in kwargs:
+            kwargs["response_info"].update(request_id=getattr(self, "request_id", "rid_42"))
         return self.status, self.data if read_error_body else b""
 
     def check_response(self, status, data, reason, *, uncertain=False):
@@ -38,6 +40,26 @@ class DirectModelErrorTests(unittest.TestCase):
                 self.assertNotIn("private-fixture-key", repr(vars(caught.exception)))
                 if error is ModelStepError:
                     self.assertEqual(caught.exception.uncertain, uncertain or status >= 500)
+
+    def test_only_bounded_authenticated_request_ids_survive_http_and_stream_refusals(self):
+        for status, phase in ((429, "http_admission"), (200, "response")):
+            self.status = status
+            body = b'{"type":"error","error":{"code":"insufficient_quota","message":"private-fixture-key"}}'
+            self.data = b"data: " + body + b"\n\n" if status == 200 else body
+            for model in self.models:
+                for identifier in ("req-1_A", "id-private-fixture-key", "x" * 129, "has space", "line\nbreak", None):
+                    self.request_id = identifier
+                    with self.subTest(model=type(model).__name__, status=status, identifier=identifier):
+                        with self.assertRaises(ModelStepError) as caught:
+                            model.step(model="fixture", tools=[], credential_ref="key", guard=lambda *args: True,
+                                       input_items=[{"role": "user", "content": "Hello"}])
+                        error = caught.exception
+                        expected = {"code": "model_quota_exhausted", "http_status": status, "phase": phase}
+                        if identifier == "req-1_A":
+                            expected["request_id"] = identifier
+                            self.assertEqual(error.request_id, identifier)
+                        self.assertEqual(error.provider_observation, expected)
+                        self.assertNotIn("private-fixture-key", repr(vars(error)))
 
     def test_explicit_terminal_refusals_match_http_refusals(self):
         for error, reason in (

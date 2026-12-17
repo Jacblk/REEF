@@ -51,7 +51,8 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.assertEqual(set(rows), {"reef-core", "paid-route"})
         self.assertEqual(rows["paid-route"], {
             "connection_id": "paid-route", "provider": "DeepSeek", "model": "deepseek-flash",
-            "endpoint": "https://api.deepseek.com/responses", "auth_method": "api_credentials"})
+            "endpoint": "https://api.deepseek.com/responses", "auth_method": "api_credentials",
+            "owner_human_id": self.core.humans.admin_id})
         self.assertEqual(rows["reef-core"]["provider"], "OpenAI")
         self.assertEqual(rows["reef-core"]["auth_method"], "oauth")
         self.assertEqual(rows["reef-core"]["endpoint"], "")
@@ -69,6 +70,23 @@ class RestrictedRecoveryTests(unittest.TestCase):
         self.assertFalse((restored / "core.json").exists())
         with self.assertRaises((OSError, ValueError, PermissionError)):
             Core(restored, principal=self.principal, host_boot=self.host_boot)
+
+    def test_unknown_coverage_or_missing_lifecycle_summary_cannot_pass_with_a_new_digest(self):
+        bundle, _, _ = self.export()
+        manifest = json.loads((bundle / "manifest.json").read_bytes())
+        altered = {**manifest, "coverage": {**manifest["coverage"], "execution": "allowed"}}
+        (bundle / "manifest.json").write_text(canonical(altered))
+        with self.assertRaises(ValueError):
+            RecoveryView.stage(bundle, self.folder / "wrong", uuid4().hex, expected_digest=digest(altered))
+        payload = json.loads((bundle / "critical.json").read_bytes())
+        del payload["core"]["lifecycle"]
+        encoded = canonical(payload).encode("ascii")
+        (bundle / "critical.json").write_bytes(encoded)
+        manifest.update(payload_bytes=len(encoded), payload_sha256=hashlib.sha256(encoded).hexdigest())
+        manifest["sections"]["core"] = digest(payload["core"])
+        (bundle / "manifest.json").write_text(canonical(manifest))
+        with self.assertRaises(ValueError):
+            RecoveryView.stage(bundle, self.folder / "partial", uuid4().hex, expected_digest=digest(manifest))
 
     def test_export_is_scoped_and_staged_without_creating_an_executor(self):
         member = self.member(start=False)

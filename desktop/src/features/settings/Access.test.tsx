@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
@@ -22,7 +22,48 @@ async function startDeviceSignIn(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Allow and continue" }));
 }
 
+it.each([true, false])("reports all three build identities and detects mismatches (%s)", async matched => {
+  const client = createBrowserClient(new DemoCoreBackend());
+  client.platform = "linux";
+  const build = { version: "1.2.3-dev.4", commit: "a".repeat(40), modified: false };
+  Object.assign(client, { build });
+  const state = await client.getConnectionState();
+  client.getConnectionState = async () => ({ ...state, connected: true, mode: "ssh" });
+  const original = client.request;
+  vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+    const reply = await original(action, args, lane);
+    if (action !== "snapshot_bundle") return reply;
+    return { ...reply, result: { ...reply.result as object,
+      bridge_build: { ...build, modified: !matched }, service: { build } } };
+  });
+  await openSettings("Appearance & Language", client);
+  expect(await screen.findByText("Host bridge")).toBeInTheDocument();
+  expect(screen.getAllByText(/1\.2\.3-dev\.4 a{40}/)).toHaveLength(3);
+  expect(Boolean(screen.queryByText(/refresh the host bridge/))).toBe(!matched);
+});
+
 describe("Model providers", () => {
+  it("uses the selected protocol's effort levels and omits an unselected effort", async () => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const calls = vi.spyOn(client, "request");
+    const user = await openSettings("Model providers", client);
+    await user.click(await screen.findByRole("button", { name: "Add provider" }));
+    const picker = within(screen.getByRole("dialog"));
+    await user.click(picker.getByRole("button", { name: /Custom endpoint/ }));
+    const effort = picker.getByLabelText("Reasoning effort");
+    expect(effort).toHaveValue("");
+    await user.selectOptions(effort, "xhigh");
+    await user.selectOptions(picker.getByLabelText("Protocol"), "anthropic");
+    expect(effort).toHaveValue("");
+    expect(within(effort).queryByRole("option", { name: "xhigh" })).toBeNull();
+    expect(within(effort).getByRole("option", { name: "medium" })).toBeInTheDocument();
+    await user.type(picker.getByLabelText("Model ID"), "test-model");
+    await user.type(picker.getByLabelText("Endpoint URL"), "https://proxy.example.invalid/v1/messages");
+    await user.click(picker.getByRole("button", { name: "Save connection" }));
+    await screen.findByRole("article", { name: "custom" });
+    expect(calls.mock.calls.find(([action]) => action === "connection_register")?.[1]).not.toHaveProperty("reasoning_effort");
+  });
+
   it("checks the registered origin before sending a key to a custom service", async () => {
     const client = createBrowserClient(new DemoCoreBackend());
     const calls = vi.spyOn(client, "request");
@@ -128,6 +169,51 @@ describe("Model providers", () => {
 });
 
 describe("Authorization center", () => {
+  it("shows who renews a route and refreshes an expired result even when the check has a reason", async () => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    let checks = 0;
+    vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action === "subscription_check") {
+        checks++;
+        return { status: "known", result: { account_id: args?.account_id, eligible: false },
+          reason: "provider_observation_expired" };
+      }
+      const reply = await request(action, args, lane);
+      if (action !== "snapshot_bundle" || !Array.isArray(reply.result?.accounts)) return reply;
+      const account = { ...reply.result.accounts[0], provider: "Grok", subscription: undefined };
+      const route = { provider: "Grok", version: 1, reference_version: "1.0.112", protocol: "grok-cli",
+        renewal_owner: "host_operator", method: "private_feed" };
+      const observation = { account_ref: account.account_ref, route_id: account.account_id,
+        availability: "available", admission_reason: checks ? "provider_observation_expired" : null,
+        renewal_due: true, observed_at_ns: 1700000000000000000, expires_at_ns: 1700000010000000000 };
+      return { ...reply, result: { ...reply.result, accounts: [account],
+        service: { subscription_routes: [route] }, resources: { observations: [observation] } } };
+    });
+    const user = await openSettings("Authorization center", client);
+    expect(await screen.findByText(/host operator publishes/i)).toBeInTheDocument();
+    expect(screen.getByText("Renewal due")).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Check subscription" }));
+    expect(await screen.findByText(/Subscription availability · Expired/)).toBeInTheDocument();
+    expect(checks).toBe(1);
+  });
+
+  it.each(["offline_import", "unknown"])("uses only recognized renewal guidance (%s)", async method => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      const reply = await request(action, args, lane);
+      if (action !== "snapshot_bundle" || !Array.isArray(reply.result?.accounts)) return reply;
+      const account = { ...reply.result.accounts[0], provider: "Kimi-Code", subscription: undefined };
+      const route = { provider: "Kimi-Code", version: 1, protocol: "kimi-code-cli", reference_version: "2.10.0",
+        renewal_owner: "host_operator", method };
+      return { ...reply, result: { ...reply.result, accounts: [account], service: { subscription_routes: [route] } } };
+    });
+    await openSettings("Authorization center", client);
+    expect(await screen.findByText(method === "unknown" ? /renewal method is unknown/i :
+      /import fresh evidence offline/i)).toBeInTheDocument();
+  });
+
   it("finds a newly registered account by its original receipt after a lost reply", async () => {
     const client = createBrowserClient(new DemoCoreBackend());
     const request = client.request;
@@ -233,6 +319,62 @@ describe("Authorization center", () => {
     expect(screen.queryByRole("button", { name: "Copy sign-in link" })).toBeNull();
     expect(screen.getByRole("button", { name: "Sign in with device code" })).toBeDisabled();
     expect(document.body.textContent).not.toContain("auth/start");
+  });
+
+  it("persists the cancellation before dispatch and looks up that ID after a lost reply and restart", async () => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    let persisted: unknown;
+    let disconnected = true;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action === "login_cancel") {
+        persisted = await client.loadOperations();
+        await request(action, args, lane);
+        return { status: "unknown", result: null, reason: "service_reply_unknown" };
+      }
+      if (action === "lookup" && disconnected) return { status: "unknown", result: null, reason: "service_reply_unknown" };
+      return request(action, args, lane);
+    });
+    const first = render(<App clientOverride={client}/>);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "Authorization center" }));
+    await startDeviceSignIn(user);
+    await user.click(await screen.findByRole("button", { name: "Cancel sign-in" }));
+    const args = calls.mock.calls.find(([action]) => action === "login_cancel")?.[1];
+    expect(args?.operation_id).toBeTruthy();
+    expect(persisted).toMatchObject({ operations: expect.arrayContaining([expect.objectContaining({
+      operationId: args?.operation_id, recoveryTarget: args?.target_operation_id, action: "login_cancel", phase: "submitting" })]) });
+    expect(JSON.stringify(persisted)).not.toMatch(/DEMO-ONLY|verification_uri|device_code/i);
+    expect(await screen.findByRole("button", { name: "Check cancellation" })).toBeEnabled();
+    first.unmount();
+    await openSettings("Authorization center", client);
+    await user.click(await screen.findByRole("button", { name: /Device Grok Build/ }));
+    const check = await screen.findByRole("button", { name: "Check cancellation" });
+    expect(screen.getByRole("button", { name: "Sign in with device code" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Cancel sign-in" })).toBeNull();
+    disconnected = false;
+    await user.click(check);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Check cancellation" })).toBeNull());
+    expect(calls).toHaveBeenCalledWith("lookup", { operation_id: args?.operation_id }, "priority");
+    expect(calls.mock.calls.filter(([action]) => action === "login_cancel")).toHaveLength(1);
+    expect(calls.mock.calls.filter(([action]) => action === "login_start")).toHaveLength(1);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sign in with device code" })).toBeEnabled());
+  });
+
+  it("keeps a sign-in cancellable without dispatch when cancellation storage fails", async () => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const calls = vi.spyOn(client, "request");
+    const user = await openSettings("Authorization center", client);
+    await startDeviceSignIn(user);
+    await screen.findByText("DEMO-ONLY");
+    vi.spyOn(client, "saveOperations").mockRejectedValueOnce(new Error("unavailable"));
+    await user.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel sign-in" })).toBeEnabled());
+    expect(calls.mock.calls.some(([action]) => action === "login_cancel")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sign in with device code" })).toBeEnabled());
+    expect(calls.mock.calls.filter(([action]) => action === "login_cancel")).toHaveLength(1);
   });
 
   it("withholds a Grok device code when the challenge points at Kimi Code and rechecks the same login", async () => {
@@ -391,6 +533,9 @@ describe("Authorization center", () => {
     expect(screen.getByText(/codex login/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Link Codex CLI" }));
     expect(await screen.findByText("Codex CLI linked")).toBeInTheDocument();
+    expect(await screen.findByText("Account and model list verified")).toBeInTheDocument();
+    expect(screen.getByText(/does not check your balance/)).toBeInTheDocument();
+    expect(screen.queryByRole("progressbar", { name: "Usage" })).toBeNull();
     await user.click(screen.getByRole("button", { name: /Primary Research Codex/ }));
     await user.click(screen.getByRole("button", { name: "Disconnect" }));
     expect(screen.getByRole("dialog")).toHaveTextContent(/Codex CLI stays signed in/);
@@ -401,6 +546,45 @@ describe("Authorization center", () => {
 });
 
 describe("Member model assignment", () => {
+  it.each(["accepted", "other_member", "wrong_action", "missing"])(
+    "resumes only the saved pending binding after an exact lookup (%s)", async outcome => {
+      const client = createBrowserClient(new DemoCoreBackend());
+      const original = client.request;
+      const member_id = "2".repeat(32);
+      const operation_id = "e".repeat(32);
+      const selection = { connection_id: "anthropic-main", expected_generation: 1, expected_version: 0 };
+      let waiting = true;
+      const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+        if (action === "lookup") {
+          if (outcome === "missing") return { status: "unknown", reason: "operation_not_found", result: null };
+          return { status: "known", reason: null, result: {
+            operation_id, member_id: outcome === "other_member" ? "c".repeat(32) : member_id,
+            action: outcome === "wrong_action" ? "account_refresh" : "connection_assign", state: "accepted",
+          } };
+        }
+        if (action === "connection_assign") waiting = false;
+        const reply = await original(action, args, lane);
+        if (action !== "snapshot_bundle" || !waiting || !reply.result) return reply;
+        return { ...reply, result: { ...reply.result, account_bindings: [
+          { member_id, version: 0, state: "pending", pending_operation_id: operation_id, pending_assignment: selection },
+        ] } };
+      });
+      const user = userEvent.setup();
+      render(<App clientOverride={client} />);
+      await user.click(await screen.findByRole("button", { name: /^Members(?: \d+)?$/ }));
+      await user.click(await screen.findByRole("button", { name: /Linden/ }));
+      await user.click(await screen.findByRole("button", { name: "Check original change" }));
+      expect(calls).toHaveBeenCalledWith("lookup", { operation_id }, "priority");
+      if (outcome === "accepted") {
+        expect(await screen.findByRole("button", { name: "Change model" })).toBeEnabled();
+        expect(calls.mock.calls.filter(([name]) => name === "connection_assign").map(([, args]) => args))
+          .toEqual([{ operation_id, member_id, ...selection }]);
+      } else {
+        expect(calls.mock.calls.some(([name]) => name === "connection_assign")).toBe(false);
+        expect(screen.queryByRole("button", { name: "Change model" })).toBeNull();
+      }
+    });
+
   it.each(["missing", "unsupported", "expired"])("blocks %s Codex evidence and checks again before allowing assignment", async (fault) => {
     const client = createBrowserClient(new DemoCoreBackend());
     const request = client.request;
@@ -510,8 +694,10 @@ describe("Member model assignment", () => {
     await user.click(original);
     expect(await screen.findByRole("button", { name: "Change model" })).toBeEnabled();
     const changes = calls.mock.calls.filter(([action]) => action === "connection_assign");
-    expect(changes).toHaveLength(2);
-    expect(changes[1][1]).toEqual(changes[0][1]);
+    expect(changes).toHaveLength(1);
+    expect(calls.mock.calls.find(([action]) => action === "lookup")?.[1]).toEqual({
+      operation_id: changes[0][1]?.operation_id,
+    });
   });
 
   it("selects an explicit verified account when needed and detaches it on a direct route", async () => {
@@ -588,6 +774,32 @@ describe("Email & notifications", () => {
     expect(await screen.findByRole("button", { name: "Set up email" })).toBeInTheDocument();
     expect(calls.mock.calls.find(([action]) => action === "mailbox_disable")?.[1]).toEqual({
       expected_revision: expect.stringMatching(/^[0-9a-f]{32}$/),
+    });
+  });
+
+  it("requires a reply inbox for a personal mailbox and shows unresolved deliveries", async () => {
+    const client = createBrowserClient();
+    const request = client.request;
+    const calls = vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      const reply = await request(action, args, lane);
+      if (action !== "snapshot_bundle" || !reply.result) return reply;
+      return { ...reply, result: { ...reply.result, current_human: { human_id: "b".repeat(32), role: "member" },
+        service: { reminders: { delivery_uncertain_count: 2 } } } };
+    });
+    const user = await openSettings("Email & notifications", client);
+    expect(await screen.findByText(/2 reminders awaiting delivery confirmation/)).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Set up email" }));
+    const form = within(screen.getByRole("dialog"));
+    expect(form.getByText(/IMAP is required/)).toBeInTheDocument();
+    expect(form.getByLabelText("IMAP host")).toBeRequired();
+    for (const [field, value] of [["Sender address", "mail@example.com"], ["Recipient address", "me@example.com"],
+      ["SMTP host", "smtp.example.com"], ["SMTP app password", "sample"], ["IMAP host", "imap.example.com"],
+      ["IMAP app password", "example"]]) await user.type(form.getByLabelText(field), value);
+    await user.click(form.getByRole("checkbox", { name: /seven-day/ }));
+    await user.click(form.getByRole("button", { name: "Enable reminders" }));
+    expect(await screen.findByText("Sending enabled")).toBeInTheDocument();
+    expect(calls.mock.calls.find(([action]) => action === "mailbox_configure")?.[1]).toMatchObject({
+      configuration: { imap: { host: "imap.example.com", security: "ssl", port: 993 } },
     });
   });
 

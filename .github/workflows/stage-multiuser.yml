@@ -1,0 +1,136 @@
+name: Stage matched Core and Remote packages
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  remote:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Verify the revision and build inputs
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -IB ../tools/release/manifest.py
+          npm ci
+          npm run typecheck
+          npm test
+          python -IB ../tools/check_desktop_access.py
+      - name: Inspect the Linux AppImage
+        if: runner.os == 'Linux'
+        run: |
+          npm run package:remote -- --linux AppImage --x64
+          app=$(realpath release/remote/*.AppImage)
+          (cd "$RUNNER_TEMP" && "$app" --appimage-extract 'resources/*' >/dev/null)
+          python -IB ../tools/release/check.py --remote-resources "$RUNNER_TEMP/squashfs-root/resources"
+      - name: Inspect the universal macOS image
+        if: runner.os == 'macOS'
+        run: |
+          npm run package:remote -- --mac dmg --universal --config.mac.identity=-
+          hdiutil verify release/remote/*.dmg
+          mount="$RUNNER_TEMP/volume"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" release/remote/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/Reef Remote.app"
+          codesign --verify --deep --strict --all-architectures "$app"
+          lipo "$app/Contents/MacOS/Reef Remote" -verify_arch arm64 x86_64
+          lipo "$app/Contents/Frameworks/Electron Framework.framework/Electron Framework" -verify_arch arm64 x86_64
+          python -IB ../tools/release/check.py --remote-resources "$app/Contents/Resources"
+      - name: Inspect the Windows NSIS payload
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm run package:remote -- --win nsis --x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $file = (Get-Item release/remote/*.exe).FullName
+          $stage = Join-Path $env:RUNNER_TEMP "nsis"
+          7z x "$file" "-o$stage" -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $data = (Get-ChildItem $stage -Filter app-64.7z -Recurse).FullName
+          if (!$data) { throw "Missing installer archive" }
+          7z x "$data" "-o$stage/app" -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -IB ../tools/release/check.py --remote-resources "$stage/app/resources"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remote-${{ runner.os }}
+          path: |
+            desktop/release/remote/*.AppImage
+            desktop/release/remote/*.dmg
+            desktop/release/remote/*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the published template package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.2.1 --repo Jacblk/REEF --pattern reef-desktop_0.2.1_amd64.deb --dir "$RUNNER_TEMP"
+      - name: Build and inspect the Core package
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -IB tools/release/package_core.py "$RUNNER_TEMP/reef-desktop_0.2.1_amd64.deb" "$RUNNER_TEMP/packages"
+          python3 -IB tools/release/check.py --deb "$RUNNER_TEMP"/packages/*.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-linux
+          path: ${{ runner.temp }}/packages/*.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
+  inventory:
+    needs: [core, remote]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/packages
+          merge-multiple: true
+      - run: |
+          python3 -IB tools/release/check.py --inventory "$RUNNER_TEMP/packages"
+          cd "$RUNNER_TEMP/packages"
+          sha256sum --check SHA256SUMS
+          cat RELEASE.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-inventory
+          path: |
+            ${{ runner.temp }}/packages/RELEASE.json
+            ${{ runner.temp }}/packages/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 5

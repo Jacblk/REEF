@@ -33,6 +33,7 @@ def store(core):
             human_id = core.humans.admin_id
             try:
                 current = ConversationStore(core.root, human_id=human_id,
+                                            invitation_floor=core._autonomy.invitation_watermark(),
                                             human_available=core.humans.is_active_human,
                                             member_available=core._member_available,
                                             fresh_id=core._resources.fresh_id,

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Activity, Cpu, MessageSquare, Search, Shield, Users } from "lucide-react";
 import { useApp } from "../../state/AppContext";
 import { translateReason, translateState } from "../../i18n/translations";
@@ -31,6 +31,7 @@ export const MembersView: React.FC = () => {
     setSelectedMemberTab,
     openPrivateChat,
     refreshSnapshot,
+    focusMemberResources,
     copyText,
     connection,
     uncertainOps,
@@ -40,6 +41,13 @@ export const MembersView: React.FC = () => {
   const [filter, setFilter] = useState<FilterMode>("all");
 
   const members = snapshot?.members ?? [];
+
+  useEffect(() => {
+    if (snapshot?.member_page.failed) {
+      setFilter("all");
+      setSearch("");
+    }
+  }, [snapshot?.member_page.failed]);
 
   const filtered = useMemo(() => {
     return members.filter((m) => {
@@ -65,6 +73,12 @@ export const MembersView: React.FC = () => {
   const selected = selectedMemberId
     ? members.find((m) => m.member_id === selectedMemberId) ?? null
     : filtered[0] ?? null;
+  const selectedId = selected?.member_id;
+  const missingActivity = selected?.unavailable.includes("activities") ?? false;
+  useEffect(() => {
+    if (selectedId) focusMemberResources(selectedId, missingActivity);
+  }, [selectedId, missingActivity, focusMemberResources]);
+
   const page = async (memberCursor: string) => {
     setSelectedMemberTab("overview");
     setSearch("");
@@ -85,10 +99,15 @@ export const MembersView: React.FC = () => {
           <div>
             <h1 className="text-base font-semibold tracking-tight">{t.members.title}</h1>
             <p className="text-xs text-[var(--text-muted)]">
-              {snapshot?.registered_members ?? members.length}{" "}
-              {lang === "zh" ? "位已注册成员" : "registered"}
+              {snapshot?.registered_members == null
+                ? (lang === "zh" ? "注册人数暂不可用" : "Registration count unavailable")
+                : snapshot.registered_members + (lang === "zh" ? " 位已注册成员" : " registered")}
             </p>
           </div>
+          {snapshot?.member_page.failed && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+            {lang === "zh" ? "所选成员或分页已变化，现显示最新首页。" :
+              "The directory changed or the selection is unavailable. Showing the current first page."}
+          </p>}
           <div className="flex gap-1.5">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -195,6 +214,11 @@ export const MembersView: React.FC = () => {
             <Button size="sm" variant="ghost" onClick={() => void page("")}>
               {t.members.firstPage}
             </Button>
+            {snapshot.member_page.previous_cursor !== undefined && (
+              <Button size="sm" variant="ghost" onClick={() => void page(snapshot.member_page.previous_cursor ?? "")}>
+                {lang === "zh" ? "上一页" : "Previous"}
+              </Button>
+            )}
             {snapshot.member_page.next_cursor && (
               <Button
                 size="sm"
@@ -305,6 +329,16 @@ export const MembersView: React.FC = () => {
                         {translateState(selected.autonomy_state, lang)}
                       </StatusPill>
                     </div>
+                    {selected.habitat_observation === "pending" && <p role="status" className="text-xs">
+                      {lang === "zh" ? "正在核对运行环境状态。" : "Checking environment state."}
+                    </p>}
+                    {selected.habitat_observation === "unavailable" && <p role="status" className="text-xs">
+                      {lang === "zh" ? "暂时无法确认运行环境状态。" : "Environment state unavailable."}
+                    </p>}
+                    {selected.unavailable.includes("activities") && <p role="status" className="text-xs">
+                      {lang === "zh" ? "活动状态未确认，暂时无法启动或恢复任务。" :
+                        "Activity status unavailable. Start and resume are paused."}
+                    </p>}
                     {selected.autonomy_reason && (
                       <p className="text-xs text-[var(--text-secondary)]">
                         {translateReason(selected.autonomy_reason, lang)}

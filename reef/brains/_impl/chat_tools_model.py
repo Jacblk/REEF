@@ -20,7 +20,7 @@ from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
-    _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard)
+    _Denied, _exchange, _invalid_number, _json_object, _payload_guard)
 from reef.brains._impl.protocol_convert import chat_to_responses, responses_to_chat
 from reef.brains._impl.responses_stream import (StreamTerminalFailure, StreamUnconfirmed,
                                                  direct_result, incomplete_result, tool_arguments)
@@ -198,6 +198,7 @@ class ChatToolsModel:
 
     catalog_suffix = "/chat/completions"
     supports_request_policy = True
+    reasoning_efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
     def __init__(
         self,
@@ -227,6 +228,10 @@ class ChatToolsModel:
             raise ValueError("A trusted credential reference and transport are required")
         if max_output_tokens is not None and (type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 393216):
             raise ValueError("Invalid output token budget")
+        if reasoning_effort is not None and (
+            type(reasoning_effort) is not str or reasoning_effort not in self.reasoning_efforts
+        ):
+            raise ValueError("Invalid Chat Completions reasoning effort")
         self.broker = broker
         self.endpoint = endpoint
         self.credential_ref = credential_ref
@@ -303,13 +308,13 @@ class ChatToolsModel:
                 "stream": True,
                 "stream_options": {"include_usage": True},
             }
+            if self.reasoning_effort is not None:
+                payload["reasoning_effort"] = self.reasoning_effort
             if budget is not None:
                 payload["max_tokens"] = budget
             if chat_tools:
                 payload["tools"] = chat_tools
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(body) > inference.request_limit(attempt):
-                raise ValueError()
         except (ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid", delivery="local") from None
 
@@ -343,6 +348,7 @@ class ChatToolsModel:
             lease = self.broker.acquire(self.credential_ref, "api_credentials")
             secret = lease.access_token
             headers["Authorization"] = "Bearer " + secret
+        response_info = {}
         try:
             status, data = self.transport(
                 urlsplit(self.endpoint),
@@ -353,12 +359,11 @@ class ChatToolsModel:
                 {"model": model},
                 interrupted=interrupted,
                 read_error_body=authenticated,
-                stop_body=_ChatStreamTerminal(),
+                response_info=response_info, stop_body=_ChatStreamTerminal(),
             )
             if interrupted():
                 raise ModelStepError("model_interrupted", uncertain=True, delivery="response_received")
-            _check_direct_status(status, data if authenticated else None)
-            return direct_result(parse_chat_sse, data, secret)
+            return direct_result(parse_chat_sse, data, secret, status, response_info)
         except (AuthRequired, ModelStepError):
             raise
         except _Denied:

@@ -15,7 +15,7 @@ type Departure = { phase: string; operation_id: string; member_tasks: { state: s
 
 export function HumansPanel({ current }: { current: Human }) {
   const { lang, request, copyText, pushToast, disconnect, connection,
-    uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest } = useApp();
+    uncertainOps, requestCheck, clearUncertainOp, trackRequest } = useApp();
   const zh = lang === "zh";
   const admin = current.role === "admin";
   const { humans, refresh } = useHumanDirectory(true, current);
@@ -33,21 +33,17 @@ export function HumansPanel({ current }: { current: Human }) {
   const [confirm, setConfirm] = useState<{ human: Human; action: Action; preview?: Preview }>();
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
-  const previous = uncertainOps.find(op => op.kind === "people" && op.targetId === current.human_id);
-  const pending = previous?.retry && previous.action
-    ? { action: previous.action as Job["action"], args: previous.retry.args } : undefined;
+  const pending = uncertainOps.find(op => op.kind === "people" && op.targetId === current.human_id && op.phase !== "settled");
   const [progress, setProgress] = useState<Departure>();
 
   const perform = async (job: Job) => {
-    if (busy) return;
+    if (busy || pending) return;
     setBusy(true);
     try {
       const reply = await trackRequest<{ human: Human; initial_password?: string; replayed?: boolean; departure?: Departure }>(
         { kind: "people", action: job.action, profileId: connection.profileId, targetId: current.human_id },
         job.args, () => request(job.action, job.args));
       if (reply.status === "unknown") {
-        recordUncertainOp({ action: job.action, kind: "people", profileId: connection.profileId,
-          operationId: String(job.args.operation_id), targetId: current.human_id, retry: { args: job.args, lane: "normal" } });
         pushToast("warning", translateReason(reply.reason, lang));
       } else if (reply.status === "rejected") {
         clearUncertainOp(String(job.args.operation_id));
@@ -112,8 +108,11 @@ export function HumansPanel({ current }: { current: Human }) {
     </div>
     {pending && <Card className="space-y-2 p-4 text-sm">
       <p>{zh ? "结果尚未确认。请使用原操作 ID 核对。" : "Outcome uncertain. Check with the original operation ID."}</p>
-      <code className="break-all">{String(pending.args.operation_id)}</code>
-      <Button size="sm" disabled={busy} onClick={() => void perform(pending)}>{zh ? "核对原操作" : "Check original operation"}</Button>
+      <code className="break-all">{pending.operationId}</code>
+      {["human_provision", "human_reset_password"].includes(pending.action ?? "") && <p>{zh
+        ? "核对结果不会显示初始密码。如果操作已经完成但未收到密码，请重置密码。"
+        : "Lookup cannot recover an initial password. Reset it if the operation completed and you missed the credential."}</p>}
+      <Button size="sm" disabled={busy} onClick={() => requestCheck(pending.operationId)}>{zh ? "核对原操作" : "Check original operation"}</Button>
     </Card>}
     {admin && <Card className="p-4">
       <form className="space-y-3" onSubmit={e => {

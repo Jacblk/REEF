@@ -4,12 +4,17 @@ from contextlib import closing
 import json
 import sqlite3
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from tests.core import test_runtime as fixtures
+from reef.core._impl.ordinary_memory import OrdinaryMemoryContext
 
 
-class OutputCleanupTests(unittest.TestCase):
+# Exercise pre-upgrade journal reclamation, including rollback after a
+# failed cross-store update. Current activities use test_terminal_content.
+@patch.object(OrdinaryMemoryContext, "clear_terminal_content", False)
+class LegacyOutputCleanupTests(unittest.TestCase):
     setUp = fixtures.CoreRuntimeTests.setUp
     reopen = fixtures.CoreRuntimeTests.reopen
     member = fixtures.CoreRuntimeTests.member

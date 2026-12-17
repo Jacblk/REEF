@@ -20,7 +20,43 @@ it("stores operation ids for one desktop user and drops message text", () => {
     const file = path.join(dir, "reef-desktop-operations.json");
     expect(fs.readFileSync(file, "utf8")).not.toMatch(/password|secret body/);
     if (process.platform !== "win32") expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    expect(store.save({ version: 1, operations: [{ operationId: "not-an-id" }] } as unknown as OperationLedger).operations).toEqual([]);
+    expect(() => store.save({ version: 1, operations: [{ operationId: "not-an-id" }] } as unknown as OperationLedger)).toThrow();
+    expect(store.load()).toEqual(saved);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("reports a damaged or newer operation file without replacing it", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reef-operations-"));
+  try {
+    const store = new OperationStore(dir);
+    const file = path.join(dir, "reef-desktop-operations.json");
+    for (const text of ["{", '{"version":2,"operations":[]}', '{"version":1,"operations":[{}]}']) {
+      fs.writeFileSync(file, text, { mode: 0o600 });
+      expect(() => store.load()).toThrow();
+      expect(fs.readFileSync(file, "utf8")).toEqual(text);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("refuses to replace a newer ledger with a stale snapshot", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reef-operations-"));
+  try {
+    const first = new OperationStore(dir);
+    const second = new OperationStore(dir);
+    const initial = first.load();
+    const current = second.load();
+    const scope = { hostKey: "local", profileId: "test", humanId: "1".repeat(32) };
+    const draft = { operationId: "2".repeat(32), kind: "message", targetId: "3".repeat(32) };
+    const actual = second.save(beginOperation(current, scope, draft, 10));
+    expect(() => first.save(initial)).toThrow();
+    expect(second.load()).toEqual(actual);
+    expect(first.load()).toEqual(actual);
+    fs.writeFileSync(path.join(dir, "reef-desktop-operations.json"), "broken");
+    expect(() => first.save(initial)).toThrow();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

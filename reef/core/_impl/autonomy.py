@@ -286,6 +286,13 @@ class AutonomyStore:
                        (reason, self.clock(), member_id, reason))
             return self.read(member_id)
 
+    def purge_member(self, member_id):
+        """Drop wake choices and pending opportunities after a durable departure seal."""
+        _identifier(member_id)
+        with self._database() as db:
+            for table in ("operations", "streams", "policies"):
+                db.execute(f"DELETE FROM {table} WHERE member_id=?", (member_id,))
+
     def configured_members(self):
         with self._database() as db:
             return [row[0] for row in db.execute("SELECT member_id FROM policies WHERE version>0 ORDER BY member_id")]
@@ -318,6 +325,9 @@ class AutonomyStore:
                 db.execute("UPDATE policies SET version=?,policy=?,adopted_ns=?,updated_ns=?,reason=NULL WHERE member_id=?",
                            (version, canonical(policy), now, now, member_id))
                 db.execute("UPDATE streams SET source=NULL,ready_ns=NULL WHERE member_id=?", (member_id,))
+                # A resource wake reacts to a change since the first sample
+                # under this rule. Other streams retain their deduplication IDs.
+                db.execute("DELETE FROM streams WHERE member_id=? AND kind='resource'", (member_id,))
                 db.execute("UPDATE operations SET state='refused',reason='policy_changed',updated_ns=? "
                            "WHERE member_id=? AND kind='attempt' AND state='pending'", (now, member_id))
                 result = _reply("known", {"member_id": member_id, "operation_id": operation_id,
@@ -325,6 +335,16 @@ class AutonomyStore:
             db.execute("INSERT INTO operations VALUES (?,?, 'configure',?,?,NULL,?,'ended',NULL,?,?)",
                        (operation_id, member_id, fingerprint, expected_version, _compact_configuration(result), now, now))
             return result
+
+    def invitation_watermark(self):
+        """Lift a migrated invitation stream above previously consumed, deleted rows."""
+        _private(self.path)
+        check_sqlite_sidecars(self.path)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)
+        try:
+            return db.execute("SELECT coalesce(max(watermark),0) FROM streams WHERE kind='invitation'").fetchone()[0]
+        finally:
+            db.close()
 
     def _event(self, value):
         fields = {"kind", "source_id", "version", "expires_ns", "sequence"}
@@ -340,7 +360,7 @@ class AutonomyStore:
                 _identifier(value[key])
         return dict(value)
 
-    def observe(self, member_id, events):
+    def observe(self, member_id, events, *, expected_version=None):
         _identifier(member_id)
         if type(events) is not list or len(events) > 128:
             raise ValueError("A bounded source batch is required")
@@ -350,8 +370,11 @@ class AutonomyStore:
             if reason:
                 self.block(member_id, reason)
                 return _reply("rejected", reason=reason)
-            if self._ensure_member(db, member_id) is None:
+            policy = self._ensure_member(db, member_id)
+            if policy is None:
                 return _reply("rejected", reason="member_capacity")
+            if expected_version is not None and policy["version"] != expected_version:
+                return _reply("rejected", reason="policy_version_conflict")
             changed = 0
             for event in sorted(events, key=lambda item: item["sequence"]):
                 old = db.execute("SELECT * FROM streams WHERE member_id=? AND kind=?",

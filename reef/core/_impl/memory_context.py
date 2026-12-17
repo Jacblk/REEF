@@ -31,6 +31,10 @@ class SyntheticMemoryContext:
     def _guidance_dependency(self, record, guidance):
         return self._dependency(record, "guidance") + ":" + digest(guidance)
 
+    def _history_dependency(self, record, limit, history):
+        # The count includes eligible notes outside the returned window.
+        return self._dependency(record, "history") + ":" + str(limit) + ":" + digest(history)
+
     def _catalog(self, session):
         """Never combine pages from different heads into a complete observation."""
         first, records, cursor = None, [], 0
@@ -118,6 +122,18 @@ class SyntheticMemoryContext:
             selection.append({"record_id": record["record_id"], "revision": record["revision"],
                 "mode": selected["mode"], "requirement": selected["requirement"],
                 "dependencies": dependencies})
+            if selected.get("presentation") == "cue":
+                # Only the member's exact selection can replace required text.
+                # Keep the normal dependencies and check the exact cue on wire.
+                cue = record.get("influence", {}).get("cue")
+                if not cue or selected["mode"] != "exact":
+                    raise ValueError("Selected memory cue is unavailable")
+                selection[-1]["presentation"] = "cue"
+                record = {key: record[key] for key in ("record_id", "revision", "kind", "source")}
+                items.append({"role": "user", "content": json.dumps({"type": "member_memory_cue",
+                    "mode": selected["mode"], "requirement": selected["requirement"], "record": record,
+                    "cue": cue}, sort_keys=True)})
+                continue
             # User-role data preserves provenance without granting instruction authority.
             items.append({"role": "user", "content": json.dumps({"type": "member_memory",
                 "mode": selected["mode"], "requirement": selected["requirement"],
@@ -157,6 +173,28 @@ class SyntheticMemoryContext:
                     "required_unavailable": missing}
         return {"items": items, "manifest": manifest}
 
+    @staticmethod
+    def _includes_required(inputs, selection, items):
+        """Match only top-level user text in the exact transport projection."""
+        if len(items) != len(selection):
+            return False
+        texts = set()
+        for message in inputs:
+            if type(message) is not dict or set(message) != {"role", "content"} or message["role"] != "user":
+                continue
+            content = message["content"]
+            if type(content) is str:
+                texts.add(content)
+            elif type(content) is list:
+                # Messages adapters wrap user data in text blocks. Nested
+                # tool results and assistant quotes carry different authority.
+                for block in content:
+                    if (type(block) is dict and set(block) == {"type", "text"}
+                            and block["type"] == "text" and type(block["text"]) is str):
+                        texts.add(block["text"])
+        return all(item.get("role") == "user" and item.get("content") in texts
+                   for selected, item in zip(selection, items) if selected["requirement"] == "required")
+
     def check(self, call, session, payload, manifest):
         # The final transport guard's successful check is local admission.
         # Source/recipient changes and memory writes use this same writer lock.
@@ -178,9 +216,8 @@ class SyntheticMemoryContext:
                     "head", "source_epoch", "records", "selection", "eligible_dependencies", "required_unavailable"))
                 or observed["required_unavailable"]):
             return False
-        if manifest["purpose"] != "compaction" and any(
-                selected["requirement"] == "required" and item not in payload["input_items"]
-                for selected, item in zip(observed["selection"], fresh["items"])):
+        if manifest["purpose"] != "compaction" and not self._includes_required(
+                payload["input_items"], observed["selection"], fresh["items"]):
             return False
         return self._disclose(call, session, payload, manifest)
 
@@ -217,6 +254,13 @@ class SyntheticMemoryContext:
                         or any(record[name] != arguments[name] for name in ("record_id", "revision"))):
                     raise ValueError("Memory read provenance differs from its original request")
                 deps = [self._dependency(record), "sources:" + str(result["source_epoch"])]
+                if "history" in result:
+                    history = result["history"]
+                    deps.append(self._history_dependency(record, arguments["history_limit"], history))
+                    deps.append("collection:" + str(history["head"]))
+                    deps.extend(self._dependency(item) for item in history["recent"])
+                    if history["event_assignment"]:
+                        deps.append(self._dependency(history["event_assignment"]))
                 if "guidance" in result:
                     deps.append(self._guidance_dependency(record, result["guidance"]))
                 return deps

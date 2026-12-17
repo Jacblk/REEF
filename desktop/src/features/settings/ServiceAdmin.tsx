@@ -12,30 +12,22 @@ type Change = { title: string; action: AdminAction; args: Record<string, unknown
 const positive = (v: string) => Number.isSafeInteger(+v) && +v > 0;
 
 function useReview(target: "resources" | "recovery") {
-  const { t, lang, request, refreshSnapshot, connection, uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest } = useApp();
+  const { t, lang, request, refreshSnapshot, connection, uncertainOps, requestCheck, clearUncertainOp, trackRequest } = useApp();
   const [review, setReview] = useState<Change>();
-  const original = uncertainOps.find(op => op.kind === "admin" && op.targetId === target);
-  const pending = original?.retry && original.action
-    ? { title: original.action, action: original.action as AdminAction, args: original.retry.args } : undefined;
+  const pending = uncertainOps.find(op => op.kind === "admin" && op.targetId === target && op.phase !== "settled");
   const [response, setResponse] = useState<ServiceReply>();
   const [busy, setBusy] = useState(false);
   const [id, setId] = useState("");
   const zh = lang === "zh";
   const apply = async (change: Change) => {
-    if (busy) return;
-    const operation_id = original?.operationId ?? generateOperationId();
+    if (busy || pending) return;
+    const operation_id = generateOperationId();
     setId(operation_id); setBusy(true);
     try {
-      const lookup = pending && change.action === "recovery_export_metadata";
-      const reply = lookup ? await request("recovery_lookup", { operation_id }, "priority")
-        : await trackRequest({ kind: "admin", action: change.action, profileId: connection.profileId, targetId: target },
+      const reply = await trackRequest({ kind: "admin", action: change.action, profileId: connection.profileId, targetId: target },
           { ...change.args, operation_id }, () => request(change.action, { ...change.args, operation_id }));
       setResponse(reply); setReview(undefined);
-      if (reply.status === "unknown" || (lookup && (reply.result?.operation_id !== operation_id ||
-          ["unknown", "pending", "capturing"].includes(String(reply.result?.state))))) {
-        recordUncertainOp({ kind: "admin", targetId: target, profileId: connection.profileId, operationId: operation_id,
-          action: change.action, retry: { args: change.args, lane: "normal" } });
-      } else clearUncertainOp(operation_id);
+      if (reply.status === "known" && change.action !== "recovery_export_metadata") clearUncertainOp(operation_id);
       await refreshSnapshot();
     } finally { setBusy(false); }
   };
@@ -44,8 +36,8 @@ function useReview(target: "resources" | "recovery") {
     blocked: busy || !!pending,
     result: <>
       <OperationReport reply={response} operationId={id} expanded/>
-      {pending && <Button disabled={busy} onClick={() => void apply(pending)}>
-        {zh ? "核对原操作" : "Check original operation"} · {original?.operationId.slice(-8)}</Button>}
+      {pending && <Button disabled={busy} onClick={() => requestCheck(pending.operationId)}>
+        {zh ? "核对原操作" : "Check original operation"} · {pending.operationId}</Button>}
       {review && <Modal open title={review.title} onClose={() => !busy && setReview(undefined)}>
         <p className="text-sm">{zh ? "确认在当前 Core 上应用以下变更。" : "Review these changes on the connected Core."}</p>
         <pre className="my-4 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[var(--bg-subtle)] p-3 text-xs">{JSON.stringify(review.args, null, 2)}</pre>
@@ -144,10 +136,13 @@ export function CoreAdmin() {
     <details className="border-t border-[var(--border-subtle)] pt-3">
       <summary className="cursor-pointer font-medium">{zh ? "公共规则与授权" : "Public rules and authority"}</summary>
       <div className="mt-3 space-y-2">
+        <p className="text-xs text-[var(--text-muted)]">{zh
+          ? "此操作只写入治理记录，不会改变使用权限、计费方式或实际执行的规则。"
+          : "This saves a governance record only. Permissions, billing and enforced rules stay unchanged."}</p>
         <Label title={zh ? "变更类型" : "Change"}>
           <select className={control} value={rule} onChange={e => setRule(e.target.value)}>
-            <option value="set_public_rule">{zh ? "设置公共规则" : "Set public rule"}</option>
-            <option value="grant_authority">{zh ? "授予权限" : "Grant authority"}</option>
+            <option value="set_public_rule">{zh ? "记录公共规则" : "Record public rule"}</option>
+            <option value="grant_authority">{zh ? "记录授权决定" : "Record authority decision"}</option>
           </select>
         </Label>
         <Label title={zh ? "变更内容（JSON 对象）" : "Value (JSON object)"}>

@@ -27,7 +27,7 @@ export function CodexStatus({ account, route, issue = codexProblem(account, rout
   const models = Object.keys(check?.models ?? {});
   const heading = route
     ? (issue ? (zh ? "当前无法调用此模型" : "Cannot use this model") : (zh ? "当前可调用此模型" : "Ready to use this model"))
-    : (issue ? (zh ? "订阅暂不可用" : "Subscription unavailable") : (zh ? "订阅内用量可用" : "Included usage available"));
+    : (issue ? (zh ? "订阅暂不可用" : "Subscription unavailable") : (zh ? "已核实账号和模型列表" : "Account and model list verified"));
   return (
     <div role="status" className="space-y-1.5 rounded-xl border border-[var(--border-subtle)] p-3 text-xs leading-relaxed">
       <div className={"flex items-center gap-2 font-semibold " + (issue
@@ -42,15 +42,6 @@ export function CodexStatus({ account, route, issue = codexProblem(account, rout
         {zh ? "检查于 " : "Checked "}{formatTimestamp(check.observed_at_ns, lang)}
         {check.expires_at_ns && <> · {zh ? "有效期至 " : "Expires "}{formatTimestamp(check.expires_at_ns, lang)}</>}
       </p>}
-      {!route && [check?.primary, check?.secondary].map((window, i) => window && (
-        <div key={i} className="flex items-center gap-2 text-[var(--text-secondary)]">
-          <span>{window.minutes ? (window.minutes % 60 === 0 ? window.minutes / 60 + (zh ? " 小时" : " h")
-            : window.minutes + (zh ? " 分钟" : " min")) : (zh ? "用量窗口 " : "Window ") + (i + 1)}</span>
-          <progress className="h-1.5 min-w-10 flex-1 accent-indigo-500" value={window.used_percent} max={100}
-            aria-label={zh ? "已用额度" : "Usage"} />
-          <span>{zh ? "已用 " : "Used "}{window.used_percent}%</span>
-        </div>
-      ))}
       {!route && models.length > 0 && <details>
         <summary className="cursor-pointer">{zh ? "CLI 提供的模型和推理强度" : "CLI models and reasoning efforts"} ({models.length})</summary>
         <ul className="mt-1 max-h-36 space-y-1 overflow-auto break-words">
@@ -58,8 +49,8 @@ export function CodexStatus({ account, route, issue = codexProblem(account, rout
         </ul>
       </details>}
       {(!issue || issue === "codex_model_unavailable") && <p className="text-[var(--text-muted)]">
-        {zh ? "检查不会发起推理。实际调用前会再次核实账号和额度，不会自动改用 API 密钥。" :
-          "This check runs no inference. Reef checks the account and usage again before each request and never switches to an API key."}
+        {zh ? "本次检查不发起推理，也不查询余额。每次调用前会复核账号和模型支持情况，不会自动改用 API 密钥。" :
+          "This check runs no inference and does not check your balance. Reef rechecks the account and model before each request and never switches to an API key."}
       </p>}
     </div>
   );

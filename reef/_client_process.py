@@ -87,6 +87,7 @@ class ClientProcess:
     def __init__(self, executable, home, deadline, interrupted):
         self.executable, self.home = executable, home
         self.deadline, self.interrupted = deadline, interrupted
+        self.response_clock = None
         self.work = home / "work"
         self.storage = home / self.folder
         self.process = None
@@ -105,10 +106,16 @@ class ClientProcess:
     def remaining(self):
         if self.interrupted():
             raise InterruptedError()
+        if self.response_clock is not None:
+            return self.response_clock.remaining()
         left = self.deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError()
         return left
+
+    def progress(self):
+        if self.response_clock is not None:
+            self.response_clock.progress()
 
     def launch(self, *args, login=False, duplex=False):
         if self.process is not None:
@@ -142,6 +149,7 @@ class ClientProcess:
                     if not part:
                         raise ConnectionError("Client closed its pipe")
                     self.buffer.extend(part)
+        self.remaining()
         stop = self.buffer.index(b"\n") + 1
         if stop > limit:
             raise ValueError("Client response exceeds limit")
@@ -163,6 +171,7 @@ class ClientProcess:
                             raise OSError("Client failed")
                         return bytes(self.buffer)
                     self.buffer.extend(part)
+                    self.progress()
         raise ValueError("Client response exceeds limit")
 
     def close(self):

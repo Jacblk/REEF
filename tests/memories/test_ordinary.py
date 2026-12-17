@@ -52,6 +52,47 @@ class OrdinaryMemoryTests(unittest.TestCase):
         store.keys = RevisionKeys(self.root.parent / "keys")
         return store
 
+    def test_departure_removes_only_its_own_keys_after_an_interrupted_memory_commit(self):
+        store = self.protected()
+        other = Context("b" * 32, self.context.scope, str(uuid4()))
+        peer = store.execute(other, "commit", {"expected_head": 0, "record": {
+            "record_id": uuid4().hex, "kind": "experience", "body": "My retained memory."}}, uuid4().hex)
+        self.assertEqual(peer.status, "known", peer)
+        preserved = set(store.keys.directory.iterdir())
+        persist = store.keys.persist
+
+        def interrupted(pending):
+            persist(pending)
+            raise OSError("Crash before SQLite commit")
+
+        with patch.object(store.keys, "persist", side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, "Crash"):
+                self.commit(store)
+        reopened = self.protected()
+        self.assertEqual(reopened.capacity(self.context).result["member_records"], 0)
+        self.assertEqual(len(list(reopened.keys.directory.iterdir())), len(preserved) + 1)
+        host = Context("d" * 32, self.context.scope, str(uuid4()))
+        for _ in range(2):
+            self.assertEqual(reopened.purge_member(host, self.context.principal).status, "known")
+            self.assertEqual(set(reopened.keys.directory.iterdir()), preserved)
+            self.assertEqual(reopened.execute(other, "read", peer.result["record"]).status, "known")
+
+    def test_purge_recognizes_a_legacy_record_and_leaves_unattributed_files_alone(self):
+        store = self.protected()
+        old_prepare = RevisionKeys.prepare
+        with patch.object(store.keys, "prepare", side_effect=lambda record, **_: old_prepare(record)):
+            retained = self.commit(store)
+        self.assertEqual(retained.status, "known", retained)
+        self.assertEqual(self.protected().execute(self.context, "read", retained.result["record"]).status, "known")
+        original, = store.keys.directory.iterdir()
+        # No active envelope or durable receipt attributes this legacy name.
+        unmatched = store.keys.directory / ("f" * 64)
+        store.keys.persist({unmatched.name: bytes(64)})
+        host = Context("d" * 32, self.context.scope, str(uuid4()))
+        self.assertEqual(self.protected().purge_member(host, self.context.principal).status, "known")
+        self.assertFalse(original.exists())
+        self.assertEqual(list(store.keys.directory.iterdir()), [unmatched])
+
     def test_tampered_pad_blocks_exact_read_and_group_retention(self):
         store = self.protected()
         record = {"record_id": uuid4().hex, "kind": "experience", "body": "Safe", "event_id": uuid4().hex}

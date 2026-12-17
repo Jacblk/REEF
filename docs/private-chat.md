@@ -255,22 +255,32 @@ Evicted, expired or restricted chat input cannot return through an old working
 context or derived summary. Selected memory uses its separate retained-source
 grant and survives these short-term history changes.
 
-Before a member first retains memory, an empty selection can continue the
-latest independent working context under the same member, generation, binding
-and manifest. The previous journal must show no chat, invitation or other
-restricted dependencies. The manager's text history alone cannot prove this.
-Opening chat does not discard that context. An explicitly selected new memory
-or a chat-derived activity starts with its own checked inputs. Releasing an
-older delivery copy does not erase working material still in active use.
+### Ordinary working content
 
-Ordinary transcript maintenance bounds chat-derived working evidence separately
-from selected memory. Its deadline is the earliest actual chat-source expiry;
-an independent activity with only selected memory does not acquire a seven-day
-turn deadline. Chat-source expiry removes message, model, tool and summary bodies while retaining the
-minimum original-operation facts needed to distinguish completed and unknown
-effects. It does not mark uncertain effects successful, release occupied
-accounts, or authorize replay. The synthetic milestone's journals and custody
-declarations are not silently converted to the ordinary policy.
+Each new ordinary Core activity prepares its own authorized inputs. The
+manager keeps a content-free output marker. On completion, confirmed failure
+or cancellation the harness clears the prompt, answers, tool arguments and
+results, packed context and summaries in the same transaction as settlement.
+This includes separate audit rows. The receipt retains operation identities,
+effect states, usage, a bounded diagnostic where applicable, fingerprints
+and hashed memory-use references. A later acknowledgement can complete a
+matching dispatch report without restoring working text. A new activity
+does not automatically continue even an independent earlier transcript.
+
+An active or held turn may still need its material. An unresolved effect
+keeps its original state. The earliest chat or invitation deadline can
+remove the working material before settlement. An independent activity with
+only selected memory has no seven-day turn deadline. An authorized local
+fence can clear content after the original worker has stopped, while the
+provider outcome stays unknown. None of these transitions releases an
+unverified account, guarantees external deletion or authorizes replay.
+
+The policy applies to new ordinary work and to existing work on settlement.
+It leaves old settled journals under their previous cleanup rules. Explicit
+guest products, messages, deliberately retained memories and external
+copies have independent custody. Standalone and synthetic harnesses keep
+their configured retention. [Offline tests](../tests/core/test_terminal_content.py)
+exercise guest writes, unknown effects, interruption and late saves.
 
 Ordinary and synthetic turns do not add an unsupported output-token cap or a
 cumulative token budget from the core profile. Existing request-size,

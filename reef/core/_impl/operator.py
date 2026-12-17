@@ -4,6 +4,8 @@ import argparse
 import os
 from pathlib import Path
 
+from reef import build_identity
+
 
 _PORT_CHANGES = ("migrate-ports", "release-ports")
 _DEPLOYMENT_CHANGES = ("migrate-deployment", "rollback-deployment")
@@ -24,6 +26,11 @@ def _habitat_options(command, *, birth=False, configure=False):
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
+    build = build_identity()
+    revision = build["commit"] or "source"
+    if build["modified"]:
+        revision += " modified"
+    result.add_argument("--version", action="version", version=f"REEF {build['version']} ({revision})")
     result.add_argument("--root", type=Path, help="Private core profile; keep the path short for UNIX sockets")
     commands = result.add_subparsers(dest="action", required=True)
     restore = commands.add_parser("recovery-stage", help="Stage a verified bundle as an inert read-only archive")
@@ -126,7 +133,7 @@ def parser():
     service.add_argument("--deployment-version", help="Expected current Habitat version")
     service.add_argument("--target-version")
     service.add_argument("--verified-runtime", help="SHA-256 of an independently validated runtime")
-    service.add_argument("--cursor", help="JSON event cursor from a service snapshot or event response")
+    service.add_argument("--cursor", help="Page cursor from a detail or listing, or JSON cursor for events")
     service.add_argument("--conversation", dest="conversation_id")
     service.add_argument("--body-file", type=Path, help="UTF-8 message file. Long messages use a single multipart send.")
     service.add_argument("--mention", dest="mentions", action="append", help="Stable group member ID; repeat for each structured mention")
@@ -135,7 +142,13 @@ def parser():
     service.add_argument("--group-command", dest="group_command", choices=(
         "invite", "revoke", "remove", "promote", "demote", "transfer", "rename", "leave", "close"))
     service.add_argument("--invitation", dest="invitation_id")
-    service.add_argument("--decision", choices=("accept", "decline", "revoke", "close", "reopen", "publish", "withdraw"))
+    service.add_argument("--decision", choices=("accept", "decline", "revoke", "close", "reopen", "publish", "withdraw",
+                                                "negotiate", "withdraw_at_deadline", "forward"))
+    service.add_argument("--view", choices=("pending", "outgoing", "commitments", "history"))
+    service.add_argument("--change-kind", choices=("replace", "amend", "handoff"))
+    service.add_argument("--parent-id", help="Original collaboration invitation ID")
+    service.add_argument("--parent-terms-hash", help="Exact hash of the previous collaboration terms")
+    service.add_argument("--successor-id", help="Named recipient of the remaining work")
     service.add_argument("--terms-file", type=Path, help="Original collaboration terms as UTF-8 text")
     service.add_argument("--terms-hash")
     service.add_argument("--withdrawal-seconds", type=int)
@@ -271,7 +284,7 @@ def parser():
     shared.add_argument("--connection", required=True)
     shared.add_argument("--model", default=None,
         help="Model id to store and send unchanged (required when the preset defines no suggestion)")
-    shared.add_argument("--reasoning-effort", default="max",
+    shared.add_argument("--reasoning-effort", default=None,
         help="Reasoning effort the provider allows")
     shared.add_argument("--endpoint", default=None, help="Custom HTTPS or loopback endpoint URL")
     shared.add_argument("--protocol", choices=("openai-chat", "anthropic", "openai-responses"), default=None,
@@ -286,7 +299,7 @@ def parser():
     local_cmd.add_argument("--model", required=True)
     local_cmd.add_argument("--provider", default="Ollama", help="Local preset (Ollama, LMStudio, or Custom)")
     local_cmd.add_argument("--endpoint", default=None, help="Loopback endpoint URL (for Custom local servers)")
-    local_cmd.add_argument("--reasoning-effort", default="max")
+    local_cmd.add_argument("--reasoning-effort", default=None)
     provider = commands.add_parser("register-openai", help="Register an immutable model profile using the Codex CLI account")
     provider.add_argument("--connection", required=True)
     provider.add_argument("--model", required=True)

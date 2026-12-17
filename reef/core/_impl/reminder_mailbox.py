@@ -285,10 +285,18 @@ def deliver_reminder(sender, payload):
     return sender(payload)
 
 
-def awaiting_replies(sender, kind, target, sent_at, stage_a_id=None, *, cache=None):
+def scans_replies(sender):
+    return isinstance(sender, ReminderMailbox) and sender.has_imap
+
+
+def awaiting_replies(sender, kind, target, sent_at, stage_a_id=None, *, cache=None, required=None):
     """Only a completed scan for this inbox and clock permits timeout."""
-    if not isinstance(sender, ReminderMailbox) or not sender.has_imap:
+    if required == 0:
         return False
+    if not scans_replies(sender):
+        # Missing settings cannot prove an IMAP clock was SMTP-only. Legacy
+        # clocks need a functioning sender to establish their delivery mode.
+        return bool(required) or sender is None
     if cache is None:
         cache = {}
     if sender not in cache:

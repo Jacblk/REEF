@@ -43,6 +43,70 @@ class InfluenceTests(unittest.TestCase):
     def standing(self, ref):
         return self.read(ref)["guidance"]["standing"]
 
+    def test_correction_overrides_future_imports_and_restores_only_available_links(self):
+        first, second = uuid4().hex, uuid4().hex
+        original = self.save("experience", "First note.", event_id=first, topics=["music"])
+        target = self.save("feeling", "An impression.", event_id=first, topics=["music"])
+
+        def counts():
+            value = self.store.execute(self.context, "recall", {"topic": "music"}).result
+            return value["minimum_events"], value["uncertain_events"]
+
+        self.assertEqual(counts(), (1, 0))
+        split = self.save("event_assignment", "These were separate occasions.",
+                          event_id=second, influence={"target": target})
+        self.assertEqual(counts(), (2, 0))
+        updated = self.commit(record={"record_id": target["record_id"], "kind": "feeling",
+            "body": "An earlier import.", "event_id": first, "topics": ["music"]})["record"]
+        self.assertEqual(self.read(updated)["record"]["event_id"], first)
+        self.assertEqual(counts(), (2, 0))
+        unsure = self.save("event_assignment", "I am unsure.", event_id=second,
+                           possible_repeat_of=first, influence={"target": updated})
+        self.assertEqual(counts(), (1, 1))
+        self.commit(seal=[unsure])
+        self.reopen()
+        self.assertEqual(counts(), (2, 0))
+        history = self.read({**updated, "history_limit": 1})["history"]
+        self.assertEqual(history["event_assignment"]["revision"], split["revision"])
+        self.assertNotIn(unsure["revision"], str(history))
+        self.commit(seal=[target])
+        self.assertEqual(counts(), (1, 0))
+        self.assertIsNone(self.read({**updated, "history_limit": 1})["history"]["event_assignment"])
+        self.assertEqual(self.read(original)["record"]["event_id"], first)
+
+    def test_only_explicit_eligible_recollections_count_and_recent_entries_are_bounded(self):
+        event = self.save("experience", "I composed a short melody.", topics=["music"])
+        for _ in range(2):
+            self.read(event)
+            self.store.execute(self.context, "recall", {"topic": "music"})
+        self.assertNotIn("history", self.read(event))
+        self.assertEqual(self.read({**event, "history_limit": 2})["history"]["count"], 0)
+        self.assertEqual(self.head, 1)
+        notes = []
+        for i in range(3):
+            self.now += 10
+            notes.append(self.save("recollection", f"Revisited melody {i}.", influence={"target": event}))
+        self.reopen()
+        value = self.read({**event, "history_limit": 2})["history"]
+        self.assertEqual(value["count"], 3)
+        self.assertEqual([item["revision"] for item in value["recent"]], [x["revision"] for x in notes[:0:-1]])
+        self.assertEqual(value["recent"][0]["recorded_ns"], self.now)
+        self.assertNotIn("Revisited melody", str(value))
+        self.commit(withdraw=[notes[1]])
+        self.assertEqual(self.read({**event, "history_limit": 2})["history"]["count"], 2)
+        self.assertEqual(self.store.execute(self.context, "read", {**event, "history_limit": 33}).status, "rejected")
+        with self.store.migration(self.root.parent / "new", profile=self.store.profile) as target:
+            self.root = target
+            self.reopen()
+        review = self.store.execute(self.context, "review_forgetting", {"reference": event}).result
+        self.assertEqual(review["dependent_count"], 2)
+        forgotten = self.store.execute(self.context, "forget", {"reference": event,
+            "confirmation": review["confirmation"], "accept_irreversible_loss": True,
+            "remove_selection": True}, uuid4().hex)
+        self.assertEqual(forgotten.status, "known", forgotten)
+        for ref in [event, *notes]:
+            self.assertEqual(self.store.execute(self.context, "read", {**ref, "history_limit": 1}).status, "rejected")
+
     def test_an_explicit_change_can_be_reversed_without_rewriting_experience(self):
         event = uuid4().hex
         feeling = self.save("feeling", "I felt disappointed.", event_id=event)
@@ -90,6 +154,31 @@ class InfluenceTests(unittest.TestCase):
     def practice(self, target, outcome, event=None, **fields):
         return self.save("choice", "My actual choice.", event_id=event or uuid4().hex,
                          influence={"target": target, "outcome": outcome, **fields})
+
+    def test_edits_keep_event_identity_and_corrections_do_not_boost_recall(self):
+        original = uuid4().hex
+        first = self.save("experience", "A lesson.", event_id=original, topics=["piano"])
+        self.save("experience", "Swimming lessons.", topics=["swimming"])
+        independent = self.save("experience", "Another pool.", topics=["swimming"])
+        for index, edit in enumerate(({}, {"event_id": uuid4().hex}, {"event_id": uuid4().hex})):
+            current = self.commit(record={"record_id": first["record_id"], "kind": "experience",
+                "body": f"Same lesson, edit {index}.", "topics": ["piano"], **edit})["record"]
+            self.reopen()
+            self.assertEqual(self.read(current)["record"]["event_id"], edit.get("event_id", original))
+            recall = self.store.execute(self.context, "recall", {"topics": ["piano", "swimming"]}).result
+            self.assertEqual(recall["minimum_events"], 3)
+            self.assertEqual(recall["records"][0], independent)
+            self.assertIn(first, recall["records"])
+        self.save("experience", "Separate lesson.", event_id=uuid4().hex, topics=["piano"])
+        self.assertEqual(self.store.execute(self.context, "recall", {"topic": "piano"}).result["minimum_events"], 2)
+
+    def test_one_edited_choice_does_not_count_as_multiple_practice_events(self):
+        target = self.save("habit", "Plan first.")
+        first = self.practice(target, "followed")
+        self.commit(record={"record_id": first["record_id"], "kind": "choice",
+            "body": "Edited account.", "event_id": uuid4().hex,
+            "influence": {"target": target, "outcome": "followed"}})
+        self.assertEqual(self.read(target)["guidance"]["followed"], 1)
 
     def test_real_choices_shift_recall_but_missed_opportunities_and_reads_do_not(self):
         new = self.save("habit", "Start writing immediately.", topics=["writing"])
@@ -284,8 +373,16 @@ class InfluenceTests(unittest.TestCase):
         dependent = self.save("reflection", "My interpretation.", influence={"depends_on": [source]})
         pin = {"mode": "exact", "requirement": "required", **dependent}
         self.commit(selection=[pin])
-        self.commit(withdraw=[source])
-        self.save("feeling", "An unrelated entry.")
+        receipt = self.commit(withdraw=[source])
+        for step in range(2):
+            catalog = self.store.execute(self.context, "catalog", {}).result
+            self.assertEqual(receipt["committed_head"], catalog["head"])
+            self.assertEqual(receipt["resolved_initial"], [{**pin, "available": False}])
+            self.assertEqual(receipt["resolved_initial"], catalog["resolved_initial"])
+            self.assertEqual(receipt["initial"], catalog["initial"])
+            if step == 0:
+                self.reopen()
+                receipt = self.commit(record={"record_id": uuid4().hex, "kind": "feeling", "body": "Unrelated."})
         review = self.store.execute(self.context, "review_forgetting", {"reference": source}).result
         self.assertEqual(review["selection"], [pin])
         args = {"reference": source, "confirmation": review["confirmation"],

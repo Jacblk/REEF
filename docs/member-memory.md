@@ -50,8 +50,9 @@ can affect later choices. Members decide what to adopt and when a trial
 ends. Exact chat dependencies pass through model,
 tool and summary lineage and are rechecked at final disclosure. Expired or
 evicted transient input is removed without silently erasing selected memory.
-Ordinary transcript maintenance retains minimum original-effect evidence while
-removing expired bodies. It does not authorize replay of unknown effects.
+[Ordinary working content](private-chat.md#ordinary-working-content) is
+cleared at confirmed settlement or earlier source expiry. The remaining
+original-effect evidence cannot authorize replay of uncertain effects.
 
 Ordinary and synthetic turns omit a cumulative token ceiling and do not add the
 unsupported transport output-token cap. Synthetic profiles still use the

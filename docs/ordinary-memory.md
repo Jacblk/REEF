@@ -62,15 +62,46 @@ Members supply topics on revisions they want associated with future tasks.
 `recall` takes one `topic` or up to 16 `topics` and returns exact references.
 The result includes the minimum number of distinct events and the number
 whose independence remains uncertain. A record without an event ID uses its
-record ID. All revisions and linked parts of one event count once. A
-`possible_repeat_of` link joins two eligible events for the lower bound.
+record ID. Editing a readable record inherits its event and possible-repeat
+link if the event ID is omitted. An explicit event ID corrects the association.
+Recall uses the newest eligible association per matching record. To describe
+a separate occasion, create a new record with a distinct event ID. Linked
+parts of one event count once. A `possible_repeat_of` link joins two eligible
+events for the lower bound.
 For each matching topic with n distinct events, its ranking contribution
 is 1 + (1 − 1/n). Ties favor recently inserted matching revisions.
 Only authorized matches count. The result limit bounds returned references.
 The full candidate set is checked in batches. Reads never add event weight.
 
+An ordinary member can correct a shared identifier without rewriting a
+record. Save an `event_assignment` with a new record ID, an exact
+`influence.target`, the intended `event_id` and a short explanation in
+`body`. Optionally set `possible_repeat_of`. Reuse another event ID to link
+the accounts, or assign a new ID to separate them. The latest eligible
+assignment takes precedence for that record ID even if a later import
+repeats the original label. Eligibility includes the exact target and
+any other dependencies. Sealing or withdrawing the correction removes its
+influence. Reading a revision still returns the original label. For
+practice choices, edit the choice itself so trial accounting can check it.
+
+To keep a deliberate recall, save a `recollection` under a separate record
+ID with `influence.target` naming the exact revision. Use a new record ID
+for each occasion. Plain reads, topic matches and automatic reminders create
+no entry. Neither assignments nor recollections accept topics. Add
+`history_limit` (1–32) to `read` for the eligible note count, recent
+references and timestamps in reverse commit order, and the effective
+assignment. Edits to one note count once for this target. The history
+contains no note text. Read each exact reference separately when needed.
+A changed head, source grant or inaccessible dependency invalidates a
+previous history result before another disclosure. Admission checks
+the count as well as the displayed references, including when an older
+note lies outside the requested window. Recounts after forgetting
+exclude inaccessible notes. They can still occupy space.
+
 An activity uses at most 16 normalized cues from the first 2,048 characters
-of its objective, including adjacent Chinese character pairs. Up to four
+of its objective, including adjacent Chinese character pairs. A directed
+private message or group mention uses its currently readable trigger
+instead. Up to four
 matching references can join the member's explicit selections as optional
 context. Exact language, source checks and availability travel through the
 usual final disclosure checks. The member can use the example to decide
@@ -243,7 +274,8 @@ standings and kinds before filling remaining slots by rank. This cannot
 recognize every disagreement in prose. A member can supply an optional
 `influence.cue` up to 256 UTF-8 bytes on a view or account. When tools
 and working context leave insufficient space, Core can substitute that
-cue for optional detail. Required records stay verbatim. An unavailable
+cue for optional detail. Required records stay verbatim unless the member
+explicitly selected that exact revision's cue. An unavailable
 latest decision cannot reinstate a previous one. The request and later
 working context bind the standing and practice information to a fresh
 projection. A stale reminder cannot be reused as the member's present view.
@@ -254,6 +286,35 @@ migration. The [Core tests](../tests/core/test_ordinary_chat_memory.py)
 exercise the member tool through an offline model and inspect later
 requests in solo and team situations. These tests establish what context
 reaches a decision. They cannot establish why a member acted.
+
+## Choosing what a wake requires
+
+An ordinary `selection` can use the following exact entry. The revision must
+already have a nonempty member-supplied `influence.cue`. Omitting
+`presentation` requests the normal record. Reading the exact revision
+separately still requires current authority.
+
+```json
+{
+  "mode": "exact",
+  "record_id": "1982bed5f0ac4661ba673fa949054a5a",
+  "revision": "a40857881c5992868db27c813bb5168a6d0244dc644dd527f8bf69f854feec4c",
+  "presentation": "cue",
+  "requirement": "optional",
+  "require_on": ["private", "mention"]
+}
+```
+
+`require_on` tightens an optional entry, including a `current` selector,
+for one or more sources. Choose `manual`, `startup`, `private`, `mention`,
+`timer`, `message` (an autonomous group opportunity), `invitation` or
+`resource`. A combined startup and scheduled turn must satisfy both.
+The original projection records these sources independently of model text.
+A resumed legacy turn without source evidence must satisfy every conditional
+entry. Make the entry `required` and omit `require_on` to require it always.
+A missing required revision or insufficient room holds the original
+activity before inference. These options confer no exception during an
+outage, grant no extra access and cannot authorize a new attempt.
 
 ## Capacity and expansion
 
@@ -266,6 +327,9 @@ leaves the saved memory budgets intact. A legacy profile keeps its existing
 byte ceilings.
 Reads and receipt replay leave a v3 store untouched. The first accepted
 change installs v4 accounting under the writer transaction.
+The first accepted storage lease, selection qualifier or history record
+upgrades ordinary custody to v5. Upgrade all readers and writers together.
+Older readers cannot interpret these decisions and reject the new schema.
 
 `capacity` and the member resource view report member and pool usage,
 remaining bytes, ordinary growth room, control and emergency space, database
@@ -288,6 +352,21 @@ filesystem availability.
   slots, prior grants and pool control space, plus physical and host
   headroom. A fully divided pool needs expansion first. The receipt and the
   grant survive replay and reopening.
+- A standalone `storage_lease` under `commit` uses the same surplus. For
+  example, send `{"action":"request","bytes":65536,"purpose":"project","expires_at_ns":1900000000000000000}`
+  with the current `expected_head`. The purpose is `project`, `practice`,
+  `review` or `migration`. Each member may hold one extension. Keep its
+  original `grant_id`. For a new decision, use a fresh operation ID and
+  pass that grant ID with `action` set to `renew` (include a later future
+  expiry), `convert` (make permanent) or `release` (return unused capacity).
+  Check `capacity.storage_lease` for current state. Replaying the original
+  request returns its original receipt.
+- The deadline closes growth against the temporary amount. Existing
+  records stay accessible under their own rules. Space stays reserved
+  until release passes an independent recount including the new receipt.
+  Read, renew, convert, restrict or use already reserved emergency space
+  subject to physical room. Lease terms and permanent reservations travel
+  through migration and the authorized recovery inventory.
 - Pressure is low at or below 10 percent remaining ordinary growth room.
   The estimate uses net byte growth from the baseline to the observation,
   after at least 24 hours between writes. Unknown or nonpositive growth
@@ -344,6 +423,18 @@ records unreadable. This prototype has no independent cryptographic review.
 Standalone stores without a key service retain plaintext and cannot forget
 through this mechanism.
 
+New key filenames keep the 64-hex format. The first half identifies the
+store scope and member by a stable digest. The second half uses 128 fresh
+random bits. This groups filenames by member, even without reading any
+record. Both the pad and authentication key remain independently random.
+Permanent departure verifies the original envelopes and any pending
+forget receipts. While holding the memory writer lock it also removes
+files for that member left between a filesystem sync and an interrupted
+database commit, then checks the directory again. Older random filenames
+still require their original records or removal receipts. If an earlier
+version already lost every such reference, keep the unassigned files
+private for custody review. A completed job cannot certify their removal.
+
 A [restricted recovery view](restricted-recovery.md) needs both current
 recovery permission and live Core authority for the exact record. An old
 archive alone cannot reinstate a sealed, withdrawn or forgotten revision.
@@ -355,9 +446,9 @@ Earlier exports without this metadata remain unverified. The receipt covers
 active local custody and the host key. It does not certify
 physical media erasure, independent summaries, old plaintext, tool journals,
 guest files, provider copies or external backups. The prototype cannot
-enumerate all dependent tasks or copies. Temporary grants and renewal,
-automatic retry policies, delegated guest backup, autonomous analysis,
-automatic summaries and independent editing of guest data remain outside
-this implementation. Practice is member-reported. Concurrent submissions
-still require a fresh head before retaining a second revision. Activity
-journals retain their existing lifecycle.
+enumerate all dependent tasks or copies. Automatic renewal, delegated guest
+backup, autonomous analysis, automatic summaries and independent editing
+of guest data remain outside this implementation. Practice and deliberate
+recall are member-reported. Concurrent submissions require a fresh head.
+See [ordinary working content](private-chat.md#ordinary-working-content)
+for the lifetime of a turn. Existing settled legacy rows retain their prior cleanup rules.

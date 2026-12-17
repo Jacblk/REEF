@@ -216,9 +216,12 @@ class CoreApiKeyAccess(_MemberModelPolicy):
                  max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
                  model_factory=DeepSeekResponsesModel, reasoning_effort="max", clock=time.time_ns,
                  auth_method="api_credentials", api_key_env=None, allow_env=False,
-                 allowed_efforts=("none", "low", "high", "max")):
-        valid_efforts = set(allowed_efforts) & _VALID_EFFORTS
-        if not valid_efforts or type(reasoning_effort) is not str or reasoning_effort not in valid_efforts:
+                 allowed_efforts=None):
+        if allowed_efforts is None:
+            allowed_efforts = getattr(model_factory, "allowed_efforts", ("none", "low", "high", "max"))
+        valid_efforts = set(allowed_efforts) & (_VALID_EFFORTS | {None})
+        if ((reasoning_effort is not None and type(reasoning_effort) is not str)
+                or reasoning_effort not in valid_efforts):
             raise ValueError("Invalid core model reasoning effort")
         if auth_method not in _AUTH_METHODS:
             raise ValueError("Invalid core model authentication method")

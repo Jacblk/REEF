@@ -15,7 +15,6 @@ import time
 from uuid import UUID
 
 from reef._foundation import canonical, safe_directory, unix_socket_address
-from reef.habitats.contracts import PORTS_PER_MEMBER
 from .deployments import binary_digest
 from .network import check_descriptors, check_ports_free, validate_ports
 from .snapshots import check_disks, checked_file
@@ -214,7 +213,7 @@ class LinuxQemuDriver:
             volumes.extend(["-drive", f"file={option(path)},format=raw,if=none,id=data{index},cache=none,discard=unmap",
                             "-device", f"scsi-hd,drive=data{index},bus=reefdata.0,scsi-id=0,lun={index},"
                             f"serial=reefdata{index}"])
-        validate_ports(allocation.host_port_start)
+        validate_ports(allocation.host_port_start, allocation.host_port_width)
         rules = (f"hostfwd={protocol}:0.0.0.0:{port}-:{port}"
                  for port in range(allocation.host_port_start, allocation.host_port_end + 1)
                  for protocol in ("tcp", "udp"))
@@ -248,14 +247,14 @@ class LinuxQemuDriver:
         if (not sys.platform.startswith("linux") or os.geteuid() == 0
                 or not os.access("/dev/kvm", os.R_OK | os.W_OK)):
             raise ValueError("non_root_linux_kvm_required")
-        check_descriptors(len(allocation.data_disks))
+        check_descriptors(len(allocation.data_disks), allocation.host_port_width)
 
         if (not re.fullmatch("[a-f0-9]{32}", allocation.start_id or "")
                 or allocation.vm_uuid != str(UUID(allocation.start_id))):
             raise ValueError("invalid_original_guest_start")
         check_launch_files(allocation, self)
         command = self.command(allocation)
-        check_ports_free(allocation.host_port_start)
+        check_ports_free(allocation.host_port_start, allocation.host_port_width)
         if self.managed_guests:
             try:
                 version = self._manager(["/usr/bin/systemctl", "--user", "show", "--property=Version", "--value"])

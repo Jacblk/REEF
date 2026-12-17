@@ -14,6 +14,14 @@ class Attempt:
     deadline: float | None
 
 
+class SerializedOverflow(ModelStepError):
+    """An exact byte count measured locally, before credential use or handoff."""
+
+    def __init__(self, size):
+        super().__init__("context_budget_exceeded", delivery="local")
+        self.size = size
+
+
 class Transient(ModelStepError):
     """A temporary transport failure. Only an unsent attempt can be repeated."""
 

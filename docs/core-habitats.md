@@ -213,10 +213,44 @@ its recorded digest. The member can explicitly save a new snapshot.
 
 A restore never recreates an identity, reverses external effects, changes
 eligibility, or rolls back Core journals or separately stored memory. It is
-independent of workspace Git history and the metadata-only recovery export.
+independent of workspace Git history and the restricted recovery export.
 Members deal with damage or data loss from their own QEMU. Core never repairs
 a broken system or restores it automatically. This responsibility rule does
 not cover failure of Core or the outer VM.
+
+### Reviewing the exact disk loss
+
+A member preparing an experiment can stop the guest first and check
+separate application and data backups. These are arguments to the member's
+`habitat` capability. They take no host path or member ID.
+
+1. Send `read` with `{"review":"snapshot"}` to check what the only saved
+   slot would lose, or `{"review":"restore"}` for a working boot disk
+   replacement. Core hashes both complete disks under the disk lock.
+   Both must be private and the saved image must match the last committed
+   digest. A running guest must stop separately.
+2. Inspect `disk_review.replace`, `identical`, `disk_bytes` and the excluded
+   data disks, memory, RAM and external effects. Separately confirm that
+   the member can dispose of the affected state and that other parties'
+   data and commitments remain protected. Defer if those facts are unknown.
+3. After choosing the loss, pass the returned `confirmation` and
+   `accept_disk_loss: true` to the reviewed action with a fresh operation
+   ID. The service rechecks the same member, instance, configuration,
+   direction and disk versions. A changed review needs a new decision.
+   Keep the ID before sending. After a lost reply look up that original ID.
+4. Check the resulting disk while stopped. A normal `start` is a separate
+   decision and can exercise existing guest authority. It cannot serve
+   as an isolated rescue boot. If recovery itself fails, preserve the
+   remaining copies, withhold further actions, inspect the original
+   operation and identify an independently compatible reader.
+
+Requests without either review field retain their original semantics,
+including stopping a running guest. The confirmation grants no rights.
+Identical boot disks say nothing about the ability to start, compatibility
+of attached data or readability of an independently retained memory.
+
+See the [offline guest change drill](validation.md#offline-guest-change-drill)
+for separate fault, exit, rescue, conversion and conditional switch checks.
 
 ## Original operations and recovery
 

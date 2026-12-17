@@ -171,7 +171,7 @@ class ConversationStore:
 
     def __init__(self, root, *, human_id, member_available, clock=time.time_ns,
                  history_bytes=HISTORY_BYTES, disk_free=None, fresh_id=None, external_reserve=None,
-                 human_available=None):
+                 human_available=None, invitation_floor=0):
 
         self.root = safe_directory(root)
         self.human_id = _identifier(human_id)
@@ -259,7 +259,7 @@ class ConversationStore:
                        "group_invitations(conversation_id,invitation_id) WHERE state='pending'")
             db.execute("CREATE INDEX IF NOT EXISTS pending_recipient ON "
                        "group_invitations(conversation_id,recipient_id) WHERE state='pending'")
-            collaboration.ensure(db)
+            collaboration.ensure(db, invitation_floor=invitation_floor)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(messages)")}
             if "mentions" not in columns:
                 db.execute("ALTER TABLE messages ADD COLUMN mentions TEXT NOT NULL DEFAULT '[]'")
@@ -275,19 +275,29 @@ class ConversationStore:
                 db.execute("CREATE INDEX wake_operation ON wakes(operation_id)")
             conversation_storage.install(db)
             conversation_transfer.install(db)
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='purged_wakes'").fetchone():
+                db.execute("CREATE TABLE purged_wakes (identity TEXT PRIMARY KEY) WITHOUT ROWID")
+                # Earlier purges lost the group receipt when the body had
+                # already expired. Reclaim orphaned deliveries on upgrade.
+                db.execute("""DELETE FROM group_delivery WHERE NOT EXISTS
+                    (SELECT 1 FROM receipts WHERE operation_id=group_delivery.send_operation_id)""")
+                for orphan in db.execute("""SELECT DISTINCT send_operation_id FROM wakes WHERE NOT EXISTS
+                        (SELECT 1 FROM receipts WHERE operation_id=wakes.send_operation_id)
+                        AND NOT EXISTS (SELECT 1 FROM messages WHERE message_id=wakes.message_id)""").fetchall():
+                    self._purge_wakes(db, orphan[0])
 
     def check_readable(self):
         _assert_conversations_readable(self.path)
 
     @contextmanager
-    def _database(self):
+    def _database(self, *, timeout=10):
         current = getattr(self._local, "database", None)
         if current is not None:
             yield current
             return
         _private(self.path)
         check_sqlite_sidecars(self.path)
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=timeout, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA auto_vacuum=FULL")
@@ -408,18 +418,23 @@ class ConversationStore:
     def _refresh_receipt(self, db, message_id, wake):
         receipt = db.execute("""SELECT r.* FROM receipts r JOIN wakes w ON
             w.send_operation_id=r.operation_id WHERE w.message_id=?""", (message_id,)).fetchone()
-        if receipt is not None:
-            response = json.loads(receipt["response"])
-            result = response["result"]
-            if "wake_count" in result:
-                return  # Normalized receipts read the wake rows directly.
-            if result.get("kind") == "group":
-                result["wakes"] = [self._wake(row) for row in db.execute(
-                    "SELECT * FROM wakes WHERE message_id=? AND operation_id IS NOT NULL ORDER BY target_id", (message_id,))]
-            else:
-                result["wake"] = wake
-            db.execute("UPDATE receipts SET response=? WHERE operation_id=?",
-                       (canonical(response), receipt["operation_id"]))
+        if receipt is None or (receipt["kind"] == "send_tombstone" and json.loads(receipt["response"])["result"].get("purged")):
+            if wake["state"] in {"ended", "refused"}:
+                send = db.execute("SELECT send_operation_id FROM wakes WHERE message_id=?", (message_id,)).fetchone()
+                if send:
+                    self._purge_wakes(db, send[0])
+            return
+        response = json.loads(receipt["response"])
+        result = response["result"]
+        if "wake_count" in result:
+            return  # Normalized receipts read the wake rows directly.
+        if result.get("kind") == "group":
+            result["wakes"] = [self._wake(row) for row in db.execute(
+                "SELECT * FROM wakes WHERE message_id=? AND operation_id IS NOT NULL ORDER BY target_id", (message_id,))]
+        else:
+            result["wake"] = wake
+        db.execute("UPDATE receipts SET response=? WHERE operation_id=?",
+                   (canonical(response), receipt["operation_id"]))
 
     def _prune(self, db):
         # Nested source checks use this same writer. Bound work per transaction
@@ -627,8 +642,8 @@ class ConversationStore:
         return self._membership(db, conversation_id, member_id)
 
     def _expire_invitations(self, db):
-        db.execute("UPDATE group_invitations SET state='expired',decision_ns=? "
-                   "WHERE state='pending' AND expires_ns<=?", (self.clock(), self.clock()))
+        db.execute("UPDATE group_invitations SET state='expired',decision_ns=expires_ns "
+                   "WHERE state='pending' AND expires_ns<=?", (self.clock(),))
 
     @staticmethod
     def _invitation(row):
@@ -808,7 +823,7 @@ class ConversationStore:
                             "AND recipient_id=? AND state='pending'", (conversation_id, member_id)).fetchone()
                         invitation_id = existing["invitation_id"] if existing else digest(["invitation", actor, operation_id])[:32]
                         if existing is None:
-                            db.execute("INSERT INTO group_invitations(rowid,invitation_id,conversation_id,inviter_id,"
+                            db.execute("INSERT INTO group_invitations(source_sequence,invitation_id,conversation_id,inviter_id,"
                                        "recipient_id,created_ns,expires_ns,state) VALUES (?,?,?,?,?,?,?,?)",
                                 (collaboration.next_sequence(db), invitation_id, conversation_id, actor, member_id,
                                  self.clock(), self.clock() + HISTORY_NS, "pending"))
@@ -1291,8 +1306,9 @@ class ConversationStore:
                 return _reply("unknown", reason="operation_not_found")
             result = self._receipt_response(db, row, cursor=cursor)
             if result["status"] == "rejected" and row["kind"] in _GROUP_RECEIPTS | {"group_tombstone"}:
+                action = {"action": row["kind"]} if row["kind"] in _GROUP_RECEIPTS else {}
                 return _reply("known", {"operation_id": operation_id, "actor_id": actor,
-                    "state": "refused", "reason": result["reason"], "created": False})
+                    "state": "refused", "reason": result["reason"], "created": False, **action})
             if isinstance(result.get("result"), dict):
                 result["result"]["created"] = False
             return result
@@ -1481,6 +1497,7 @@ class ConversationStore:
             selected = {item["message_id"]: item for item in recent}
             selected[row["message_id"]] = row
             result = {"conversation_id": conversation_id,
+                "trigger_message_id": row["message_id"],
                 "messages": [self._message(db, item, member_id) for item in sorted(selected.values(), key=lambda item: item["sequence"])],
                 "observed_at_ns": self.clock()}
             if is_group:
@@ -1504,6 +1521,8 @@ class ConversationStore:
             self._prune(db)
             wake = db.execute("SELECT * FROM wakes WHERE operation_id=?", (operation_id,)).fetchone()
             if wake is None:
+                if db.execute("SELECT 1 FROM purged_wakes WHERE identity=?", (digest([operation_id]),)).fetchone():
+                    return False
                 return None
             if wake["target_id"] != member_id or not self._actor(member_id):
                 return False
@@ -1549,15 +1568,15 @@ class ConversationStore:
                 AND m.sequence>gm.joined_sequence AND m.expires_ns>?
                 AND NOT EXISTS (SELECT 1 FROM wakes w WHERE w.message_id=m.message_id AND w.target_id=?)
                 ORDER BY m.sequence DESC LIMIT 1""", (member_id, member_id, self.clock(), member_id)).fetchall()
-            invitations = db.execute("""SELECT i.rowid AS source_sequence,i.invitation_id,
+            invitations = db.execute("""SELECT i.source_sequence,i.invitation_id,
                 i.conversation_id,i.created_ns,i.expires_ns FROM group_invitations i
                 JOIN groups g ON g.conversation_id=i.conversation_id
                 JOIN group_members gm ON gm.conversation_id=i.conversation_id AND gm.member_id=i.inviter_id
                 WHERE i.recipient_id=? AND i.state='pending' AND i.expires_ns>? AND g.state='open'
                 AND gm.left_ns IS NULL AND gm.role IN ('owner','admin')
-                ORDER BY i.rowid DESC LIMIT 1""", (member_id, self.clock())).fetchall()
+                ORDER BY i.source_sequence DESC LIMIT 1""", (member_id, self.clock())).fetchall()
             offers = db.execute("""SELECT sequence AS source_sequence,invitation_id,created_ns,expires_ns
-                FROM offers WHERE recipient_id=? AND state='pending' AND expires_ns>?
+                FROM offers WHERE recipient_id=? AND state IN ('pending','proposed') AND expires_ns>?
                 ORDER BY sequence DESC LIMIT 1""", (member_id, self.clock())).fetchall()
             invitations.extend(offers)
             return {"messages": [self._autonomous_message(row) for row in messages],
@@ -1583,10 +1602,10 @@ class ConversationStore:
             if "conversation_id" not in source:
                 row = db.execute("""SELECT sequence AS source_sequence,invitation_id,created_ns,expires_ns
                     FROM offers WHERE recipient_id=? AND invitation_id=? AND expires_ns>?
-                    AND (state='pending' OR (? AND state IN ('accepted','declined')))""",
+                    AND (state IN ('pending','proposed') OR (? AND state IN ('accepted','declined','forwarded')))""",
                     (member_id, source.get("source_id"), self.clock(), admitted)).fetchone()
                 return row is not None and self._autonomous_invitation(row) == source
-            row = db.execute("""SELECT i.rowid AS source_sequence,i.invitation_id,
+            row = db.execute("""SELECT i.source_sequence,i.invitation_id,
                 i.conversation_id,i.created_ns,i.expires_ns FROM group_invitations i
                 JOIN groups g ON g.conversation_id=i.conversation_id
                 WHERE i.recipient_id=? AND i.invitation_id=? AND i.expires_ns>? AND g.state='open'
@@ -1599,9 +1618,10 @@ class ConversationStore:
             return {member for member in members if db.execute(
                 "SELECT 1 FROM published_contacts WHERE member_id=?", (member,)).fetchone()}
 
-    def maintenance(self):
-        """Reclaim expired bodies without creating activity or altering wake facts."""
-        with self._database() as db:
+    def maintenance(self, *, background=False):
+        """Background sweeps yield to writers. Explicit cleanup keeps its usual ordering."""
+        transaction = self._database(timeout=0) if background else self._database()
+        with transaction as db:
             count, more = self._prune(db)
             return _reply("known", {"reclaimed_messages": count, "more": more, "observed_at_ns": self.clock()})
 
@@ -1625,6 +1645,47 @@ class ConversationStore:
                 "SELECT conversation_id FROM groups WHERE owner_id IN (SELECT value FROM json_each(?)) "
                 "ORDER BY conversation_id", (json.dumps(owners),))]
 
+    @staticmethod
+    def _purge_wakes(db, send_id):
+        # Pending handoffs have no external effects. A claimed handoff keeps
+        # its exact target and operation until an original observation settles it.
+        # A terminal digest prevents a later retry treating it as an ordinary turn.
+        removable = f"(state='pending' OR NOT ({conversation_storage.UNSETTLED}))"
+        rows = db.execute(f"SELECT operation_id FROM wakes WHERE send_operation_id=? AND {removable}", (send_id,))
+        db.executemany("INSERT OR IGNORE INTO purged_wakes VALUES (?)",
+                       ((digest([row[0]]),) for row in rows if row[0]))
+        db.execute(f"DELETE FROM wakes WHERE send_operation_id=? AND {removable}", (send_id,))
+
+    @staticmethod
+    def _purge_group_receipts(db, owner_id):
+        # Original operations are actor-bound. Keep just enough to identify a
+        # duplicate and its outcome, including sends whose bodies already aged out.
+        after = ""
+        while True:
+            rows = db.execute("""SELECT operation_id,kind,response FROM receipts
+                WHERE operation_id>? AND json_extract(CAST(response AS TEXT),'$.result.conversation_id')
+                    IN (SELECT conversation_id FROM groups WHERE owner_id=?)
+                ORDER BY operation_id LIMIT ?""", (after, owner_id, _BATCH)).fetchall()
+            if not rows:
+                return
+            after = rows[-1]["operation_id"]
+            for row in rows:
+                original = json.loads(row["response"])["result"]
+                minimal = {key: original[key] for key in ("operation_id", "actor_id", "conversation_id",
+                           "message_id", "author_id", "kind", "version", "invitation_id", "state") if key in original}
+                minimal.update(purged=True, expired=True, created=False)
+                kind = "group_tombstone"
+                if row["kind"] in {"send", "send_tombstone"}:
+                    kind = "send_tombstone"
+                    if "author_retained" in original:
+                        minimal["saved"] = original["author_retained"]
+                    elif "saved" in original:
+                        minimal["saved"] = original["saved"]
+                    db.execute("DELETE FROM group_delivery WHERE send_operation_id=?", (row["operation_id"],))
+                    ConversationStore._purge_wakes(db, row["operation_id"])
+                db.execute("UPDATE receipts SET kind=?,response=? WHERE operation_id=?",
+                           (kind, canonical(_reply("known", minimal)), row["operation_id"]))
+
     def purge_groups_owned_by(self, owner_id):
         """Close and thoroughly purge all data of every group owned by a departing actor."""
         _identifier(owner_id)
@@ -1633,22 +1694,14 @@ class ConversationStore:
                 "SELECT conversation_id FROM groups WHERE owner_id=? ORDER BY conversation_id",
                 (owner_id,),
             )]
+            if groups:
+                self._purge_group_receipts(db, owner_id)
             purged_messages = 0
             for gid in groups:
                 purged_messages += db.execute(
                     "SELECT count(*) FROM messages WHERE conversation_id=?", (gid,)
                 ).fetchone()[0]
                 db.execute("DELETE FROM message_parts WHERE conversation_id=?", (gid,))
-                db.execute(
-                    "DELETE FROM group_delivery WHERE send_operation_id IN "
-                    "(SELECT operation_id FROM messages WHERE conversation_id=?)",
-                    (gid,),
-                )
-                db.execute(
-                    "DELETE FROM wakes WHERE message_id IN "
-                    "(SELECT message_id FROM messages WHERE conversation_id=?)",
-                    (gid,),
-                )
                 db.execute(
                     "DELETE FROM retention WHERE message_id IN "
                     "(SELECT message_id FROM messages WHERE conversation_id=?)",
@@ -1658,18 +1711,6 @@ class ConversationStore:
                 db.execute("DELETE FROM group_invitations WHERE conversation_id=?", (gid,))
                 db.execute("DELETE FROM group_members WHERE conversation_id=?", (gid,))
                 db.execute("DELETE FROM groups WHERE conversation_id=?", (gid,))
-                # Scrub receipts belonging to this purged group so titles/rosters leave no residue.
-                for receipt in db.execute(
-                    "SELECT operation_id, response FROM receipts WHERE response LIKE ?",
-                    (f'%{gid}%',),
-                ).fetchall():
-                    try:
-                        parsed = json.loads(receipt["response"])
-                    except Exception:
-                        continue
-                    res = parsed.get("result")
-                    if isinstance(res, dict) and res.get("conversation_id") == gid:
-                        db.execute("DELETE FROM receipts WHERE operation_id=?", (receipt["operation_id"],))
             return _reply("known", {
                 "owner_id": owner_id,
                 "purged_groups": groups,
@@ -1679,8 +1720,12 @@ class ConversationStore:
     def purge_actor_data(self, actor_id):
         """Remove a departing actor's memberships, retained copies, drafts, and pending offers."""
         _identifier(actor_id)
-        now = self.clock()
         with self._database() as db:
+            now = self.clock()
+            self._expire_invitations(db)
+            db.execute("UPDATE offers SET state='expired',decision_ns=expires_ns "
+                       "WHERE (inviter_id=? OR recipient_id=?) AND state IN ('pending','proposed') AND expires_ns<=?",
+                       (actor_id, actor_id, now))
             joined = [row[0] for row in db.execute(
                 "SELECT conversation_id FROM group_members WHERE member_id=? AND left_ns IS NULL",
                 (actor_id,),
@@ -1701,6 +1746,6 @@ class ConversationStore:
             db.execute("DELETE FROM published_contacts WHERE member_id=?", (actor_id,))
             db.execute("DELETE FROM closed_contacts WHERE actor_id=? OR peer_id=?", (actor_id, actor_id))
             db.execute("UPDATE offers SET state='revoked',decision_ns=?,terms=NULL "
-                       "WHERE (inviter_id=? OR recipient_id=?) AND state='pending'",
+                       "WHERE (inviter_id=? OR recipient_id=?) AND state IN ('pending','proposed')",
                        (now, actor_id, actor_id))
             return _reply("known", {"actor_id": actor_id, "departed_groups": joined})

@@ -120,8 +120,12 @@ function ConnectionForm({ preset, back, close }: { preset: ProviderPreset; back:
   const noKey = method === "none";
   const invalidEndpoint = custom && !validEndpoint(endpoint, noKey);
   const invalidModel = method === "oauth" && !acceptsCodingModel(preset.provider, model.trim());
-  const efforts = preset.reasoning_efforts ?? [];
-  const [effort, setEffort] = useState(efforts.includes("max") ? "max" : efforts[0]);
+  const selectedProtocol = noKey ? "openai-chat" : protocol;
+  const optionalEffort = ["openai-chat", "anthropic"].includes(selectedProtocol);
+  const efforts = (custom ? preset.efforts_by_protocol?.[selectedProtocol] : preset.reasoning_efforts) ?? [];
+  const [chosenEffort, setEffort] = useState("");
+  const effort = efforts.includes(chosenEffort) ? chosenEffort :
+    optionalEffort ? "" : efforts.includes("max") ? "max" : efforts[0];
   const taken = snapshot?.connections.some((item) => item.connection_id === id);
   const save = async () => {
     if (busy || taken || invalidEndpoint || invalidModel || preset.available === false || !model.trim()) return;
@@ -134,7 +138,7 @@ function ConnectionForm({ preset, back, close }: { preset: ProviderPreset; back:
       const reply = await request("connection_register", {
         connection_id: id, provider: preset.provider, model: model.trim(), auth_method: method, create_only: true,
         ...(effort ? { reasoning_effort: effort } : {}),
-        ...(custom ? { endpoint, protocol: noKey ? "openai-chat" : protocol } : {}),
+        ...(custom ? { endpoint, protocol: selectedProtocol } : {}),
         ...(allowEnv ? { allow_env: true } : {}),
       });
       if (reply.status !== "known") {
@@ -192,21 +196,26 @@ function ConnectionForm({ preset, back, close }: { preset: ProviderPreset; back:
         {efforts.length > 1 && (
           <label className="reef-label">{zh ? "推理强度" : "Reasoning effort"}
             <select className="reef-field" value={effort} onChange={(e) => setEffort(e.target.value)}>
+              {optionalEffort && <option value="">{zh ? "供应商默认值" : "Provider default"}</option>}
               {efforts.map((level) => <option key={level} value={level}>{level}</option>)}
             </select>
           </label>
         )}
+        {efforts.length > 1 && method !== "oauth" && <p className="text-xs text-[var(--text-secondary)]">
+          {zh ? "所选参数会随请求发送。请确认该模型支持此强度。" :
+            "REEF sends the chosen level with the request. Check that this model supports it."}
+        </p>}
         {custom && (
           <>
             <div className="grid grid-cols-2 gap-3">
               <label className="reef-label">{zh ? "认证方式" : "Authentication"}
-                <select className="reef-field" value={method} onChange={(e) => setMethod(e.target.value === "none" ? "none" : "api_credentials")}>
+                <select className="reef-field" value={method} onChange={(e) => { setEffort(""); setMethod(e.target.value === "none" ? "none" : "api_credentials"); }}>
                   <option value="api_credentials">{categoryNames[lang].api_credentials}</option>
                   <option value="none">{zh ? "免认证（仅本机）" : "None (loopback only)"}</option>
                 </select>
               </label>
               <label className="reef-label">{zh ? "协议" : "Protocol"}
-                <select disabled={noKey} className="reef-field" value={noKey ? "openai-chat" : protocol} onChange={(e) => setProtocol(e.target.value)}>
+                <select disabled={noKey} className="reef-field" value={selectedProtocol} onChange={(e) => { setEffort(""); setProtocol(e.target.value); }}>
                   <option value="openai-chat">Chat Completions</option>
                   <option value="openai-responses">Responses</option>
                   <option value="anthropic">Anthropic Messages</option>
@@ -313,7 +322,11 @@ export function ProvidersPanel({ manage }: { manage: (provider: string) => void 
                       {isDefault && <StatusPill tone="info">{zh ? "默认" : "Default"}</StatusPill>}
                     </div>
                     <p className="mt-1 text-xs text-[var(--text-secondary)] break-all">{entry.auth_method === "oauth" ? subscriptionName(entry.provider) : entry.provider} · <span>{entry.model}</span>
-                      {codex && entry.reasoning_effort && <> · {entry.reasoning_effort}</>}</p>
+                      {entry.reasoning_effort && <> · {entry.reasoning_effort}</>}</p>
+                    {entry.legacy_effort_ignored && <p className="text-xs text-[var(--text-secondary)]">
+                      {zh ? "旧连接沿用供应商默认强度。要指定强度，请新建连接。" :
+                        "This older connection uses the provider default. Create a new connection to choose another level."}
+                    </p>}
                   </div>
                   <StatusPill tone={entry.ready ? "success" : "warning"} dot>
                     {entry.credential_state === "adapter_unavailable" ? (zh ? "缺少适配器" : "Adapter unavailable")

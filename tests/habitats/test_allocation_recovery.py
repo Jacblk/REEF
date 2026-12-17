@@ -20,6 +20,94 @@ class AllocationRecoveryTests(HabitatFixture):
         self.assertEqual(result["status"], "unknown", result)
         return result["operation"]
 
+    def test_first_copy_reserves_both_disks_before_ports_and_tracks_remaining_space(self):
+        from reef.habitats._impl import snapshots
+
+        size = 32 * 1048576
+        manager = self.make_manager(disk_floor=lambda _: (4096, 1))
+        request = self.command("allocate")
+        with patch("shutil.disk_usage") as space, patch.object(snapshots, "copy_disk",
+                                                               wraps=snapshots.copy_disk) as copy:
+            space.return_value.free = size * 2 + 4096
+            refused = self.make_session(manager).execute("habitats", request)
+            self.assertEqual(refused["reason"], "habitat_disk_space_insufficient", refused)
+            self.assertEqual(manager.port_capacity(self.context)["assigned_blocks"], 0)
+            self.assertFalse((manager.root / self.member).exists())
+            copy.assert_not_called()
+            space.return_value.free += 1
+            manager.checkpoint = lambda point: setattr(space.return_value, "free", size + 4097) if (
+                point == "allocation_disk") else None
+            self.assertEqual(self.make_session(manager).execute("habitats", request)["status"], "known")
+            self.assertEqual(copy.call_count, 2)
+
+    def test_known_staging_shortfall_preserves_original_for_resume_under_the_same_floor(self):
+        import errno
+        from reef.habitats._impl import snapshots
+
+        request = self.command("allocate")
+        with patch.object(snapshots, "_copy_sparse", side_effect=OSError(errno.ENOSPC, "full")):
+            waiting = self.session.execute("habitats", request)
+        self.assertEqual(waiting["reason"], "habitat_disk_space_insufficient", waiting)
+        self.assertEqual(waiting["result"]["operation_state"], "waiting_for_space")
+        op = request["operation_id"]
+        with patch("shutil.disk_usage") as space:
+            space.return_value.free = 0
+            denied = self.manager.resume_allocation(self.context, self.member, op)
+        self.assertEqual(denied.reason, "habitat_disk_space_insufficient")
+        self.assertEqual(self.manager.port_capacity(self.context)["assigned_blocks"], 1)
+        self.assertFalse((self.manager.root / self.member / "state.raw").exists())
+        self.assertEqual(self.make_manager().resume_allocation(self.context, self.member, op).status, "known")
+        self.assertEqual(self.session.lookup(waiting["operation"])["result"]["operation_state"], "completed")
+
+    def test_cancel_interrupted_installation_only_after_confirmed_permanent_exit(self):
+        for point in ("allocation_intent", "allocation_binding", "allocation_disk_copied", "allocation_disk",
+                      "allocation_snapshot"):
+            with self.subTest(point=point):
+                member = self.create_member()
+                op = self.interrupt(point, member)
+                self.assertNotEqual(self.manager.purge_member(self.context, member).status, "known")
+                self.member_session.execute("members", self.command("remove", member))
+                result = self.manager.purge_member(self.context, member)
+                self.assertEqual(result.status, "known", result)
+                self.assertEqual(self.manager.port_capacity(self.context)["assigned_blocks"], 0)
+                self.assertFalse((self.manager.root / member).exists())
+                self.assertEqual(self.make_manager().purge_member(self.context, member).status, "known")
+                self.assertNotIn((member, op["operation_id"]), self.manager.pending_allocations(self.context))
+        self.assertFalse(self.driver.launches)
+
+    def test_cancel_does_not_erase_unbound_files_or_unconfirmed_disks(self):
+        for damage in ("extra", "edited", "lost"):
+            member = self.create_member()
+            self.interrupt("allocation_disk", member)
+            folder = self.manager.root / member
+            if damage == "extra":
+                (folder / "unbound").touch()
+            elif damage == "lost":
+                (folder / "state.raw").unlink()
+            else:
+                with (folder / "state.raw").open("r+b") as disk:
+                    disk.write(b"different")
+            self.member_session.execute("members", self.command("remove", member))
+            self.assertEqual(self.manager.purge_member(self.context, member).status, "unknown")
+            self.assertTrue(folder.exists())
+        self.assertEqual(self.manager.port_capacity(self.context)["assigned_blocks"], 3)
+
+    def test_inventory_separates_retirement_from_confirmed_disk_erasure(self):
+        self.allocate()
+        self.member_session.execute("members", self.command("remove"))
+        release = self.command("release_ports")
+        release["arguments"]["expected_first"] = 32640
+        self.assertEqual(self.session.execute("habitats", release)["status"], "known")
+        before = self.manager.capacity(self.context)["habitats"]
+        self.assertEqual(before["retained_disk_bytes"], 64 * 1048576)
+        self.assertEqual(before["reserved_disk_bytes"], before["retained_disk_bytes"])
+        self.assertEqual(self.manager.purge_member(self.context, self.member).status, "known")
+        after = self.make_manager().capacity(self.context)["habitats"]
+        self.assertEqual(after["reserved_disk_bytes"], 0)
+        self.assertEqual(after["retained_disk_bytes"], 0)
+        self.assertEqual(after["purged_disk_bytes"], before["retained_disk_bytes"])
+        self.assertEqual(after["historical_disk_bytes"], before["retained_disk_bytes"])
+
     def test_reopen_resumes_only_missing_steps_without_assignment_or_launch_replay(self):
         for index, point in enumerate(("allocation_intent", "allocation_binding", "allocation_disk",
                                        "allocation_snapshot", "allocation_created"), 1):

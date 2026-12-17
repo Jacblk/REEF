@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { OperationLedger } from "./operationLedger";
 import type {
   BridgeStateEvent,
+  BuildIdentity,
   ConnectionProfile,
   DesktopPreferences,
   LinuxDesktopAPI,
@@ -11,7 +12,10 @@ import type {
   ServiceReply,
 } from "./shared";
 
+declare const __REEF_BUILD__: BuildIdentity;
+
 export interface ReefDesktopAPI {
+  build?: BuildIdentity;
   platform: string;
   passwordLogin?: boolean;
   remoteOnly?: boolean;
@@ -39,6 +43,7 @@ export interface ReefDesktopAPI {
 
 const api: ReefDesktopAPI = {
   platform: process.platform,
+  build: __REEF_BUILD__,
   passwordLogin: true,
   remoteOnly: process.argv.includes("--reef-remote-only"),
   ...(process.platform === "linux" && process.argv.includes("--reef-linux-desktop") && {
@@ -49,7 +54,7 @@ const api: ReefDesktopAPI = {
       install: choice => ipcRenderer.invoke("reef:desktop:install", choice),
     } satisfies LinuxDesktopAPI,
   }),
-  ...(!process.argv.includes("--reef-remote-only") && process.platform === "linux" && process.arch === "x64" && {
+  ...(!process.argv.includes("--reef-remote-only") && process.argv.includes("--reef-local-setup") && {
     createLocalReef: () => ipcRenderer.invoke("reef:local:create"),
   }),
   getProfiles: () => ipcRenderer.invoke("reef:profiles:get"),

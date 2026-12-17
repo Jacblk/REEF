@@ -2,13 +2,13 @@
 
 import json
 import re
-import time
 from uuid import uuid4
 
 from reef.brains.contracts import ModelRequestBlocked, ModelStepError, valid_model_name
 from reef.capabilities.contracts import json_copy
 from . import inference
 from .auth import AuthRequired
+from .request_clock import RequestClock
 from .model import _invalid_number, _json_object, _payload_guard
 from .protocol_convert import chat_to_responses, responses_to_chat
 
@@ -27,6 +27,9 @@ def _request(model, input_items, tools, limit):
         leading += 1
     prompt = "\n\n".join(item["content"] for item in responses_to_chat(items[:leading]))
     messages = responses_to_chat(items[leading:])
+    for message in messages:
+        if message["role"] == "system":
+            message["role"] = "user"
     if not messages:
         raise ValueError()
     definitions = []
@@ -44,7 +47,7 @@ def _request(model, input_items, tools, limit):
     payload = {"operation": "call", "model": model, "prompt": prompt, "items": messages, "tools": definitions}
     data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(data) > limit:
-        raise ModelRequestBlocked("context_budget_exceeded")
+        raise inference.SerializedOverflow(len(data))
     return data, ([{"role": "system", "content": prompt}] if prompt else []) + messages, definitions
 
 
@@ -104,8 +107,6 @@ class _ClientModel:
             request, request_bytes = self._prepare(data)
             if type(request_bytes) is not int or request_bytes <= 0:
                 raise ValueError()
-            if request_bytes > limit:
-                raise ModelRequestBlocked("context_budget_exceeded")
         except (KeyError, ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid") from None
         bound = _payload_guard(guard, model=model, endpoint=self.endpoint, input_items=messages,
@@ -122,9 +123,11 @@ class _ClientModel:
             raise ModelStepError("model_permission_revoked")
 
         check()
-        deadline = time.monotonic() + timeout_seconds
-        if attempt and attempt.deadline is not None:
-            deadline = min(deadline, attempt.deadline)
+        # Keep the exchange's absolute preflight deadline. The built-in
+        # clients adopt the same clock after handoff and report only real
+        # output. Their descriptor waits enforce it without a socket watchdog.
+        check.response_clock = RequestClock(timeout_seconds, attempt, interrupted)
+        deadline = check.response_clock.deadline
         try:
             reply = self._call(model, request, deadline, max_response_bytes, interrupted, check)
             if interrupted():

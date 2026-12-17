@@ -177,6 +177,15 @@ class HumanRegistry:
                 error TEXT,
                 updated_at_ns INTEGER NOT NULL,
                 PRIMARY KEY(human_id, member_id))""")
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(departure_member_tasks)")}
+            if "verified" not in columns:
+                db.execute("ALTER TABLE departure_member_tasks ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
+            # Older releases could mark a purge complete while a store was
+            # unavailable. Reopen only the job, never the person's access.
+            db.execute("""UPDATE departure_jobs SET phase='purging_members', updated_at_ns=?
+                          WHERE phase IN ('completed','removing_linux_account') AND EXISTS (
+                            SELECT 1 FROM departure_member_tasks t WHERE t.human_id=departure_jobs.human_id
+                            AND (t.state!='purged' OR t.verified!=1))""", (self._clock(),))
             existing = db.execute("SELECT * FROM humans WHERE human_id=?", (self.admin_id,)).fetchone()
             if existing is None:
                 db.execute(
@@ -194,11 +203,11 @@ class HumanRegistry:
         self._ready = True
 
     @contextmanager
-    def _database(self, *, write=False):
+    def _database(self, *, write=False, timeout=10):
         safe_directory(self.root)
         _private(self.path)
         check_sqlite_sidecars(self.path)
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=10, isolation_level=None)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=timeout, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA trusted_schema=OFF")
@@ -221,7 +230,9 @@ class HumanRegistry:
         if (row["actor_human_id"] != actor_human_id or row["action"] != action
                 or row["fingerprint"] != fingerprint):
             return _reply("rejected", reason="operation_conflict")
-        return json.loads(row["response"])
+        reply = json.loads(row["response"])
+        reply.pop("host_confirmed", None)
+        return reply
 
     def _record_op(self, db, operation_id, actor_human_id, action, fingerprint, response):
         db.execute(
@@ -390,6 +401,19 @@ class HumanRegistry:
                                   "WHERE action='human_provision' AND actor_human_id=?", (self.admin_id,))
                 return [(row["operation_id"], reply) for row in rows
                         if (reply := json.loads(row["response"])).get("status") == "unknown"]
+
+    def confirm_host_change(self, operation_id, action):
+        """Confirm the original host acknowledgement without accepting its payload."""
+        with self._lock, self._database(write=True) as db:
+            row = db.execute("SELECT response,fingerprint FROM human_operations WHERE operation_id=? "
+                             "AND action=? AND actor_human_id=?", (operation_id, action, self.admin_id)).fetchone()
+            if not row:
+                raise ValueError("Missing account reservation")
+            saved = json.loads(row["response"])
+            if saved["status"] != "known":
+                raise ValueError("Account reservation incomplete")
+            saved["host_confirmed"] = digest([operation_id, action, row["fingerprint"]])
+            db.execute("UPDATE human_operations SET response=? WHERE operation_id=?", (canonical(saved), operation_id))
 
     def finish_account_change(self, operation_id, action, status, reason):
         """Save the public outcome only. Passwords never enter the registry."""
@@ -613,6 +637,7 @@ class HumanRegistry:
             {
                 "member_id": task["member_id"],
                 "state": task["state"],
+                "verified": task["verified"] == 1,
                 "stop_status": task["stop_status"],
                 "error": task["error"],
                 "updated_at_ns": task["updated_at_ns"],
@@ -675,6 +700,12 @@ class HumanRegistry:
                 )
                 return self._job_view(db, human_id)
 
+    @staticmethod
+    def purges_verified(job):
+        tasks = job["member_tasks"]
+        return (sorted(job["details"]["member_ids"]) == [task["member_id"] for task in tasks]
+                and all(task["state"] == "purged" and task["verified"] for task in tasks))
+
     def update_member_task(self, human_id, member_id, state, *, stop_status=None, error=None):
         if state not in _TASK_STATES:
             raise ValueError("Invalid departure member task state")
@@ -683,19 +714,21 @@ class HumanRegistry:
             with self._database(write=True) as db:
                 db.execute(
                     """UPDATE departure_member_tasks
-                       SET state=?, stop_status=?, error=?, updated_at_ns=?
+                       SET state=?, verified=?, stop_status=?, error=?, updated_at_ns=?
                        WHERE human_id=? AND member_id=?""",
-                    (state, stop_status, error, self._clock(), human_id, member_id),
+                    (state, int(state == "purged"), stop_status, error, self._clock(), human_id, member_id),
                 )
 
     def complete_departure(self, human_id, *, details=None):
         with self._lock:
             self._ensure()
             with self._database(write=True) as db:
-                row = db.execute("SELECT details FROM departure_jobs WHERE human_id=?", (human_id,)).fetchone()
-                if row is None:
+                job = self._job_view(db, human_id)
+                if job is None:
                     raise ValueError("Unknown departure job")
-                merged = json.loads(row["details"])
+                if not self.purges_verified(job):
+                    raise ValueError("Unverified departure member tasks")
+                merged = job["details"]
                 if details is not None:
                     merged.update(details)
                 now = self._clock()
@@ -705,7 +738,7 @@ class HumanRegistry:
                 )
                 db.execute(
                     "UPDATE humans SET state='departed', linux_uid=NULL, login_name=NULL, suspended=0, "
-                    "display_name='Deleted account', departed_at_ns=? WHERE human_id=?", (now, human_id),
+                    "display_name='Deleted account', departed_at_ns=COALESCE(departed_at_ns, ?) WHERE human_id=?", (now, human_id),
                 )
                 # Creation and access receipts held a copy of the original identity.
                 # Preserve conflict detection and the stable human ID on replay.

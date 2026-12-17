@@ -69,7 +69,7 @@ class BrainManager:
         return root
 
     def __init__(self, root, *, members, connections, protocols, authorize,
-                 checkpoint=None, clock=time.time_ns, transcript_retention_seconds=None):
+                 checkpoint=None, clock=time.time_ns, transcript_retention_seconds=None, clear_terminal_content=False):
         if not callable(authorize):
             raise ValueError("An explicit authorization policy is required")
         self.root = safe_directory(root)
@@ -81,6 +81,9 @@ class BrainManager:
                      or not 0 < transcript_retention_seconds <= transcripts.MAX_AGE_SECONDS)):
             raise ValueError("Invalid ordinary transcript retention")
         self.transcript_retention_seconds = transcript_retention_seconds
+        if type(clear_terminal_content) is not bool:
+            raise ValueError("Invalid terminal retention policy")
+        self.clear_terminal_content = clear_terminal_content
         self.instance = uuid4().hex
         self.connections = {}
         for connection in connections:
@@ -385,7 +388,7 @@ class BrainManager:
             db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 key, context.principal, context.scope, operation_id, action, digest(arguments),
                 member_id, binding["generation"], "queued", "queued", None, target,
-                arguments.get("prompt"), None, None))
+                None if self.clear_terminal_content else arguments.get("prompt"), None, None))
             if seconds is not None:
                 db.execute("INSERT INTO transcript_retention(operation_key,expires) VALUES (?,?)",
                            (key, self.clock() / 1_000_000_000 + seconds))
@@ -515,8 +518,10 @@ class BrainManager:
         if not guard("rotate", {}):
             return Outcome("rejected", reason="not_authorized")
         previous = operation_receipts.decode(db, active)
-        # Only the current binding changes. The original operation, its events,
-        # context and unknown result remain exactly as observed before rotation.
+        # A confirmed fence ends local work. The original unknown result
+        # and effect identities must survive even when its content is cleared.
+        if self.clear_terminal_content:
+            transcripts.close_manager(db, active["operation_key"])
         db.execute("INSERT OR REPLACE INTO bindings VALUES (?,?,?,?,?,?,NULL,NULL,'bound',NULL,NULL,NULL)",
             (member_id, binding["generation"] + 1, connection.connection_id, connection.revision,
              digest(asdict(connection)), canonical(connection.public())))
@@ -697,7 +702,8 @@ class BrainManager:
                     session_id=binding["session_id"], turn_id=binding["turn_id"],
                     reason="event_storage_unavailable"), transaction=db)
             connection = self._profile(binding)
-            history = self._history(db, operation["member_id"], generation) if action == "submit" else ()
+            history = (self._history(db, operation["member_id"], generation)
+                       if action == "submit" and not self.clear_terminal_content else ())
             turn_id = binding["turn_id"]
             original_operation_id = operation_id if action == "submit" else None
             if target and target["action"] == "submit":
@@ -771,6 +777,9 @@ class BrainManager:
                 raise PermissionError("Stale runtime event")
             if source["phase"] != "dispatched" or operation["state"] in TERMINAL:
                 raise PermissionError("Closed operation")
+            if kind == "output" and self.clear_terminal_content:
+                event.pop("text")
+                event["content_cleared"] = True
             if kind == "output" and "item_id" in event:
                 for row in db.execute("SELECT payload FROM events WHERE operation_key=?", (key,)):
                     previous = json.loads(row[0])
@@ -844,8 +853,12 @@ class BrainManager:
                        (result.state, phase, key))
             if result.state in TERMINAL and apply:
                 db.execute("UPDATE permissions SET resolved=1 WHERE operation_key=?", (target or key,))
+                if self.clear_terminal_content:
+                    transcripts.close_manager(db, target or key)
             snapshot = {"brain": self._view(db, self._binding(db, operation["member_id"])),
                         "operation_state": result.state}
+            if result.provider_observation is not None:
+                snapshot["provider_observation"] = result.provider_observation
             saved = operation_receipts.encode(db, snapshot)
             db.execute("UPDATE operations SET result=? WHERE operation_key=?", (saved, key))
             if reconcile:
@@ -901,8 +914,7 @@ class BrainManager:
                         db.executemany("DELETE FROM transcript_retention WHERE operation_key=?",
                                        [(key,) for key in op_keys])
                     if "receipt_profiles" in tables and op_keys:
-                        db.executemany("DELETE FROM receipt_profiles WHERE operation_key=?",
-                                       [(key,) for key in op_keys])
+                        operation_receipts.purge_profiles(db, member_id)
                     db.execute("DELETE FROM permissions WHERE member_id=?", (member_id,))
                     db.execute("DELETE FROM events WHERE member_id=?", (member_id,))
                     db.execute("DELETE FROM operations WHERE member_id=?", (member_id,))
@@ -924,16 +936,20 @@ class BrainManager:
                 try:
                     turn_keys = []
                     for row in db.execute("SELECT turn_key, identity FROM turns"):
-                        try:
-                            ident = json.loads(row["identity"])
-                        except Exception:
-                            continue
-                        if isinstance(ident, dict) and ident.get("member_id") == member_id:
+                        ident = json.loads(row["identity"])
+                        if isinstance(ident, list) and len(ident) >= 3:
+                            owner = ident[2]
+                        elif isinstance(ident, dict) and "member_id" in ident:
+                            owner = ident["member_id"]
+                        else:
+                            raise ValueError("Harness turn ownership unavailable")
+                        if owner == member_id:
                             turn_keys.append((row["turn_key"],))
                     tables = {row[0] for row in db.execute(
                         "SELECT name FROM sqlite_master WHERE type='table'")}
                     if turn_keys:
-                        db.executemany("DELETE FROM interruptions WHERE turn_key=?", turn_keys)
+                        if "interruptions" in tables:
+                            db.executemany("DELETE FROM interruptions WHERE turn_key=?", turn_keys)
                         if "turn_audit" in tables:
                             db.executemany("DELETE FROM turn_audit WHERE turn_key=?", turn_keys)
                         db.executemany("DELETE FROM turns WHERE turn_key=?", turn_keys)

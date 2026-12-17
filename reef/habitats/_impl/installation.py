@@ -5,6 +5,7 @@ step is a lower bound on published files. An interrupted publication can be
 one file ahead of it. No existing file is ever replaced during installation.
 """
 
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from reef._foundation import canonical, digest
 from reef.capabilities.contracts import Outcome
-from . import deployments, snapshots
+from . import copy_space, deployments, snapshots
 from .capability import HabitatsAdapter
 
 
@@ -22,15 +23,22 @@ _STEPS = ("reserved", "binding", "disk", "snapshot")
 
 def arguments(operation, profile):
     """Recover the exact request, including which optional fields were absent."""
-    options = (("memory_mb", profile["memory_mb"]), ("vcpus", profile["vcpus"]),
-               ("disk_mb", profile["disk_bytes"] // 1048576))
-    for mask in range(8):
+    options = [("memory_mb", profile["memory_mb"]), ("vcpus", profile["vcpus"])]
+    action = operation["action"]
+    if action == "allocate":
+        options.append(("disk_mb", profile["disk_bytes"] // 1048576))
+    elif action == "configure":
+        if profile["data_disk_bytes"]:
+            options.append(("append_disk_mb", profile["data_disk_bytes"][-1] // 1048576))
+    else:
+        raise ValueError("Expected a hardware request")
+    for mask in range(1 << len(options)):
         candidate = {"member_id": operation["member_id"]}
         candidate.update(pair for i, pair in enumerate(options) if mask & (1 << i))
         if digest(candidate) == operation["request_hash"]:
-            HabitatsAdapter.commands["allocate"].validate(candidate)
+            HabitatsAdapter.commands[action].validate(candidate)
             return candidate
-    raise ValueError("Original allocation request differs")
+    raise ValueError("Original hardware request differs")
 
 
 def confirm_pending(manager, context, row):
@@ -112,7 +120,52 @@ def _binding(path, member_id, scope, present):
     return pin
 
 
-def finish(manager, context, operation, row, request, *, pin, guard):
+def verify_cancellation(folder, row):
+    """Verify every published file before retiring an unstarted installation."""
+    profile = json.loads(row["profile"])
+    stage = profile.get("installation_step")
+    if stage not in _STEPS or profile.get("data_disks"):
+        raise ValueError("Installation prefix unavailable")
+    if not os.path.lexists(folder):
+        if stage != "reserved":
+            raise ValueError("Installation prefix disappeared")
+        return
+    count = _prefix(folder, stage)
+    binding, disk, slot = (folder / name for name in _FILES)
+    if count:
+        _binding(binding, row["member_id"], row["scope"], True)
+    if count >= 2:
+        size = profile["disk_bytes"]
+        template = profile["deployment"]
+        if size < template["disk_bytes"] or template["image_sha256"] != profile["image_sha256"]:
+            raise ValueError("Inconsistent installation template")
+        content, _ = _initial_digest(disk, size, template["disk_bytes"], template["image_sha256"])
+        if count == 3 and snapshots.pin_content(slot, size)[0] != content:
+            raise ValueError("Unconfirmed installation snapshot")
+    if count != _prefix(folder, stage):
+        raise ValueError("Installation prefix changed")
+
+
+def cancel(db, manager, context, row):
+    """Settle the unique original intent in the port release transaction."""
+    member = row["member_id"]
+    intents = db.execute("SELECT * FROM operations WHERE member_id=? AND action='allocate'", (member,)).fetchall()
+    if len(intents) != 1 or not manager._never_started(db, member):
+        raise ValueError("Ambiguous installation")
+    original, = intents
+    profile = json.loads(row["profile"])
+    arguments(original, profile)
+    if (original["phase"] != "intent" or original["result"] is not None or original["start_id"] is not None
+            or original["caller"] != context.principal or original["scope"] != context.scope
+            or original["operation_key"] != manager._key(context, original["operation_id"])):
+        raise ValueError("Unconfirmed installation")
+    hardware = {k: profile[k] for k in ("memory_mb", "vcpus", "disk_bytes")}
+    manager._record_result(db, original["operation_key"], {
+        "action": "allocate", "operation_state": "failed", "reason": "installation_cancelled",
+        "habitat": {"state": "retired", "member_id": member, "scope": context.scope, **hardware}})
+
+
+def finish(manager, context, operation, row, request, *, pin, guard, recheck):
     """The original admission and authorized recovery use the same installer."""
     member_id, key = row["member_id"], operation["operation_key"]
     profile = json.loads(row["profile"])
@@ -146,6 +199,13 @@ def finish(manager, context, operation, row, request, *, pin, guard):
             if not authorized():
                 raise PermissionError("Allocation authority changed")
             if step is None:
+                # Creation and cancellation must agree on the same row even
+                # before a member directory exists to serve as the disk lock.
+                if not os.path.lexists(folder):
+                    if stage not in (None, "reserved"):
+                        raise ValueError("Installation directory disappeared")
+                    folder.mkdir(mode=0o700)
+                    snapshots._sync_directory(manager.root)
                 return
             if step == "ready":
                 profile.pop("installation_step", None)
@@ -160,17 +220,15 @@ def finish(manager, context, operation, row, request, *, pin, guard):
                 return result
 
     publish()
-    if not os.path.lexists(folder):
-        if stage not in (None, "reserved"):
-            raise ValueError("Installation directory disappeared")
-        folder.mkdir(mode=0o700)
-        snapshots._sync_directory(manager.root)
     manager._private_directory(folder)
-    with snapshots.disk_lock(folder) as locked:
+    with snapshots.disk_lock(folder) as locked, ExitStack() as staging:
         if not locked:
             return Outcome("unknown", reason="concurrent_habitat_operation")
         publish()
         count = _prefix(folder, stage)
+        if count < 3 and recheck is None:
+            required = size * (2 if count < 2 else 1)
+            recheck = staging.enter_context(copy_space.reserve(folder, required, manager.root, manager.disk_floor))
         binding, disk, slot = (folder / name for name in _FILES)
         if count < 2:
             image = Path(profile.get("installation_template") or manager.image)
@@ -185,6 +243,7 @@ def finish(manager, context, operation, row, request, *, pin, guard):
             publish("binding")
             manager.checkpoint("allocation_binding")
         if count < 2:
+            recheck()
             snapshots.copy_disk(image, disk, template_bytes, source_pin=pin, authorize=authorized, birth_bytes=size)
             manager.checkpoint("allocation_disk_copied")
         if count >= 2 or size != template_bytes:
@@ -196,6 +255,7 @@ def finish(manager, context, operation, row, request, *, pin, guard):
             publish("disk")
             manager.checkpoint("allocation_disk")
         if count < 3:
+            recheck(remaining=size)
             snapshots.copy_disk(disk, slot, size, authorize=authorized, source_pin=disk_pin)
             slot_pin = snapshots.checked_file(slot, size)
         else:

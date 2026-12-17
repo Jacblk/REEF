@@ -3,6 +3,23 @@ import { DemoCoreBackend } from "./demoBackend";
 import { generateOperationId, normalizeSnapshot } from "../types/reef";
 
 describe("interactive preview of operator entry points", () => {
+  it("keeps preview assignments aligned, disjoint and the same width after a move", async () => {
+    const demo = new DemoCoreBackend();
+    const snapshot = normalizeSnapshot((await demo.request("snapshot_bundle")).result!)!;
+    const ranges = await Promise.all(snapshot.members.map(async member =>
+      (await demo.request("habitat", { member_id: member.member_id })).result!));
+    expect(ranges.map(range => [range.host_port_start, range.host_port_end])).toEqual([
+      [32640, 32767], [32512, 32639], [32384, 32511],
+    ]);
+    const member_id = snapshot.members[2].member_id;
+    const move = (target_first: number) => demo.request("migrate_ports", {
+      operation_id: generateOperationId(), member_id, expected_first: 32384, target_first,
+    });
+    expect((await move(32512)).reason).toBe("habitat_port_binding_conflict");
+    expect((await move(4096)).status).toBe("known");
+    expect((await demo.request("habitat", { member_id })).result?.host_port_end).toBe(4223);
+  });
+
   it("connects member creation, work, interruption, VM changes and receipts", async () => {
     const demo = new DemoCoreBackend();
     const operation_id = generateOperationId();

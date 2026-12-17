@@ -61,6 +61,16 @@ def decode(db, operation):
     return {"brain": brain, "operation_state": operation["state"], **extra}
 
 
+def purge_profiles(db, member_id):
+    """Remove only shared snapshots exclusively referenced by the departing member."""
+    owned, others = set(), set()
+    for owner, result in db.execute("SELECT member_id, result FROM operations WHERE result LIKE ?",
+                                    (_PREFIX + "%",)):
+        fingerprint, _, _ = json.loads(result[len(_PREFIX):])
+        (owned if owner == member_id else others).add(fingerprint)
+    db.executemany("DELETE FROM receipt_profiles WHERE fingerprint=?", ((key,) for key in owned - others))
+
+
 def compact_legacy(db, member_id, root, headroom):
     """Upgrade a small batch on new work. Never rewrite unresolved requests on open or lookup."""
     rows = db.execute("SELECT operation_key,member_id,generation,state,result FROM operations "

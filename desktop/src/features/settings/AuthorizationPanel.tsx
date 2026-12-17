@@ -10,6 +10,23 @@ import { AccountActions } from "./AccountActions";
 import { ProviderKey } from "./ProviderKey";
 import { cliSetup, subscriptionName, useProviderCatalog } from "./useProviderCatalog";
 
+function renewalGuidance(method: AccountRegistration["renewal"], zh: boolean) {
+  switch (method) {
+    case "codex_cli":
+      return zh ? "Core 会通过已关联的 Codex CLI 自动复核。也可以立即重新检查。" :
+        "Core refreshes access through the linked Codex CLI. You can also recheck it now.";
+    case "private_feed":
+      return zh ? "主机管理员发布新的订阅证明后，点“检查订阅”可立即读取最新文件。" :
+        "The host operator publishes fresh evidence. Use Check subscription to read the latest file now.";
+    case "offline_import":
+      return zh ? "请主机管理员离线导入新的订阅证明，或在 Core 配置私有文件来源。仅登录无法续期。" :
+        "The host operator must import fresh evidence offline or configure a private feed on Core. Signing in alone cannot renew access.";
+    default:
+      return zh ? "当前 Core 未提供可识别的续期方式，请联系主机管理员。" :
+        "The renewal method is unknown. Ask the host operator to check Core.";
+  }
+}
+
 type Registration = { account: AccountRegistration };
 type RegistrationReceipt = {
   action: string;
@@ -45,6 +62,7 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
   const members = account ? snapshot.account_bindings.filter((item) => item.account_id === account.account_id) : [];
   const observation = account?.account_ref ? snapshot.resources?.observations.find((o) =>
     o.route_id === account.account_id && o.account_ref === account.account_ref) : undefined;
+  const due = codex ? account.subscription?.renewal_due : observation?.renewal_due;
   const add = zh ? "添加账号" : "Add account";
   const pending = uncertainOps.find((op) => op.kind === "registration" && op.profileId === connection.profileId);
   const register = async () => {
@@ -162,6 +180,10 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
                 {zh ? "上次检查 " : "Checked "}{formatTimestamp(observation.observed_at_ns, lang)}
                 {observation.expires_at_ns && <> · {zh ? "有效期至 " : "Expires "}{formatTimestamp(observation.expires_at_ns, lang)}</>}
               </p>}</>}
+              {account.state === "verified" && !retired && (!codex || account.subscription?.linked) && <>
+                {due && <p className="font-medium text-amber-700 dark:text-amber-300">{zh ? "需要续期" : "Renewal due"}</p>}
+                <p>{renewalGuidance(account.renewal, zh)}</p>
+              </>}
               <div className="flex flex-wrap items-center gap-2">
                 <span>{zh ? "已绑定成员" : "Bound members"} · {members.length}</span>
                 {members.map((binding) => {
@@ -206,8 +228,8 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
           </p>}
           {service?.available !== false && (service?.provider === "Grok" || service?.provider === "Kimi-Code") &&
             <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-              {zh ? "Core 会通过官方 CLI 完成设备码登录和模型调用。登录后还需检查订阅额度。" :
-                "Core uses the official CLI for device sign-in and model requests. Check your subscription after signing in."}
+              {zh ? "Core 会通过官方 CLI 完成设备码登录和模型调用。登录后还需检查访问权限。" :
+                "Core uses the official CLI for device sign-in and model requests. Check subscription access after signing in."}
             </p>}
           {service?.provider === "OpenAI" && service.available !== false && <p className="text-xs text-[var(--text-muted)]">
             {instructions}

@@ -141,6 +141,14 @@ def _use_private_home(standard, private):
     return False
 
 
+def _desktop_bundle():
+    """Development builds stage the same two files under desktop/build."""
+    checkout = _BUNDLE.parent / "desktop"
+    if not os.path.lexists(_BUNDLE) and (checkout / "package.json").is_file():
+        return checkout / "build" / "guest"
+    return _BUNDLE
+
+
 class LocalReef:
     """Operate only on the fixed desktop profile. Operator roots stay separate."""
 
@@ -160,8 +168,8 @@ class LocalReef:
         self._child = None
         self.catalog_available = False
 
-    def connect(self, *, create=False, progress=None):
-        """Return a verified ready snapshot. Opening a missing Reef never creates one."""
+    def connect(self, *, create=False, progress=None, include_snapshot=True):
+        """Confirm readiness first. A slow optional inventory never implies a failed startup."""
         report = progress or (lambda stage: None)
         report("checking")
         if (sys.platform != "linux" or os.getuid() == 0 or os.geteuid() != os.getuid()
@@ -191,7 +199,17 @@ class LocalReef:
                 # an existing profile's missing reservation directory on reopen.
                 self.catalog_available = QemuManager.desktop_catalog_available(initialize=first_use)
                 report("connecting")
-                return self._connect(report)
+                ready = self._connect(report)
+                if include_snapshot and "members" not in ready["result"]:
+                    client = CoreServiceClient(self.root)
+                    try:
+                        reply = client.request("snapshot")
+                        if (reply["status"] == "known" and reply["result"]["service"]["instance_id"]
+                                == ready["result"]["service"]["instance_id"]):
+                            return reply
+                    except (OSError, TypeError, KeyError):
+                        pass
+                return ready
         except OSError as error:
             if error.errno in {errno.ENOSPC, errno.EDQUOT}:
                 failure = "storage_full"
@@ -213,7 +231,7 @@ class LocalReef:
             staged.mkdir(mode=0o700)
             image = staged / "debian.raw"
             try:
-                expected = install_image(_BUNDLE, image, _DISK_MB)
+                expected = install_image(_desktop_bundle(), image, _DISK_MB)
             except (ValueError, tarfile.TarError, zlib.error, EOFError, OSError) as error:
                 if isinstance(error, OSError) and error.errno in {errno.ENOSPC, errno.EDQUOT}:
                     raise
@@ -253,11 +271,14 @@ class LocalReef:
         deadline = time.monotonic() + _START_SECONDS
         started = False
         while True:
-            # A snapshot may wait on existing VMs. Give that request the
-            # remaining budget instead of queuing repeated slow observations.
             client = CoreServiceClient(self.root, timeout_seconds=max(.1, deadline - time.monotonic()))
             try:
-                reply = client.request("snapshot")
+                reply = client.request("snapshot", health_only=True)
+                if reply.get("reason") == "invalid_service_request":
+                    # Older owners include the whole inventory. Let the one
+                    # request use the remaining startup budget.
+                    client = CoreServiceClient(self.root, timeout_seconds=max(.1, deadline - time.monotonic()))
+                    reply = client.request("snapshot")
             except FileNotFoundError:
                 reply = None
             if reply and reply["status"] == "known":
@@ -265,7 +286,7 @@ class LocalReef:
                 service = result.get("service") if type(result) is dict else None
                 if (type(service) is dict and service.get("state") == "ready"
                         and type(service.get("pid")) is int and service["pid"] > 0
-                        and service.get("instance_id") and type(result.get("members")) is list):
+                        and service.get("instance_id")):
                     return reply
             elif reply is None or reply.get("reason") == "service_unavailable":
                 if started and self._child.poll() is not None:

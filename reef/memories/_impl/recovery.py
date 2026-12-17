@@ -7,7 +7,7 @@ import re
 from reef._foundation import recovery_read, recovery_rows
 from reef.capabilities import Context
 from reef.memories.contracts import OrdinaryMemoryProfile
-from . import capacity, sources
+from . import capacity, sources, storage_leases
 
 
 MAX_ROW_BYTES = 262144
@@ -120,7 +120,12 @@ def _member(store, database, context, profile):
     epoch = row[0] if row is not None else 0
     if type(epoch) is not int or epoch < 0 or observations and epoch == 0:
         raise ValueError("Invalid memory source custody epoch")
-    return {"member_id": member, "collection": collection, "source_epoch": epoch,
+    storage = {}
+    lease = storage_leases.current(database, member)
+    if usage.extra or usage.emergency or lease:
+        storage["storage"] = {"extra_bytes": usage.extra, "emergency_bytes": usage.emergency,
+                              "lease": lease}
+    return {"member_id": member, "collection": collection, "source_epoch": epoch, **storage,
             "records": records, "sources": observations,
             "operations": _operations(database, member, collection["head"])}
 
@@ -155,7 +160,7 @@ def snapshot(store, contexts, *, export_authorize=None, emit=None, defer=False):
         raise ValueError("Duplicate memory recovery member context")
     with recovery_read(store.path) as database:
         authorized()
-        if database.execute("PRAGMA user_version").fetchone()[0] not in (3, 4):
+        if database.execute("PRAGMA user_version").fetchone()[0] not in (3, 4, 5):
             raise ValueError("Unknown ordinary memory recovery schema")
         config = _decode(database.execute("SELECT value FROM configuration WHERE singleton=1").fetchone()[0])
         if config != store.config or set(config) != {"format", "scope", "profile"}:
@@ -181,7 +186,7 @@ def snapshot(store, contexts, *, export_authorize=None, emit=None, defer=False):
                     member["operations"] = list(member["operations"])
                     value["members"].append(member)
                     continue
-                emit("members", {key: member[key] for key in ("member_id", "collection", "source_epoch")})
+                emit("members", {key: data for key, data in member.items() if key not in sections})
                 value["members"] += 1
                 for key in sections:
                     rows = (dict(item, member_id=context.principal) for item in member[key])

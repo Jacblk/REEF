@@ -185,6 +185,33 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(adapter.lookups, [child])
         self.assertEqual(adapter.total, 7)
 
+    def test_lost_local_read_finishes_after_restart_without_reissuing_it(self):
+        self.check_lost_read("resume", "failed")
+
+    def test_interrupt_can_settle_lost_local_read(self):
+        self.check_lost_read("interrupt", "cancelled")
+
+    def check_lost_read(self, action, expected):
+        calls = []
+        self.session = Session(self.member_context, [], authorize=lambda *args: True,
+                               discover=lambda: calls.append("read") or [])
+        model = ScriptedModel(choose("tools.discover", {}))
+
+        def crash(event):
+            if event == "tool_returned":
+                raise SystemExit("lost read result")
+
+        with self.assertRaises(SystemExit):
+            self.backend(model, checkpoint=crash).submit(self.call, "Discover.", self.events.append, self.guard)
+        backend = self.backend(model)
+        result = getattr(backend, action)(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual(result.state, expected)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(calls, ["read"])
+        tool, = backend.inspect(self.call)["calls"]
+        self.assertEqual((tool["phase"], tool["dispatch_state"]), ("complete", "settled"))
+        self.assertEqual(tool["result"]["status"], "unknown")
+
     def test_restart_after_dispatch_intent_never_repeats_uncertain_tool(self):
         adapter = self.counter()
         model = ScriptedModel(choose("counter.add", {"amount": 7}))

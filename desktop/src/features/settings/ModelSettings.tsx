@@ -117,6 +117,9 @@ function PolicyForm({ entry }: { entry: ConnectionEntry }) {
     {policy && <>
       <section className="space-y-3">
         <h3 className="font-semibold text-sm">{zh ? "推理请求限制" : "Inference request limits"}</h3>
+        <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{zh
+          ? "可直接使用当前设置。首次响应限制模型开始回复前的等待，之后每次收到有效输出都会重新计算空闲时间。总超时可留空，适合持续输出的长回答。"
+          : "You can keep the current settings. First response limits the wait for output. New output resets the idle timer. Total time is optional. Leave it blank for long, active streams."}</p>
         <div className="grid grid-cols-2 gap-3">
           {limits.map(([field, en, cn]) => <Field key={field} type="number" step={field.endsWith("_seconds") ? "any" : "1"}
             label={zh ? cn : en} value={draft[field] ?? String(policy.request[field] ?? "")}

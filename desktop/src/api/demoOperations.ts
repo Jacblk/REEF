@@ -19,6 +19,22 @@ interface PreviewMember {
   habitat: { state: string; vcpus: number; memory_mb: number; port_range: [number, number] | null };
 }
 
+// Mirror the example Linux ephemeral range in docs/habitat-operations.md.
+export const previewPortWidth = 128;
+export function previewRange(index: number): [number, number] {
+  const first = 32768 - (index + 1) * previewPortWidth;
+  return [first, first + previewPortWidth - 1];
+}
+
+export function nextPreviewRange(members: PreviewMember[]) {
+  const held = new Set(members.map(m => m.habitat.port_range?.[0]));
+  for (let index = 0; index < (32768 - 1024) / previewPortWidth; index++) {
+    const block = previewRange(index);
+    if (!held.has(block[0])) return block;
+  }
+  return null;
+}
+
 type Participant = { member_id: string; role: string; name: string };
 type Group = { members: Participant[]; invitations: { invitation_id: string; recipient_id: string }[] };
 type Conversation = {
@@ -72,7 +88,7 @@ export class DemoGroups {
         } else target.role = command === "promote" ? "admin" : "member";
     }
     chat.version += 1;
-    return known({ operation_id: args.operation_id, conversation_id: id, version: chat.version });
+    return known({ operation_id: args.operation_id, actor_id: demoOwner, conversation_id: id, kind: "group", version: chat.version });
   }
 }
 
@@ -168,24 +184,38 @@ export class DemoOperations {
   async collaborate(action: string, args: Row): Promise<ServiceReply> {
     const { operation_id, member_id, decision } = args;
     if (action === "collaboration_inbox") {
-      const invitations = [...this.offers.values()].map(({ terms: _private, ...offer }) => offer);
+      const invitations = [...this.offers.values()].filter(offer => {
+        if (offer.state === "pending" && Number(offer.expires_ns) <= Date.now() * 1e6) offer.state = "expired";
+        if (args.view === "history") return !["pending", "accepted"].includes(String(offer.state));
+        if (args.view === "commitments") return offer.state === "accepted";
+        return offer.state === "pending" &&
+          (args.view === "outgoing" ? offer.inviter_id : offer.recipient_id) === demoOwner;
+      }).map(({ terms: _private, ...offer }) => offer);
       return known({ invitations, next_cursor: "" });
     }
     if (action === "collaboration_publish") {
       this.published = decision === "publish";
-      return known({ operation_id, published: this.published });
+      return known({ operation_id, actor_id: demoOwner, member_id: demoOwner, published: this.published });
     }
-    if (action === "collaboration_contact") return known({ operation_id, member_id, state: decision === "close" ? "closed" : "open" });
+    if (action === "collaboration_contact") return known({ operation_id, actor_id: demoOwner, member_id, contact_open: decision !== "close" });
     if (action === "collaboration_invite") {
+      const original = this.offers.get(String(args.parent_id));
+      if (args.change_kind && (args.change_kind !== "replace" || !original || original.state !== "pending" ||
+          original.inviter_id !== demoOwner || original.recipient_id !== member_id ||
+          original.terms_hash !== args.parent_terms_hash || Number(original.expires_ns) <= Date.now() * 1e6)) {
+        return rejected("offer_change_unavailable");
+      }
       const invitation_id = generateOperationId();
       const encoded = new TextEncoder().encode(String(args.terms));
       if (!crypto.subtle) return rejected("secure_context_required");
       const digest = await crypto.subtle.digest("SHA-256", encoded);
       const terms_hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (original && args.change_kind) Object.assign(original, { state: "superseded", replacement_id: invitation_id });
       this.offers.set(invitation_id, { invitation_id, inviter_id: demoOwner, recipient_id: member_id,
+        change_kind: args.change_kind, parent_id: args.parent_id,
         state: "pending", terms: args.terms, terms_hash, expires_ns: args.expires_at_ns, evidence_until_ns: args.evidence_until_ns,
         withdrawal_seconds: args.withdrawal_seconds });
-      return known({ operation_id, invitation_id, state: "pending", terms_hash });
+      return known({ operation_id, actor_id: demoOwner, inviter_id: demoOwner, recipient_id: member_id, invitation_id, state: "pending", terms_hash });
     }
     const offer = this.offers.get(String(args.invitation_id));
     if (!offer) return rejected("invitation_not_found");
@@ -196,7 +226,7 @@ export class DemoOperations {
     if (action !== "collaboration_decide" || args.terms_hash !== offer.terms_hash || offer.state !== "pending" ||
         decision !== "revoke" || offer.inviter_id !== demoOwner) return rejected("invalid_decision");
     Object.assign(offer, { state: "revoked", decision_ns: now });
-    return known({ operation_id, invitation_id: offer.invitation_id, state: offer.state });
+    return known({ operation_id, actor_id: demoOwner, inviter_id: offer.inviter_id, recipient_id: offer.recipient_id, invitation_id: offer.invitation_id, state: offer.state });
   }
 
   admin(action: string, args: Row) {
@@ -213,7 +243,8 @@ export class DemoOperations {
         return (args.measurement as Row)?.safe_headroom ? known({ operation_id, admission_closed: false }) : rejected("unsafe_headroom");
       case "governance_change":
         this.governance.set(String(args.action), args.value);
-        return known({ operation_id, action: args.action, value: this.governance.get(String(args.action)) });
+        return known({ operation_id, action: args.action, value: this.governance.get(String(args.action)),
+          effect: "governance_recorded", policy_applied: false, authority_changed: false });
       case "recovery_export_metadata":
         return known({ operation_id, destination: args.destination, state: "preview", external_copy: false });
       default: return rejected("unsupported_action");
@@ -228,8 +259,17 @@ export class DemoOperations {
         ({ member_id, version: "preview-v2", target_version: "preview-v1" })) });
   }
 
-  work(action: string, args: Row, member?: PreviewMember) {
-    if (action === "habitat_capacity") return known({ usable_slots: 4, port_range: member?.habitat.port_range ?? null });
+  work(action: string, args: Row, members: PreviewMember[]) {
+    const member = members.find(m => m.member_id === args.member_id);
+    if (action === "habitat_capacity") {
+      const assigned = members.filter(m => m.habitat.port_range);
+      const range = member?.habitat.port_range;
+      const eligible = (32768 - 1024) / previewPortWidth;
+      return known({ ports: { ports_per_member: previewPortWidth, eligible_blocks: eligible,
+        assigned_blocks: assigned.length, available_blocks: eligible - assigned.filter(m => m.habitat.port_range![0] < 32768).length,
+        next_block: nextPreviewRange(members)?.[0] ?? null, ephemeral_range: [32768, 60999],
+        assignment: range ? { state: "held", host_port_start: range[0], host_port_end: range[1] } : { state: "unassigned" } } });
+    }
     if (!member) return rejected("member_not_found");
     const { operation_id, member_id } = args;
     const { habitat } = member;
@@ -269,7 +309,13 @@ export class DemoOperations {
         const first = Number(args.target_first);
         if (habitat.port_range?.[0] !== args.expected_first) return rejected("port_range_changed");
         if (action === "release_ports" && member.identity_state !== "removed") return rejected("member_not_removed");
-        habitat.port_range = action === "release_ports" ? null : [first, first + 2047];
+        if (habitat.state === "running") return rejected("stopped_habitat_required");
+        if (action === "migrate_ports") {
+          if (!Number.isInteger(first) || first % previewPortWidth || first < 1024 || first + previewPortWidth > 65536
+              || (first <= 60999 && first + previewPortWidth > 32768)) return rejected("habitat_ports_unavailable");
+          if (members.some(m => m.habitat.port_range?.[0] === first)) return rejected("habitat_port_binding_conflict");
+        }
+        habitat.port_range = action === "release_ports" ? null : [first, first + previewPortWidth - 1];
         break;
       }
       case "migrate_deployment": this.migrated.add(member.member_id); break;

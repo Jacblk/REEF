@@ -16,6 +16,17 @@ _ALLOCATABLE = range(1024, 49152, PORTS_PER_MEMBER)
 _BASE_DESCRIPTORS = 2 * PORTS_PER_MEMBER + 128
 
 
+LEGACY_WIDTH = 1024
+
+
+def blocks(first, width):
+    """Represent each historical reservation in whole current-size blocks."""
+    if (type(width) is not int or width not in (LEGACY_WIDTH, PORTS_PER_MEMBER)
+            or type(first) is not int or first not in _BLOCKS or first % width or first + width > 65536):
+        raise ValueError("habitat_ports_unavailable")
+    return range(first, first + width, PORTS_PER_MEMBER)
+
+
 class Exhausted(ValueError):
     """A complete host observation found no usable whole block."""
 
@@ -52,9 +63,10 @@ def allocate_ports(occupied, *, busy=(), probe=False):
     raise Exhausted("habitat_ports_unavailable")
 
 
-def validate_ports(first):
+def validate_ports(first, width=PORTS_PER_MEMBER):
     """Recheck a saved assignment against today's host settings without moving it."""
-    if type(first) is not int or first not in _BLOCKS or _overlaps(first, *_ephemeral_range()):
+    ephemeral = _ephemeral_range()
+    if any(_overlaps(block, *ephemeral) for block in blocks(first, width)):
         raise ValueError("habitat_ports_unavailable")
 
 
@@ -109,15 +121,16 @@ def block_bindable(first):
         raise ValueError("habitat_ports_unavailable") from exc
 
 
-def check_ports_free(first):
-    if first in busy_blocks(bound_ports()) or not block_bindable(first):
+def check_ports_free(first, width=PORTS_PER_MEMBER):
+    busy = busy_blocks(bound_ports())
+    if any(block in busy or not block_bindable(block) for block in blocks(first, width)):
         raise ValueError("habitat_ports_in_use")
 
 
-def preflight(first, data_disks=0):
-    validate_ports(first)
-    check_descriptors(data_disks)
-    check_ports_free(first)
+def preflight(first, data_disks=0, width=PORTS_PER_MEMBER):
+    validate_ports(first, width)
+    check_descriptors(data_disks, width)
+    check_ports_free(first, width)
 
 
 def descriptor_limit():
@@ -126,8 +139,10 @@ def descriptor_limit():
     return None if soft == resource.RLIM_INFINITY else soft
 
 
-def check_descriptors(data_disks=0):
-    required = _BASE_DESCRIPTORS + data_disks
+def check_descriptors(data_disks=0, width=PORTS_PER_MEMBER):
+    if type(width) is not int or width not in (LEGACY_WIDTH, PORTS_PER_MEMBER):
+        raise ValueError("habitat_ports_unavailable")
+    required = width * 2 + 128 + data_disks
     limit = descriptor_limit()
     if limit is not None and limit < required:
         raise ValueError("qemu_file_limit_too_low")

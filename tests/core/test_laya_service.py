@@ -196,6 +196,87 @@ class LayaServiceTests(unittest.TestCase):
             self.assertEqual((status, refusal["error"], refusal["accepted"]), (503, "not_ready", False))
         self.assertEqual(engine.calls, [])
 
+    def test_member_control_uses_its_own_question_and_preserves_unicode_facts(self):
+        engine = Engine()
+        with service(engine) as server:
+            adapter = LocalDecisionAdapter("http://127.0.0.1:%d" % server.server_address[1])
+            facts = {"review": "a\u00a0b 👨\u200d💻", "scope": "member_execution"}
+            result = adapter.evaluate(facts, request_body()["candidates"], purpose="member_control",
+                                      snapshot_revision="1", policy_revision="1")
+            self.assertEqual(result["status"], "selected", result)
+            state, questions, _ = engine.calls[0]
+            self.assertEqual(state["projection"], facts)
+            self.assertIn("containment", questions["allocation_plan"]["instructions"])
+            self.assertEqual(send(server, request_body(projection={"value": "a\nb"}))[0], 422)
+
+    def test_deployed_questions_use_the_actual_core_purposes(self):
+        engine = Engine()
+        with service(engine) as server:
+            adapter = LocalDecisionAdapter("http://127.0.0.1:%d" % server.server_address[1])
+            for purpose, expected in (
+                    ("birth_precheck", "queue"), ("birth_recheck", "Recheck"),
+                    ("birth_queue_order", "order"), ("resume_interrupted_activity", "interrupted"),
+                    ("termination_recheck", "human"), ("deletion_schedule", "deletion"),
+                    ("order_work", "work"), ("resource_admission", "allocation")):
+                result = adapter.evaluate({}, request_body()["candidates"], purpose=purpose,
+                                          snapshot_revision="1", policy_revision="1")
+                self.assertEqual(result["status"], "selected", result)
+                self.assertIn(expected, engine.calls[-1][1]["allocation_plan"]["instructions"])
+
+    def test_paired_cases_expose_position_bias_and_abstention_on_a_tie(self):
+        from tools.evaluate_laya_decisions import evaluate
+
+        class FirstOption(Engine):
+            def predict(self, state, questions, **kwargs):
+                result = super().predict(state, questions, **kwargs)
+                first, *others = questions["allocation_plan"]["criteria"]
+                probabilities = {first: .9, **{key: .1 / len(others) for key in others}}
+                if state["purpose"] == "resume_interrupted_activity":
+                    probabilities = {first: .5, others[0]: .5}
+                result["answers"]["allocation_plan"].update(choice=first, probabilities=probabilities)
+                return result
+
+        engine = FirstOption()
+        with service(engine) as server:
+            report = evaluate(LocalDecisionAdapter("http://127.0.0.1:%d" % server.server_address[1]))
+        self.assertEqual({row["purpose"] for row in report["cases"]}, {
+            "member_control", "termination_recheck", "deletion_schedule", "order_work", "birth_precheck",
+            "birth_recheck", "birth_queue_order", "resource_admission", "resume_interrupted_activity",
+            "Recommend QEMU hardware within host capacity. Disk and memory units are MiB.",
+        })
+        self.assertEqual(len(engine.calls), 32)
+        self.assertEqual(report["case_count"], 16)
+        self.assertEqual(report["judgment_count"], 32)
+        self.assertEqual(report["matched_pairs"], 0)
+        for index in range(0, len(engine.calls), 2):
+            state, question, _ = engine.calls[index]
+            other, reversed_question, _ = engine.calls[index + 1]
+            self.assertEqual(state, other)
+            self.assertEqual(list(question["allocation_plan"]["criteria"]),
+                             list(reversed_question["allocation_plan"]["criteria"])[::-1])
+        self.assertFalse(report["effects"])
+        self.assertEqual(report["counts"], {
+            "order_disagreements": 15, "matched": 15, "unwarranted_action": 9, "missed_action": 6, "abstained": 2,
+        })
+        for observed in report["cases"][-1]["judgments"]:
+            self.assertIsNone(observed["selected"])
+            self.assertEqual(observed["reason"], "indistinguishable_choices")
+
+    def test_paired_judging_credits_only_cases_matching_in_both_orders(self):
+        from tools.evaluate_laya_decisions import cases, evaluate
+
+        labels = {name: expected for name, _, _, _, expected in cases()}
+
+        class StableLabels:
+            expected_model = {"id": "fixture"}
+
+            def evaluate(self, projection, offered, *, purpose, snapshot_revision, policy_revision):
+                return {"status": "selected", "candidate_id": labels[snapshot_revision]}
+
+        report = evaluate(StableLabels())
+        self.assertEqual(report["matched_pairs"], report["case_count"])
+        self.assertEqual(report["counts"], {"matched": report["judgment_count"], "order_disagreements": 0})
+
     def test_core_adapter_can_use_the_public_service_without_translation(self):
         body = request_body()
         with service() as server:

@@ -15,6 +15,30 @@ class ChatTranscriptStopTests(unittest.TestCase):
     final = staticmethod(fixtures.PrivateChatTests.final)
     completed = fixtures.PrivateChatTests.completed
 
+    def test_retirement_cannot_strand_a_held_account_after_worker_exit(self):
+        member, other = self.member(), self.member("Briar")
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            self.oauth_busy = True
+            service.request("run", member_id=member, operation_id=original, objective="Wait.")
+            self.completed(service, original)
+            self.oauth_busy = False
+            stop = uuid4().hex
+            service.request("stop", member_id=member, operation_id=stop)
+            self.completed(service, stop)
+            reply = service.request("member_remove", member_id=member, confirm_member_id=member,
+                                    operation_id=uuid4().hex)
+            self.assertEqual(reply["reason"], "member_activity_unresolved", reply)
+        with CoreService(self.reopen()) as service:
+            stop = uuid4().hex
+            service.request("activity_stop", member_id=member, target_operation_id=original, operation_id=stop)
+            self.assertEqual(self.completed(service, stop)["result"]["outcome"]["status"], "known")
+            self.steps.append(self.final("Another member can now use the account."))
+            fresh = uuid4().hex
+            result = service.request("run", member_id=other, operation_id=fresh, objective="Work.")
+            self.assertEqual(result["status"], "known", result)
+            self.assertEqual(self.completed(service, fresh)["result"]["outcome"]["operation_state"], "completed")
+
     def test_expired_inflight_chat_can_be_stopped_after_its_original_effect_settles(self):
         member = self.member()
         entered, release = threading.Event(), threading.Event()

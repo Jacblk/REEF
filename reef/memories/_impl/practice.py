@@ -73,9 +73,8 @@ def counts(view, record, situation=None):
     ref = {"record_id": record["record_id"], "revision": record["revision"]}
     manual = record.get("influence", {}).get("learning") == "confirm"
     events = {}
-    for choice in view.related(ref):
-        if choice["kind"] != "choice":
-            continue
+    choices = {item["record_id"]: item for item in view.related(ref) if item["kind"] == "choice"}
+    for choice in choices.values():
         fields = choice["influence"]
         if (fields["outcome"] not in {"followed", "departed"}
                 or manual and not fields.get("confirmed")

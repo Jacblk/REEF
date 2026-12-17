@@ -347,6 +347,39 @@ class AutonomousRuntimeTests(unittest.TestCase):
         self.assertEqual(3, len(self.model_requests))
         self.assertEqual([], self.known(conversations.history(member, group["conversation_id"]))["messages"])
 
+    def grow_supply(self):
+        supply = self.core.resource_snapshot()["supply"]
+        self.known(self.core.configure_resources({
+            "worker_slots": supply["worker_slots"] + 1, "reserve_slots": supply["reserve_slots"],
+            "source": supply["source"], "observed_at_ns": time.time_ns()}, uuid4().hex))
+
+    def test_reenabled_resource_rule_ignores_changes_while_disabled(self):
+        member = self.member()
+        self.policy(member, wake_on=("resource",))
+        self.assertEqual([], self.candidates())
+        self.policy(member)
+        self.grow_supply()
+        self.policy(member, wake_on=("resource",))
+        self.assertEqual([], self.candidates())
+        self.core = self.reopen()
+        self.grow_supply()
+        candidates = self.candidates()
+        self.assertEqual([row["source"]["kind"] for row in candidates], ["resource"])
+
+    def test_direct_route_observes_supply_without_subscription_evidence(self):
+        self.core.register_api_key("local", "Ollama", model="local-fixture")
+        self.core.set_default_connection("local")
+        member = self.member(bind_account=False)
+        self.policy(member, wake_on=("resource",))
+        self.assertEqual([], self.candidates())
+        self.core = self.reopen()
+        self.grow_supply()
+        candidate, = self.candidates()
+        self.assertTrue(self.core._autonomous_source_valid(member, candidate["source"]))
+        self.grow_supply()
+        self.assertFalse(self.core._autonomous_source_valid(member, candidate["source"]))
+        self.assertEqual([], self.model_requests)
+
     def test_resource_baseline_refresh_and_activity_events_do_not_form_a_wake_loop(self):
         from tests.core._resource_fixture import observe
 

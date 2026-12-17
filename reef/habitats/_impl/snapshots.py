@@ -9,7 +9,7 @@ import re
 import stat
 import tempfile
 
-from reef._foundation import release_file_cache, safe_directory
+from reef._foundation import digest, release_file_cache, safe_directory
 from . import copy_space
 
 
@@ -122,8 +122,31 @@ def pin_content(source, size, *, template=False):
     return content, before
 
 
+def review(allocation, profile, action):
+    """Bind the loss decision to both versions and the stopped incarnation."""
+    working = allocation.disk_path
+    saved = allocation.runtime_dir / "snapshot.raw"
+    work_hash, work_pin = pin_content(working, allocation.disk_bytes)
+    save_hash, save_pin = pin_content(saved, allocation.disk_bytes)
+    if save_hash != profile.get("snapshot_sha256"):
+        raise ValueError("Unverified saved disk")
+    if not _unchanged(work_pin, checked_file(working, allocation.disk_bytes)):
+        raise ValueError("Working disk changed during review")
+    restore = action == "restore"
+    review = {"action": action, "disk_bytes": allocation.disk_bytes, "identical": work_hash == save_hash,
+              "replace": "working_boot_disk" if restore else "only_saved_snapshot",
+              "excluded": ["added_disks", "private_memory", "external_effects", "ram"],
+              "added_disks": len(allocation.data_disks), "boot_tested": False, "automatic_recovery": False}
+    # Like UID and resourceVersion preconditions, a review is a comparison,
+    # never authority. Replacing the same bytes also invalidates the old pin.
+    pins = [[item.st_dev, item.st_ino, item.st_ctime_ns] for item in (work_pin, save_pin)]
+    review["confirmation"] = digest(["disk-review-v1", allocation.scope, allocation.member_id,
+        allocation.start_id, profile, review, work_hash, save_hash, pins])
+    return review, work_hash, (save_pin, work_pin) if restore else (work_pin, save_pin)
+
+
 def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, authorize=None,
-              source_pin=None, birth_bytes=None):
+              source_pin=None, target_pin=None, birth_bytes=None):
     """Publish a complete private disk in one step, retaining the old one on copy failure."""
     parent = safe_directory(target.parent).stat()
     if (parent.st_uid != os.geteuid() or parent.st_mode & 0o077
@@ -136,6 +159,8 @@ def copy_disk(source: Path, target: Path, disk_bytes: int, *, replace=False, aut
         raise ValueError("Disk no longer matches verified content")
     if replace:
         previous = checked_file(target, None)
+        if target_pin is not None and not _unchanged(target_pin, previous):
+            raise ValueError("Disk destination changed since loss review")
     elif os.path.lexists(target):
         raise FileExistsError(target)
     with source.open("rb", buffering=0) as reader:

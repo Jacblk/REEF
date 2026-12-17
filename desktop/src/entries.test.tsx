@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -55,6 +55,76 @@ it("accepts only a displayed collaboration offer with the original invitation an
   await user.click(screen.getByRole("button", { name: "Confirm commitment" }));
   expect(request).toHaveBeenCalledWith("collaboration_decide", { decision: "accept", invitation_id: offer.invitation_id,
     terms_hash: offer.terms_hash, operation_id: expect.any(String) }, "normal");
+});
+
+it("separates withdrawal negotiation from a binding exit at the deadline", async () => {
+  const user = userEvent.setup();
+  const offer = { invitation_id: id("7"), inviter_id: id("3"), recipient_id: id("a"), responsible_id: id("a"),
+    terms_hash: "7".repeat(64), terms: null, state: "accepted", expires_ns: 8, evidence_until_ns: 12, withdrawal_seconds: 600 };
+  const request = workspace((action, args) => {
+    if (action === "collaboration_inbox") return known({ invitations: args.view === "commitments" ? [offer] : [] });
+    if (action === "collaboration_status") return known(offer);
+    if (action === "collaboration_decide") return known({ ...offer, notice: "withdraw_at_deadline" });
+  });
+  await user.click(await screen.findByRole("button", { name: "Collaboration" }));
+  await user.click(await screen.findByRole("button", { name: "Commitments" }));
+  await user.click(await screen.findByRole("button", { name: /Review offer/ }));
+  expect(await screen.findByRole("button", { name: "Request negotiation" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Withdraw at deadline" }));
+  expect(request.mock.calls.some(c => c[0] === "collaboration_decide")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Confirm automatic exit" }));
+  expect(request).toHaveBeenCalledWith("collaboration_decide", { decision: "withdraw_at_deadline",
+    invitation_id: offer.invitation_id, terms_hash: offer.terms_hash, operation_id: expect.any(String) }, "normal");
+});
+
+it("keeps an unrelated offer draft out of a handoff and sends only the new scope", async () => {
+  const user = userEvent.setup();
+  const offer = { invitation_id: id("7"), inviter_id: id("a"), recipient_id: id("3"), responsible_id: id("3"),
+    terms_hash: "4".repeat(64), terms: "Old task, confidential", state: "accepted", expires_ns: 10,
+    evidence_until_ns: (Date.now()+900000)*1e6, withdrawal_seconds: 300 };
+  const request = workspace((action, args) => {
+    if (action === "collaboration_inbox") return known({ invitations: args.view === "commitments" ? [offer] : [] });
+    if (action === "collaboration_status") return known(offer);
+    if (action === "collaboration_invite") return known({ operation_id: args.operation_id, actor_id: id("a"),
+      invitation_id: id("6"), state: "proposed", inviter_id: id("a"), recipient_id: id("3") });
+  });
+  await user.click(await screen.findByRole("button", { name: "Collaboration" }));
+  await user.click(await screen.findByText("Send an offer and manage contact"));
+  fireEvent.change(screen.getByLabelText("Full human or AI ID"), { target: { value: id("9") } });
+  fireEvent.change(screen.getByLabelText("Exact offer terms"), { target: { value: "Private draft" } });
+  await user.click(screen.getByRole("button", { name: "Commitments" }));
+  await user.click(await screen.findByRole("button", { name: /Review offer/ }));
+  await user.click(await screen.findByRole("button", { name: "Propose handoff" }));
+  expect(screen.getByLabelText("Exact offer terms")).toHaveValue("");
+  fireEvent.change(screen.getByLabelText("Full human or AI ID"), { target: { value: id("8") } });
+  fireEvent.change(screen.getByLabelText("Exact offer terms"), { target: { value: "New scope" } });
+  await user.click(screen.getByRole("button", { name: /Propose handoff ·/ }));
+  const payload = request.mock.calls.find(c => c[0] === "collaboration_invite")?.[1];
+  expect(payload).toMatchObject({ change_kind: "handoff", parent_id: id("7"), parent_terms_hash: offer.terms_hash,
+    member_id: id("3"), successor_id: id("8"), terms: "New scope" });
+  await waitFor(() => expect(screen.getByLabelText("Exact offer terms")).toHaveValue("Private draft"));
+});
+
+it("requires an explicit decision to forward the fixed remaining package", async () => {
+  const user = userEvent.setup();
+  const offer = { invitation_id: id("7"), inviter_id: id("3"), recipient_id: id("a"), responsible_id: id("3"),
+    change_kind: "handoff", successor_id: id("8"), parent_id: id("2"), terms_hash: "7".repeat(64),
+    terms: "Only finish the remaining part", state: "proposed", expires_ns: (Date.now()+600000)*1e6,
+    evidence_until_ns: (Date.now()+900000)*1e6, withdrawal_seconds: 300 };
+  const request = workspace((action) => {
+    if (action === "collaboration_inbox") return known({ invitations: [offer] });
+    if (action === "collaboration_status") return known(offer);
+    if (action === "collaboration_decide") return known({ ...offer, state: "forwarded" });
+  });
+  await user.click(await screen.findByRole("button", { name: "Collaboration" }));
+  await user.click(await screen.findByRole("button", { name: /Review offer/ }));
+  expect(await screen.findByText(offer.terms)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Accept terms" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Forward to successor" }));
+  expect(request.mock.calls.some(c => c[0] === "collaboration_decide")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Confirm forwarding" }));
+  expect(request).toHaveBeenCalledWith("collaboration_decide", { decision: "forward",
+    invitation_id: offer.invitation_id, terms_hash: offer.terms_hash, operation_id: expect.any(String) }, "normal");
 });
 
 it("targets a member outside the visible page without opening the first member's VM", async () => {
@@ -165,6 +235,9 @@ it("shows a model catalog on demand and patches only changed request limits at t
   await user.click(screen.getByText(t.settings.navProviders));
   const article = await screen.findByRole("article", { name: "anthropic-main" });
   await user.click(within(article).getByRole("button", { name: "Model settings" }));
+  expect(await screen.findByText(/Total time is optional/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Total timeout (s), blank for none")).toHaveValue(null);
+  expect(screen.getByRole("button", { name: "Save request limits" })).toBeDisabled();
   expect(request.mock.calls.some(c => c[0] === "connection_models")).toBe(false);
   await user.click(await screen.findByRole("button", { name: "Load available models" }));
   expect(await screen.findByText("aspen")).toBeInTheDocument();
@@ -209,27 +282,37 @@ it("keeps an uncertain decision across tabs and checks the identical operation",
   await user.click(await screen.findByRole("button", { name: t.onboarding.promotePriority }));
   expect(checks()).toHaveLength(1);
   await user.click(screen.getByRole("button", { name: "Check original operation" }));
-  expect(checks()).toHaveLength(2);
-  expect(checks()[0][1]).toEqual(checks()[1][1]);
+  await waitFor(() => expect(request).toHaveBeenCalledWith("lookup", {
+    operation_id: checks()[0][1]?.operation_id,
+  }, "priority"));
+  expect(checks()).toHaveLength(1);
 });
 
 it("checks a missing group creation reply before allowing another creation", async () => {
   const user = userEvent.setup();
   const request = workspace((action, args) => {
+    if (action === "conversations") return known({ conversations: [], human_id: id("a"), next_cursor: null });
     if (action === "group_create") return { status: "unknown", result: null, reason: "service_reply_unknown" };
     if (action === "conversation_lookup") return known({ operation_id: args.operation_id,
-      conversation_id: "cccc0000000000000000000000000002" });
+      actor_id: id("a"), kind: "group", created: false, conversation_id: "cccc0000000000000000000000000002" });
   });
-  await user.click(await screen.findByRole("button", { name: t.chat.newGroup }));
+  // The directory and the empty chat pane both offer creation.
+  const createButtons = () => screen.getAllByRole("button", { name: t.chat.newGroup });
+  await waitFor(() => expect(createButtons()).toHaveLength(2));
+  await user.click(screen.getByTitle(t.chat.newGroup));
   await user.type(await screen.findByPlaceholderText(t.chat.groupTitlePlaceholder), "Team");
   await user.click(screen.getByRole("button", { name: t.chat.createGroupAction }));
   const submitted = request.mock.calls.find(call => call[0] === "group_create")![1];
   await user.keyboard("{Escape}");
   const button = await screen.findByRole("button", { name: /Check chat receipt/ });
-  expect(screen.getByRole("button", { name: t.chat.newGroup })).toBeDisabled();
+  expect(createButtons()).toHaveLength(2);
+  for (const create of createButtons()) expect(create).toBeDisabled();
   await user.click(button);
   expect(request).toHaveBeenCalledWith("conversation_lookup", { operation_id: submitted?.operation_id }, "priority");
-  await waitFor(() => expect(screen.getByRole("button", { name: t.chat.newGroup })).toBeEnabled());
+  await waitFor(() => {
+    expect(createButtons()).toHaveLength(2);
+    for (const create of createButtons()) expect(create).toBeEnabled();
+  });
   expect(request.mock.calls.filter(c => c[0] === "group_create")).toHaveLength(1);
 });
 
@@ -352,6 +435,35 @@ it("offers the text of a failed chat for editing without resending or overwritin
   expect(request.mock.calls.some(([action]) => ["resume", "conversation_send", "run"].includes(action))).toBe(false);
 });
 
+it.each(["click", "filter"])("keeps a visible member's stop control on later truncated polls after a %s", async mode => {
+  vi.useFakeTimers();
+  try {
+    const member_id = id("7");
+    let polls = 0;
+    const request = workspace((action, args) => {
+      if (action !== "snapshot_bundle") return;
+      const sparse = ++polls > 1;
+      return known({ current_human: { human_id: id("a"), role: "admin" },
+        members: [{ member_id: id("6"), name: "Elm" }, { member_id, name: "Pine" }],
+        resources: { snapshot_truncated: sparse ? { activities: 12 } : {},
+          activities: !sparse || args.member_resource_id === member_id
+            ? [{ member_id, operation_id: id("5"), stop_state: "none", worker: true, state: "running" }] : [] } });
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    fireEvent.click(screen.getByRole("button", { name: /^Members/ }));
+    if (mode === "click") fireEvent.click(screen.getByRole("button", { name: /Pine/ }));
+    else fireEvent.change(screen.getByPlaceholderText(t.members.searchPlaceholder), { target: { value: "Pine" } });
+    expect(screen.getByRole("button", { name: t.members.stopActivity })).toBeEnabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+    expect(request.mock.calls.filter(([action]) => action === "snapshot_bundle").at(-1)?.[1])
+      .toEqual({ member_resource_id: member_id });
+    expect(screen.getByRole("button", { name: t.members.stopActivity })).toBeEnabled();
+    expect(polls).toEqual(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("targets the original activity even when the member and resource pages show other entries", async () => {
   const user = userEvent.setup();
   const request = recoveryChat({ offPage: true });
@@ -368,7 +480,8 @@ it.each(["held", "unknown"])("permits explicit recovery of a %s activity only wh
   const user = userEvent.setup();
   const member_id = id("7");
   const request = workspace(action => {
-    if (action === "snapshot_bundle") return known({ members: [{ member_id, name: "Ivy", lifecycle: { admissions_closed: false } }],
+    if (action === "snapshot_bundle") return known({ current_human: { human_id: id("a"), role: "admin" },
+      members: [{ member_id, name: "Ivy", lifecycle: { admissions_closed: false } }],
       resources: { activities: [{ member_id, operation_id: id("5"), worker: false, state }] } });
     if (action === "resume") return { status: "rejected", reason: "test_stop", result: null };
   });
@@ -389,4 +502,97 @@ it("requires known lifecycle evidence before running a task", async () => {
   await user.type(await screen.findByLabelText("Task objective"), "New plan");
   expect(screen.getByRole("button", { name: "Run task" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Resume task" })).toBeDisabled();
+});
+
+it("allows an emergency stop immediately after a confirmed suspension", async () => {
+  const user = userEvent.setup();
+  const request = workspace((action, args) => {
+    if (action === "lifecycle_control") return known({ ...args, state: "executed", effective: true, resolution: "executed" });
+  });
+  await user.click(await screen.findByRole("button", { name: /^Members/ }));
+  await user.click(await screen.findByRole("button", { name: t.members.tabSafety }));
+  for (const control of ["suspend", "emergency_stop"]) {
+    await user.selectOptions(screen.getByLabelText(t.members.safeguardAction), control);
+    await user.type(screen.getByPlaceholderText(t.members.safeguardReasonPlaceholder), "review");
+    await user.click(screen.getByRole("button", { name: t.members.applySafeguard }));
+    await screen.findAllByText("Temporary safeguard applied.");
+  }
+  expect(request.mock.calls.filter(([action]) => action === "lifecycle_control").map(([, args]) => args?.action))
+    .toEqual(["suspend", "emergency_stop"]);
+});
+
+it("enables withdrawal immediately after a confirmed publication", async () => {
+  const user = userEvent.setup();
+  const request = workspace((action, args) => {
+    if (action === "collaboration_publish") return known({ operation_id: args.operation_id, actor_id: id("a"),
+      member_id: id("a"), published: args.decision === "publish" });
+  });
+  await user.click(await screen.findByRole("button", { name: "Collaboration" }));
+  await user.click(await screen.findByRole("button", { name: "Allow offers" }));
+  const button = screen.getByRole("button", { name: "Stop new offers" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await user.click(button);
+  expect(request.mock.calls.filter(([action]) => action === "collaboration_publish")).toHaveLength(2);
+});
+
+it("keeps account creation blocked until ID-only confirmation after a restart", async () => {
+  const user = userEvent.setup();
+  const backend = new DemoCoreBackend();
+  const preview = createBrowserClient(backend);
+  const request = vi.fn(async (action: string, args: Record<string, unknown> = {}) => {
+    if (action === "human_provision") return { status: "unknown", reason: "service_reply_unknown", result: null };
+    if (action === "lookup") return known({ operation_id: args.operation_id, action: "human_provision", state: "settled" });
+    return backend.request(action, args);
+  });
+  const client = { ...preview, request: request as typeof preview.request };
+  const openPeople = async () => {
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "People" }));
+    await user.type(screen.getByLabelText("Display name"), "Example");
+    await user.type(screen.getByLabelText("Linux username"), "example");
+    return screen.getByRole("button", { name: "Create account" });
+  };
+  const first = render(<App clientOverride={client}/>);
+  await user.click(await openPeople());
+  expect(await screen.findByRole("button", { name: "Check original operation" })).toBeEnabled();
+  const stored = await preview.loadOperations();
+  expect(stored.operations).toHaveLength(1);
+  expect(JSON.stringify(stored)).not.toMatch(/example/i);
+  first.unmount();
+  render(<App clientOverride={client}/>);
+  const create = await openPeople();
+  expect(create).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Check original operation" }));
+  await waitFor(() => expect(create).toBeEnabled());
+  expect(request).toHaveBeenCalledWith("lookup", { operation_id: stored.operations[0].operationId }, "priority");
+  expect(request.mock.calls.filter(([action]) => action === "human_provision")).toHaveLength(1);
+});
+
+it("returns to the previous directory cursor and warns when the roster changes", async () => {
+  const user = userEvent.setup();
+  const version = "c".repeat(64);
+  let changed = false;
+  const request = workspace((action, args) => {
+    if (action !== "snapshot_bundle") return;
+    const index = changed ? 0 : Number(String(args.member_cursor ?? "").split(":")[1] || 0);
+    return known({
+      current_human: { human_id: id("a"), role: "admin" }, status_pages: 1,
+      members: [{ member_id: id(String(index + 1)), name: ["Ash", "Birch", "Cedar"][index] }],
+      member_version: changed ? id("f").repeat(2) : version, totals: { members: 3 },
+      member_page: { offset: index }, member_page_failed: changed && !!args.member_cursor,
+    });
+  });
+  await user.click(await screen.findByRole("button", { name: /^Members/ }));
+  expect(await screen.findByText("Registration count unavailable")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: t.members.nextPage }));
+  await user.click(await screen.findByRole("button", { name: t.members.nextPage }));
+  expect(await screen.findByRole("button", { name: /Cedar/ })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Previous" }));
+  expect(await screen.findByRole("button", { name: /Birch/ })).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith("snapshot_bundle", { member_cursor: version + ":1" }, "normal");
+  changed = true;
+  await user.click(screen.getByRole("button", { name: t.members.nextPage }));
+  expect(await screen.findByText(/showing the current first page/i)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Ash/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Previous" })).toBeNull();
 });

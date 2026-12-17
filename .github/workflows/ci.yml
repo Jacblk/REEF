@@ -56,6 +56,15 @@ jobs:
       - name: Repository checker
         run: python -I -B tools/verify_repository.py
 
+      - name: Check source and wheel identity and licenses
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheel" .
+          python -I -B tools/release/check.py --wheel "$RUNNER_TEMP"/wheel/reef-*.whl
+          python -m pip install build
+          python -m build --outdir "$RUNNER_TEMP/from-source"
+          python -I -B tools/release/check.py --sdist "$RUNNER_TEMP"/from-source/reef-*.tar.gz \
+            --wheel "$RUNNER_TEMP"/from-source/reef-*.whl
+
       - name: Product test suite
         run: python -B tools/run_tests.py
 
@@ -103,6 +112,9 @@ jobs:
       - name: Build desktop client
         run: npm run build
 
+      - name: Check renderer inventory and matching desktop builds
+        run: python -I -B ../tools/release/check.py --desktop
+
       - name: Check service routing and local maintenance forms
         run: python -I -B ../tools/check_desktop_access.py
 
@@ -129,6 +141,9 @@ jobs:
       - name: Fetch the design preservation branch
         run: git fetch --no-tags origin refs/heads/design:refs/remotes/origin/design
 
+      - name: Fetch the historical desktop audit source for the shallow checkout
+        run: git fetch --no-tags --depth=1 origin 2a859c08df3a40aa531ab316104ecc53571cd1cd
+
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7
         with:
@@ -147,6 +162,19 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y busybox-static
           command -v busybox
           test -x /bin/busybox
+
+      - name: Prepare the encrypted repository fixture
+        if: matrix.python-version == '3.11'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release download v0.20.0 -R restic/restic --pattern restic_0.20.0_linux_amd64.bz2
+          echo '0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7  restic_0.20.0_linux_amd64.bz2' | sha256sum -c -
+          mkdir -p restic-fixture
+          bzip2 -dc restic_0.20.0_linux_amd64.bz2 > restic-fixture/restic
+          chmod 700 restic-fixture/restic
+          echo "$RUNNER_TEMP/restic-fixture" >> "$GITHUB_PATH"
 
       - name: Repository checker with provenance
         run: python -I -B tools/verify_repository.py --provenance

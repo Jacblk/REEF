@@ -31,7 +31,9 @@ _SERVICE_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 _EFFORT = re.compile(r"[a-z]{1,32}")
 _DEEPSEEK_EFFORTS = ("none", "low", "high", "max")
-_OPENAI_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_OPENAI_EFFORTS = ChatToolsModel.reasoning_efforts
+_OPTIONAL_EFFORT = {"openai-chat": ChatToolsModel.reasoning_efforts,
+                    "anthropic": AnthropicMessagesModel.reasoning_efforts}
 _PROTOCOLS = {
     "deepseek-responses": DeepSeekResponsesModel,
     "openai-responses": OpenAIResponsesModel,
@@ -124,8 +126,27 @@ def model_accepted(row, model):
     return row.models is None or model in row.models
 
 
-def effort_accepted(row, effort):
-    return type(effort) is str and effort in row.reasoning_efforts
+def effort_choices(protocol, row=None):
+    """Only advertise encodings shared by the preset and its request adapter."""
+    values = _OPTIONAL_EFFORT.get(protocol, _DEEPSEEK_EFFORTS if protocol == "deepseek-responses" else _OPENAI_EFFORTS)
+    return tuple(value for value in values if row is None or value in row.reasoning_efforts)
+
+
+def configure_effort(configured, providers, effort):
+    protocol = protocol_for(configured, providers)
+    if protocol in _OPTIONAL_EFFORT:
+        if effort is None:
+            return
+        configured["effort_mode"] = "explicit"
+    configured["reasoning_effort"] = "max" if effort is None else effort
+
+
+def effective_effort(configured, protocol):
+    # Earlier Chat and Messages profiles stored a default even though it
+    # never reached the provider. Preserve that wire behavior on upgrade.
+    if protocol in _OPTIONAL_EFFORT and "effort_mode" not in configured:
+        return None
+    return configured.get("reasoning_effort")
 
 
 def api_key_adapter(provider):
@@ -183,9 +204,13 @@ def validate_api_route(configured, providers):
             or row and not model_accepted(row, model)):
         raise ApiKeyRegistrationError("invalid_api_model", "Invalid API model name")
     effort = configured.get("reasoning_effort")
-    efforts = {"deepseek-responses": _DEEPSEEK_EFFORTS,
-               "anthropic": ("none", "low", "medium", "high", "max")}.get(protocol, _OPENAI_EFFORTS)
-    if type(effort) is not str or effort not in efforts or row and not effort_accepted(row, effort):
+    explicit = "effort_mode" in configured
+    if explicit and (protocol not in _OPTIONAL_EFFORT or configured["effort_mode"] != "explicit"):
+        raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning mode")
+    if protocol in _OPTIONAL_EFFORT and not explicit:
+        if effort is None or (protocol == "anthropic" and effort == "none"):
+            return protocol
+    if type(effort) is not str or effort not in effort_choices(protocol, row):
         raise ApiKeyRegistrationError("invalid_api_reasoning_effort", "Invalid API reasoning effort")
     return protocol
 
@@ -213,6 +238,10 @@ def build_adapter_factory(protocol, endpoint, *, auth_method="api_credentials"):
 
     factory.endpoint = endpoint
     factory.default_credential_ref = adapter.default_credential_ref
+    if protocol in _OPTIONAL_EFFORT:
+        factory.allowed_efforts = (*_OPTIONAL_EFFORT[protocol], None)
+    elif adapter is OpenAIResponsesModel:
+        factory.allowed_efforts = _OPENAI_EFFORTS
     return factory
 
 
@@ -274,7 +303,7 @@ def preset_catalog(providers=None, *, copilot=False, coding_clients=(), codex=Fa
             "catalog_supported": catalog_supported(row.protocol, row.endpoint),
             "api_key_env": row.api_key_env,
             "suggested_model": row.default_model,
-            "reasoning_efforts": list(row.reasoning_efforts),
+            "reasoning_efforts": list(effort_choices(row.protocol, row)),
         }
         for row in table
         if type(row) is ApiKeyProvider
@@ -311,7 +340,9 @@ def preset_catalog(providers=None, *, copilot=False, coding_clients=(), codex=Fa
         "auth_method": "api_credentials",
         "api_key_env": "",
         "suggested_model": None,
-        "reasoning_efforts": list(_OPENAI_EFFORTS),
+        "reasoning_efforts": list(effort_choices("openai-chat")),
+        "efforts_by_protocol": {name: list(effort_choices(name)) for name in
+                                ("openai-chat", "anthropic", "openai-responses")},
     })
     return items
 
@@ -324,7 +355,7 @@ API_KEY_PROVIDERS = validate_catalog((
     ),
     ApiKeyProvider(
         "Anthropic", "https://api.anthropic.com/v1/messages", "claude-opus-5-5",
-        service_id="anthropic", protocol="anthropic",
+        service_id="anthropic", protocol="anthropic", reasoning_efforts=AnthropicMessagesModel.reasoning_efforts,
         api_key_env="ANTHROPIC_API_KEY", label="Anthropic",
     ),
     ApiKeyProvider(

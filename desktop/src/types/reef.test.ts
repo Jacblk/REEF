@@ -41,3 +41,27 @@ it("projects the Core snapshot page, activity identity, admission and health evi
   expect(normalizeSnapshot({ ...raw, resources: { activities: [activity, activity] } })?.members[0].can_stop).toBe(false);
   expect(normalizeSnapshot({ ...raw, member_selected: true })?.member_page.next_cursor).toBe("");
 });
+
+it("distinguishes a directory outage from an empty directory and a partial page", () => {
+  expect(normalizeSnapshot({ members: [], registered_members: null, totals: { members: 0 }, snapshot_unavailable: ["members"] }))
+    .toMatchObject({ registered_members: null, total_members: null });
+  expect(normalizeSnapshot({ members: [], registered_members: 0, totals: { members: 0 } }))
+    .toMatchObject({ registered_members: 0, total_members: 0 });
+  expect(normalizeSnapshot({ members: [{ member_id: "d".repeat(32) }], totals: { members: 129 } }))
+    .toMatchObject({ registered_members: null, total_members: 129 });
+});
+
+it("keeps the exact held turn, guest observation and personal delivery uncertainty", () => {
+  const member_id = "f".repeat(32);
+  const operation_id = "a".repeat(32);
+  const activities = Array.from({ length: 128 }, (_, i) => ({ member_id: String(i), state: "held" }));
+  expect(normalizeSnapshot({
+    service: { reminders: { delivery_uncertain_count: 2 } },
+    members: [{ member_id, habitat_observation: "pending", activity_recovery: { operation_id, next_check_ns: 100, attempt: 1 } }],
+    resources: { activities: [...activities, { operation_id, member_id, worker: false, state: "held", stop_state: "none" }],
+      snapshot_truncated: { activities: { available: 129, returned: 128 } }, activity_member_id: member_id },
+  })).toMatchObject({
+    delivery_uncertain_count: 2,
+    members: [{ active_operation_id: operation_id, can_stop: true, activity_recovery: { operation_id }, habitat_observation: "pending" }],
+  });
+});

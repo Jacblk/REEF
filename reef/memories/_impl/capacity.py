@@ -1,8 +1,9 @@
 """Transactional accounting for ordinary memory and body-free forecasts."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 TERM_BYTES = 512
+LEASE_BYTES = 384
 DAY_NS = 86_400_000_000_000
 # Canonical JSON is ASCII. The fixed charges cover keys and index entries.
 CHARGES = {
@@ -60,6 +61,12 @@ def measure(db, member=None):
         else:
             n = db.execute("SELECT count(*) FROM memory_terms WHERE member_id=?", (member,)).fetchone()[0]
         used += n * TERM_BYTES
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+        if member is None:
+            n = db.execute("SELECT count(*) FROM storage_leases").fetchone()[0]
+        else:
+            n = db.execute("SELECT count(*) FROM storage_leases WHERE member_id=?", (member,)).fetchone()[0]
+        used += n * LEASE_BYTES
     return Usage(used, counts["records"], counts["operations"])
 
 
@@ -144,8 +151,9 @@ def check(profile, member, total, size, free, added, control=False):
     return None
 
 
-def snapshot(db, member, profile, free, now):
+def snapshot(db, member, profile, free, now, *, withheld=0):
     local, total = usage(db, member), usage(db)
+    local = replace(local, extra=local.extra - withheld)
     ceiling, local_reserve, pool_reserve = limits(profile, local, total)
     size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
     physical = profile.max_physical_bytes

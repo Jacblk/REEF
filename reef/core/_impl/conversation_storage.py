@@ -19,6 +19,7 @@ _CONTROLS = {
     "wakes": ("wakes",),
     "contacts": ("published_contacts", "closed_contacts"),
     "offers": ("offers",),
+    "offer_details": ("offer_details",),
     "offer_receipts": ("offer_receipts",),
 }
 
@@ -65,9 +66,10 @@ def configure(db, human_id, history_bytes):
 
 def install(db):
     """Backfill once under the migration writer, then update with every receipt."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_totals'").fetchone():
-        db.execute("CREATE TABLE control_totals (kind TEXT PRIMARY KEY, entries INTEGER NOT NULL)")
-        for kind, tables in _CONTROLS.items():
+    db.execute("CREATE TABLE IF NOT EXISTS control_totals (kind TEXT PRIMARY KEY, entries INTEGER NOT NULL)")
+    installed = {row[0] for row in db.execute("SELECT kind FROM control_totals")}
+    for kind, tables in _CONTROLS.items():
+        if kind not in installed:
             # Static table names only. No read of private contents or attribution
             # of individual relationships to the human resource view.
             count = sum(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables)
@@ -116,7 +118,7 @@ def capacity(db, disk_free, external, extra=0, changes=1):
     pending = db.execute(f"""SELECT
         (SELECT count(*) FROM wakes WHERE {UNSETTLED}) +
         (SELECT count(*) FROM group_invitations WHERE state='pending') +
-        (SELECT count(*) FROM offers WHERE state='pending')""").fetchone()[0]
+        (SELECT count(*) FROM offers WHERE state IN ('pending','proposed'))""").fetchone()[0]
     committed = pending * max(_CLOSEOUT, 2 * page)
     data_pages = (extra + page - 1) // page
     # Per changed association allow splits in both indexes and the data tree.

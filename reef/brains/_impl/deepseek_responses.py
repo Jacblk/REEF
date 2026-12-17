@@ -133,8 +133,6 @@ class DeepSeekResponsesModel:
             if catalog:
                 payload["tools"] = catalog
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(body) > inference.request_limit(attempt):
-                raise ValueError()
         except (ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid", delivery="local") from None
         if interrupted():
@@ -152,15 +150,15 @@ class DeepSeekResponsesModel:
         lease = self.broker.acquire(self.credential_ref, "api_credentials")
         headers = {"Authorization": "Bearer " + lease.access_token,
                    "Content-Type": "application/json", "Accept": "text/event-stream"}
+        response_info = {}
         try:
             status, data = self.transport(urlsplit(self.endpoint), body, headers,
                 inference.settings(timeout_seconds, max_response_bytes, attempt),
                 guard, {"model": model}, interrupted=interrupted, read_error_body=True,
-                stop_body=_StreamTerminal())
+                response_info=response_info, stop_body=_StreamTerminal())
             if interrupted():
                 raise ModelStepError("model_interrupted", uncertain=True, delivery="response_received")
-            _check_direct_status(status, data)
-            return direct_result(parse_responses_sse, data, lease.access_token)
+            return direct_result(parse_responses_sse, data, lease.access_token, status, response_info)
         except (AuthRequired, ModelStepError):
             raise
         except _Denied:

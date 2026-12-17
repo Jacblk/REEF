@@ -21,7 +21,7 @@ from reef.capabilities import Context
 from reef.memories import RevisionKeys
 from .accounts import identifier, reply
 from .control_storage import headroom
-from . import recovery_parts, recovery_receipts
+from . import recovery_lifecycle, recovery_parts, recovery_receipts
 from .recovery_io import MAX_BYTES, _json, _private, _read, _sync, _write, staging_margin
 
 
@@ -64,11 +64,16 @@ def verify_bundle(root, *, expected_digest=None, staged=False, visit=None, read_
     fields = {"format", "operation_id", "request_hash", "profile_id", "scope", "captured_at_ns",
               "authorized_members", "payload_bytes", "payload_sha256", "sections", "excluded", "uncovered"}
     version = manifest.get("format") if type(manifest) is dict else None
-    split = version in (recovery_parts.CHAT_FORMAT, recovery_parts.FORMAT)
+    partitioned = version in (recovery_parts.V3_FORMAT, recovery_parts.FORMAT)
+    split = partitioned or version == recovery_parts.CHAT_FORMAT
+    if version == recovery_parts.FORMAT:
+        fields.add("coverage")
+        if manifest.get("coverage") != recovery_lifecycle.COVERAGE:
+            raise ValueError("Incomplete lifecycle coverage declaration")
     legacy_chat = version == recovery_parts.CHAT_FORMAT
     if split:
         fields.add("chat_parts" if legacy_chat else "parts")
-    header_limit = HEADER_BYTES if version == recovery_parts.FORMAT else MAX_BYTES
+    header_limit = HEADER_BYTES if partitioned else MAX_BYTES
     if (type(manifest) is not dict or set(manifest) != fields or not split and manifest["format"] != FORMAT
             or type(manifest["captured_at_ns"]) is not int or manifest["captured_at_ns"] <= 0
             or manifest["excluded"] != EXCLUDED or manifest["uncovered"] != UNCOVERED
@@ -77,7 +82,7 @@ def verify_bundle(root, *, expected_digest=None, staged=False, visit=None, read_
         raise ValueError("Invalid recovery manifest")
     for field in ("operation_id", "profile_id"):
         identifier(manifest[field])
-    if version != recovery_parts.FORMAT:
+    if not partitioned:
         members = manifest["authorized_members"]
         if type(members) is not list or members != sorted(set(members)):
             raise ValueError("Invalid recovery member scope")
@@ -133,8 +138,10 @@ def _connection_manifest(core):
     """Public route rows only. Tokens and API keys stay in their excluded stores."""
     for connection_id in core.registered_connection_ids():
         configured = core.connection(connection_id)
-        yield {key: configured[key] for key in (
+        route = {key: configured[key] for key in (
             "connection_id", "provider", "model", "endpoint", "auth_method")}
+        route["owner_human_id"] = core._connection_owner(core.profile["connections"][connection_id])
+        yield route
 
 
 def export_recovery(core, destination, operation_id, *, members, authorize):
@@ -306,6 +313,11 @@ def _capture(core, destination, operation_id, request_hash, members, authorize, 
             configuration["connection_manifest"] = recovery_rows(
                 "connection_manifest", _connection_manifest(core), parts.sink("configuration"))
             configuration["default_connection"] = core._default_connection_id()
+            configuration["administrator_id"] = core.humans.admin_id
+            for table, field in (("human_defaults", "owner_human_id"), ("member_connections", "member_id")):
+                routes = ({field: owner, "connection_id": route}
+                          for owner, route in sorted(core.profile.get(table, {}).items()))
+                configuration[table] = recovery_rows(table, routes, parts.sink("configuration"))
             payload["configuration"] = configuration
             encoded = (canonical(payload) + "\n").encode("ascii")
             if len(encoded) > HEADER_BYTES:
@@ -318,7 +330,8 @@ def _capture(core, destination, operation_id, request_hash, members, authorize, 
             "captured_at_ns": captured_at, "authorized_members": {"count": len(members), "sha256": digest(members)},
             "payload_bytes": len(encoded), "payload_sha256": hashlib.sha256(encoded).hexdigest(),
             "sections": {key: digest(value) for key, value in payload.items()},
-            "parts": parts.inventory.summary(), "excluded": EXCLUDED, "uncovered": UNCOVERED}
+            "parts": parts.inventory.summary(), "coverage": recovery_lifecycle.COVERAGE,
+            "excluded": EXCLUDED, "uncovered": UNCOVERED}
         if shutil.disk_usage(destination.parent).free < len(encoded) + parts.inventory.size + margin:
             raise ValueError("Insufficient recovery publication space")
         destination.mkdir(mode=0o700)
@@ -538,6 +551,9 @@ class RecoveryView:
     def status(self):
         age = max(0, self.clock() - self._manifest["captured_at_ns"])
         return {"state": "restricted", "dispatch_enabled": False, "backup_operational": False,
+                "format": self._manifest["format"],
+                "coverage": _json(canonical(self._manifest.get("coverage", {"execution": "forbidden",
+                    "lifecycle": "legacy_incomplete"}))),
                 "profile_id": self._manifest["profile_id"], "bundle_digest": self.receipt["bundle_digest"],
                 "captured_at_ns": self._manifest["captured_at_ns"],
                 "checkpoint_age_ns": age, "read_window_expired": age >= MAX_AGE_NS,
@@ -591,15 +607,20 @@ class RecoveryView:
     def member(self, member_id):
         if not self._allowed(member_id, "identity"):
             return reply("rejected", reason="current_recovery_authority_required")
+        current = self._manifest["format"] == recovery_parts.FORMAT
+        checkpoint = recovery_lifecycle.MemberCheckpoint(member_id, current)
         if "parts" in self._manifest:
-            found = self._find("members.members", member_id)
+            self._visit(checkpoint.visit)
+            found = checkpoint.identity
+            if current and any(self._payload["core"][key]["state"] != "captured" for key in ("lifecycle", "humans")):
+                checkpoint.facts["coverage"] = "partial"
         else:
             self._visit(None)
             found = next((item for item in self._payload["members"]["members"]
                           if item["member_id"] == member_id), None)
         if not self._allowed(member_id, "identity"):
             return reply("rejected", reason="current_recovery_authority_required")
-        return (reply("known", _json(canonical(found))) if found is not None
+        return (reply("known", _json(canonical({**found, "checkpoint": checkpoint.facts}))) if found is not None
                 else reply("unknown", reason="member_not_captured"))
 
     def memory(self, member_id, reference):

@@ -47,6 +47,12 @@ def main():
                 print("x" * 50000, flush=True)
                 continue
             emit({"event": "response.output_text.delta", "data": {"delta": "never projected"}})
+            if request["model"] in {"progress", "idle", "total"}:
+                # Keep emitting beyond the progress and total test deadlines.
+                for _ in range(12):
+                    time.sleep(.25)
+                    emit({"event": "response.reasoning_summary_text.delta",
+                          "data": {"delta": "" if request["model"] == "idle" else "data"}})
             emit({"result": {"model": request["model"], "status": "completed",
                              "output": {"role": "assistant", "content": "offline answer"},
                              "usage": {"input_tokens": 15, "output_tokens": 7}}})

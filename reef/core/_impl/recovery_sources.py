@@ -12,11 +12,12 @@ import re
 from reef._foundation import recovery_read, recovery_rows
 
 from .accounts import identifier
+from . import recovery_lifecycle
 
 
 _LIMIT = 64 * 1024**2
 _REASON = re.compile(r"[a-z0-9_]{1,100}\Z")
-_ACCOUNT = ("account_id", "canonical_account_id", "account_ref", "state")
+_ACCOUNT = ("owner_human_id", "account_id", "canonical_account_id", "account_ref", "state")
 _BINDING = ("member_id", "account_id", "version", "state", "pending_operation_id", "account_ref")
 _GRANT = ("operation_id", "member_id", "account_ref", "binding_version", "turn_id", "state", "worker",
     "execution_id", "demand_hash", "request_kind", "route_id", "stop_state", "stop_operation_id",
@@ -155,8 +156,14 @@ def _conversations(db, projection):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='offers'").fetchone():
         social["peer_chats"] = collect("peer_chats", "SELECT conversation_id,first_id,second_id,created_ns,"
             "first_allows,second_allows FROM peer_chats ORDER BY conversation_id")
-        social["offers"] = collect("offers", "SELECT sequence,invitation_id,inviter_id,recipient_id,terms_hash,"
-            "created_ns,expires_ns,evidence_until_ns,withdrawal_seconds,state,decision_ns FROM offers ORDER BY sequence")
+        columns = ("sequence,invitation_id,inviter_id,recipient_id,terms_hash,created_ns,expires_ns,"
+                   "evidence_until_ns,withdrawal_seconds,state,decision_ns")
+        source = "offers"
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='offer_details'").fetchone():
+            columns += (",change_kind,parent_id,responsible_id,successor_id,notice,notice_ns,"
+                        "deadline_ns,ended_ns,replacement_id")
+            source += " LEFT JOIN offer_details USING(invitation_id)"
+        social["offers"] = collect("offers", f"SELECT {columns} FROM {source} ORDER BY sequence")
         social["offer_receipts"] = collect("offer_receipts", "SELECT operation_id,actor_id,fingerprint FROM offer_receipts "
             "ORDER BY operation_id")
         social["closed_contacts"] = collect("closed_contacts", "SELECT actor_id,peer_id FROM closed_contacts ORDER BY actor_id,peer_id")
@@ -264,6 +271,8 @@ def _resources(db, projection):
         return {**_pick(row, ("operation_id", "dispatch_id", "kind", "state")),
                 "member_id": identifier(row["member_id"])}
     return {"state": "captured", "settings": settings,
+        "retained_obligations": projection.rows("retained_obligations", db,
+            "SELECT kind,reference,occupied_bytes,state,updated_at_ns FROM retained_obligations ORDER BY kind,reference"),
         "grants": projection.rows("grants", db, "SELECT data FROM grants ORDER BY operation_id",
                               lambda row: _pick(_json(row["data"]), _GRANT)),
         "dispatches": projection.rows("dispatches", db, "SELECT d.operation_id,d.dispatch_id,d.kind,d.state,g.member_id "
@@ -313,6 +322,14 @@ def capture_sources(core, *, emit=None, defer=False):
                 continue
             databases[name] = locks.enter_context(recovery_read(path))
 
+        # A missing lazy registry stays absent. Once opened, losing that
+        # registry is a capture failure rather than a new empty profile.
+        for name, store in (("humans", core.humans), ("lifecycle", core._decisions)):
+            opened = store._ready or (name == "lifecycle" and store.births._ready)
+            if opened or store.path.exists() or store.path.is_symlink() or (
+                    name == "lifecycle" and store.path.parent.exists()):
+                databases[name] = locks.enter_context(recovery_read(store.path))
+
         def collect():
             result = {"version": 1, "accounts": _accounts(core, _Projection("accounts", emit))}
             project = {"conversations": _conversations, "autonomy": _autonomy,
@@ -321,6 +338,10 @@ def capture_sources(core, *, emit=None, defer=False):
                 db = databases.get(name)
                 result[name] = ({"state": "not_enabled"} if db is None else
                                 project[name](db, _Projection(name, emit)))
+            for name, tables in (("humans", recovery_lifecycle.HUMANS), ("lifecycle", recovery_lifecycle.LIFECYCLE)):
+                db = databases.get(name)
+                result[name] = ({"state": "not_enabled"} if db is None else
+                                recovery_lifecycle.collect(db, tables, _Projection(name, emit).emit))
             return result
 
         yield collect if defer else collect()

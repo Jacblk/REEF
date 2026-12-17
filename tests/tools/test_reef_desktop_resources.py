@@ -23,6 +23,24 @@ def resources():
 
 
 class ResourceProjectionTests(unittest.TestCase):
+    def test_renewal_instructions_follow_the_selected_account_and_admission_result(self):
+        reply = desktop_tests.response()
+        row = {"provider": "Grok", "renewal_owner": "host_operator", "method": "private_feed",
+               "version": 1, "comment": "secret"}
+        account = {"provider": "Grok", "account_id": "a" * 32, "state": "verified", "account_ref": "grok:one"}
+        reply["result"].update(resources=resources(), accounts=[account])
+        reply["result"]["service"].update(subscription_routes=[row])
+        reply["result"]["resources"]["observations"][0].update(route_id="a" * 32, account_ref="grok:one",
+            availability="available", admission_reason="provider_observation_expired", renewal_due=True)
+        view = desktop.snapshot_view(reply)
+        self.assertIn("operator", view["accounts"][0]["renewal"])
+        self.assertNotIn("secret", repr(view))
+        self.assertEqual(view["resources"]["observations"][0]["admission_reason"], "provider_observation_expired")
+        for updates in ({"version": 2}, {"method": "codex_cli"}, {"provider": "Kimi-Code"},
+                        {"renewal_owner": "other"}):
+            reply["result"]["service"]["subscription_routes"] = [{**row, **updates}]
+            self.assertFalse(desktop.snapshot_view(reply)["accounts"][0]["renewal"])
+
     def test_capacity_only_projects_recognized_limits(self):
         view = desktop.resource_view({**resources(), "capacity": {"usable_slots": 1, "available_slots": 0,
             "limiting_reasons": ["host_memory_capacity", "private detail"]}})

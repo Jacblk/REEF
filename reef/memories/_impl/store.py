@@ -18,7 +18,7 @@ from reef.capabilities import Context
 from reef.capabilities.contracts import Outcome, json_copy
 from reef.memories.contracts import OrdinaryMemoryProfile, SyntheticMemoryProfile
 from .capability import MemoriesAdapter
-from . import capacity, influence, practice, recall, sources, trials
+from . import capacity, influence, practice, recall, sources, storage_leases, trials
 
 
 FORMAT = "reef-synthetic-memories-v1"
@@ -28,8 +28,12 @@ HASH = re.compile(r"[0-9a-f]{64}")
 _ADMISSIONS = threading.local()
 
 
+_WAKE_SOURCES = frozenset(("manual", "startup", "private", "mention",
+                           "timer", "message", "invitation", "resource"))
+
+
 def _check_schema(db, version):
-    if version not in (1, 2, 3, 4):
+    if version not in (1, 2, 3, 4, 5):
         raise ValueError("Unknown memory store version")
     # Verify the columns used by this generation before admitting any writes.
     db.execute("SELECT member_id, head, current_ref, initial_refs FROM collections LIMIT 0")
@@ -45,6 +49,9 @@ def _check_schema(db, version):
         db.execute("SELECT member_id, used, records, operations, emergency, extra FROM memory_usage LIMIT 0")
         db.execute("SELECT owner, baseline_ns, baseline_bytes, latest_ns, latest_bytes FROM growth LIMIT 0")
         db.execute("SELECT member_id, term, record_id, revision FROM memory_terms LIMIT 0")
+    if version >= 5:
+        db.execute("SELECT member_id, grant_id, bytes, purpose, acquired_ns, renewed_ns, expires_at_ns, "
+                   "operation_id FROM storage_leases LIMIT 0")
 
 
 def _initialize_database(path, *, profile, scope):
@@ -257,16 +264,15 @@ class MemoryStore:
         return max(0, self.profile.max_bytes - base - pool_reserve - total.extra)
 
     def _ordinary_capacity(self, db, member, *, added_bytes, control=False, reserve_change=0,
-                           expansion=0, key_bytes=0):
+                           expansion=0, key_bytes=0, withheld=0):
         size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
         local, total = capacity.usage(db, member), capacity.usage(db)
         if reserve_change:
             local = replace(local, emergency=local.emergency + reserve_change)
             total = replace(total, emergency=total.emergency + reserve_change)
-        if expansion:
-            if expansion > self._uncommitted(total):
-                return "memory_expansion_unavailable"
-            local = replace(local, extra=local.extra + expansion)
+        if expansion > 0 and expansion > self._uncommitted(total):
+            return "memory_expansion_unavailable"
+        local = replace(local, extra=local.extra + expansion - withheld)
         try:
             free = shutil.disk_usage(self.root).free
             if key_bytes:
@@ -278,7 +284,7 @@ class MemoryStore:
         except OSError:
             return "memory_storage_headroom_unavailable"
         committed = total.used + total.emergency + added_bytes
-        if expansion and (committed + expansion > self.profile.max_bytes
+        if expansion > 0 and (committed + expansion > self.profile.max_bytes
                 or size + 4 * expansion + 65536 > self.profile.max_physical_bytes
                 or free < self.profile.reserve_bytes + size + 4 * expansion + 65536):
             return "memory_expansion_unavailable"
@@ -299,7 +305,12 @@ class MemoryStore:
                 free = shutil.disk_usage(self.root).free
             except OSError:
                 free = None
-            result = capacity.snapshot(db, context.principal, self.profile, free, self.clock())
+            now = self.clock()
+            lease = storage_leases.current(db, context.principal)
+            expired = lease and not storage_leases.active(lease, now)
+            result = capacity.snapshot(db, context.principal, self.profile, free, now,
+                                       withheld=lease["bytes"] if expired else 0)
+            result["storage_lease"] = {**lease, "state": "expired" if expired else "active"} if lease else None
             total = capacity.usage(db)
             result["uncommitted_pool_bytes"] = self._uncommitted(total)
             if self.keys:
@@ -317,8 +328,7 @@ class MemoryStore:
                     result.update(growth_available_bytes=0, pressure="full", growth_blocked=reason)
             return Outcome("known", result)
 
-    @classmethod
-    def _collection(cls, db, member):
+    def _collection(self, db, member):
         row = db.execute("SELECT * FROM collections WHERE member_id=?", (member,)).fetchone()
         if row is None:
             return {"head": 0, "current": None, "selection": []}
@@ -337,7 +347,7 @@ class MemoryStore:
                     and json.loads(retained["envelope"])["kind"] == "self_description" else "exact")
             projected.append({"mode": mode, "requirement": item["requirement"],
                               **(reference if mode == "exact" else {})})
-        return {"head": row["head"], "current": current, "selection": projected}
+        return {"head": row["head"], "current": current, "selection": self._selection(projected)}
 
     @staticmethod
     def _references(state):
@@ -378,8 +388,7 @@ class MemoryStore:
             raise ValueError("An exact memory revision is required")
         return dict(value)
 
-    @classmethod
-    def _selection(cls, value):
+    def _selection(self, value):
         result = []
         seen = set()
         for entry in value:
@@ -387,9 +396,19 @@ class MemoryStore:
                     or entry.get("requirement") not in ("required", "optional")):
                 raise ValueError("Invalid initial memory selection")
             fields = {"mode", "requirement"}
+            if self.ordinary and "require_on" in entry:
+                triggers = entry["require_on"]
+                if (entry["requirement"] != "optional" or type(triggers) is not list
+                        or not 1 <= len(triggers) <= len(_WAKE_SOURCES)
+                        or any(type(value) is not str or value not in _WAKE_SOURCES for value in triggers)
+                        or len(set(triggers)) != len(triggers)):
+                    raise ValueError("Specify distinct wake sources for an optional selection")
+                fields.add("require_on")
             if entry["mode"] == "exact":
                 fields |= {"record_id", "revision"}
-                cls._reference({name: entry.get(name) for name in ("record_id", "revision")})
+                self._reference({name: entry.get(name) for name in ("record_id", "revision")})
+                if self.ordinary and entry.get("presentation") == "cue":
+                    fields.add("presentation")
             key = (entry["mode"], entry.get("record_id"), entry.get("revision"))
             if set(entry) != fields or key in seen:
                 raise ValueError("Invalid or duplicate memory selector")
@@ -409,6 +428,46 @@ class MemoryStore:
         initial = [{name: item[name] for name in ("record_id", "revision", "requirement")}
                    for item in resolved if item["available"]]
         return {"initial": initial, "resolved_initial": resolved}
+
+    def _eligibility(self, db, member, records, *, grants=None, changes=()):
+        """Resolve each selection against one source, dependency and standing snapshot."""
+        epoch, observed = self._source_state(db, member, (
+            item["record"]["source"]["source_id"] for item in records.values()
+            if item["record"] and item["record"]["source"]))
+        if grants:
+            observed.update(grants)
+        view = influence.Perspective(self, db, member) if self.ordinary else None
+        revised = {item["influence"]["target"]["revision"] for item in changes}
+        for retained in records.values():
+            record = retained["record"]
+            if record is None:
+                continue
+            source = record["source"]
+            eligible = source is None or sources.eligibility(source, observed.get(source["source_id"])) is None
+            if view and record.get("influence"):
+                eligible &= all(view.fetch(ref) for ref in influence.dependencies(record))
+            if view and record["kind"] in influence.VIEWS and record["revision"] not in revised:
+                eligible &= view.standing(influence.reference(record)) is not None
+            retained["eligible"] = eligible
+        return epoch
+
+    def _project_selection(self, db, member, state, records, grants, changes, flags):
+        # Measure the exact receipt before reserving capacity or writing any
+        # keys. Evaluate pending visibility changes in a reversible savepoint.
+        selected = {(ref["record_id"], ref["revision"]) for ref in self._references(state) if ref}
+        if not selected:
+            return
+        if flags:
+            db.execute("SAVEPOINT selection_visibility")
+        try:
+            if flags:
+                db.executemany("UPDATE records SET withdrawn=? WHERE member_id=? AND record_id=? AND revision=?", flags)
+            self._eligibility(db, member, {key: records[key] for key in selected if key in records},
+                              grants=grants, changes=changes)
+        finally:
+            if flags:
+                db.execute("ROLLBACK TO selection_visibility")
+                db.execute("RELEASE selection_visibility")
 
     def _upgrade(self, db):
         if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
@@ -589,6 +648,7 @@ class MemoryStore:
         if self.ordinary:
             kinds.update(("observation", "feeling", "wish", "reflection", "change", "relationship"))
             kinds.update(influence.VIEWS)
+            kinds.update(influence.HISTORY)
             kinds.update(practice.KINDS)
             influence.validate(self, record, retained=retained)
         if (type(record["record_id"]) is not str or ID.fullmatch(record["record_id"]) is None
@@ -632,9 +692,11 @@ class MemoryStore:
                             or any(name in arguments for name in ("seal", "unseal", "withdraw"))):
                         raise ValueError("Specify each change once")
                     influence.validate_views(self, arguments["views"])
+                if "storage_lease" in arguments:
+                    storage_leases.validate(arguments["storage_lease"])
                 if (not set(arguments) & {"record", "records", "current", "selection", "withdraw", "views",
-                            "emergency_bytes", "additional_bytes", "seal", "unseal"}
-                        or {"emergency_bytes", "additional_bytes"} & arguments.keys() and len(arguments) != 2
+                            "emergency_bytes", "additional_bytes", "storage_lease", "seal", "unseal"}
+                        or {"emergency_bytes", "additional_bytes", "storage_lease"} & arguments.keys() and len(arguments) != 2
                         or arguments.get("use_emergency") and not (record or batch)
                         or "current" in arguments and "adopt" in arguments
                         or "selection" in arguments and "initial" in arguments
@@ -686,20 +748,9 @@ class MemoryStore:
                 page = [tuple(row) for row in rows[:limit]]
                 next_cursor = cursor + limit if len(rows) > limit else None
                 records = self._records(db, context.principal, [*rows[:limit], *self._references(state)])
-                epoch, observed = self._source_state(db, context.principal,
-                    (item["record"]["source"]["source_id"] for item in records.values() if item["record"] and item["record"]["source"]))
+                epoch = self._eligibility(db, context.principal, records)
                 if arguments.get("expected_source_epoch", epoch) != epoch:
                     return Outcome("rejected", reason="stale_source_epoch")
-                view = influence.Perspective(self, db, context.principal) if self.ordinary else None
-                for retained in records.values():
-                    if not retained["record"]:
-                        continue
-                    source = retained["record"]["source"]
-                    retained["eligible"] = source is None or sources.eligibility(source, observed.get(source["source_id"])) is None
-                    if self.ordinary and retained["record"].get("influence"):
-                        retained["eligible"] = view.allowed(retained["record"])
-                    if self.ordinary and retained["record"]["kind"] in influence.VIEWS:
-                        retained["eligible"] &= view.standing(influence.reference(retained["record"])) is not None
                 refs = lambda withdrawn: [{"record_id": key[0], "revision": key[1]}
                                          for key in page if records[key]["withdrawn"] == withdrawn
                                          and (withdrawn or records[key]["eligible"])]
@@ -725,6 +776,8 @@ class MemoryStore:
                     return Outcome("rejected", reason="record_unavailable")
                 if guidance:
                     result.update(guidance=guidance)
+                if "history_limit" in arguments:
+                    result.update(history=view.history(retained["record"], arguments["history_limit"]))
             return Outcome("known", result)
 
     def _commit(self, context, arguments, operation_id, record, batch):
@@ -825,6 +878,10 @@ class MemoryStore:
                     retained = records.get((selected["record_id"], selected["revision"]))
                     if retained is None or retained.get("forgotten") or retained.get("sealed"):
                         return Outcome("rejected", reason="record_unavailable")
+                    if (selected.get("presentation") == "cue" and selected not in state["selection"]
+                            and (retained["withdrawn"] or not retained["record"]
+                                 or not retained["record"].get("influence", {}).get("cue"))):
+                        return Outcome("rejected", reason="memory_cue_unavailable")
                     if (self.ordinary and selected not in state["selection"]
                             and retained["record"] and retained["record"].get("influence")
                             and any(not view.fetch(ref) for ref in influence.dependencies(retained["record"]))):
@@ -857,6 +914,9 @@ class MemoryStore:
                                    for dep in influence.dependencies(item)):
                                 return Outcome("rejected", reason="record_unavailable")
                     seals.append((3 if name == "seal" else 0, member, *key))
+            flags = seals + [(1, member, ref["record_id"], ref["revision"]) for ref in arguments.get("withdraw", [])]
+            if self.ordinary and selection:
+                self._project_selection(db, member, state, records, grants, changes, flags)
             receipt = {"operation_state": "completed", "committed_head": state["head"] + 1,
                        "record": reference, "current": current, "selection": selection,
                        "withdrawn": arguments.get("withdraw", []),
@@ -868,8 +928,22 @@ class MemoryStore:
             if batch:
                 receipt["records"] = [{name: item[name] for name in ("record_id", "revision")} for item in batch]
             expansion = arguments.get("additional_bytes", 0)
+            lease_change, lease_bytes = None, 0
+            current_lease = storage_leases.current(db, member) if self.ordinary else None
             if expansion:
                 receipt["additional_bytes"] = expansion
+            elif "storage_lease" in arguments:
+                lease_change = storage_leases.propose(db, member, current_lease, arguments["storage_lease"],
+                                                      operation_id, self.clock())
+                if lease_change is None:
+                    return Outcome("rejected", reason="memory_lease_unavailable")
+                if current_lease is None:
+                    expansion, lease_bytes = lease_change["bytes"], capacity.LEASE_BYTES
+                elif lease_change["state"] != "active":
+                    lease_bytes = -capacity.LEASE_BYTES
+                    if lease_change["state"] == "released":
+                        expansion = -lease_change["bytes"]
+                receipt["storage_lease"] = lease_change
             if "emergency_bytes" in arguments:
                 receipt["emergency_bytes"] = arguments["emergency_bytes"]
             terms = [(member, term, *key) for key, item in fresh.items()
@@ -879,7 +953,7 @@ class MemoryStore:
             encoded, pending, key_sizes = {}, {}, {}
             for key, item in fresh.items():
                 if self.ordinary and self.keys is not None:
-                    item, pad = self.keys.prepare(item)
+                    item, pad = self.keys.prepare(item, scope=self.config["scope"])
                     pending[item["key_id"]] = pad
                     key_sizes[key] = len(pad)
                 encoded[key] = canonical(item)
@@ -891,7 +965,7 @@ class MemoryStore:
                 used += db.execute("SELECT COALESCE(SUM(LENGTH(receipt)),0) FROM operations").fetchone()[0]
                 if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
                     used += db.execute("SELECT COALESCE(SUM(LENGTH(observation)),0) FROM sources").fetchone()[0]
-            added = len(encoded_receipt) + sum(map(len, encoded.values()))
+            added = len(encoded_receipt) + sum(map(len, encoded.values())) + lease_bytes
             if self.ordinary:
                 # ASCII canonical payloads have exact byte lengths. Fixed
                 # attribution covers row keys, collection and B-tree indexes;
@@ -910,17 +984,32 @@ class MemoryStore:
                     if not fresh or added > reserve:
                         return Outcome("rejected", reason="memory_emergency_capacity_exhausted")
                     requested -= added
+                control = (not proposed and not changes and not arguments.get("current")
+                    and not arguments.get("selection") and not arguments.get("adopt")
+                    and not arguments.get("unseal") and (restricted or bool(arguments.get("seal"))))
+                # An expired lease remains charged to the pool. Preserve space
+                # for withdrawal and emergency writes. Never create a permanent
+                # emergency reserve from a temporary extension.
+                growth_lease = current_lease if not (control or lease_change or requested < reserve) else None
+                withheld = (growth_lease["bytes"] if growth_lease and (
+                    requested > reserve or not storage_leases.active(growth_lease, self.clock())) else 0)
                 reason = self._ordinary_capacity(db, member, added_bytes=added, reserve_change=requested-reserve,
                     expansion=expansion, key_bytes=sum(len(key) + 4096 for key in pending.values()),
-                    control=(not proposed and not changes and not arguments.get("current")
-                        and not arguments.get("selection") and not arguments.get("adopt")
-                        and not arguments.get("unseal") and (restricted or bool(arguments.get("seal")))))
+                    control=control, withheld=withheld)
                 if reason:
                     return Outcome("rejected", reason=reason)
                 capacity.charge(db, member, added, self.clock(), records=len(fresh), operations=1)
                 if requested != reserve or expansion:
                     db.execute("UPDATE memory_usage SET emergency=?,extra=extra+? WHERE member_id=?",
                                (requested, expansion, member))
+                if lease_change:
+                    storage_leases.publish(db, member, lease_change)
+                elif (db.execute("PRAGMA user_version").fetchone()[0] < 5
+                      and (any("presentation" in item or "require_on" in item for item in selection)
+                           or any(item["kind"] in influence.HISTORY for item in proposed))):
+                    # Older projections ignore qualifiers and could disclose
+                    # a full record or omit required material on downgrade.
+                    storage_leases.install(db)
             elif (record_count + len(fresh) > self.profile.max_records
                     or operation_count + 1 > self.profile.max_operations or used + added > self.profile.max_bytes):
                 return Outcome("rejected", reason="memory_capacity_exhausted")
@@ -938,11 +1027,8 @@ class MemoryStore:
                                [(member, *key, value) for key, value in encoded.items()])
             if terms:
                 db.executemany("INSERT INTO memory_terms VALUES (?,?,?,?)", terms)
-            if seals:
-                db.executemany("UPDATE records SET withdrawn=? WHERE member_id=? AND record_id=? AND revision=?", seals)
-            for withdrawn in arguments.get("withdraw", []):
-                db.execute("UPDATE records SET withdrawn=1 WHERE member_id=? AND record_id=? AND revision=?",
-                           (member, withdrawn["record_id"], withdrawn["revision"]))
+            if flags:
+                db.executemany("UPDATE records SET withdrawn=? WHERE member_id=? AND record_id=? AND revision=?", flags)
             db.execute("INSERT OR REPLACE INTO collections VALUES (?, ?, ?, ?)",
                        (member, receipt["committed_head"], canonical(current), canonical(selection)))
             db.execute("INSERT INTO operations VALUES (?, ?, ?, ?)",
@@ -954,6 +1040,12 @@ class MemoryStore:
             if not self._allowed(context, "commit", arguments, operation_id):
                 raise PermissionError("Memory authority changed before commit")
             if self.ordinary:
+                check_lease = lease_change if lease_change and lease_change["state"] == "active" else None
+                if growth_lease and not withheld:
+                    check_lease = growth_lease
+                if check_lease and not storage_leases.active(check_lease, self.clock()):
+                    db.rollback()
+                    return Outcome("rejected", reason="memory_lease_expired")
                 if pending:
                     self.keys.persist(pending)
                 # Commit while the source guard remains held. Its release must
@@ -999,6 +1091,32 @@ class MemoryStore:
             return bool(original and json.loads(original["receipt"]) == result
                         and result.get("operation_state") == "completed")
 
+    def _erase_member_keys(self, db, member_id):
+        # The durable departure task authorizes erasure. Keep the key references
+        # until every unlink and directory sync succeeds, including on retry.
+        for row in db.execute("SELECT record_id, revision, envelope FROM records WHERE member_id=?",
+                              (member_id,)):
+            envelope = json.loads(row["envelope"])
+            if "key_id" not in envelope:
+                continue
+            if self.keys is None:
+                raise ValueError("Revision key custody unavailable")
+            if (envelope.get("member_id"), envelope.get("record_id"), envelope.get("revision")) != (
+                    member_id, row["record_id"], row["revision"]):
+                raise ValueError("Memory key ownership differs")
+            self.keys.remove_revision(envelope)
+        # An interrupted forget moves its key reference from the envelope
+        # to the receipt before removing the host key.
+        for row in db.execute("SELECT receipt FROM operations WHERE member_id=? AND instr(receipt,?)",
+                              (member_id, "key_removal_pending")):
+            pending = json.loads(row[0])
+            if pending.get("operation_state") == "key_removal_pending":
+                if self.keys is None:
+                    raise ValueError("Revision key custody unavailable")
+                self.keys.finish_removal(pending["key_id"])
+        if self.keys is not None:
+            self.keys.purge_uncommitted(self.config["scope"], member_id)
+
     def purge_member(self, context, member_id):
         """Securely delete all retained memory records and indexes for a departed human's member."""
         if type(member_id) is not str or ID.fullmatch(member_id) is None:
@@ -1009,7 +1127,10 @@ class MemoryStore:
             return Outcome("rejected", reason="not_authorized")
         with self._connect(write=True) as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in ("records", "operations", "sources", "source_epochs", "collections"):
+            db.execute("PRAGMA secure_delete=ON")
+            if self.ordinary:
+                self._erase_member_keys(db, member_id)
+            for table in ("records", "operations", "sources", "source_epochs", "collections", "storage_leases"):
                 if table in tables:
                     db.execute(f"DELETE FROM {table} WHERE member_id=?", (member_id,))
             if "memory_terms" in tables:

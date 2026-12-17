@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.capabilities import Context, Session
@@ -54,6 +55,18 @@ class MemberRegistryTests(unittest.TestCase):
         self.assertNotIn("A private beginning.", str(read))
         self.assertEqual(fresh.lookup(created["operation"])["result"]["member"], member)
         self.assertEqual(self.create(fresh)["result"]["member"]["member_id"], member["member_id"])
+
+    def test_private_purge_needs_verified_directory_removal_and_can_be_retried(self):
+        member = self.create()["result"]["member"]["member_id"]
+        registry = MemberRegistry(self.root, authorize=self.authorize)
+        host = Context("operator", "members:" + registry.config["registry_id"], str(uuid4()))
+        with patch("shutil.rmtree"):
+            self.assertEqual(registry.purge_member_private_state(host, member).status, "unknown")
+        self.assertTrue((self.root / "private" / member).is_dir())
+        for _ in range(2):
+            result = registry.purge_member_private_state(host, member)
+            self.assertEqual((result.status, result.result["identity_state"]), ("known", "removed"))
+            self.assertFalse((self.root / "private" / member).exists())
 
     def test_list_pages_only_visible_metadata_without_private_initial_materials(self):
         first = self.create()["result"]["member"]["member_id"]

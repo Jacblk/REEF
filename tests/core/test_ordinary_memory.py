@@ -40,13 +40,24 @@ class OrdinaryContextTests(unittest.TestCase):
             } if self.readable and member == self.context.principal and identity == self.source["source_id"] else None)
         self.projector = OrdinaryMemoryContext(core)
         self.call = SimpleNamespace(context=self.context, member_id=self.context.principal, generation=1,
-            turn_id="9" * 32, connection=SimpleNamespace(connection_id="reef-core"))
+            original_operation_id="9" * 32, turn_id="9" * 32, memory_wake_sources=("manual",),
+            connection=SimpleNamespace(connection_id="reef-core"))
 
     def retain(self, head):
         return self.store.execute(self.context, "commit", {"expected_head": head,
             "record": {"record_id": uuid4().hex, "kind": "experience",
                        "body": "My independently selected lasting judgment.", "source": self.source},
             "adopt": True, "initial": "required"}, uuid4().hex)
+
+    def test_unclassified_legacy_turn_cannot_skip_a_source_condition(self):
+        result = self.store.execute(self.context, "commit", {"expected_head": 0,
+            "selection": [{"mode": "current", "requirement": "optional", "require_on": ["mention"]}]}, uuid4().hex)
+        self.assertEqual(result.status, "known", result)
+        current = self.projector.prepare(self.call, self.session)["manifest"]
+        self.assertEqual(current["required_unavailable"], [])
+        self.call.memory_wake_sources = ()
+        legacy = self.projector.prepare(self.call, self.session)["manifest"]
+        self.assertEqual(legacy["required_unavailable"][0]["requirement"], "required")
 
     def test_pressure_uses_approved_cues_and_preserves_different_standings(self):
         self.readable = False
@@ -121,6 +132,34 @@ class OrdinaryContextTests(unittest.TestCase):
             {"expected_head": 135, "withdraw": [first]}, uuid4().hex).status, "known")
         changed = self.projector.prepare_for_context(self.call, self.session, deps)
         self.assertFalse(set(deps) <= set(changed["manifest"]["eligible_dependencies"]))
+
+    def test_history_recounts_hidden_notes_before_reusing_an_older_disclosure(self):
+        from reef.memories import RevisionKeys
+
+        keys = self.store.keys = RevisionKeys(self.store.root.parent / "keys")
+        event = self.retain(0).result["record"]
+        for head in (1, 2):
+            existing = set(keys.directory.iterdir())
+            saved = self.store.execute(self.context, "commit", {"expected_head": head, "record": {
+                "record_id": uuid4().hex, "kind": "recollection", "body": f"Revisited event {head}.",
+                "influence": {"target": event}}}, uuid4().hex)
+            self.assertEqual(saved.status, "known", saved)
+            if head == 1:
+                older, = set(keys.directory.iterdir()) - existing
+        args = {**event, "history_limit": 1}
+        read = {"version": 1, "action": "read", "arguments": args}
+        result = self.session.execute("memories", read)
+        history = result["result"]["history"]
+        self.assertEqual((history["count"], len(history["recent"])), (2, 1))
+        deps = self.projector.dependencies(self.call, self.session,
+            {"capability": "memories", "action": "read"}, args, result)
+        fresh = self.projector.prepare_for_context(self.call, self.session, deps)
+        self.assertLessEqual(set(deps), set(fresh["manifest"]["eligible_dependencies"]))
+        older.rename(self.store.root.parent / "unavailable")
+        changed = self.session.execute("memories", read)["result"]["history"]
+        self.assertEqual(changed, {**history, "count": 1})
+        refreshed = self.projector.prepare_for_context(self.call, self.session, deps)
+        self.assertFalse(set(deps) <= set(refreshed["manifest"]["eligible_dependencies"]))
 
     def test_explicit_source_read_has_lineage_even_outside_current_chat_page(self):
         token = self.projector.chat_dependency(self.source)

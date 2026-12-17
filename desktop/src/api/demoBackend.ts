@@ -6,7 +6,8 @@ import type {
   RequestLane,
   ServiceReply,
 } from "../../electron/shared";
-import { DemoGroups, DemoOperations, demoOwner, known, rejected } from "./demoOperations";
+import { emptyLedger, sanitizeLedger, type OperationLedger } from "../../electron/operationLedger";
+import { DemoGroups, DemoOperations, demoOwner, known, nextPreviewRange, previewRange, rejected } from "./demoOperations";
 import { demoPresets } from "./demoPresets";
 import { acceptsCodingModel, deviceLoginPages } from "../../electron/shared";
 import { generateOperationId, type Human, type AccountBinding } from "../types/reef";
@@ -62,7 +63,7 @@ export class DemoCoreBackend {
         memory_mb: 2048,
         disk_bytes: 20480 * 1048576,
         data_disk_bytes: [8192 * 1048576],
-        port_range: [46000, 48047] as [number, number],
+        port_range: previewRange(0) as [number, number] | null,
       },
     },
     {
@@ -100,7 +101,7 @@ export class DemoCoreBackend {
         memory_mb: 2048,
         disk_bytes: 20480 * 1048576,
         data_disk_bytes: [] as number[],
-        port_range: [43952, 45999] as [number, number],
+        port_range: previewRange(1) as [number, number] | null,
       },
     },
     {
@@ -138,7 +139,7 @@ export class DemoCoreBackend {
         memory_mb: 1024,
         disk_bytes: 20480 * 1048576,
         data_disk_bytes: [] as number[],
-        port_range: [41904, 43951] as [number, number],
+        port_range: previewRange(2) as [number, number] | null,
       },
     },
   ];
@@ -416,7 +417,6 @@ export class DemoCoreBackend {
     const linked = state === "verified" && !this.signedOut.has(account_id);
     return { account_id, linked, eligible: linked, reason: linked ? null : "codex_cli_login_required",
       plan: linked ? "plus" : null, models: linked ? { "gpt-5.2": ["high", "max"] } : {},
-      primary: linked ? { used_percent: 18, minutes: 300 } : null,
       observed_at_ns: linked ? nowNs() : null, expires_at_ns: linked ? nowNs() + 600e9 : null };
   }
 
@@ -469,7 +469,7 @@ export class DemoCoreBackend {
         memory_mb: 1024,
         disk_bytes: 20480 * 1048576,
         data_disk_bytes: [],
-        port_range: [40000, 42047],
+        port_range: null,
       },
     });
   }
@@ -531,7 +531,7 @@ export class DemoCoreBackend {
     if (["member_remove", "member_rename", "read", "run", "resume", "interrupt", "start", "stop", "habitat_snapshot",
         "habitat_restore", "habitat_capacity", "habitat_apply_suggestion", "resume_allocation", "migrate_ports", "release_ports",
         "migrate_deployment", "rollback_deployment", "model_recovery_check", "model_recovery_fence"].includes(action)) {
-      return this.operations.work(action, args, this.members.find(m => m.member_id === args.member_id));
+      return this.operations.work(action, args, this.members);
     }
     if (["connection_policy", "connection_models", "connection_configure"].includes(action)) {
       const route = this.connections.find(c => c.connection_id === args.connection_id);
@@ -694,7 +694,7 @@ export class DemoCoreBackend {
         this.conversations.unshift(conv);
         this.messages[conv.conversation_id] = [];
       }
-      return { status: "known", reason: null, result: { conversation_id: conv.conversation_id } };
+      return known({ ...conv, actor_id: demoOwner, operation_id: args.operation_id, created: true });
     }
 
     if (action === "conversation_send") {
@@ -754,7 +754,7 @@ export class DemoCoreBackend {
       };
       this.conversations.unshift(conv);
       this.messages[conv.conversation_id] = [];
-      return { status: "known", reason: null, result: { conversation_id: conv.conversation_id } };
+      return known({ ...conv, actor_id: demoOwner, operation_id: args.operation_id, created: true });
     }
 
     if (action === "group_read" || action === "group_manage") {
@@ -785,7 +785,8 @@ export class DemoCoreBackend {
           state: "open",
         });
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return inv ? known({ operation_id: args.operation_id, invitation_id: id, actor_id: demoOwner, kind: "group",
+        conversation_id: inv.conversation_id, state: decision === "accept" ? "accepted" : "declined" }) : rejected("invitation_not_found");
     }
 
     if (action === "activity_stop") {
@@ -833,6 +834,12 @@ export class DemoCoreBackend {
     if (action === "allocate" || action === "habitat_configure") {
       const member = this.members.find((m) => m.member_id === args.member_id);
       if (!member) return { status: "rejected", result: null, reason: "member_not_found" };
+      if (action === "allocate") {
+        if (member.habitat.port_range) return rejected("habitat_already_allocated");
+        const range = nextPreviewRange(this.members);
+        if (!range) return rejected("habitat_ports_exhausted");
+        member.habitat.port_range = range;
+      }
       if (typeof args.vcpus === "number") member.habitat.vcpus = args.vcpus;
       if (typeof args.memory_mb === "number") member.habitat.memory_mb = args.memory_mb;
       if (typeof args.disk_mb === "number") member.habitat.disk_bytes = args.disk_mb * 1048576;
@@ -958,7 +965,7 @@ export class DemoCoreBackend {
         member.brain_state = "idle";
       }
       this.receipts.set(item.operation_id, { operation_id: item.operation_id, action, state: "settled" });
-      return { status: "known", reason: null, result: item };
+      return { status: "known", reason: null, result: { ...item, state: "executed", effective: true } };
     }
 
     if (action === "termination_stage_a") {
@@ -968,7 +975,8 @@ export class DemoCoreBackend {
       member.lifecycle.termination_stage = "stage_a";
       member.lifecycle.stage_a_id = stageAId;
       member.lifecycle.admissions_closed = true;
-      return { status: "known", reason: null, result: { stage_a_id: stageAId } };
+      return known({ operation_id: args.operation_id, member_id: args.member_id, state: "executed",
+        action, stage_a_id: stageAId });
     }
 
     if (action === "termination_stage_b") {
@@ -981,7 +989,8 @@ export class DemoCoreBackend {
       member.identity_state = "sealed";
       member.activity = null;
       member.brain_state = "idle";
-      return { status: "known", reason: null, result: { operation_id: args.operation_id, sealed: true } };
+      return known({ operation_id: args.operation_id, member_id: args.member_id, state: "executed",
+        action, sealed: true });
     }
 
     if (action === "termination_withdraw") {
@@ -991,11 +1000,13 @@ export class DemoCoreBackend {
         member.lifecycle.stage_a_id = null;
         member.lifecycle.admissions_closed = false;
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return known({ operation_id: args.operation_id, member_id: args.member_id, state: "executed",
+        action: "withdraw_termination" });
     }
 
     if (action === "termination_clock_stop") {
-      return { status: "known", reason: null, result: { operation_id: args.operation_id, clock_stopped: true } };
+      return known({ operation_id: args.operation_id, member_id: args.member_id, state: "executed",
+        action: "stop_termination_clock", clock_stopped: true });
     }
 
     if (action === "deletion_authorize" || action === "deletion_schedule") {
@@ -1005,7 +1016,8 @@ export class DemoCoreBackend {
         member.lifecycle.deletion_states[scope] =
           action === "deletion_authorize" ? "authorized" : "scheduled";
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id, state: "executed" } };
+      return known({ operation_id: args.operation_id, member_id: args.member_id, state: "executed",
+        action: action === "deletion_authorize" ? "authorize_deletion" : "schedule_deletion" });
     }
 
     if (action === "birth_status") {
@@ -1046,7 +1058,8 @@ export class DemoCoreBackend {
         item.updated_at_ns = nowNs();
         item.events.push({ stage: "prechecked", at_ns: nowNs(), detail: "Precheck passed; ready for final approval" });
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return known({ operation_id: args.operation_id, request_id: args.request_id, state: "executed",
+        action: "precheck_birth" });
     }
 
     if (action === "birth_approve") {
@@ -1059,7 +1072,8 @@ export class DemoCoreBackend {
         item.events.push({ stage: "committed", at_ns: nowNs(), detail: "Member identity created" });
         this.createMember(memberId, item.display_name, this.defaultConnection);
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id, state: "executed", member_id: item?.member_id } };
+      return known({ operation_id: args.operation_id, request_id: args.request_id, state: "executed",
+        action: "commit_birth", member_id: item?.member_id });
     }
 
     if (action === "birth_withdraw" || action === "birth_reject") {
@@ -1069,7 +1083,8 @@ export class DemoCoreBackend {
         item.updated_at_ns = nowNs();
         item.events.push({ stage: item.state, at_ns: nowNs(), detail: `Marked ${item.state}` });
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return known({ operation_id: args.operation_id, request_id: args.request_id, state: "executed",
+        action: action === "birth_withdraw" ? "withdraw_birth" : "reject_birth" });
     }
 
     if (action === "birth_clock_stop" || action === "birth_reorder") {
@@ -1082,7 +1097,8 @@ export class DemoCoreBackend {
         else this.births.sort((a, b) => a.created_at_ns - b.created_at_ns);
         this.births.forEach((b, index) => { b.queue_position = index + 1; });
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return known({ operation_id: args.operation_id, request_id: args.request_id, state: "executed",
+        action: action === "birth_clock_stop" ? "stop_birth_clock" : "reorder_birth_queue", queue: this.births.map(b => b.request_id) });
     }
 
     if (action === "birth_reviewer_note_read") {
@@ -1104,7 +1120,8 @@ export class DemoCoreBackend {
         item.reviewer_note_present = false;
         item.reviewer_note_discarded = true;
       }
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return known({ operation_id: args.operation_id, request_id: args.request_id, state: "executed",
+        deleted: true });
     }
 
     if (action === "birth_record_delete") {
@@ -1113,7 +1130,8 @@ export class DemoCoreBackend {
         return { status: "rejected", result: null, reason: "delete_reviewer_note_first" };
       }
       this.births = this.births.filter((b) => b.request_id !== args.request_id);
-      return { status: "known", reason: null, result: { operation_id: args.operation_id } };
+      return known({ operation_id: args.operation_id, request_id: args.request_id, state: "executed",
+        deleted: true });
     }
 
     if (action === "mailbox_status") {
@@ -1149,6 +1167,10 @@ export class DemoCoreBackend {
       if (!preset || !args.model || (preset.auth_method === "oauth" && !acceptsCodingModel(preset.provider, String(args.model))) ||
           this.connections.some((c) => c.connection_id === connection_id)) {
         return { status: "rejected", result: null, reason: "invalid_service_request" };
+      }
+      const efforts = preset.efforts_by_protocol?.[String(args.protocol)] ?? preset.reasoning_efforts;
+      if (args.reasoning_effort !== undefined && !efforts?.includes(String(args.reasoning_effort))) {
+        return { status: "rejected", result: null, reason: "invalid_api_reasoning_effort" };
       }
       const auth_method = String(args.auth_method);
       if (preset.provider === "Custom") {
@@ -1335,8 +1357,11 @@ export class DemoCoreBackend {
       const attempt = this.loginAttempts.get(target);
       if (!attempt) return { status: "unknown", reason: "login_attempt_not_found", result: null };
       if (attempt.state === "waiting") attempt.state = "cancelled";
-      return { status: "known", reason: null, result: { operation_id: target, account_id: attempt.account_id,
-        cancel_operation_id: args.operation_id, state: attempt.state } };
+      const operation_id = String(args.operation_id);
+      const outcome = { status: "known" as const, reason: null, result: { operation_id: target,
+        account_id: attempt.account_id, cancel_operation_id: operation_id, state: attempt.state } };
+      this.receipts.set(operation_id, { operation_id, action, state: "settled", outcome });
+      return outcome;
     }
 
     return this.operations.admin(action, args);
@@ -1364,6 +1389,7 @@ export function createDefaultBrowserStore(): ProfileStoreData {
 
 export function createBrowserClient(backend = new DemoCoreBackend()) {
   let store = createDefaultBrowserStore();
+  let operations = emptyLedger();
   let state: BridgeStateEvent = {
     connected: true,
     profileId: "demo-preview",
@@ -1379,6 +1405,11 @@ export function createBrowserClient(backend = new DemoCoreBackend()) {
 
   return {
     platform: "web-preview",
+    async loadOperations() { return structuredClone(operations); },
+    async saveOperations(ledger: OperationLedger) {
+      operations = sanitizeLedger(ledger);
+      return structuredClone(operations);
+    },
     async getProfiles(): Promise<ProfileStoreData> {
       return structuredClone(store);
     },

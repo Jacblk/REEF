@@ -35,6 +35,12 @@ def _tag(key, envelope):
     return hmac.digest(key[:32], canonical(envelope).encode("ascii"), "sha256").hex()
 
 
+def _namespace(scope, member):
+    # Keep the existing 64-hex locator format. The name is public metadata,
+    # independent of the random pad and authentication key.
+    return digest(["reef-revision-files-v1", scope, member])[:32]
+
+
 class RevisionKeys:
     """A trusted live directory supplied by the host, never by a backup."""
 
@@ -50,12 +56,13 @@ class RevisionKeys:
         return folder
 
     @staticmethod
-    def prepare(record):
+    def prepare(record, *, scope=None):
         fields = dict(record)
         private = {name: fields.pop(name) for name in ("body", "topics", "influence") if name in fields}
         plaintext = json.dumps(private, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         key = secrets.token_bytes(32 + len(plaintext))
-        fields["key_id"] = secrets.token_hex(32)
+        fields["key_id"] = (_namespace(scope, record["member_id"]) + secrets.token_hex(16)
+                            if scope is not None else secrets.token_hex(32))
         fields["ciphertext"] = base64.b64encode(_xor(plaintext, key[32:])).decode("ascii")
         return {**fields, "tag": _tag(key, fields)}, key
 
@@ -122,6 +129,38 @@ class RevisionKeys:
         if not callable(self.recovery_authority) or self.recovery_authority(record) is not True:
             raise PermissionError("Current memory authority unavailable")
         return record
+
+    def purge_uncommitted(self, scope, member):
+        """Sweep only this owner's remaining files under the store write lock.
+
+        A crash can leave a synced file without a committed row. Legacy
+        locators have no namespace and still require their original evidence.
+        """
+        try:
+            self.directory.lstat()
+        except FileNotFoundError:
+            return
+        folder = self._directory()
+        name = re.compile(_namespace(scope, member) + "[0-9a-f]{32}")
+        for path in folder.iterdir():
+            if name.fullmatch(path.name):
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise PermissionError("Unexpected revision file")
+                path.unlink()
+        _sync(folder)
+        if any(name.fullmatch(path.name) for path in folder.iterdir()):
+            raise OSError("Uncommitted key removal could not be verified")
+
+    def remove_revision(self, envelope):
+        """Verify the envelope before erasing its key. A prior unlink is resumable."""
+        try:
+            self._verified(envelope)
+        except FileNotFoundError:
+            # The preceding attempt may have stopped before the directory sync.
+            _sync(self._directory())
+            return
+        self.finish_removal(envelope["key_id"])
 
     def finish_removal(self, identity):
         """Resume only after an authenticated, member-confirmed durable intent."""

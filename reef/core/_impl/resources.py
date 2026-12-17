@@ -7,7 +7,7 @@ after its own current-state checks. SQLite transactions are the final admission
 ordering point.
 """
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 import json
 import os
 import re
@@ -19,7 +19,7 @@ import time
 
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
 
-from . import ledger_archive, resource_history
+from . import domain_receipts, ledger_archive, resource_history
 from .control_storage import headroom
 from .decision import consult
 from .routes import SUBSCRIPTION_PROVIDERS
@@ -142,13 +142,43 @@ class CoreResources:
             resource_history.install(db)
             ledger_archive.install(db)
             ledger_archive.latch(db, self._storage_headroom(db))
+            # Legacy departures could charge the same objects under two kinds.
+            # Keep the larger balance until the operator observes the release.
+            db.execute("""UPDATE retained_obligations AS sealed SET occupied_bytes=removed.occupied_bytes,
+                           state=CASE WHEN sealed.state='released' THEN 'releasing' ELSE sealed.state END
+                           FROM retained_obligations AS removed
+                           WHERE sealed.kind='sealed_member' AND removed.kind='removed_member'
+                           AND sealed.reference=removed.reference AND removed.occupied_bytes>sealed.occupied_bytes""")
+            db.execute("""DELETE FROM retained_obligations WHERE kind='removed_member'
+                AND reference IN (SELECT reference FROM retained_obligations WHERE kind='sealed_member')""")
 
-    @contextmanager
-    def _database(self, *, write=False):
+    def join_lifecycle(self, db):
+        """Enlist the ledger in the lifecycle writer before BEGIN IMMEDIATE.
+
+        SQLite coordinates rollback journals with a super-journal for an
+        on-disk main database. WAL cannot provide this cross-file guarantee.
+        """
         _private(self.root, directory=True)
         _private(self.path)
         check_sqlite_sidecars(self.path)
-        db = sqlite3.connect(self.path, timeout=10)
+        db.execute("ATTACH DATABASE ? AS ledger", (self.path.as_uri() + "?mode=rw",))
+        for schema in ("main", "ledger"):
+            mode = db.execute(f"PRAGMA {schema}.journal_mode").fetchone()[0]
+            if mode not in {"delete", "persist", "truncate"}:
+                raise ValueError("Lifecycle and resource commits require rollback journals")
+        db.execute("PRAGMA ledger.synchronous=FULL")
+        db.execute("PRAGMA ledger.secure_delete=ON")
+        # The existing ledger statements use unqualified table names.
+        if db.execute("""SELECT 1 FROM main.sqlite_master m JOIN ledger.sqlite_master r
+                         ON m.name=r.name WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%'""").fetchone():
+            raise ValueError("Lifecycle and ledger table names overlap")
+
+    @contextmanager
+    def _database(self, *, write=False, timeout=10):
+        _private(self.root, directory=True)
+        _private(self.path)
+        check_sqlite_sidecars(self.path)
+        db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA synchronous=FULL")
@@ -308,6 +338,7 @@ class CoreResources:
             return _reply("rejected", reason="operation_conflict")
         response = json.loads(row["response"])
         response.pop("recovery", None)
+        response.pop("service_origin", None)
         if request["action"] in {"admit", "admit_api_key", "resume"} and response["status"] == "known":
             # The original admission records the initial grant. It ceases to
             # be a permit at settlement, even before rotation updates the proof.
@@ -320,8 +351,10 @@ class CoreResources:
 
     @staticmethod
     def _record(db, operation_id, request, response):
+        fingerprint = digest(request)
+        stored = domain_receipts.resource_response(operation_id, request.get("action"), fingerprint, response)
         db.execute("INSERT INTO receipts VALUES (?,?,?,?)",
-                   (operation_id, digest(request), canonical(response),
+                   (operation_id, fingerprint, canonical(stored),
                     resource_history.target(response, operation_id)))
         return response
 
@@ -606,9 +639,22 @@ class CoreResources:
                 self._event(db, "birth_admission_released", operation_id=key)
         return priorities
 
-    def reconcile_birth(self, request_id):
-        with self._database(write=True) as db:
-            self._birth_priorities(db, reconcile=True, request_id=request_id)
+    def reconcile_birth_records(self, records):
+        """Charge each changed record and evaluate pressure once for the batch."""
+        if not records:
+            return
+        with self._admission_gate.hold(), self._database(write=True) as db:
+            before = self._retained_capacity(db)
+            for request_id, (occupied, state) in records.items():
+                _identifier(request_id)
+                if not _integer(occupied):
+                    raise ValueError("Invalid birth storage occupancy")
+                self._put_charge(db, "birth_record", request_id, occupied)
+                if state in {"withdrawn", "rejected"}:
+                    self._cancel_birth(db, request_id)
+                elif state == "queued":
+                    self._birth_priorities(db, reconcile=True, request_id=request_id)
+            self._retained_alert(db, self._retained_capacity(db), before)
 
     @contextmanager
     def enrollment_change(self):
@@ -683,10 +729,13 @@ class CoreResources:
         """Release the priority of a withdrawn or rejected birth."""
         _identifier(request_id)
         with self._admission_gate.hold(), self._database(write=True) as db:
-            changed = db.execute("""UPDATE birth_intents SET state='withdrawn',updated_at_ns=?
-                WHERE request_id=? AND state='pending'""", (self._clock(), request_id)).rowcount
-            if changed:
-                self._event(db, "birth_admission_withdrawn", operation_id=request_id)
+            self._cancel_birth(db, request_id)
+
+    def _cancel_birth(self, db, request_id):
+        changed = db.execute("""UPDATE birth_intents SET state='withdrawn',updated_at_ns=?
+            WHERE request_id=? AND state='pending'""", (self._clock(), request_id)).rowcount
+        if changed:
+            self._event(db, "birth_admission_withdrawn", operation_id=request_id)
 
     def host_frozen(self):
         with self._database() as db:
@@ -729,6 +778,11 @@ class CoreResources:
                 self._set(db, "host_pressure", {**episode, "independent_freeze": True})
             self._set(db, "host_admission_frozen", True)
             self._set(db, "host_admission_freeze_reason", reason)
+            # Keep the generation after release, so an original receipt is
+            # replayable until a different freeze takes ownership.
+            if pressure is None:
+                self._set(db, "independent_freeze", {"operation_id": operation_id,
+                          "at_ns": self._clock(), "revision": self._setting(db, "revision", 0) + 1})
             self._event(db, "host_admission_frozen", operation_id=operation_id)
             return _reply("known", {"admission_frozen": True, "reason": reason})
 
@@ -743,6 +797,12 @@ class CoreResources:
                 or type(measurement["safe_headroom"]) is not bool):
             raise ValueError("A dated safe-headroom observation is required")
         with self._database(write=True) as db:
+            generation = self._setting(db, "independent_freeze")
+            request = {"action": "restore_admissions", "measurement": measurement,
+                       "freeze": generation, "pressure_id": pressure_id}
+            prior = self._prior(db, operation_id, request)
+            if prior is not None:
+                return prior
             if not measurement["safe_headroom"]:
                 return _reply("rejected", {"admission_frozen": True}, "safe_headroom_not_observed")
             episode = self._setting(db, "host_pressure")
@@ -752,13 +812,24 @@ class CoreResources:
                 self._set(db, "host_pressure", None)
                 self._event(db, "host_pressure_cleared", operation_id=operation_id)
                 if episode["independent_freeze"]:
-                    return _reply("known", {"admission_frozen": True})
+                    return self._record(db, operation_id, request, _reply("known", {"admission_frozen": True}))
             elif pressure_id is not None:
                 return _reply("rejected", reason="host_pressure_changed")
+            elif self._setting(db, "host_admission_frozen", False):
+                observed = measurement["observed_at_ns"]
+                if generation is None:
+                    # An older profile may predate durable generations. Establish
+                    # a lower bound now and require a new operator observation.
+                    self._set(db, "independent_freeze", {"operation_id": None, "at_ns": self._clock(),
+                                                        "revision": self._setting(db, "revision", 0)})
+                    return _reply("rejected", {"admission_frozen": True}, "freeze_observation_required")
+                if observed < generation["at_ns"] or observed <= self._setting(db, "last_restore_ns", 0):
+                    return _reply("rejected", {"admission_frozen": True}, "freeze_observation_stale")
+                self._set(db, "last_restore_ns", observed)
             self._set(db, "host_admission_frozen", False)
             self._set(db, "host_admission_freeze_reason", None)
             self._event(db, "host_admission_restored", operation_id=operation_id)
-            return _reply("known", {"admission_frozen": False})
+            return self._record(db, operation_id, request, _reply("known", {"admission_frozen": False}))
 
     def _retained_inventory(self, db):
         """Fold current physical custody into the durable charge exactly once.
@@ -845,34 +916,41 @@ class CoreResources:
             self._retained_alert(db, view, previous)
             return self._record(db, operation_id, request, _reply("known", view))
 
-    def track_retained(self, kind, reference, occupied_bytes):
+    def track_retained(self, kind, reference, occupied_bytes, *, transaction=None):
         """Charge retained bytes; deletion scheduling never calls this a release."""
         if type(kind) is not str or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", kind) is None:
             raise ValueError("Invalid retained-storage kind")
         _identifier(reference)
         if not _integer(occupied_bytes):
             raise ValueError("Invalid retained-storage occupancy")
-        with self._database(write=True) as db:
+        with (self._database(write=True) if transaction is None else nullcontext(transaction)) as db:
             self._charge(db, kind, reference, occupied_bytes)
             return self._retained_view(db)
 
     def _charge(self, db, kind, reference, occupied, *, previous=None):
+        if previous is None:
+            previous = self._retained_capacity(db)
+        if self._put_charge(db, kind, reference, occupied):
+            self._retained_alert(db, self._retained_capacity(db), previous)
+
+    def _put_charge(self, db, kind, reference, occupied):
+        if kind == "sealed_member":
+            db.execute("""UPDATE retained_obligations SET kind='sealed_member'
+                          WHERE kind='removed_member' AND reference=?""", (reference,))
         row = db.execute("SELECT * FROM retained_obligations WHERE kind=? AND reference=?",
                          (kind, reference)).fetchone()
         if row is not None and row["occupied_bytes"] >= occupied:
-            return
-        if previous is None:
-            previous = self._retained_capacity(db)
+            return False
         state = "releasing" if row is not None and row["state"] == "releasing" else "charged"
         db.execute("INSERT OR REPLACE INTO retained_obligations VALUES (?,?,?,?,?)",
                    (kind, reference, occupied, state, self._clock()))
         self._event(db, "retained_storage_charged", operation_id=reference)
-        self._retained_alert(db, self._retained_capacity(db), previous)
+        return True
 
-    def release_retained(self, kind, reference):
+    def release_retained(self, kind, reference, *, transaction=None):
         """Keep all bytes charged until an independent observed release arrives."""
         _identifier(reference)
-        with self._database(write=True) as db:
+        with (self._database(write=True) if transaction is None else nullcontext(transaction)) as db:
             # Capture any growth since sealing at this transition. Once
             # releasing, a repeat must respect earlier partial observations.
             view = self._retained_view(db)
@@ -949,7 +1027,7 @@ class CoreResources:
             elif code in {"model_not_found", "model_not_allowed", "permission_denied", "subscription_expired",
                           "subscription_sharing_user_not_eligible", "chatpass_v2_scope_not_authorized"} or http_status == 403:
                 value["availability"] = "restricted"
-            elif value["availability"] == "available":
+            elif value["availability"] in {"available", "limited"}:
                 value["availability"] = "unknown"
             value["feedback"] = feedback
             value["revision"] = self._event(db, "provider_feedback", account_ref=account_ref, route_id=route_id)
@@ -1818,6 +1896,19 @@ class CoreResources:
         requests = self._requests(requests)
         with self._database() as db:
             return self._preview(db, requests, continuing=pending)
+
+    def supply_opportunity(self, connection_id):
+        """Direct routes observe configured worker supply without an account."""
+        with self._database() as db:
+            supply = self._setting(db, "supply")
+            revision = self._setting(db, "supply_revision", 0)
+            if supply is None or not revision:
+                return None
+            facts = {key: supply[key] for key in ("worker_slots", "reserve_slots")}
+            # Local supply has no provider TTL. A new configuration or a
+            # route change invalidates it at the next source check.
+            return {"kind": "resource", "source_id": digest(["direct", connection_id])[:32],
+                    "version": digest(facts), "sequence": revision, "expires_ns": 2**63 - 1}
 
     def opportunity(self, account_ref, route_id):
         """Project authorization, route restriction and supply facts for autonomy.

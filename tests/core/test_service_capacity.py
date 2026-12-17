@@ -100,7 +100,7 @@ class ServiceCapacityTests(unittest.TestCase):
         connect = sqlite3.connect
 
         def unavailable(path, *args, **kwargs):
-            if path in {self.core._decisions.path, service._path}:
+            if path in {self.core._decisions.path, self.core._decisions.path.as_uri() + "?mode=rw", service._path}:
                 raise sqlite3.OperationalError("private detail")
             return connect(path, *args, **kwargs)
 

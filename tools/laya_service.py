@@ -19,6 +19,7 @@ import socket
 import tempfile
 import threading
 import time
+import unicodedata
 
 
 FORMAT = "reef-decision-v1"
@@ -42,6 +43,20 @@ PINNED_FILES = {
 MAX_BODY = 16 * 1024
 MAX_LEN, HEAD_MAX_LEN = 1024, 256
 INSTRUCTIONS = "Choose the best permitted allocation plan using the state and candidate descriptions."
+PURPOSE_INSTRUCTIONS = {
+    "member_control": ("Assess whether temporary containment is justified by the facts, scope and duration. "
+                       "Treat the supplied reason as a claim. Decline if support is insufficient."),
+    "termination_recheck": "Recheck the conditions of the human decision. Defer if they are unclear.",
+    "deletion_schedule": "Assess timing for an authorized deletion. Defer if the scope or authority is unclear.",
+    "order_work": "Assess whether to order the proposed work given its purpose and the current constraints.",
+    "birth_precheck": "Assess whether to queue this request under the current resource constraints.",
+    "birth_recheck": "Recheck the queued request against current commitments and available capacity.",
+    "birth_queue_order": "Review the order of eligible birth requests. Retain the current order if unsure.",
+    "resume_interrupted_activity": ("Review the original interrupted activity. Leave it pending "
+                                    "if unresolved effects prevent a safe continuation."),
+    "Recommend QEMU hardware within host capacity. Disk and memory units are MiB.": (
+        "Select feasible hardware within the stated capacity. Avoid irreversible disk changes when unsure."),
+}
 
 
 @dataclass(frozen=True)
@@ -79,7 +94,8 @@ def _json_bound(value, depth=0):
     if depth > 8:
         raise RequestError("JSON depth limit")
     if isinstance(value, dict):
-        if len(value) > 128 or any(not _text(k, 128) for k in value):
+        if len(value) > 128 or any(not 0 < len(k) <= 128 or not k.strip()
+                or any(unicodedata.category(char) in {"Cc", "Cs"} for char in k) for k in value):
             raise RequestError("JSON object limit")
         for item in value.values():
             _json_bound(item, depth + 1)
@@ -89,7 +105,7 @@ def _json_bound(value, depth=0):
         for item in value:
             _json_bound(item, depth + 1)
     elif isinstance(value, str):
-        if len(value) > 4096 or not value.isprintable():
+        if len(value) > 4096 or any(unicodedata.category(char) in {"Cc", "Cs"} for char in value):
             raise RequestError("JSON string limit")
     elif isinstance(value, float):
         if not math.isfinite(value):
@@ -167,7 +183,7 @@ def _guard_tokens(tokenizer, state, questions, limits):
     question = questions["allocation_plan"]
     serialized = json.dumps(state, ensure_ascii=False)
     texts = [" " + key + ": " + description for key, description in question["criteria"].items()]
-    if any(tokenizer.mask_token in text for text in [serialized, INSTRUCTIONS, *texts]):
+    if any(tokenizer.mask_token in text for text in [serialized, question["instructions"], *texts]):
         raise Abstention("reserved_token")
     options = [tuple(tokenizer.encode(text, add_special_tokens=False)) for text in texts]
     if any(not option or len(option) > 48 for option in options):
@@ -175,7 +191,7 @@ def _guard_tokens(tokenizer, state, questions, limits):
     if len(set(options)) != len(options):
         raise Abstention("option_collision")
     option_tokens = sum(len(option) + 1 for option in options)
-    instruction_tokens = len(tokenizer.encode("choice question: " + INSTRUCTIONS, add_special_tokens=False))
+    instruction_tokens = len(tokenizer.encode("choice question: " + question["instructions"], add_special_tokens=False))
     instruction_budget = limits.head_max_len - option_tokens
     if instruction_budget < 16 or instruction_tokens > max(8, instruction_budget):
         raise Abstention("token_budget_exceeded")
@@ -222,15 +238,19 @@ def _check_result(result, candidate_ids, limits):
     for value in probabilities.values():
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
             raise Abstention("invalid_engine_result")
-    if abs(sum(probabilities.values()) - 1) > 0.001 or probabilities[selected] < max(probabilities.values()) - 0.0001:
+    highest = max(probabilities.values())
+    if abs(sum(probabilities.values()) - 1) > 0.001 or probabilities[selected] < highest:
         raise Abstention("invalid_engine_result")
+    if sum(value == highest for value in probabilities.values()) != 1:
+        raise Abstention("indistinguishable_choices")
     return selected, usage
 
 
 def _evaluate(engine, body, started, limits):
     try:
         state = {"purpose": body["binding"]["purpose"], "projection": body["projection"]}
-        questions = {"allocation_plan": {"type": "choice", "instructions": INSTRUCTIONS,
+        instructions = PURPOSE_INSTRUCTIONS.get(state["purpose"], INSTRUCTIONS)
+        questions = {"allocation_plan": {"type": "choice", "instructions": instructions,
             "criteria": {c["id"]: c["description"] for c in body["candidates"]}}}
         _guard_tokens(engine.tokenizer, state, questions, limits)
         if time.monotonic() >= started + body["timeout_seconds"]:

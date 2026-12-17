@@ -21,10 +21,18 @@ managed group must never include the owner or other shell users.
 These instructions are for an operator choosing to add managed accounts to
 a Linux installation. A personal Core can continue to use the private socket
 alone. Work from the repository root on a reviewed, trusted checkout.
-Use a dedicated host with systemd, OpenSSH server, local shadow accounts,
+Use a dedicated host with systemd 254 or later, OpenSSH server, local shadow accounts,
 `/usr/bin/python3` 3.11+ and an existing Core profile. Use a single Core owner
 and one managed installation per host. Update the client, host code and
 installed bridge together.
+
+For [managed guests](desktop-service.md#boot-startup), verify the Core
+owner's persistent user manager before installing the service. As that
+owner, check `systemctl --user show --property=Version --value` and
+`loginctl show-user "$(id -un)" -p Linger`. The version must be at least
+254 and the latter must report `Linger=yes`. Enabling lingering requires
+an explicit host policy decision because it keeps the manager alive
+after logout. Check KVM access and the open-file limit for user units.
 
 1. Sign in as the non-root Linux user that runs Core. Verify that the private
    profile is owned by this user. Keep the profile directory at mode `0700` and
@@ -147,6 +155,38 @@ way as your own. Ownership still determines who can change a model, run a
 task or alter a VM. Group permissions, voluntary blocks, active membership,
 wake settings and resource limits still apply.
 
+## Lifecycle authority
+
+Core obtains the human identity from the authenticated session. The original
+application closes at birth. The historical `creator_rights_ended` field
+describes the birth workflow. The managed service retains a creator mapping
+for operating the member. An administrator who created the member has both
+roles. A local single-owner profile combines these roles for its own members.
+
+| Action | Active ordinary user | Permanent administrator acting on another person's member |
+| --- | --- | --- |
+| Birth, approval, reviewer note, clock or withdrawal | Own applications only | Sees non-private status and can reorder the global queue. Personal actions still require the requester |
+| Model, account, run, resume, VM start or change, rename, ordinary retirement | Own members | Creator required |
+| Inspect lifecycle, stop an activity or VM, temporary containment | Own members | Allowed for intervention |
+| Inspect loss records, explicitly continue after loss | Own members | Inspection allowed. Continuation requires the creator |
+| Start termination (Stage A) | Own member without an active request | May supersede another initiator by creating a new Stage A. This records the old ID and resets the timer |
+| Confirm Stage B, withdraw or stop the clock | Current initiator with the exact Stage A ID | Same initiator rule, even after supersession |
+| Authorize later deletion or request its scheduling | Own members, subject to scope and seal checks | Same checks for any member. Neither action alone proves erasure |
+| Remove a human and clean up their members | Confirm own departure with the current preview | Confirm another person's removal. The administrator cannot depart |
+| Record public governance decisions or manage shared resource limits | Unavailable | Allowed. Role transfer and expansion stay disabled |
+
+A suspended login loses service access. An administrator may restore or
+remove it. A departing or departed person cannot exercise these controls.
+Ordinary retirement is blocked while an activity is outstanding, a Stage A
+is pending or the member is sealed. After a human confirms termination,
+Core rechecks the current request. A backend selection of `defer` keeps it
+pending. With no usable selection Core applies the deterministic checks.
+An excluded decision, stale facts or missing authority prevents commitment.
+A seal is indefinite. It preserves the identity record and retained charge
+until a separate authorized process records the relevant release. Permanent
+account departure follows the confirmed cleanup procedure below. This is
+the explicit exception that also erases the departing person's managed data.
+
 ## Account changes and deletion
 
 - **Reset password** invalidates previous sessions and issues one new initial
@@ -170,10 +210,21 @@ wake settings and resource limits still apply.
   minimal identity records and cleanup receipts to avoid replaying effects.
   Completion removes the login name, display name and UID from the person's
   live record and redacts embedded identity copies in account receipts.
+  An upgrade reopens an older cleanup job at `purging_members` when its
+  member tasks lack verification, even if it previously showed completion.
+  Access remains revoked. An unreadable memory store, a failed private
+  directory check or a missing confirmation keeps the task visible for
+  retry. A key left by an older release without any surviving member or
+  revision reference cannot be attributed safely. Preserve its isolation
+  and review the original storage inventory before any manual cleanup.
 - For a REEF-created login the broker verifies its creation marker, UID,
   group, shell and home before using non-recursive `userdel`. Busy sessions or
   an unconfirmed guest stop leave cleanup pending. Core retries unfinished
   cleanup on startup and during maintenance. Check the recorded reason
+  if an unstarted installation cannot be cancelled. Automatic cancellation
+  requires a unique allocation receipt, a closed enrollment, no launch or
+  dispatch history and a verified set of original installation files.
+  Investigate missing or unexpected files and the recorded identity
   before intervening. No forced process kill or recursive home removal is used.
 - **Link an existing Linux account** associates an existing UID. The host
   operator is responsible for that account, its authentication and access

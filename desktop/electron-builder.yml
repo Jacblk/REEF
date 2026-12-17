@@ -35,6 +35,13 @@ linux:
       to: reef
       filter:
         - "**/*.py"
+        - "!_build.py"
+    - from: build/_build.py
+      to: reef/_build.py
+    - from: build/desktop.cdx.json
+      to: desktop.cdx.json
+    - from: build/DEPENDENCY_LICENSES.txt
+      to: DEPENDENCY_LICENSES.txt
     - from: ../LICENSE
       to: LICENSE
     - from: build/THIRD_PARTY_NOTICES.md

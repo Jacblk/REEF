@@ -74,6 +74,48 @@ class MemberHabitatTests(unittest.TestCase):
         self.assertEqual(len(self.driver.launches), 3)
         self.assertEqual(self.model_requests, [])
 
+    def test_exact_offline_loss_review_survives_reopen_but_not_a_later_disk_change(self):
+        member = self.member()
+        session = self.core.workspace(member)
+        allocation = self.driver.launches[0]
+        disk = allocation.disk_path
+        preview = command("read", review="restore")
+        self.assertEqual(session.execute("habitat", preview)["reason"], "disk_review_requires_offline_guest")
+        self.driver.runtimes[allocation.start_id] = {"state": "stopped"}
+        with disk.open("r+b") as stream:
+            stream.write(b"local evolution")
+        review = session.execute("habitat", preview)["result"]["disk_review"]
+        self.assertEqual(review["replace"], "working_boot_disk")
+        self.assertFalse(review["identical"])
+        self.assertIn("added_disks", review["excluded"])
+        self.assertNotIn(str(self.root), str(review))
+        request = command("restore", confirmation=review["confirmation"], accept_disk_loss=True)
+        for arguments in ({"confirmation": review["confirmation"]}, {"accept_disk_loss": True},
+                          {**request["arguments"], "accept_disk_loss": False}):
+            self.assertEqual(session.execute("habitat", command("restore", **arguments))["status"], "rejected")
+        self.assertEqual(session.execute("habitat", command("snapshot", **request["arguments"]))["reason"],
+                         "disk_review_changed")
+        with disk.open("r+b") as stream:
+            stream.write(b"another change")
+        self.assertEqual(session.execute("habitat", request)["reason"], "disk_review_changed")
+        with disk.open("rb") as stream:
+            self.assertEqual(stream.read(14), b"another change")
+        fresh = session.execute("habitat", preview)["result"]["disk_review"]
+        approved = command("restore", confirmation=fresh["confirmation"], accept_disk_loss=True)
+        current = self.reopen().workspace(member)
+        restored = current.execute("habitat", approved)
+        self.assertEqual(restored["result"]["operation_state"], "completed", restored)
+        self.assertTrue(restored["result"]["accept_disk_loss"])
+        self.assertTrue(current.execute("habitat", preview)["result"]["disk_review"]["identical"])
+        with disk.open("r+b") as stream:
+            stream.write(b"subsequent")
+        self.assertEqual(current.execute("habitat", approved), restored)
+        self.assertEqual(current.lookup(restored["operation"]), restored)
+        self.assertEqual(current.execute("habitat", {**approved, "arguments": {}})["reason"], "operation_conflict")
+        with disk.open("rb") as stream:
+            self.assertEqual(stream.read(10), b"subsequent")
+        self.assertEqual(len(self.driver.launches), 1)
+
     def test_guest_crash_still_allows_member_to_ask_core_for_birth_disk(self):
         member = self.member()
         original = self.driver.launches[0]

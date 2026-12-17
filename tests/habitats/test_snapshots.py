@@ -2,6 +2,7 @@
 
 import errno
 import hashlib
+import json
 import os
 from pathlib import Path
 import stat
@@ -163,6 +164,72 @@ class SnapshotTests(HabitatFixture):
             self.assertEqual(self.contents(), version)
         self.assertEqual(sorted(p.name for p in self.disk.parent.glob("*.raw")), ["snapshot.raw", "state.raw"])
         self.assertEqual(self.driver.launches, [])
+
+    def test_lookup_verifies_original_disk_loss_decision_and_runtime_after_restart(self):
+        review = self.command("read")
+        review["arguments"]["review"] = "restore"
+        token = self.session.execute("habitats", review)["result"]["disk_review"]["confirmation"]
+        request = self.command("restore")
+        request["arguments"].update(confirmation=token, accept_disk_loss=True)
+        done = self.session.execute("habitats", request)
+        self.assertEqual(done["status"], "known", done)
+        session = self.connect()
+        self.assertEqual(session.lookup(done["operation"])["result"], done["result"])
+        for updates in ({"confirmation": "f" * 64}, {"accept_disk_loss": False},
+                        {"habitat": {**done["result"]["habitat"], "start_id": uuid4().hex}}):
+            with self.subTest(fields=list(updates)):
+                with self.manager._db(write=True) as db:
+                    db.execute("UPDATE operations SET result=? WHERE operation_id=?",
+                               (json.dumps({**done["result"], **updates}), request["operation_id"]))
+                outcome = session.lookup(done["operation"])
+                self.assertEqual(outcome["status"], "unknown")
+                self.assertEqual(outcome["reason"], "habitat_receipt_unconfirmed")
+                self.assertEqual(session.execute("habitats", request)["status"], "unknown")
+
+    def test_conflicting_id_claimed_during_disk_review_cannot_be_reported_as_this_habitat(self):
+        other = self.create_member()
+        self.allocate(other)
+        request = self.command("restore")
+        operation = request["operation_id"]
+        self.change(b"first")
+
+        def interleave(*args, **kwargs):
+            if args[0].parent != self.disk.parent:
+                self.complete("snapshot", operation=operation, session=second)
+            return pin_content(*args, **kwargs)
+
+        # The two allocations have independent disk locks. Let the first win
+        # the shared journal ID after the second has read its original state.
+        second = self.connect()
+        request["arguments"]["member_id"] = other
+        with patch("reef.habitats._impl.snapshots.pin_content", side_effect=interleave):
+            reply = self.session.execute("habitats", request)
+        self.assertEqual(reply["reason"], "operation_conflict", reply)
+        original = second.lookup(reply["operation"])
+        self.assertEqual(original["result"]["habitat"]["member_id"], self.member)
+        self.assertEqual(original["result"]["action"], "snapshot")
+
+    def test_review_fences_racing_replacement_of_the_only_saved_copy(self):
+        review = self.command("read")
+        review["arguments"]["review"] = "snapshot"
+        self.change(b"first")
+        value = self.session.execute("habitats", review)["result"]["disk_review"]
+        self.assertEqual(value["replace"], "only_saved_snapshot")
+        request = self.command("snapshot")
+        request["arguments"].update(confirmation=value["confirmation"], accept_disk_loss=True)
+        slot = self.disk.parent / "snapshot.raw"
+
+        def race(phase):
+            if phase == "snapshot_intent":
+                with slot.open("r+b") as stream:
+                    stream.write(b"third")
+
+        result = self.connect(checkpoint=race).execute("habitats", request)
+        self.assertNotEqual((result.get("result") or {}).get("operation_state"), "completed")
+        with slot.open("rb") as stream:
+            self.assertEqual(stream.read(5), b"third")
+        self.assertEqual(self.contents(), b"first")
+        self.assertEqual(self.session.execute("habitats", review)["reason"], "snapshot_content_unconfirmed")
 
     def test_running_guest_is_stopped_once_and_replay_does_not_roll_back_later_work(self):
         self.start()

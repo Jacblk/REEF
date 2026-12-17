@@ -12,6 +12,58 @@ KEYS = {"members": "member_id", "accounts": "account_id", "account_bindings": "m
         "active_controls": "operation_id", "obligations": "reference"}
 
 
+DETAILS = {
+    "birth_status": ("requests", "queue", "events"),
+    "lifecycle_status": ("controls", "deletions", "work_orders", "queued_births", "state_loss_disclosures"),
+    "state_loss_disclosures": ("disclosures",),
+    "private_state_inspect": ("state_loss_disclosures",),
+}
+
+
+def validate_detail(arguments):
+    parse_cursor(arguments.get("cursor", ""))
+    limit = arguments.get("limit", 32)
+    if type(limit) is not int or not 1 <= limit <= 32:
+        raise ValueError("Invalid detail limit")
+
+
+def detail(epoch, actor, action, arguments, reply, frame_bytes):
+    """Page parallel lists in the authorized view under one revision and offset."""
+    if reply["status"] != "known":
+        return reply
+    result = reply["result"]
+    target = arguments.get("member_id") or arguments.get("request_id")
+    version = digest([epoch, actor, action, target, result])
+    previous, start = parse_cursor(arguments.get("cursor", ""))
+    if previous and previous != version:
+        return {"status": "unknown", "reason": "snapshot_changed", "result": None}
+    available = {key: len(result[key]) for key in DETAILS[action] if key in result}
+    total = max(available.values(), default=0)
+    if start and start >= total:
+        raise ValueError("Invalid detail offset")
+
+    def window(end):
+        page = {**result, "version": version, "offset": start, "available": available,
+                "next_cursor": f"{version}:{end}" if end < total else ""}
+        page.update({key: result[key][start:end] for key in available})
+        return {**reply, "result": page}
+
+    # Include the actual escaped metadata, framing and cursor in the budget.
+    # Try the full window first. On overflow only partial windows have a cursor.
+    low, high = start + 1, min(total, start + arguments.get("limit", 32))
+    end = high
+    best = None
+    while True:
+        candidate = window(end)
+        if len(canonical({"request_id": "0" * 32, **candidate})) + 1 <= frame_bytes:
+            best, low = candidate, end + 1
+        else:
+            high = end - 1
+        if low > high:
+            return best or {"status": "unknown", "reason": "status_item_too_large", "result": None}
+        end = (low + high) // 2
+
+
 def validate(arguments):
     section, cursor = arguments.get("section"), arguments.get("cursor", "")
     parse_cursor(cursor)

@@ -24,7 +24,7 @@ from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
-    _Denied, _check_direct_status, _exchange, _invalid_number, _json_object, _payload_guard)
+    _Denied, _exchange, _invalid_number, _json_object, _payload_guard)
 from reef.brains._impl.protocol_convert import anthropic_to_responses, responses_to_anthropic
 from reef.brains._impl.responses_stream import (StreamTerminalFailure, StreamUnconfirmed,
                                                  direct_result, incomplete_result, tool_arguments)
@@ -248,6 +248,7 @@ class AnthropicMessagesModel:
 
     catalog_suffix = "/messages"
     supports_request_policy = True
+    reasoning_efforts = ("low", "medium", "high", "max")
 
     def __init__(
         self,
@@ -268,7 +269,7 @@ class AnthropicMessagesModel:
         ):
             raise ValueError("A trusted Anthropic credential reference and transport are required")
         if reasoning_effort is not None and (
-            type(reasoning_effort) is not str or reasoning_effort not in {"none", "low", "medium", "high", "max"}
+            type(reasoning_effort) is not str or reasoning_effort not in self.reasoning_efforts
         ):
             raise ValueError("Invalid Anthropic reasoning effort")
         if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 200000:
@@ -354,13 +355,13 @@ class AnthropicMessagesModel:
                 "messages": messages,
                 "stream": True,
             }
+            if self.reasoning_effort is not None:
+                payload["output_config"] = {"effort": self.reasoning_effort}
             if system_parts:
                 payload["system"] = "\n\n".join(str(p) for p in system_parts)
             if anth_tools:
                 payload["tools"] = anth_tools
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(body) > inference.request_limit(attempt):
-                raise ValueError()
         except (ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid", delivery="local") from None
 
@@ -391,6 +392,7 @@ class AnthropicMessagesModel:
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
+        response_info = {}
         try:
             status, data = self.transport(
                 urlsplit(self.endpoint),
@@ -401,12 +403,11 @@ class AnthropicMessagesModel:
                 {"model": model},
                 interrupted=interrupted,
                 read_error_body=True,
-                stop_body=_AnthropicStreamTerminal(),
+                response_info=response_info, stop_body=_AnthropicStreamTerminal(),
             )
             if interrupted():
                 raise ModelStepError("model_interrupted", uncertain=True, delivery="response_received")
-            _check_direct_status(status, data)
-            return direct_result(parse_anthropic_sse, data, lease.access_token)
+            return direct_result(parse_anthropic_sse, data, lease.access_token, status, response_info)
         except (AuthRequired, ModelStepError):
             raise
         except _Denied:

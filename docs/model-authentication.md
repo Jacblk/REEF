@@ -73,6 +73,16 @@ decline the GET. For another inference path, `models` returns
 `model_catalog_unsupported` before credential access. Retired or invalid
 routes are listed separately in `unavailable_connections` and cannot be used.
 
+For Chat Completions and Anthropic Messages, leaving the reasoning effort
+unset uses the provider default. An explicit choice sends `reasoning_effort`
+or `output_config.effort`, respectively. The service catalog lists the
+encodings supported by each adapter. Check the chosen model's documentation
+before setting one. Some compatible services support only a subset. Existing
+Chat and Messages profiles that stored an unused default continue to omit it,
+and the connection list marks them with `legacy_effort_ignored`. Create a
+new connection ID to opt into an explicit value. Responses protocols keep
+their existing effort settings.
+
 ## Unified CLI commands
 
 Run from the repository root against a private Core root. For a new profile,
@@ -166,20 +176,40 @@ later operations before allowing new writes.
 
 ## Inference timeouts and retry
 
+No manual configuration is required. The default total time is unlimited
+for a single inference, subject to any existing turn deadline. For a slow
+first answer, check the first-response wait. For a long stream with gaps,
+check the idle wait. Leaving total time blank in Model settings removes
+the optional total limit. A desktop connection timeout cannot change any
+of these settings or cancel a running turn.
+
 Use the offline operator CLI on one registered connection. Local servers,
 subscription routes and API-key services can each have different waits
 and byte budgets. The examples assume a local connection named
 `local-ollama`. Changing these settings leaves the connection identity,
 credentials and existing turn snapshots intact.
 
+Check the current policy before changing it.
+
 ```sh
 python -m reef.core --root "$CORE_ROOT" request-status --connection local-ollama
+```
+
+If the server regularly needs 95 seconds to load a model, allow more time
+for the first response on that connection alone. This example keeps the
+idle wait, retry policy and byte limits unchanged.
+
+```sh
 python -m reef.core --root "$CORE_ROOT" configure-request --connection local-ollama \
-  --first-response-seconds 300 --idle-seconds 90 --total-seconds 900 \
-  --max-request-bytes 41943040 --max-response-bytes 12582912 \
-  --max-retries 2 --backoff-seconds 1
+  --first-response-seconds 120
+```
+
+If a previously configured total deadline cuts off a progressing stream,
+clear just that deadline. Skip this step when the total is already unset.
+
+```sh
 python -m reef.core --root "$CORE_ROOT" configure-request --connection local-ollama \
-  --no-total-timeout --max-retries 0
+  --no-total-timeout
 ```
 
 Omitted fields retain their values. `Core.request_policy(connection_id)`
@@ -200,6 +230,15 @@ These are operator settings. Higher byte budgets need real memory and
 journal space. They cannot enlarge a provider's window or output allowance.
 Laya has its own request budgets. Catalog queries, authentication operations
 and standalone adapters do not acquire this inference retry policy.
+
+A direct attempt can try more than one resolved address before the first
+TCP connection succeeds. They share the same time budget and loopback
+routes accept only loopback addresses. This fallback ends before TLS or
+HTTP handoff. For client processes the first-response and idle waits
+track the observable protocol. Codex and Copilot recognize matching
+output deltas, Grok observes result bytes and Kimi can report completion
+before reading the result. Startup chatter cannot renew the idle wait.
+The total deadline still caps a stream with continuous progress.
 
 **Automatic retries require proof that no member input was sent.** Both
 member steps and compaction summaries follow this rule. The direct transport
@@ -245,7 +284,8 @@ billing paths automatically.
 - **API keys** require a valid key for the selected connection. An operator
   replaces a rejected key or restores provider access.
 - **OpenAI via Codex CLI** checks the signed-in user, workspace, provider,
-  model, reasoning effort, tool isolation and ordinary usage before dispatch.
+  model, reasoning effort and tool isolation before dispatch. It does not
+  request allowance windows. Plan labels are informational.
   Core accepts only the CLI's own dated evidence on this route. A failed
   check blocks the request. The CLI handles renewal.
 - **Client-managed subscriptions** rely on the provider's SDK or CLI to
@@ -316,7 +356,8 @@ does not confirm a working SDK or a supported model.
    at [GitHub device login](https://github.com/login/device). The code is
    available only on the live attempt while waiting. No SSH forward is needed.
 3. Choose the verified account when changing a member's model. Core still
-   requires the usual admission and provider evidence. Inference verifies the
+   requires fresh [operator evidence](activity-admission.md#subscription-evidence-during-service)
+   separately from this login. Inference verifies the
    normalized GitHub login again in the same SDK process before sending input.
    A changed login needs a new registration. An SDK login name can be renamed
    or reused and is not an immutable GitHub user ID.

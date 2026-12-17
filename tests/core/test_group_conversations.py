@@ -11,6 +11,9 @@ import unittest
 from unittest.mock import patch
 
 from tests.core import test_conversations as fixtures
+from reef.core._impl import collaboration
+from reef.core._impl.autonomy import AutonomyStore
+from reef.core._impl.conversations import HISTORY_NS, RECEIPT_NS
 
 
 ident = fixtures.ident
@@ -41,6 +44,107 @@ class GroupConversationTests(unittest.TestCase):
         actor = actor or self.human
         membership = self.store.group(actor, group)["result"]["membership_id"]
         return self.store.send(actor, group, body, ident(operation), mentions=mentions, membership_id=membership)
+
+    def test_purged_group_cannot_be_recreated_by_replaying_the_original_creator_receipt(self):
+        gid = self.create()
+        self.join(gid, self.alice)
+        message = self.send(gid, body="Private group contents")["result"]
+        self.store.manage_group(self.human, gid, "transfer", ident(220), member_id=self.alice)
+        self.assertEqual(self.store.purge_groups_owned_by(self.alice)["result"]["purged_groups"], [gid])
+        self.store.purge_actor_data(self.alice)
+        self.available.remove(self.alice)
+        store = self.open_store()
+        for operation in (100, 200, 220, 500):
+            reply = store.lookup(self.human, ident(operation))
+            self.assertEqual(reply["status"], "known", reply)
+            self.assertTrue(reply["result"]["purged"])
+            self.assertNotIn("Research group", str(reply))
+            self.assertNotIn("Private group contents", str(reply))
+            self.assertNotIn(self.alice, str(reply))
+            self.assertEqual(store.lookup(self.bob, ident(operation))["status"], "unknown")
+        self.assertEqual(store.lookup(self.human, ident(500))["result"]["message_id"], message["message_id"])
+        replay = store.create_group(self.human, "Research group", ident(100))
+        self.assertFalse(replay["result"]["created"])
+        self.assertEqual(replay["result"]["conversation_id"], gid)
+        self.assertEqual(store.create_group(self.human, "Other", ident(100))["reason"], "operation_conflict")
+        self.assertFalse(store.list(self.human)["result"]["conversations"])
+
+    def test_purge_keeps_claimed_identity_until_observed_and_disallows_the_deleted_trigger(self):
+        group = self.create(self.alice)
+        self.join(group, self.bob, actor=self.alice)
+        message = self.send(group, actor=self.alice, mentions=[self.bob])["result"]
+        wake = message["wakes"][0]["operation_id"]
+        self.assertTrue(self.store.claim_wake(message["message_id"], wake)["result"]["claimed"])
+        self.assertTrue(self.store.wake_source_valid(self.bob, wake))
+        self.store.purge_groups_owned_by(self.alice)
+        self.store.purge_actor_data(self.alice)
+        store = self.open_store()
+        store.recover_wakes()
+        self.assertIs(store.wake_source_valid(self.bob, wake), False)
+        self.assertEqual([item["operation_id"] for item in store.unresolved_wakes()], [wake])
+        self.assertTrue(store.observe_activity(self.bob, wake, "failed")["result"]["observed"])
+        self.assertFalse(store.unresolved_wakes())
+        self.assertIs(self.open_store().wake_source_valid(self.bob, wake), False)
+        self.assertIsNone(store.wake_source_valid(self.bob, ident(901)))
+
+    def test_purge_cleans_delivery_and_settled_wakes_even_after_the_body_expires(self):
+        group = self.create(self.alice)
+        self.join(group, self.bob, actor=self.alice)
+        message = self.send(group, actor=self.alice, mentions=[self.bob])["result"]
+        wake = message["wakes"][0]["operation_id"]
+        self.store.claim_wake(message["message_id"], wake)
+        self.store.mark_wake(message["message_id"], "refused", operation_id=wake, reason="account_busy")
+        self.now += HISTORY_NS + 1
+        self.store.maintenance()
+        self.store.purge_groups_owned_by(self.alice)
+        self.now += RECEIPT_NS + 1
+        store = self.open_store()
+        store.maintenance()
+        self.assertIs(store.wake_source_valid(self.bob, wake), False)
+        with closing(sqlite3.connect(store.path)) as db:
+            for table in ("wakes", "group_delivery"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0, table)
+
+    def test_group_and_offer_sequence_survives_owner_purge_and_restart(self):
+        autonomy = AutonomyStore(self.root, clock=lambda: self.now)
+        autonomy.configure(self.bob, {"wake_on": ["invitation"], "not_before_ns": 0,
+                                    "wake_at_ns": None}, 0, ident(971))
+        group = self.create(actor=self.alice)
+        self.invite(group, self.bob, actor=self.alice)
+        original = self.store.autonomous_sources(self.bob)["invitations"]
+        autonomy.observe(self.bob, original)
+        self.store.purge_groups_owned_by(self.alice)
+        self.store.purge_actor_data(self.alice)
+        self.store = self.open_store()
+        new = self.create(operation=231)
+        self.invite(new, self.bob, operation=232)
+        current = self.store.autonomous_sources(self.bob)["invitations"]
+        self.assertGreater(current[0]["sequence"], original[0]["sequence"])
+        autonomy.observe(self.bob, current)
+        self.assertEqual(autonomy.candidates()["result"]["candidates"][0]["source"], current[0])
+        self.offer(self.human)
+        both = self.store.autonomous_sources(self.bob)["invitations"]
+        self.assertGreater(both[-1]["sequence"], current[0]["sequence"])
+        self.assertTrue(self.store.autonomous_source_valid(self.bob, both[-1]))
+
+    def offer(self, inviter):
+        collaboration.execute(self.store, self.bob, "publish", {"decision": "publish"}, ident(723))
+        args = {"member_id": self.bob, "terms": "Trial.", "expires_at_ns": self.now + 100,
+                "evidence_until_ns": self.now + 500, "withdrawal_seconds": 5}
+        reply = collaboration.execute(self.store, inviter, "invite", args, ident(724))
+        self.assertEqual(reply["status"], "known")
+        return {"invitation_id": reply["result"]["invitation_id"]}
+
+    def test_purge_after_expiry_preserves_the_decision_time_in_both_invitation_streams(self):
+        offer = self.offer(self.alice)
+        group = self.create()
+        self.invite(group, self.alice)
+        expires = self.now + 100
+        self.now += HISTORY_NS + 1
+        self.store.purge_actor_data(self.alice)
+        status = collaboration.execute(self.store, self.bob, "status", offer)["result"]
+        self.assertEqual((status["state"], status["decision_ns"]), ("expired", expires))
+        self.assertEqual(self.store.lookup(self.human, ident(200))["result"]["state"], "expired")
 
     def test_agent_group_is_private_until_invitee_explicitly_accepts(self):
         group = self.create(self.alice)

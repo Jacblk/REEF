@@ -329,6 +329,68 @@ class LifecycleGovernanceTests(unittest.TestCase):
         self.assertFalse(member_override["result"]["effective"])
         self.assertNotEqual(core.decision_status(member_id)["result"]["termination"], {"stage": "sealed"})
 
+    def test_workspace_containment_binds_requester_and_reopens_only_its_own_receipt(self):
+        backend = ConcurrentBackend()
+        backend.release_control.set()
+        core = self.core(decision_model=backend)
+        requester, target = self.birth(core), self.birth(core)
+        session = core.workspace(requester)
+        tools = session.execute("tools", {"version": 1, "action": "discover", "arguments": {}})
+        self.assertIn("containment", [cap["name"] for cap in tools["result"]["capabilities"]])
+        session.execute("tools", {"version": 1, "action": "connect", "arguments": {"capability": "containment"}})
+        op = self.op()
+        args = {"control": "isolate", "member_id": target, "reason": "peer requested isolation",
+                "scope": "member_execution", "expires_at_ns": self.now + 1000}
+        call = {"version": 1, "action": "request", "operation_id": op, "arguments": args}
+        for extra in ({"actor": dict(HUMAN)}, {"requester_member_id": target}, {"control": "termination_stage_a"}):
+            invalid = session.execute("containment", {**call, "arguments": {**args, **extra}})
+            self.assertEqual(invalid["reason"], "invalid_command")
+        self.assertFalse(backend.control_entered.is_set())
+        result = session.execute("containment", call)
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["operation_id"], op)
+        self.assertTrue(result["result"]["effective"])
+        self.assertNotIn("activity_interrupt", result["result"])
+        self.assertTrue(session.operation_complete(result["operation"], result))
+        control, = core.decision_status(target)["result"]["controls"]
+        self.assertEqual(control["requester_member_id"], requester)
+        self.assertEqual(control["actor_kind"], "member")
+        self.assertNotEqual(control["operation_id"], op)
+        backend.control_entered.clear()
+        self.now += 1001
+        fresh = self.core(decision_model=backend).workspace(requester)
+        self.assertEqual(fresh.lookup(result["operation"]), result)
+        self.assertEqual(fresh.execute("containment", call), result)
+        self.assertEqual(fresh.execute("containment", {**call, "arguments": {**args, "member_id": requester}})["reason"],
+                         "operation_conflict")
+        read = {"version": 1, "action": "receipt", "arguments": {"operation_id": op}}
+        self.assertEqual(fresh.execute("containment", read)["result"], result["result"])
+        self.assertEqual(core.workspace(target).execute("containment", read)["reason"], "operation_not_found")
+        self.assertFalse(backend.control_entered.is_set())
+
+    def test_workspace_self_request_requires_approval_and_revocation_stops_new_effects(self):
+        core = self.core()
+        member = self.birth(core)
+        args = {"control": "suspend", "reason": "pause me", "scope": "member_execution",
+                "expires_at_ns": self.now + 1000}
+        call = {"version": 1, "action": "request", "operation_id": self.op(), "arguments": args}
+        denied = core.workspace(member).execute("containment", call)
+        self.assertEqual(denied["reason"], "decision_model_not_configured", denied)
+        self.assertFalse(core.decision_status(member)["result"]["admissions_closed"])
+        backend = ConcurrentBackend()
+        backend.release_control.set()
+        core = self.core(decision_model=backend)
+        session = core.workspace(member)
+        self.assertEqual(session.lookup(denied["operation"]), denied)
+        stopped = session.execute("containment", {**call, "operation_id": self.op()})
+        self.assertEqual(stopped["status"], "known", stopped)
+        self.assertTrue(stopped["result"]["effective"])
+        self.assertEqual(session.lookup(stopped["operation"]), stopped)
+        backend.control_entered.clear()
+        blocked = session.execute("containment", {**call, "operation_id": self.op()})
+        self.assertEqual(blocked["status"], "rejected", blocked)
+        self.assertFalse(backend.control_entered.is_set())
+
     def test_mutual_stop_has_no_cross_lock_and_preserves_honest_invalidation(self):
         backend = ConcurrentBackend()
         backend.control_barrier = threading.Barrier(2)
@@ -814,6 +876,59 @@ class LifecycleGovernanceTests(unittest.TestCase):
         self.assertEqual(ledger.snapshot()["occupancy"]["account_owners"], 1)
         self.assertEqual(ledger.snapshot()["occupancy"]["workers"], 0)
 
+    def test_interrupted_seal_and_release_resume_the_original_decision(self):
+        backend = ConcurrentBackend()
+        core = self.core(decision_model=backend)
+        member = self.birth(core)
+        start, seal, authorize = self.op(), self.op(), self.op()
+        fields = dict(actor=dict(HUMAN), member_id=member)
+        core.execute_decision("termination_stage_a", start, **fields, intent="terminate")
+        with patch.object(core._decisions, "_lifecycle_event", side_effect=OSError("Commit interrupted")):
+            with self.assertRaises(OSError):
+                core.execute_decision("termination_stage_b", seal, **fields, intent="terminate", stage_a_id=start)
+        core = self.core(decision_model=backend)
+        self.assertFalse(any(item["kind"] == "sealed_member" for item in
+                             core.resource_snapshot()["retained_storage"]["obligations"]))
+        with patch.object(backend, "evaluate", side_effect=AssertionError("Duplicate review")):
+            result = core.execute_decision("termination_stage_b", seal, **fields, intent="terminate", stage_a_id=start)
+            self.assertEqual(result["status"], "known", result)
+        with patch.object(core._decisions, "_release_sealed", side_effect=OSError("Release interrupted")):
+            with self.assertRaises(OSError):
+                core.execute_decision("authorize_deletion", authorize, **fields, scope="sealed_member")
+        core = self.core()
+        allowed = core.execute_decision("authorize_deletion", authorize, **fields, scope="sealed_member")
+        self.assertEqual(allowed["status"], "known", allowed)
+        observed = core.observe_retained_release("sealed_member", member, 1, self.op())
+        self.assertEqual(observed["status"], "known", observed)
+
+    def test_final_commit_rechecks_resource_revision_after_preparation(self):
+        backend = ConcurrentBackend()
+        backend.release_order.set()
+        core = self.core(decision_model=backend)
+        member = self.birth(core)
+
+        def decide(action, **fields):
+            return core.execute_decision(action, self.op(), actor=dict(HUMAN), member_id=member, **fields)
+
+        prepare = core._decisions._prepare
+
+        def change_supply(*args, **kwargs):
+            prepared = prepare(*args, **kwargs)
+            supply = {"worker_slots": 3, "reserve_slots": 1, "source": "fixture", "observed_at_ns": self.now}
+            core.configure_resources(supply, self.op())
+            return prepared
+
+        decide("authorize_deletion", scope="optional")
+        for action, fields in (("order_work", {"reason": "Sort the queue"}),
+                               ("schedule_deletion", {"scope": "optional"}),
+                               ("termination_stage_b", {"intent": "terminate"})):
+            if action == "termination_stage_b":
+                fields["stage_a_id"] = decide("termination_stage_a", intent="terminate")["result"]["stage_a_id"]
+            with self.subTest(action=action), patch.object(core._decisions, "_prepare", side_effect=change_supply):
+                reply = decide(action, **fields)
+                self.assertEqual(reply["reason"], "decision_snapshot_changed", reply)
+        self.assertEqual(core.decision_status(member)["result"]["termination"]["stage"], "stage_a")
+
     def test_retained_storage_pressure_blocks_growth_until_observed_release(self):
         core = self.core()
         member_id = self.birth(core)
@@ -1030,6 +1145,13 @@ class LifecycleGovernanceTests(unittest.TestCase):
             "set_public_rule", self.op(), actor=dict(HUMAN),
             value={"name": "admission", "rule": "existing_rules_remain"},
         )
+        self.assertEqual(changed["result"]["effect"], "governance_recorded")
+        self.assertFalse(changed["result"]["policy_applied"])
+        granted = core.change_governance("grant_authority", self.op(), actor=dict(HUMAN),
+                                         value={"member": member_id, "role": "owner"})
+        self.assertFalse(granted["result"]["authority_changed"])
+        self.assertEqual(core.change_governance("set_public_rule", self.op(),
+            actor={"kind": "member", "member_id": member_id}, value={})["reason"], "governance_owner_required")
         self.assertEqual(changed["status"], "known", changed)
         ledger = CoreResources(self.root, clock=lambda: self.now)
         supply = {"worker_slots": 1, "reserve_slots": 0,
@@ -1043,6 +1165,34 @@ class LifecycleGovernanceTests(unittest.TestCase):
             expires_at_ns=self.now + 1000,
         )
         self.assertEqual(stop["result"]["state"], "executed", stop)
+
+    def test_original_restore_cannot_clear_a_later_freeze(self):
+        core = self.core()
+        member = self.birth(core)
+
+        def freeze():
+            reply = core.execute_decision(
+                "isolate", self.op(), actor={"kind": "core", "situation": "host_collapse_resource_use"},
+                member_id=member, reason="host exhaustion", scope="host", expires_at_ns=self.now + 1000)
+            self.assertEqual(reply["status"], "known", reply)
+
+        freeze()
+        self.now += 10**9
+        observation = {"source": "fixture", "observed_at_ns": self.now, "safe_headroom": True}
+        original = self.op()
+        restored = core.restore_resource_admissions(observation, original)
+        self.assertEqual(restored["status"], "known", restored)
+        self.assertEqual(core.restore_resource_admissions(observation, original), restored)
+        self.now += 60 * 10**9
+        freeze()
+        core = self.core()
+        for measurement, operation in ((observation, original), (observation, self.op()),
+                                       ({**observation, "observed_at_ns": self.now}, original)):
+            reply = core.restore_resource_admissions(measurement, operation)
+            self.assertEqual(reply["status"], "rejected", reply)
+            self.assertTrue(core.resource_snapshot()["admission_frozen"])
+        fresh = core.restore_resource_admissions({**observation, "observed_at_ns": self.now}, self.op())
+        self.assertFalse(fresh["result"]["admission_frozen"])
 
     def test_core_host_stop_freezes_real_birth_commit_until_safe_observation(self):
         core = self.core()
